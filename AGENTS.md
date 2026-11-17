@@ -3,6 +3,7 @@
 ```sh
 cargo build --workspace
 cargo test --workspace
+cargo deny check licenses
 ```
 
 # Layering
