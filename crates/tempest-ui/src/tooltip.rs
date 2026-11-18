@@ -162,6 +162,7 @@ impl TooltipHost {
         Some(TooltipLayer {
             target: target.bounds,
             gap: s.space.step_1_5,
+            margin: s.space.step_2,
             child: panel.into_any_element(),
         })
     }
@@ -172,6 +173,7 @@ impl TooltipHost {
 pub struct TooltipLayer {
     target: Rect,
     gap: f32,
+    margin: f32,
     child: AnyElement,
 }
 impl IntoElement for TooltipLayer {
@@ -223,6 +225,7 @@ impl Element for TooltipLayer {
             [bounds.size.width.into(), bounds.size.height.into()],
             [viewport.width.into(), viewport.height.into()],
             self.gap,
+            self.margin,
         );
         let offset = point(length(x) - bounds.origin.x, length(y) - bounds.origin.y);
         window.with_element_offset(offset, |window| self.child.prepaint(window, cx));
@@ -287,7 +290,8 @@ mod tests {
             .debug_bounds("tooltip-panel")
             .expect("tooltip is in the app window");
         let viewport = visual.update(|w, _| w.viewport_size());
-        assert!(panel.left() >= length(0.) && panel.right() <= viewport.width);
+        let margin = length(ThemeAdapter::new(Appearance::Dark).scales.space.step_2);
+        assert!(panel.left() >= margin && panel.right() <= viewport.width - margin);
         assert!(panel.top() >= length(0.));
         let adapter = ThemeAdapter::new(Appearance::Dark);
         assert_eq!(

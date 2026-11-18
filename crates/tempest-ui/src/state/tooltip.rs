@@ -83,15 +83,24 @@ impl TooltipState {
     }
 }
 
-pub fn place(target: Rect, panel: [f32; 2], viewport: [f32; 2], gap: f32) -> [f32; 2] {
-    let x = target.x.min((viewport[0] - panel[0]).max(0.)).max(0.);
+pub fn place(target: Rect, panel: [f32; 2], viewport: [f32; 2], gap: f32, margin: f32) -> [f32; 2] {
+    let inset_x = margin.min(((viewport[0] - panel[0]) / 2.).max(0.));
+    let inset_y = margin.min(((viewport[1] - panel[1]) / 2.).max(0.));
+    let x = target
+        .x
+        .max(inset_x)
+        .min((viewport[0] - panel[0] - inset_x).max(inset_x));
     let below = target.y + target.height + gap;
-    let y = if below + panel[1] <= viewport[1] {
+    let y = if below + panel[1] <= viewport[1] - inset_y {
         below
     } else {
         target.y - gap - panel[1]
     };
-    [x, y.max(0.).min((viewport[1] - panel[1]).max(0.))]
+    [
+        x,
+        y.max(inset_y)
+            .min((viewport[1] - panel[1] - inset_y).max(inset_y)),
+    ]
 }
 
 #[cfg(test)]
@@ -164,8 +173,8 @@ mod tests {
             height: 24.,
         };
         assert_eq!(
-            place(right_bottom, [180., 26.], [1000., 800.], 6.),
-            [820., 728.]
+            place(right_bottom, [180., 26.], [1000., 800.], 6., 8.),
+            [812., 728.]
         );
         assert_eq!(
             place(
@@ -177,12 +186,13 @@ mod tests {
                 },
                 [180., 26.],
                 [1000., 800.],
-                6.
+                6.,
+                8.
             ),
             [70., 38.]
         );
         assert_eq!(
-            place(Rect::default(), [280., 50.], [150., 40.], 6.),
+            place(Rect::default(), [280., 50.], [150., 40.], 6., 8.),
             [0., 0.]
         );
     }
