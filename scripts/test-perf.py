@@ -9,6 +9,19 @@ spec.loader.exec_module(perf)
 
 
 class ComparatorTests(unittest.TestCase):
+    def test_main_display_uses_the_measuring_display_and_its_real_cadence(self):
+        snapshot = """        GIGABYTE G24F:
+          UI Looks like: 1920 x 1080 @ 60.00Hz
+          Main Display: Yes
+        DELL P2419H:
+          UI Looks like: 1920 x 1080 @ 60.00Hz
+"""
+        self.assertEqual(perf.main_display(snapshot),('GIGABYTE G24F',60.0))
+        self.assertEqual(perf.main_display(snapshot.replace('60.00Hz','100.00Hz')),('GIGABYTE G24F',100.0))
+        with self.assertRaisesRegex(RuntimeError,'refresh rate'):
+            perf.main_display(snapshot.replace('60.00Hz','unknown'))
+        self.assertIn('pending user run',perf.compare({'keystroke_submitted_p95':(10,'ms')},{})[0][0])
+
     def test_missed_limit_and_exact_listing_count_fail(self):
         for value in [0, 2]:
             rows, missed = perf.compare({'folder_listings_before_interactive': (1, 'count')},

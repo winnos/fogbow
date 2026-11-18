@@ -42,6 +42,8 @@ impl Foundation {
         self.input.composition_generation += 1;
     }
     pub(crate) fn commit_composition(&mut self) {
+        let start = self.input_started();
+        let mut changed = false;
         let now = self.input_now();
         if let Some(composition) = self.input.composition.take() {
             self.input.composition_generation += 1;
@@ -51,9 +53,14 @@ impl Foundation {
                 .and_then(|id| self.documents.get_mut(id))
                 && composition.matches(doc)
             {
-                let _ = doc.apply(&composition.transaction(), EditKind::Isolated, now);
+                changed = doc
+                    .apply(&composition.transaction(), EditKind::Isolated, now)
+                    .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
                 doc.viewport.borrow_mut().reveal_caret = true;
             }
+        }
+        if changed {
+            self.record_edit(start);
         }
     }
 }
@@ -196,6 +203,11 @@ impl EntityInputHandler for Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let start = self.input_started();
+        let mut changed = false;
+        if self.input.key_started.is_none() {
+            crate::measurement::record(|m| m.input(start));
+        }
         log(format_args!(
             "replace_text_in_range range={range:?} text={text:?}"
         ));
@@ -222,8 +234,13 @@ impl EntityInputHandler for Foundation {
             .active
             .and_then(|id| self.documents.get_mut(id))
         {
-            let _ = doc.apply(&replacement.transaction(), kind, now);
+            changed = doc
+                .apply(&replacement.transaction(), kind, now)
+                .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
             doc.viewport.borrow_mut().reveal_caret = true;
+        }
+        if changed {
+            self.record_edit(start);
         }
         self.input.goal = None;
         self.reset_caret(cx);
@@ -238,6 +255,10 @@ impl EntityInputHandler for Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let start = self.input_started();
+        if self.input.key_started.is_none() {
+            crate::measurement::record(|m| m.input(start));
+        }
         log(format_args!(
             "replace_and_mark_text_in_range range={range:?} text={text:?} selected={selected:?}"
         ));
@@ -248,6 +269,7 @@ impl EntityInputHandler for Foundation {
         let composition = Composition::replace(doc, self.composition(), range, text, selected);
         self.input.composition = Some(composition);
         self.input.composition_generation += 1;
+        self.record_edit(start);
         if let Some(doc) = self.documents.active() {
             doc.viewport.borrow_mut().reveal_caret = true;
         }

@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import threading
+import re
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = 'c63de15a992d37f0d6cec03ac7631872838602cb'
@@ -18,14 +19,28 @@ def command(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def machine_snapshot():
+def main_display(text):
+    blocks = re.split(r'(?m)^        ([^\n]+):\n', text)
+    for i in range(1,len(blocks),2):
+        body=blocks[i+1]
+        if 'Main Display: Yes' in body:
+            rate=re.search(r'@\s*([0-9.]+)Hz',body)
+            if not rate or float(rate[1]) <= 0: raise RuntimeError('main display refresh rate is unavailable')
+            return blocks[i].strip(),float(rate[1])
+    raise RuntimeError('main display is unavailable')
+
+
+def machine_snapshot(pid=None):
     # ucomm is the kernel accounting name; comm can contain rewritten argv.
-    return {'at_ns': time.time_ns(),
+    result = {'at_ns': time.time_ns(),
             'load': command('/usr/sbin/sysctl', '-n', 'vm.loadavg'),
             'processes': command('/bin/ps', '-axo', 'pid,ppid,pcpu,ucomm')}
+    if pid:
+        result['window'] = json.loads(command(str(ROOT/'target/perf-window-state'),str(pid)))
+    return result
 
 
-def run(scenario, fixture, log, file=None, memory=None):
+def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
         Path(runtime, 'trust.json').write_text('[]\n')
         env = {**os.environ, 'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
@@ -42,11 +57,12 @@ def run(scenario, fixture, log, file=None, memory=None):
         def monitor():
             try:
                 while not finished.is_set():
-                    context['samples'].append(machine_snapshot())
+                    context['samples'].append(machine_snapshot(context.get('pid')))
                     finished.wait(2)
             except (OSError, subprocess.SubprocessError) as error:
                 context['monitor_error'] = str(error)
         env['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
+        context['process_start_ns'] = int(env['TEMPEST_PROCESS_START_NS'])
         process = subprocess.Popen([str(ROOT / 'target/release/tempest'), str(fixture)],
                                    env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         context['pid'] = process.pid
@@ -62,7 +78,7 @@ def run(scenario, fixture, log, file=None, memory=None):
                 log.write_text(stdout + stderr)
             finished.set()
             observer.join()
-            context['samples'].append(machine_snapshot())
+            context['samples'].append(machine_snapshot(context.get('pid')))
             context['thermal_after'] = command('/usr/bin/pmset', '-g', 'therm')
             log.with_suffix('.machine.json').write_text(json.dumps(context, indent=2) + '\n')
         if 'monitor_error' in context:
@@ -78,8 +94,8 @@ def run(scenario, fixture, log, file=None, memory=None):
         if value['submission_errors']:
             raise RuntimeError(f'submission failed: {value["submission_errors"]}')
         refresh = value['refresh_ms']
-        if refresh is None or abs(refresh - 10) > 0.1:
-            raise RuntimeError(f'{scenario}: window refresh={refresh} ms; requires main DELL P2425H at 100 Hz')
+        if refresh is None or refresh_ms is None or abs(refresh - refresh_ms) > 0.1:
+            raise RuntimeError(f'{scenario}: window refresh={refresh} ms; main display requires {refresh_ms} ms')
         return value
 
 
@@ -138,7 +154,8 @@ def compare(limits, values):
     for name, (limit, unit) in limits.items():
         value = values.get(name)
         if value is None:
-            rows.append(f'{name} | {limit:g} {unit} | n/a | not built yet')
+            status = 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
+            rows.append(f'{name} | {limit:g} {unit} | n/a | {status}')
             continue
         met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit
         missed |= not met
@@ -156,9 +173,10 @@ def main():
     destination.mkdir(parents=True, exist_ok=True)
     display = command('/usr/sbin/system_profiler', 'SPDisplaysDataType')
     (destination / 'displays.txt').write_text(display + '\n')
-    dell = display.split('DELL P2425H:', 1)[-1].split('DELL P2319H:', 1)[0]
-    if 'DELL P2425H:' not in display or '100.00Hz' not in dell or 'Main Display: Yes' not in dell:
-        raise SystemExit('Requires main DELL P2425H at 100 Hz; ask coordinator before measuring')
+    display_name, hz = main_display(display)
+    refresh_ms = 1000 / hz
+    if not (ROOT/'target/perf-window-state').exists() or (ROOT/'target/perf-window-state').stat().st_mtime < (ROOT/'scripts/perf-window-state.swift').stat().st_mtime:
+        subprocess.run(['/usr/bin/swiftc',str(ROOT/'scripts/perf-window-state.swift'),'-o',str(ROOT/'target/perf-window-state')],check=True)
     if command('git', '-C', str(LARGE), 'rev-parse', 'HEAD') != PIN:
         raise SystemExit('large fixture commit mismatch')
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
@@ -178,13 +196,13 @@ def main():
                                          ('minified', fixture, 'perf/min.js'),
                                          ('huge', fixture, 'perf/huge.js')]:
                     for attempt in [1, 2]:
-                        result = run(scenario, path, destination / f'{scenario}-{name}-{attempt}.log', file)
+                        result = run(scenario, path, destination / f'{scenario}-{name}-{attempt}.log', file, refresh_ms=refresh_ms)
                     files.append((name, result))
                 continue
             for kind, path in [('large', LARGE), *([('sample', fixture)] if scenario in ['perf-open', 'perf-memory'] else [])]:
                 for attempt in [1, 2]:
                     result = run(scenario, path, destination / f'{scenario}-{kind}-{attempt}.log',
-                                 memory=kind if scenario == 'perf-memory' else None)
+                                 memory=kind if scenario == 'perf-memory' else None, refresh_ms=refresh_ms)
                 if scenario == 'perf-open':
                     if kind == 'large': large = result
                     else: sample = result
@@ -193,7 +211,7 @@ def main():
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise SystemExit('large fixture changed during scenario')
     rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else ()))
-    table = 'DELL P2425H main 100 Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
+    table = f'{display_name} main {hz:g} Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
     (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
     print(table, end='')
     return int(missed)

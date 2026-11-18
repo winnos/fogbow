@@ -20,6 +20,7 @@ pub(crate) struct EditorInput {
     blink: CaretBlink,
     timer: Option<Task<()>>,
     pub drag: Option<DocumentId>,
+    pub key_started: Option<f64>,
     pub goal: Option<usize>,
     pub composition: Option<crate::state::input::Composition>,
     pub composition_generation: u64,
@@ -32,6 +33,7 @@ impl Default for EditorInput {
             blink: Default::default(),
             timer: None,
             drag: None,
+            key_started: None,
             goal: None,
             composition: None,
             composition_generation: 0,
@@ -40,6 +42,21 @@ impl Default for EditorInput {
     }
 }
 impl Foundation {
+    pub(crate) fn input_started(&self) -> f64 {
+        self.input
+            .key_started
+            .unwrap_or_else(crate::measurement::now)
+    }
+    pub(crate) fn record_edit(&self, start: f64) {
+        if let Some(doc) = self.documents.active() {
+            crate::measurement::record(|m| {
+                m.edited(
+                    start,
+                    (doc.id, doc.version, self.input.composition_generation),
+                )
+            });
+        }
+    }
     pub(crate) fn input_now(&self) -> Duration {
         self.input.epoch.elapsed()
     }
@@ -95,7 +112,9 @@ impl Foundation {
         kind: EditKind,
         cx: &mut Context<Self>,
     ) {
+        let start = self.input_started();
         let now = self.input.epoch.elapsed();
+        let mut changed = false;
         if let Some(doc) = self
             .documents
             .active
@@ -103,8 +122,13 @@ impl Foundation {
             && let Some(buffer) = &doc.buffer
             && let Ok(tx) = edit_transaction(buffer, doc.selections.selections[0], command)
         {
-            let _ = doc.apply(&tx, kind, now);
+            changed = doc
+                .apply(&tx, kind, now)
+                .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
             doc.viewport.borrow_mut().reveal_caret = true;
+        }
+        if changed {
+            self.record_edit(start);
         }
         self.input.goal = None;
         self.reset_caret(cx);
@@ -156,6 +180,8 @@ impl Foundation {
         if self.dialog.is_some() || self.menu.is_some() {
             return;
         }
+        let start = self.input_started();
+        let mut replayed = false;
         let context = self.action_context();
         if !id.spec().enabled(&context, true) {
             return;
@@ -164,6 +190,7 @@ impl Foundation {
         if self.composition().is_some() {
             if id == ActionId::Undo {
                 self.clear_composition();
+                self.record_edit(start);
                 self.reset_caret(cx);
                 return;
             }
@@ -203,7 +230,9 @@ impl Foundation {
                     } else {
                         DocumentEdit::Undo
                     };
-                    let _ = doc.apply(edit, EditKind::Isolated, self.input.epoch.elapsed());
+                    replayed = doc
+                        .apply(edit, EditKind::Isolated, self.input.epoch.elapsed())
+                        .is_ok_and(|records| !records.is_empty());
                     doc.viewport.borrow_mut().reveal_caret = true;
                 }
             }
@@ -221,6 +250,9 @@ impl Foundation {
                 }
             }
             _ => return,
+        }
+        if replayed {
+            self.record_edit(start);
         }
         self.input.goal = None;
         self.reset_caret(cx);

@@ -2,13 +2,15 @@
 
 Build `cargo build --release -p tempest`, then run
 `scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory]`. The script requires the pinned,
-clean TypeScript fixture and the main DELL P2425H at 100 Hz. It runs each scenario
+clean TypeScript fixture. It records the current MAIN display and checks each
+window's reported refresh interval against that display. The approved home-display
+run uses GIGABYTE G24F at 60 Hz; targets remain 10/20 ms and 1% missed ticks. It runs each scenario
 twice, reports the second run, and preserves both raw logs under
 `target/perf/<label>/`; the comparison table is `target/perf/<label>.txt`.
 A missed limit exits nonzero. Targets are approved data in
 `scripts/perf-targets.txt`; do not adjust them to make a run pass.
 
-`TEMPEST_MEASURE=1` enables blocks 3–8 on stderr at normal application quit.
+`TEMPEST_MEASURE=1` enables blocks 1–8 on stderr at normal application quit.
 Unset means no measurement collection, journal polling, or diagnostic logger.
 The runner supplies its process-spawn timestamp through
 `TEMPEST_PROCESS_START_NS`; the app converts the initial wall-clock offset once
@@ -70,3 +72,33 @@ mode is set once at open and survives edits and saves. Language work must obtain
 `Document::syntax_snapshot` or `Document::server_snapshot`, which return none in
 large-file mode; server snapshots also refuse invalid UTF-8 while permitting
 valid read-only definition targets. Large files remain editable and saveable.
+
+Keystroke samples start at the app-shell key-down capture, before editor work,
+or at native text-handler entry when there is no raw key. Key release ends that
+context and does not start editor work. Successful edits carry document version
+and composition-generation stamps; only painting that stamp (or a later stamp
+of the same document) and its matching submission finishes the sample. Paint
+stamps are retained until journal collection, so delayed collection cannot lose
+the earliest submitted frame or mistake a superseded draw for submission. Multiple
+callbacks from one key retain the earliest start and latest edit. Timer-only
+frames and navigation add no block-1 samples. Block 2 prints `n/a` because the
+pin has no public frame-presented hook. Scripted scroll scenarios do not type;
+their keystroke row says `pending user run` rather than `not built yet`.
+
+`cargo run --release -p tempest --example input-measurement` is a native functional
+check. With `TEMPEST_MEASURE=1`, twenty framework-dispatched keys and one native-only
+text callback must produce 21 submitted samples and all eight blocks. Unset must
+produce no blocks. These synthetic functional readings are not the physical-key
+benchmark; use a fresh sample copy for real typing in `perf/typescript.js`, and
+use the clean large fixture with Don't Save for `checker.ts`.
+
+Measurement-enabled directory reads additionally retain `phases_ms` in the order
+read/enumeration/allocation, file-type queries, sorting. The nonmeasurement path
+uses the same entry/sort behavior without clock probes. The timing probes are
+included in the readings, not subtracted. Per-frame `window_focus` and two-second
+machine snapshots preserve foreground and covered-window context. The Swift
+metadata helper emits no window titles or screen content; its overlap percentage
+is the union of higher normal-window bounding rectangles, an approximation of
+occlusion rather than a pixel visibility guarantee. Load, kernel `ucomm` process
+names, thermal state, and every warm/read attempt are retained. Other workloads
+are not stopped automatically and a missed limit remains a miss.

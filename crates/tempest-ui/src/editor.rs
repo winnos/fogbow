@@ -714,7 +714,10 @@ impl Element for EditorElement {
         }
         let document = self.document;
         let at = crate::measurement::now();
-        crate::measurement::record(|m| m.text_drawn(document, at));
+        crate::measurement::record(|m| {
+            m.text_drawn(document, at);
+            m.edit_painted((document, self.version.0, self.version.1), at);
+        });
         let owner = self.owner.clone();
         let hitbox = layout.hitbox.clone();
         let line_height = layout.line_height;

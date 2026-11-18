@@ -30,6 +30,7 @@ pub struct Listing {
     pub background_started: f64,
     pub background_finished: f64,
     pub entries: usize,
+    pub phases_ms: Option<(f64, f64, f64)>,
     pub visible: Option<f64>,
 }
 #[derive(Debug, Default, Serialize)]
@@ -44,6 +45,12 @@ pub struct FileTiming {
     pub requested: f64,
     pub text: Option<f64>,
     pub coloured: Option<f64>,
+}
+#[derive(Debug)]
+struct PendingKey {
+    start: f64,
+    target: (u64, u64, u64),
+    painted: Vec<f64>,
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Measurement {
@@ -62,6 +69,10 @@ pub struct Measurement {
     pub peak_resident_mb: f64,
     pub refresh_ms: Option<f64>,
     pub input_samples: Vec<f64>,
+    pub keystroke_samples: Vec<f64>,
+    pub window_focus: Vec<(f64, bool)>,
+    #[serde(skip)]
+    pending_keys: Vec<PendingKey>,
     pub scroll_samples: Vec<f64>,
     pub scroll_ticks_missed: usize,
     pub scroll_ticks: usize,
@@ -75,6 +86,38 @@ pub struct Measurement {
     previous_scroll_signal: Option<f64>,
 }
 impl Measurement {
+    #[cfg(test)]
+    pub(crate) fn staged_inputs(&self) -> (usize, usize) {
+        (
+            self.pending_inputs.len(),
+            self.pending_keys
+                .iter()
+                .filter(|k| !k.painted.is_empty())
+                .count(),
+        )
+    }
+    pub fn edited(&mut self, start: f64, target: (u64, u64, u64)) {
+        if let Some(key) = self.pending_keys.iter_mut().find(|key| key.start == start) {
+            key.target = target;
+            key.painted.clear();
+        } else {
+            self.pending_keys.push(PendingKey {
+                start,
+                target,
+                painted: Vec::new(),
+            });
+        }
+    }
+    pub fn edit_painted(&mut self, target: (u64, u64, u64), at: f64) {
+        for key in &mut self.pending_keys {
+            if key.target.0 == target.0
+                && (key.target.1, key.target.2) <= (target.1, target.2)
+                && key.start <= at
+            {
+                key.painted.push(at);
+            }
+        }
+    }
     pub fn text_drawn(&mut self, document: u64, at: f64) {
         if self
             .files
@@ -98,6 +141,19 @@ impl Measurement {
         signal: Option<f64>,
         refresh: Option<f64>,
     ) {
+        self.pending_keys.retain_mut(|key| {
+            if key
+                .painted
+                .iter()
+                .any(|at| *at >= draw_start && *at <= submitted)
+            {
+                self.keystroke_samples.push(submitted - key.start);
+                false
+            } else {
+                key.painted.retain(|at| *at > submitted);
+                true
+            }
+        });
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
         if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {
@@ -222,5 +278,74 @@ mod text_tests {
         assert!(m.files[0].text.is_none());
         m.submitted(7., 9., None, None);
         assert_eq!(m.files[1].text, Some(6.));
+    }
+}
+
+#[cfg(test)]
+mod keystroke_tests {
+    use super::*;
+    #[test]
+    fn timer_driven_frames_add_no_input_samples() {
+        let mut m = Measurement::default();
+        for at in [1., 501., 1031.] {
+            m.submitted(at, at + 2., None, None);
+        }
+        assert!(m.keystroke_samples.is_empty() && m.input_samples.is_empty());
+        m.input(1100.);
+        m.edited(1100., (1, 1, 0));
+        // A background tab and a prior version cannot submit this edit.
+        m.edit_painted((2, 1, 0), 1102.);
+        m.edit_painted((1, 0, 0), 1102.);
+        m.submitted(1101., 1105., None, None);
+        assert!(m.keystroke_samples.is_empty());
+        m.edit_painted((1, 1, 0), 1107.);
+        m.submitted(1106., 1110., None, None);
+        assert_eq!(m.keystroke_samples, [10.]);
+        let inputs = m.input_samples.clone();
+        m.edit_painted((1, 1, 0), 1502.);
+        m.submitted(1501., 1505., None, None);
+        assert_eq!(m.keystroke_samples, [10.]);
+        assert_eq!(m.input_samples, inputs);
+    }
+    #[test]
+    fn one_key_native_callbacks_keep_the_earliest_start_and_latest_edit() {
+        let mut m = Measurement::default();
+        m.edited(10., (1, 1, 0));
+        m.edited(10., (1, 2, 1));
+        m.edit_painted((1, 1, 0), 12.);
+        m.submitted(11., 13., None, None);
+        assert!(m.keystroke_samples.is_empty());
+        m.edit_painted((1, 2, 1), 15.);
+        m.submitted(14., 18., None, None);
+        assert_eq!(m.keystroke_samples, [8.]);
+    }
+}
+
+#[cfg(test)]
+mod journal_delay_tests {
+    use super::Measurement;
+    #[test]
+    fn first_painted_edit_survives_delayed_submission_collection() {
+        let mut m = Measurement::default();
+        m.edited(10., (1, 1, 0));
+        m.edit_painted((1, 1, 0), 12.);
+        // The journal may be polled after another frame has already painted.
+        m.edit_painted((1, 1, 0), 15.);
+        m.submitted(11., 13., None, None);
+        assert_eq!(
+            m.keystroke_samples,
+            [3.],
+            "the first matching submitted frame ends the edit latency"
+        );
+        let mut coalesced = Measurement::default();
+        coalesced.edited(10., (1, 1, 0));
+        coalesced.edit_painted((1, 1, 0), 12.);
+        coalesced.edit_painted((1, 1, 0), 15.);
+        coalesced.submitted(14., 17., None, None);
+        assert_eq!(
+            coalesced.keystroke_samples,
+            [7.],
+            "a superseded draw is not a submission"
+        );
     }
 }

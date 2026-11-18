@@ -440,6 +440,17 @@ impl Render for Foundation {
                     }),
                 )
             })
+            .when(crate::measurement::enabled(), |el| {
+                el.capture_key_down(cx.listener(|this, _, _, _| {
+                    let start = crate::measurement::now();
+                    this.input.key_started = Some(start);
+                    crate::measurement::record(|m| m.input(start));
+                }))
+                .capture_key_up(cx.listener(|this, _, _, _| {
+                    // Release ends the input event; it starts no editor work.
+                    this.input.key_started = None;
+                }))
+            })
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if !hovered {
                     this.hover_tooltip(None, cx);

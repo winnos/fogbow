@@ -61,13 +61,21 @@ impl ProjectTree {
         crate::measurement::record(|m| m.listings_requested += 1);
         let task = cx.background_executor().spawn(async move {
             let started = crate::measurement::now();
-            let result = tempest_project::list_dir(path)
-                .map(Arc::new)
-                .map_err(|e| e.to_string());
-            (result, started, crate::measurement::now())
+            let mut phases = None;
+            let result = if crate::measurement::enabled() {
+                tempest_project::list_dir_profiled(path).map(|(entries, profile)| {
+                    phases = Some((profile.0, profile.1, profile.2));
+                    entries
+                })
+            } else {
+                tempest_project::list_dir(path)
+            }
+            .map(Arc::new)
+            .map_err(|e| e.to_string());
+            (result, started, crate::measurement::now(), phases)
         });
         cx.spawn(async move |this, cx| {
-            let (result, background_started, background_finished) = task.await;
+            let (result, background_started, background_finished, phases_ms) = task.await;
             let completed = crate::measurement::now();
             crate::measurement::record(|m| {
                 m.listings.push(crate::state::measurement::Listing {
@@ -76,6 +84,7 @@ impl ProjectTree {
                     completed,
                     background_started,
                     background_finished,
+                    phases_ms,
                     entries: result.as_ref().map_or(0, |entries| entries.len()),
                     visible: None,
                 })

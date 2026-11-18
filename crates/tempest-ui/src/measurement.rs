@@ -1,8 +1,8 @@
 //! Opt-in process measurement and the native frame submission journal adapter.
 use crate::state::measurement::{Measurement, distribution};
 use gpui::{
-    App, DispatchPhase, IntoElement, KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ScrollEvent, Window, canvas,
+    App, DispatchPhase, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent,
+    Window, canvas,
 };
 use std::{
     sync::{Mutex, OnceLock},
@@ -14,6 +14,21 @@ struct Session {
     state: Mutex<Measurement>,
 }
 static SESSION: OnceLock<Option<Session>> = OnceLock::new();
+#[cfg(test)]
+thread_local! { static TEST_SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) }; }
+fn with_session<R>(f: impl FnOnce(&Session) -> R) -> Option<R> {
+    let mut f = Some(f);
+    #[cfg(test)]
+    if let Some(value) =
+        TEST_SESSION.with(|slot| slot.borrow().as_ref().map(|s| f.take().unwrap()(s)))
+    {
+        return Some(value);
+    }
+    SESSION
+        .get()
+        .and_then(Option::as_ref)
+        .map(|s| f.take().unwrap()(s))
+}
 pub fn init(_entry: Instant) {
     let enabled = std::env::var("TEMPEST_MEASURE").as_deref() == Ok("1");
     if enabled {
@@ -49,21 +64,16 @@ pub fn init(_entry: Instant) {
     });
 }
 pub fn enabled() -> bool {
-    SESSION.get().is_some_and(Option::is_some)
+    with_session(|_| true).unwrap_or(false)
 }
 pub fn at(time: Instant) -> f64 {
-    SESSION.get().and_then(Option::as_ref).map_or(0., |s| {
-        time.saturating_duration_since(s.start).as_secs_f64() * 1000.
-    })
+    with_session(|s| time.saturating_duration_since(s.start).as_secs_f64() * 1000.).unwrap_or(0.)
 }
 pub fn now() -> f64 {
     at(Instant::now())
 }
 pub fn record<R>(f: impl FnOnce(&mut Measurement) -> R) -> Option<R> {
-    SESSION
-        .get()
-        .and_then(Option::as_ref)
-        .map(|s| f(&mut s.state.lock().unwrap()))
+    with_session(|s| f(&mut s.state.lock().unwrap()))
 }
 pub fn mark(name: &str) {
     let time = now();
@@ -123,6 +133,8 @@ pub fn input_observer() -> impl IntoElement {
     canvas(
         |_, _, _| (),
         |_, _, window, _| {
+            let at = now();
+            record(|m| m.window_focus.push((at, window.is_window_active())));
             macro_rules! mouse {
                 ($event:ty) => {
                     window.on_mouse_event(|_: &$event, phase, _, _| {
@@ -136,16 +148,6 @@ pub fn input_observer() -> impl IntoElement {
             mouse!(MouseUpEvent);
             mouse!(MouseMoveEvent);
             mouse!(ScrollEvent);
-            window.on_key_event(|_: &KeyDownEvent, phase, _, _| {
-                if phase == DispatchPhase::Capture {
-                    input();
-                }
-            });
-            window.on_key_event(|_: &KeyUpEvent, phase, _, _| {
-                if phase == DispatchPhase::Capture {
-                    input();
-                }
-            });
         },
     )
 }
@@ -253,6 +255,11 @@ pub fn report() {
     memory("exit");
     record(|m| {
         eprintln!(
+            "tempest-measure block=1 {}",
+            serde_json::to_string(&distribution(&m.keystroke_samples)).unwrap()
+        );
+        eprintln!("tempest-measure block=2 n/a (no frame-presented hook)");
+        eprintln!(
             "tempest-measure block=3 {}",
             serde_json::to_string(&distribution(&m.input_samples)).unwrap()
         );
@@ -290,4 +297,65 @@ pub fn report() {
         );
         eprintln!("tempest-measure-json {}", serde_json::to_string(m).unwrap());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Session, TEST_SESSION, record};
+    use gpui::TestAppContext;
+    use std::{sync::Mutex, time::Instant};
+    struct SessionGuard;
+    impl SessionGuard {
+        fn new() -> Self {
+            TEST_SESSION.with(|s| {
+                *s.borrow_mut() = Some(Session {
+                    start: Instant::now(),
+                    state: Mutex::default(),
+                })
+            });
+            Self
+        }
+    }
+    impl Drop for SessionGuard {
+        fn drop(&mut self) {
+            TEST_SESSION.with(|s| *s.borrow_mut() = None);
+        }
+    }
+    #[gpui::test]
+    fn twenty_native_edits_are_staged_and_painted_and_arrow_events_are_observed(
+        cx: &mut TestAppContext,
+    ) {
+        let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"");
+        let _session = SessionGuard::new();
+        v.update(|window, app| {
+            super::start(window, app);
+            owner.update(app, |_, cx| cx.notify());
+        });
+        v.run_until_parked();
+        for _ in 0..20 {
+            v.simulate_keystrokes("a");
+            v.update(|_, app| super::collect(app));
+        }
+        record(|m| {
+            assert_eq!(
+                m.staged_inputs().1,
+                20,
+                "all twenty edits must be painted; headless GPUI has no Present event"
+            )
+        });
+        let before = record(|m| m.staged_inputs().0).unwrap();
+        for _ in 0..20 {
+            v.simulate_keystrokes("left");
+            v.update(|_, app| super::collect(app));
+        }
+        record(|m| {
+            assert_eq!(
+                m.staged_inputs().0 - before,
+                20,
+                "raw keyboard observer must be on the focused dispatch path"
+            );
+            assert_eq!(m.staged_inputs().1, 20, "navigation adds no edit samples");
+        });
+        super::report();
+    }
 }

@@ -2,7 +2,7 @@
 
 mod directory;
 
-pub use directory::{DirectoryEntry, list_dir};
+pub use directory::{DirectoryEntry, DirectoryProfile, list_dir, list_dir_profiled};
 mod file;
 
 pub use file::{
