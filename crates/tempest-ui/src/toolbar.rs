@@ -290,6 +290,53 @@ mod tests {
         });
     }
     #[gpui::test]
+    fn a_single_pointer_move_reveals_a_tooltip_after_a_frame(cx: &mut TestAppContext) {
+        use gpui::{AppContext, point};
+        init(cx);
+        let mut owner = None;
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = Foundation::new(window, cx);
+                view.tooltips = crate::tooltip::TooltipHost::new(0.);
+                view
+            });
+            owner = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        let owner = owner.unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        for _ in 0..4 {
+            for target in [
+                "toolbar-run",
+                "toolbar-debug",
+                "toolbar-settings",
+                "stripe-run",
+                "stripe-problems",
+            ] {
+                let idle = visual.update(|window, _| {
+                    let size = window.viewport_size();
+                    point(size.width / 2., size.height / 2.)
+                });
+                visual.simulate_mouse_move(idle, None, Modifiers::default());
+                visual.run_until_parked();
+                let bounds = visual.debug_bounds(target).unwrap();
+                visual.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+                visual.run_until_parked();
+                assert!(
+                    visual.debug_bounds("tooltip-panel").is_some(),
+                    "one move onto {target}"
+                );
+                owner.update(&mut visual, |_, cx| cx.notify());
+                visual.run_until_parked();
+                assert!(
+                    visual.debug_bounds("tooltip-panel").is_some(),
+                    "redraw keeps {target} hovered"
+                );
+            }
+        }
+    }
+    #[gpui::test]
     fn toolbar_tooltips_use_toolbar_labels_without_tool_window_shortcuts(cx: &mut TestAppContext) {
         init(cx);
         let window = cx.add_window(|window, cx| Foundation::new(window, cx));
