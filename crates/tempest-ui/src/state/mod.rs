@@ -18,3 +18,5 @@ pub mod documents;
 pub mod dialog;
 
 pub mod menu;
+
+pub mod toolbar;

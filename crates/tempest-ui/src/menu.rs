@@ -60,6 +60,7 @@ impl Foundation {
     pub(crate) fn clear_menu(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
         self.menu_target = None;
+        self.project_menu_target = false;
         self.tooltips.hide_on_input();
         if let Some(tree) = &self.project {
             tree.update(cx, |tree, cx| {
@@ -69,7 +70,7 @@ impl Foundation {
         }
         cx.notify();
     }
-    fn dismiss_menu(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_menu(&mut self, cx: &mut Context<Self>) {
         let Some(menu) = &mut self.menu else {
             return;
         };
@@ -96,31 +97,55 @@ impl Foundation {
     }
     pub(crate) fn run_menu_action(&mut self, id: ActionId, cx: &mut Context<Self>) {
         let target = self.menu_target.clone();
+        let path = if self.project_menu_target {
+            self.project_root.clone()
+        } else {
+            target.as_ref().map(|t| t.path.clone())
+        };
         let root = self.project_root.clone();
         self.clear_menu(cx);
-        let Some(target) = target else {
+        let Some(path) = path else {
             return;
         };
         match id {
-            ActionId::Open => self.open_document(target.path, cx),
+            ActionId::Open => self.open_document(path, cx),
             ActionId::Expand | ActionId::Collapse => {
-                if let Some(tree) = &self.project {
+                if let (Some(tree), Some(target)) = (&self.project, target) {
                     tree.update(cx, |tree, cx| tree.toggle_target(&target.key, cx));
                 }
             }
             ActionId::CopyPath => cx.write_to_clipboard(ClipboardItem::new_string(
-                target.path.to_string_lossy().into_owned(),
+                path.to_string_lossy().into_owned(),
             )),
             ActionId::CopyRelativePath => {
-                if let Some(path) = root.and_then(|root| relative_path(&root, &target.path)) {
+                if let Some(path) = root.and_then(|root| relative_path(&root, &path)) {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         path.to_string_lossy().into_owned(),
                     ));
                 }
             }
-            ActionId::RevealInFinder => cx.reveal_path(&target.path),
+            ActionId::RevealInFinder => cx.reveal_path(&path),
             _ => (),
         }
+    }
+    pub(crate) fn toggle_project_menu(&mut self, cx: &mut Context<Self>) {
+        if self.project_menu_target {
+            self.dismiss_menu(cx);
+            return;
+        }
+        self.clear_menu(cx);
+        self.menu_generation += 1;
+        self.project_menu_target = true;
+        self.menu = Some(Session {
+            state: MenuState::new(crate::state::toolbar::project_rows()),
+            anchor: self.project_widget_bounds.get(),
+            protected: None,
+            widget: true,
+            started: Instant::now(),
+            closing: false,
+            bounds: Rc::default(),
+        });
+        cx.notify();
     }
     pub(crate) fn menu_effect(
         &mut self,

@@ -12,6 +12,8 @@ pub enum Step {
     MainDocuments,
     DirtyClose,
     TreeMenu,
+    ProjectMenu,
+    HoverRun,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -21,6 +23,30 @@ pub struct Scene {
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "menu-project",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::ProjectMenu,
+        ],
+    },
+    Scene {
+        name: "tooltip-disabled",
+        tree_required: true,
+        tooltip_required: true,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::HoverRun,
+        ],
+    },
     Scene {
         name: "menu-context-tree",
         tree_required: true,

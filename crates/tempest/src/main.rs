@@ -107,6 +107,12 @@ fn main() {
                     if let Some(scene) = scene {
                         for step in scene.steps {
                             match step {
+                                tempest_ui::state::scenes::Step::ProjectMenu => {
+                                    view.arrange_project_menu(cx)
+                                }
+                                tempest_ui::state::scenes::Step::HoverRun => {
+                                    view.hover_tooltip_when_laid_out("toolbar-run", cx)
+                                }
                                 tempest_ui::state::scenes::Step::TreeMenu => {
                                     view.arrange_tree_menu(cx)
                                 }

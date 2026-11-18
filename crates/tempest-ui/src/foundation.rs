@@ -29,6 +29,8 @@ pub struct Foundation {
     pub(crate) menu: Option<crate::menu::Session>,
     pub(crate) menu_target: Option<crate::tree::ContextMenuRequest>,
     pub(crate) menu_generation: usize,
+    pub(crate) project_menu_target: bool,
+    pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     panel: ProjectPanel,
     pub(crate) document_scene: Option<bool>,
     pub(crate) document_scene_ready: bool,
@@ -54,6 +56,8 @@ impl Foundation {
             menu: None,
             menu_target: None,
             menu_generation: 0,
+            project_menu_target: false,
+            project_widget_bounds: Default::default(),
             panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
         };
@@ -176,6 +180,7 @@ impl Foundation {
     }
 
     pub fn request_about(&mut self, cx: &mut Context<Self>) {
+        self.clear_menu(cx);
         self.tooltips.hide_on_input();
         self.dialog = Some(crate::state::dialog::Dialog::notice(
             ActionId::About.spec().title.into(),
@@ -354,17 +359,31 @@ impl Render for Foundation {
                 .on_action(cx.listener(|this, _: &actions::Collapse, _, cx| {
                     this.run_menu_action(ActionId::Collapse, cx)
                 }))
-                .on_action(cx.listener(|this, _: &actions::CopyPath, _, cx| {
-                    this.run_menu_action(ActionId::CopyPath, cx)
-                }))
-                .on_action(cx.listener(|this, _: &actions::CopyRelativePath, _, cx| {
-                    this.run_menu_action(ActionId::CopyRelativePath, cx)
-                }))
                 .on_action(cx.listener(
-                    |this, _: &actions::RevealInFinder, _, cx| {
-                        this.run_menu_action(ActionId::RevealInFinder, cx)
+                    |this, _: &actions::CopyRelativePath, _, cx| {
+                        this.run_menu_action(ActionId::CopyRelativePath, cx)
                     },
                 ))
+            })
+            .when(
+                (self.menu_target.is_some() || self.project_menu_target) && self.dialog.is_none(),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::CopyPath, _, cx| {
+                        this.run_menu_action(ActionId::CopyPath, cx)
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &actions::RevealInFinder, _, cx| {
+                            this.run_menu_action(ActionId::RevealInFinder, cx)
+                        },
+                    ))
+                },
+            )
+            .when(self.project_root.is_some() && self.dialog.is_none(), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &actions::ProjectMenu, _, cx| {
+                        this.toggle_project_menu(cx)
+                    }),
+                )
             })
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if !hovered {
@@ -437,35 +456,7 @@ impl Render for Foundation {
             .when(crate::measurement::enabled(), |el| {
                 el.child(crate::measurement::input_observer())
             })
-            .child(
-                div()
-                    .id("titlebar")
-                    .flex()
-                    .flex_shrink_0()
-                    .h(length(a.scales.metric.titlebar_height))
-                    .border_b(length(a.scales.border.hairline))
-                    .border_color(color(a.theme.color.border_subtle))
-                    // Preserve the native traffic-light cluster; align navigation to its system centre.
-                    .pl(length(
-                        a.scales.space.step_8 * 2.
-                            + a.scales.space.step_2
-                            + a.scales.border.hairline,
-                    ))
-                    .pt(length(a.scales.space.step_1))
-                    .gap(length(a.scales.space.step_0_5))
-                    .child(self.tooltips.anchor(
-                        "back",
-                        Content::Action(ActionId::Back),
-                        navigation_button(ActionId::Back, a),
-                        a,
-                    ))
-                    .child(self.tooltips.anchor(
-                        "forward",
-                        Content::Action(ActionId::Forward),
-                        navigation_button(ActionId::Forward, a),
-                        a,
-                    )),
-            )
+            .child(self.toolbar(a, window))
             .child(
                 div()
                     .flex()
