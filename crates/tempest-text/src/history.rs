@@ -1,0 +1,179 @@
+use std::time::Duration;
+
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::{AppliedTransaction, Buffer, SelectionSet, Transaction, TransactionError};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EditKind {
+    /// Ordinary character insertion or grapheme deletion, including synthetic input.
+    Typing,
+    /// Paste, composition commit, reload and other explicitly bounded edits.
+    Isolated,
+}
+
+#[derive(Debug)]
+struct Group {
+    inverse: Vec<Transaction>,
+}
+
+#[derive(Debug)]
+struct Run {
+    selections: SelectionSet,
+    last_edit: Duration,
+}
+
+/// Linear, word-sized undo groups. The caller injects a monotonic timestamp for
+/// each edit and calls `break_group` for every cursor command (even away/back).
+/// Undo and redo return every applied record, in order, for syntax and LSP.
+#[derive(Debug)]
+pub struct UndoHistory {
+    undo: Vec<Group>,
+    redo: Vec<Group>,
+    run: Option<Run>,
+    pause: Duration,
+}
+
+impl UndoHistory {
+    pub fn new(pause: Duration) -> Self {
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            run: None,
+            pause,
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn break_group(&mut self) {
+        self.run = None;
+    }
+
+    pub fn apply(
+        &mut self,
+        transaction: &Transaction,
+        buffer: &mut Buffer,
+        selections: &mut SelectionSet,
+        kind: EditKind,
+        now: Duration,
+    ) -> Result<AppliedTransaction, TransactionError> {
+        let applied = transaction.apply(buffer, selections)?;
+        if applied.edits.is_empty() {
+            self.break_group();
+            return Ok(applied);
+        }
+        let typing = kind == EditKind::Typing && is_single_character_edit(&applied);
+        let continues = typing
+            && self.run.as_ref().is_some_and(|run| {
+                run.selections == applied.selections_before
+                    && now
+                        .checked_sub(run.last_edit)
+                        .is_some_and(|elapsed| elapsed < self.pause)
+            });
+        if !continues {
+            self.undo.push(Group {
+                inverse: Vec::new(),
+            });
+        }
+        self.undo.last_mut().unwrap().inverse.push(applied.invert());
+        self.redo.clear();
+        // The whitespace belongs to the preceding word, then closes that run.
+        let whitespace = applied.edits[0]
+            .inserted_text
+            .chars()
+            .chain(applied.edits[0].deleted_text.chars())
+            .any(char::is_whitespace);
+        self.run = (typing && !whitespace).then(|| Run {
+            selections: selections.clone(),
+            last_edit: now,
+        });
+        Ok(applied)
+    }
+
+    pub fn undo(
+        &mut self,
+        buffer: &mut Buffer,
+        selections: &mut SelectionSet,
+    ) -> Result<Vec<AppliedTransaction>, TransactionError> {
+        let Some(group) = self.undo.last() else {
+            return Ok(Vec::new());
+        };
+        let (opposite, records) = replay(group, buffer, selections)?;
+        self.undo.pop();
+        self.redo.push(opposite);
+        self.break_group();
+        Ok(records)
+    }
+
+    pub fn redo(
+        &mut self,
+        buffer: &mut Buffer,
+        selections: &mut SelectionSet,
+    ) -> Result<Vec<AppliedTransaction>, TransactionError> {
+        let Some(group) = self.redo.last() else {
+            return Ok(Vec::new());
+        };
+        let (opposite, records) = replay(group, buffer, selections)?;
+        self.redo.pop();
+        self.undo.push(opposite);
+        self.break_group();
+        Ok(records)
+    }
+}
+
+fn is_single_character_edit(applied: &AppliedTransaction) -> bool {
+    let [edit] = applied.edits.as_slice() else {
+        return false;
+    };
+    let [before] = applied.selections_before.selections.as_slice() else {
+        return false;
+    };
+    let [after] = applied.selections_after.selections.as_slice() else {
+        return false;
+    };
+    if !before.is_empty() || !after.is_empty() {
+        return false;
+    }
+    if edit.deleted_text.is_empty() {
+        edit.inserted_text.graphemes(true).count() == 1
+            && before.head == edit.old_range.start
+            && after.head == edit.new_range.end
+    } else {
+        edit.inserted_text.is_empty()
+            && edit.deleted_text.graphemes(true).count() == 1
+            && (before.head == edit.old_range.start || before.head == edit.old_range.end)
+            && after.head == edit.new_range.start
+    }
+}
+
+fn replay(
+    group: &Group,
+    buffer: &mut Buffer,
+    selections: &mut SelectionSet,
+) -> Result<(Group, Vec<AppliedTransaction>), TransactionError> {
+    // Stage the entire group so even a later invalid edit cannot partly undo it.
+    let mut staged = buffer.snapshot();
+    let mut staged_selections = selections.clone();
+    let mut inverse = Vec::with_capacity(group.inverse.len());
+    let mut records = Vec::with_capacity(group.inverse.len());
+    for stored in group.inverse.iter().rev() {
+        let mut transaction = stored.clone();
+        // Cursor movement after an edit must not prevent undo of that edit.
+        transaction.selections_before = staged_selections.clone();
+        let applied = transaction.apply(&mut staged, &mut staged_selections)?;
+        let mut opposite = applied.invert();
+        opposite.selections_after = stored.selections_before.clone();
+        inverse.push(opposite);
+        records.push(applied);
+    }
+    *buffer = staged;
+    *selections = staged_selections;
+    Ok((Group { inverse }, records))
+}
