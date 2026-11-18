@@ -9,6 +9,110 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub struct WorkSpan {
+    scope: &'static str,
+    started: Option<(Instant, f64)>,
+}
+impl WorkSpan {
+    pub fn new(scope: &'static str) -> Self {
+        Self {
+            scope,
+            started: enabled().then(|| (Instant::now(), thread_cpu_ms())),
+        }
+    }
+}
+impl Drop for WorkSpan {
+    fn drop(&mut self) {
+        if let Some((start, cpu)) = self.started {
+            let wall_ms = start.elapsed().as_secs_f64() * 1000.;
+            let cpu_ms = thread_cpu_ms() - cpu;
+            record(|m| {
+                m.work_profiles
+                    .push(crate::state::measurement::WorkProfile {
+                        scope: self.scope,
+                        start: at(start),
+                        wall_ms,
+                        cpu_ms,
+                    })
+            });
+        }
+    }
+}
+fn thread_cpu_ms() -> f64 {
+    let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // clock_gettime initializes the complete timespec on success.
+    let result = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, time.as_mut_ptr()) };
+    assert_eq!(result, 0, "thread CPU clock");
+    let time = unsafe { time.assume_init() };
+    time.tv_sec as f64 * 1000. + time.tv_nsec as f64 / 1_000_000.
+}
+
+/// Instruments existing elements without changing their layout or identity.
+pub fn profiled(element: impl IntoElement, scopes: [&'static str; 3]) -> gpui::AnyElement {
+    use gpui::Element as _;
+    let inner = element.into_any_element();
+    if enabled() {
+        Profiled { inner, scopes }.into_any()
+    } else {
+        inner
+    }
+}
+struct Profiled {
+    inner: gpui::AnyElement,
+    scopes: [&'static str; 3],
+}
+impl gpui::IntoElement for Profiled {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl gpui::Element for Profiled {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        let _span = WorkSpan::new(self.scopes[0]);
+        (self.inner.request_layout(window, cx), ())
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let _span = WorkSpan::new(self.scopes[1]);
+        self.inner.prepaint(window, cx);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let _span = WorkSpan::new(self.scopes[2]);
+        self.inner.paint(window, cx);
+    }
+}
+
 struct Session {
     start: Instant,
     state: Mutex<Measurement>,
@@ -320,6 +424,93 @@ mod tests {
         fn drop(&mut self) {
             TEST_SESSION.with(|s| *s.borrow_mut() = None);
         }
+    }
+    #[gpui::test]
+    fn prepared_project_is_adopted_without_a_second_listing(cx: &mut TestAppContext) {
+        use crate::{foundation::Foundation, theme_adapter, tree::ProjectTree};
+        use gpui::AppContext;
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(fixture.path().join("a.ts"), "export {};").unwrap();
+        let _session = SessionGuard::new();
+        cx.update(|app| {
+            gpui_component::init(app);
+            theme_adapter::apply_appearance(gpui::WindowAppearance::Dark, None, app);
+        });
+        let project = cx.update(|app| app.new(|cx| ProjectTree::new(fixture.path().into(), cx)));
+        cx.run_until_parked();
+        project.read_with(cx, |tree, _| assert!(tree.state.root_loaded()));
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.attach_project(fixture.path().into(), project.clone(), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        shell.read_with(cx, |shell, app| {
+            assert_eq!(shell.project.as_ref(), Some(&project));
+            assert!(
+                shell.root_loaded(app),
+                "prepared rows are available on the initial view"
+            );
+        });
+        cx.run_until_parked();
+        record(|m| assert_eq!(m.listings_requested, 1));
+    }
+    #[gpui::test]
+    #[ignore = "headless profiling of the downloaded large fixture"]
+    fn profile_tree_scroll_headless(cx: &mut TestAppContext) {
+        use crate::{foundation::Foundation, theme_adapter};
+        use gpui::{AppContext, VisualTestContext};
+        let _session = SessionGuard::new();
+        cx.update(|app| {
+            let _span = super::WorkSpan::new("startup.components");
+            gpui_component::init(app);
+        });
+        cx.update(|app| {
+            theme_adapter::apply_appearance(gpui::WindowAppearance::Dark, None, app);
+        });
+        let owner = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = owner.clone();
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = Foundation::new(window, cx);
+                view.open_project(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../fixtures/large/TypeScript"),
+                    cx,
+                );
+                view
+            });
+            *out.borrow_mut() = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        let owner = owner.borrow().clone().unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        for path in ["tests", "tests/baselines", "tests/baselines/reference"] {
+            visual.update(|_, app| {
+                owner.update(app, |view, cx| {
+                    view.expand_tree_path(path, cx);
+                })
+            });
+            visual.run_until_parked();
+        }
+        for tick in 0..600 {
+            visual.update(|_, app| {
+                owner.update(app, |view, cx| view.scroll_tree(tick as f32 * 50., cx))
+            });
+            visual.run_until_parked();
+        }
+        record(|m| {
+            let mut totals = std::collections::BTreeMap::new();
+            for p in &m.work_profiles {
+                let total = totals.entry(p.scope).or_insert((0, 0., 0.));
+                total.0 += 1;
+                total.1 += p.wall_ms;
+                total.2 += p.cpu_ms;
+            }
+            eprintln!("headless inclusive spans (calls, wall_ms, cpu_ms): {totals:?}");
+            assert_eq!(m.listings.last().unwrap().entries, 46_652);
+        });
     }
     #[gpui::test]
     fn twenty_native_edits_are_staged_and_painted_and_arrow_events_are_observed(

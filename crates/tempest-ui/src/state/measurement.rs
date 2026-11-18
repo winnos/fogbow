@@ -54,6 +54,7 @@ struct PendingKey {
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Measurement {
+    pub work_profiles: Vec<WorkProfile>,
     pub frame_profiles: Vec<(f64, f64, f64, f64, f64, f64)>,
     pub startup_marks: Vec<(String, f64)>,
     pub submission_errors: Vec<String>,
@@ -84,6 +85,15 @@ pub struct Measurement {
     pub scroll_window: Option<(f64, f64)>,
     #[serde(skip)]
     previous_scroll_signal: Option<f64>,
+}
+
+/// Nested spans are inclusive; CPU time distinguishes work from descheduling.
+#[derive(Debug, Serialize)]
+pub struct WorkProfile {
+    pub scope: &'static str,
+    pub start: f64,
+    pub wall_ms: f64,
+    pub cpu_ms: f64,
 }
 impl Measurement {
     #[cfg(test)]

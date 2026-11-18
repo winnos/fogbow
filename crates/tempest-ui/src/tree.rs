@@ -26,6 +26,16 @@ pub enum TreeScene {
     Stress,
     LongName,
 }
+#[derive(Default)]
+struct RowText {
+    last_frame: u64,
+    text: SharedString,
+    key: Option<(Pixels, TextStyle, Pixels, f32)>,
+    layout: TextLayout,
+    size: Size<Pixels>,
+    #[cfg(test)]
+    layouts: usize,
+}
 pub struct ProjectTree {
     pub state: TreeState,
     root: PathBuf,
@@ -35,6 +45,8 @@ pub struct ProjectTree {
     scene_ready: bool,
     pub(crate) context_target: Option<NodeKey>,
     labels: Rc<RefCell<BTreeMap<NodeKey, Rect>>>,
+    row_text: RefCell<BTreeMap<NodeKey, Rc<RefCell<RowText>>>>,
+    frame: u64,
 }
 impl EventEmitter<OpenFileRequest> for ProjectTree {}
 impl EventEmitter<ContextMenuRequest> for ProjectTree {}
@@ -49,6 +61,8 @@ impl ProjectTree {
             scene_ready: false,
             context_target: None,
             labels: Rc::default(),
+            row_text: RefCell::default(),
+            frame: 0,
         };
         if let Some(request) = tree.state.request_root() {
             tree.load(request, cx);
@@ -239,6 +253,7 @@ impl ProjectTree {
         }
     }
     fn row(&self, index: usize, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let _span = crate::measurement::WorkSpan::new("tree.rows.build");
         let Some(row) = self.state.row(index) else {
             return div().into_any_element();
         };
@@ -248,8 +263,6 @@ impl ProjectTree {
         let selected = self.state.selected() == Some(key.as_slice());
         let outlined = self.context_target.as_ref() == Some(&key);
         let right_key = key.clone();
-        let label_key = key.clone();
-        let labels = self.labels.clone();
         let (icon, tint) = if row.entry.is_dir {
             (
                 if row.expanded {
@@ -303,7 +316,7 @@ impl ProjectTree {
                     .text_color(color(c.text_muted)),
             );
         }
-        div()
+        let element = div()
             .h(length(s.metric.tree_row_height))
             .px(length(s.space.step_1_5))
             .child(
@@ -387,47 +400,111 @@ impl ProjectTree {
                                     .flex_shrink_0()
                                     .text_color(color(tint)),
                             )
-                            .child(
-                                div()
-                                    .min_w(length(s.space.step_0))
-                                    .text_ellipsis()
-                                    .relative()
-                                    .child(row.entry.name.to_string_lossy().into_owned())
-                                    .child(
-                                        canvas(
-                                            move |bounds, _, _| {
-                                                labels.borrow_mut().insert(
-                                                    label_key,
-                                                    Rect {
-                                                        x: bounds.origin.x.into(),
-                                                        y: bounds.origin.y.into(),
-                                                        width: bounds.size.width.into(),
-                                                        height: bounds.size.height.into(),
-                                                    },
-                                                );
-                                            },
-                                            |_, _, _, _| {},
-                                        )
-                                        .absolute()
-                                        .top(length(s.space.step_0))
-                                        .left(length(s.space.step_0))
-                                        .size_full(),
-                                    ),
-                            ),
+                            .child(self.label(row.key, row.entry.name.to_string_lossy(), a)),
                     ),
             )
-            .into_any_element()
+            .into_any_element();
+        crate::measurement::profiled(
+            element,
+            ["tree.row.layout", "tree.row.prepaint", "tree.row.paint"],
+        )
+    }
+
+    fn label(
+        &self,
+        key: NodeKey,
+        name: std::borrow::Cow<'_, str>,
+        a: &ThemeAdapter,
+    ) -> impl IntoElement {
+        let cached = self
+            .row_text
+            .borrow_mut()
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        {
+            let mut cached = cached.borrow_mut();
+            cached.last_frame = self.frame;
+            if cached.text.as_ref() != name.as_ref() {
+                cached.text = name.into_owned().into();
+                cached.key = None;
+            }
+        }
+        let labels = self.labels.clone();
+        div()
+            .min_w(length(a.scales.space.step_0))
+            .flex_1()
+            .h(length(a.scales.typography.ui_md.line))
+            .text_ellipsis()
+            .child(
+                canvas(
+                    move |bounds, window, cx| {
+                        let _span = crate::measurement::WorkSpan::new("tree.label.prepaint");
+                        let mut cached = cached.borrow_mut();
+                        let cache_key = (
+                            bounds.size.width,
+                            window.text_style(),
+                            window.rem_size(),
+                            window.scale_factor(),
+                        );
+                        if cached.key.as_ref() != Some(&cache_key) {
+                            let _span = crate::measurement::WorkSpan::new("tree.label.measure");
+                            let (id, layout) = cached.text.request_layout(None, None, window, cx);
+                            window.compute_layout(
+                                id,
+                                size(
+                                    AvailableSpace::Definite(bounds.size.width),
+                                    AvailableSpace::MinContent,
+                                ),
+                                cx,
+                            );
+                            cached.size = window.layout_bounds(id).size;
+                            cached.layout = layout;
+                            cached.key = Some(cache_key);
+                            #[cfg(test)]
+                            {
+                                cached.layouts += 1;
+                            }
+                        }
+                        let text_bounds = Bounds::new(bounds.origin, cached.size);
+                        let mut text = cached.text.clone();
+                        let mut layout = cached.layout.clone();
+                        text.prepaint(None, None, text_bounds, &mut layout, window, cx);
+                        labels.borrow_mut().insert(
+                            key,
+                            Rect {
+                                x: text_bounds.origin.x.into(),
+                                y: text_bounds.origin.y.into(),
+                                width: text_bounds.size.width.into(),
+                                height: text_bounds.size.height.into(),
+                            },
+                        );
+                        (text, layout)
+                    },
+                    |bounds, (mut text, mut layout), window, cx| {
+                        let _span = crate::measurement::WorkSpan::new("tree.label.paint");
+                        text.paint(None, None, bounds, &mut layout, &mut (), window, cx);
+                    },
+                )
+                .size_full(),
+            )
     }
 }
 impl Render for ProjectTree {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frame += 1;
+        // Keep just the current/previous viewport and the list's measurement row.
+        self.row_text
+            .get_mut()
+            .retain(|_, text| text.borrow().last_frame + 1 >= self.frame);
+        self.labels.borrow_mut().clear();
         if self.state.root_loaded() {
             crate::measurement::root_rows();
         }
         let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
         let c = &a.theme.color;
-        div()
+        let element = div()
             .size_full()
             .flex()
             .flex_col()
@@ -508,6 +585,137 @@ impl Render for ProjectTree {
                                     .thumb_active(|style| style.bg(color(c.scrollbar_thumb_hover)))
                             }),
                     ),
+            );
+        crate::measurement::profiled(element, ["tree.layout", "tree.prepaint", "tree.paint"])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProjectTree, ThemeAdapter, length};
+    use crate::{foundation::Foundation, state::theme::Appearance};
+    use gpui::{TestAppContext, VisualTestContext, size};
+
+    #[gpui::test]
+    fn label_width_changes_recompute_unicode_ellipsis(cx: &mut TestAppContext) {
+        let fixture = tempfile::tempdir().unwrap();
+        let name = "tiếng-việt-đường-dẫn-very-long-file-name.ts";
+        std::fs::write(fixture.path().join(name), "").unwrap();
+        cx.update(|app| app.set_global(ThemeAdapter::new(Appearance::Dark)));
+        let window = cx.add_window(|_, cx| ProjectTree::new(fixture.path().into(), cx));
+        let tree = window.root(cx).unwrap();
+        let visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        visual.simulate_resize(size(length(800.), length(300.)));
+        visual.run_until_parked();
+        let cached = tree.read_with(&visual, |tree, _| tree.row_text.borrow()[&vec![0]].clone());
+        assert_eq!(cached.borrow().layout.text(), name);
+        let before = cached.borrow().layouts;
+        visual.simulate_resize(size(length(160.), length(300.)));
+        visual.run_until_parked();
+        let text = cached.borrow().layout.text();
+        assert!(cached.borrow().layouts > before);
+        assert!(text.ends_with('…'), "{text}");
+        assert!(
+            text.starts_with("tiếng"),
+            "Unicode prefix remains intact: {text}"
+        );
+        assert!(cached.borrow().size.width <= length(160.));
+        visual.simulate_resize(size(length(800.), length(300.)));
+        visual.run_until_parked();
+        assert_eq!(
+            cached.borrow().layout.text(),
+            name,
+            "widening restores the entire label"
+        );
+    }
+
+    #[gpui::test]
+    fn scrolling_reuses_visible_label_layouts_and_retires_offscreen_rows(cx: &mut TestAppContext) {
+        let fixture = tempfile::tempdir().unwrap();
+        for index in 0..200 {
+            std::fs::write(
+                fixture
+                    .path()
+                    .join(format!("{index:03}-tiếng-việt-long-file-name.ts")),
+                "",
             )
+            .unwrap();
+        }
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(fixture.path().into(), cx);
+            shell
+        });
+        cx.run_until_parked();
+        let owner = window.root(cx).unwrap();
+        let tree = owner.read_with(cx, |owner, _| owner.project.clone().unwrap());
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(size(length(800.), length(480.)));
+        visual.run_until_parked();
+        let cached = tree.read_with(&visual, |tree, _| {
+            tree.row_text.borrow().get(&vec![2]).unwrap().clone()
+        });
+        let before = cached.borrow().layouts;
+        let label = tree.read_with(&visual, |tree, _| tree.labels.borrow()[&vec![2]]);
+        visual.update(|_, app| tree.update(app, |tree, cx| tree.scroll_to_offset(12., cx)));
+        visual.run_until_parked();
+        assert_eq!(
+            cached.borrow().layouts,
+            before,
+            "moving a visible label must not reshape it"
+        );
+        let moved = tree.read_with(&visual, |tree, _| tree.labels.borrow()[&vec![2]]);
+        assert_eq!(moved.y, label.y - 12.);
+        assert_eq!(moved.width, label.width);
+
+        // Text ink changes with appearance; a stale layout would paint the old colour.
+        visual.update(|_, app| {
+            app.set_global(ThemeAdapter::new(Appearance::Light));
+            app.refresh_windows();
+        });
+        visual.run_until_parked();
+        assert!(
+            cached.borrow().layouts > before,
+            "appearance must invalidate the label"
+        );
+        let after_theme = cached.borrow().layouts;
+        visual.simulate_resize(size(length(800.), length(300.)));
+        visual.run_until_parked();
+        assert_eq!(
+            cached.borrow().layouts,
+            after_theme,
+            "height alone leaves label widths unchanged"
+        );
+        visual.update(|window, _| window.set_rem_size(length(20.)));
+        visual.update(|_, app| tree.update(app, |_, cx| cx.notify()));
+        visual.run_until_parked();
+        assert!(
+            cached.borrow().layouts > after_theme,
+            "rem changes invalidate text metrics"
+        );
+
+        let row_height =
+            visual.update(|_, app| app.global::<ThemeAdapter>().scales.metric.tree_row_height);
+        for index in (20..180).step_by(20) {
+            visual.update(|_, app| {
+                tree.update(app, |tree, cx| {
+                    tree.scroll_to_offset(index as f32 * row_height, cx)
+                })
+            });
+            visual.run_until_parked();
+            tree.read_with(&visual, |tree, _| {
+                let visible = tree.labels.borrow().len();
+                assert!(
+                    tree.row_text.borrow().len() <= (480. / row_height).ceil() as usize * 2 + 2
+                );
+                assert!(visible <= (300. / row_height).ceil() as usize + 1);
+                assert!(!tree.labels.borrow().contains_key(&vec![2]));
+            });
+        }
     }
 }

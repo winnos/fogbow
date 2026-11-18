@@ -56,10 +56,20 @@ fn main() {
             async {}
         })
         .detach();
-        gpui_component::init(cx);
+        // Overlap the initial directory read with component/AppKit setup. Waiting
+        // for the native window callback can defer adoption past its first draw.
+        let project_tree = cx.new(|cx| tempest_ui::tree::ProjectTree::new(project.clone(), cx));
+        tempest_ui::measurement::mark("root listing started");
+        {
+            let _span = tempest_ui::measurement::WorkSpan::new("startup.components");
+            gpui_component::init(cx);
+        }
         tempest_ui::measurement::mark("component init");
         cx.bind_keys(tempest_ui::actions::key_bindings(cx));
-        menus::install(cx);
+        {
+            let _span = tempest_ui::measurement::WorkSpan::new("startup.menus");
+            menus::install(cx);
+        }
         tempest_ui::measurement::mark("menus installed");
         theme_adapter::register_fonts(cx);
         tempest_ui::measurement::mark("fonts registered");
@@ -103,7 +113,7 @@ fn main() {
                 tempest_ui::measurement::mark("appearance applied");
                 let view = cx.new(|cx| {
                     let mut view = Foundation::new(window, cx);
-                    view.open_project(project.clone(), cx);
+                    view.attach_project(project.clone(), project_tree.clone(), cx);
                     if let Some(scene) = scene {
                         for step in scene.steps {
                             match step {

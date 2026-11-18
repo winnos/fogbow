@@ -90,8 +90,17 @@ impl Foundation {
     }
 
     pub fn open_project(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        self.project_root = Some(root.clone());
-        let project = cx.new(|cx| ProjectTree::new(root, cx));
+        let project = cx.new(|cx| ProjectTree::new(root.clone(), cx));
+        self.attach_project(root, project, cx);
+    }
+
+    pub fn attach_project(
+        &mut self,
+        root: PathBuf,
+        project: Entity<ProjectTree>,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_root = Some(root);
         cx.subscribe(&project, |this, _, request: &OpenFileRequest, cx| {
             this.open_document(request.0.clone(), cx);
         })
