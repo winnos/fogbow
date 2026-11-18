@@ -18,6 +18,18 @@ pub struct Scene {
 }
 pub const SCENES: &[Scene] = &[
     Scene {
+        name: "perf-open",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "perf-tree",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
         name: "specimen",
         tree_required: false,
         tooltip_required: false,

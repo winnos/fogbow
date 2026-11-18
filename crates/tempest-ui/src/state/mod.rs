@@ -9,3 +9,5 @@ pub mod menus;
 pub mod tooltip;
 
 pub mod tree;
+
+pub mod measurement;

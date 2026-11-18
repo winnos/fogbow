@@ -1,0 +1,172 @@
+//! Diagnostic state. Times are monotonic milliseconds from process launch.
+use serde::Serialize;
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Distribution {
+    pub count: usize,
+    pub p50: f64,
+    pub p95: f64,
+    pub max: f64,
+}
+pub fn distribution(samples: &[f64]) -> Distribution {
+    if samples.is_empty() {
+        return Distribution::default();
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let rank = |percent: usize| sorted[(sorted.len() * percent).div_ceil(100) - 1];
+    Distribution {
+        count: sorted.len(),
+        p50: rank(50),
+        p95: rank(95),
+        max: *sorted.last().unwrap(),
+    }
+}
+#[derive(Debug, Serialize)]
+pub struct Listing {
+    pub path: String,
+    pub requested: f64,
+    pub completed: f64,
+    pub background_started: f64,
+    pub background_finished: f64,
+    pub entries: usize,
+    pub visible: Option<f64>,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct MemoryMark {
+    pub name: String,
+    pub resident_mb: f64,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct FileTiming {
+    pub path: String,
+    pub requested: f64,
+    pub text: Option<f64>,
+    pub coloured: Option<f64>,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct Measurement {
+    pub frame_profiles: Vec<(f64, f64, f64, f64, f64, f64)>,
+    pub startup_marks: Vec<(String, f64)>,
+    pub submission_errors: Vec<String>,
+    pub first_frame: Option<f64>,
+    pub root_rows_drawn: Option<f64>,
+    pub root_frame: Option<f64>,
+    pub interactive: Option<f64>,
+    pub listings_before_interactive: Option<usize>,
+    pub listings: Vec<Listing>,
+    pub listings_requested: usize,
+    pub files: Vec<FileTiming>,
+    pub memory: Vec<MemoryMark>,
+    pub peak_resident_mb: f64,
+    pub refresh_ms: Option<f64>,
+    pub input_samples: Vec<f64>,
+    pub scroll_samples: Vec<f64>,
+    pub scroll_ticks_missed: usize,
+    pub scroll_ticks: usize,
+    #[serde(skip)]
+    pending_inputs: Vec<f64>,
+    #[serde(skip)]
+    pub scroll_window: Option<(f64, f64)>,
+    #[serde(skip)]
+    previous_scroll_signal: Option<f64>,
+}
+impl Measurement {
+    pub fn input(&mut self, at: f64) {
+        if self.interactive.is_none() && self.root_frame.is_some_and(|frame| at >= frame) {
+            self.interactive = Some(at);
+            self.listings_before_interactive = Some(self.listings_requested);
+        }
+        self.pending_inputs.push(at);
+    }
+    pub fn submitted(
+        &mut self,
+        draw_start: f64,
+        submitted: f64,
+        signal: Option<f64>,
+        refresh: Option<f64>,
+    ) {
+        self.first_frame.get_or_insert(submitted);
+        self.refresh_ms = refresh.or(self.refresh_ms);
+        if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {
+            self.root_frame = Some(submitted);
+        }
+        self.pending_inputs.retain(|at| {
+            if *at <= draw_start {
+                self.input_samples.push(submitted - *at);
+                false
+            } else {
+                true
+            }
+        });
+        for listing in &mut self.listings {
+            if listing.visible.is_none() && listing.completed <= draw_start {
+                listing.visible = Some(submitted);
+            }
+        }
+        if self
+            .scroll_window
+            .is_some_and(|(start, end)| draw_start >= start && draw_start <= end)
+        {
+            self.scroll_samples.push(submitted - draw_start);
+            if let (Some(signal), Some(refresh)) = (signal, refresh) {
+                if let Some(previous) = self.previous_scroll_signal {
+                    let ticks = ((signal - previous) / refresh).round().max(1.) as usize;
+                    self.scroll_ticks += ticks;
+                    self.scroll_ticks_missed += ticks - 1;
+                }
+                self.previous_scroll_signal = Some(signal);
+            }
+        }
+    }
+    pub fn memory(&mut self, name: String, resident_mb: f64) {
+        self.peak_resident_mb = self.peak_resident_mb.max(resident_mb);
+        self.memory.push(MemoryMark { name, resident_mb });
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn percentiles_from_known_samples() {
+        let values = distribution(&(1..=100).rev().map(f64::from).collect::<Vec<_>>());
+        assert_eq!(
+            (values.count, values.p50, values.p95, values.max),
+            (100, 50., 95., 100.)
+        );
+        assert_eq!(distribution(&[]).count, 0);
+        assert_eq!(distribution(&[7.]).p95, 7.);
+    }
+    #[test]
+    fn scripted_scroll_frames_feed_only_the_frame_time_block() {
+        let mut m = Measurement {
+            scroll_window: Some((10., 100.)),
+            ..Default::default()
+        };
+        m.submitted(20., 23., Some(19.), Some(10.));
+        m.submitted(40., 45., Some(39.), Some(10.));
+        assert_eq!(m.scroll_samples, [3., 5.]);
+        assert!(m.input_samples.is_empty());
+        assert_eq!((m.scroll_ticks, m.scroll_ticks_missed), (2, 1));
+        m.submitted(110., 111., Some(109.), Some(10.));
+        assert_eq!(m.scroll_samples.len(), 2);
+    }
+    #[test]
+    fn interactive_mark_needs_root_rows_and_a_handled_input() {
+        let mut m = Measurement::default();
+        m.input(1.);
+        m.submitted(2., 3., None, None);
+        m.input(4.);
+        assert!(m.interactive.is_none());
+        m.root_rows_drawn = Some(5.);
+        m.submitted(6., 7., None, None);
+        assert!(m.interactive.is_none());
+        m.listings_requested = 2;
+        m.input(8.);
+        assert_eq!(m.interactive, Some(8.));
+        assert_eq!(m.listings_before_interactive, Some(2));
+        assert_eq!(m.input_samples, [2., 3.]);
+        m.submitted(9., 10., None, None);
+        assert_eq!(m.input_samples, [2., 3., 2.]);
+    }
+}

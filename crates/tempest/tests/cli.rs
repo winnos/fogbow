@@ -23,6 +23,6 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "specimen\nshell\ntooltip-live\nmain\ntree-stress\ntree-long-name\n"
+        "perf-open\nperf-tree\nspecimen\nshell\ntooltip-live\nmain\ntree-stress\ntree-long-name\n"
     );
 }

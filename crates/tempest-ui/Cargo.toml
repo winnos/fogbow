@@ -6,6 +6,8 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+libc = "=0.2.191"
+log = "=0.4.35"
 tempest-project = { path = "../tempest-project" }
 tempest-syntax = { path = "../tempest-syntax" }
 serde.workspace = true

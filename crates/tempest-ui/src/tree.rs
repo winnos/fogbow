@@ -41,13 +41,29 @@ impl ProjectTree {
     }
     fn load(&mut self, request: ListingRequest, cx: &mut Context<Self>) {
         let path = request.path.clone();
+        let requested = crate::measurement::now();
+        crate::measurement::record(|m| m.listings_requested += 1);
         let task = cx.background_executor().spawn(async move {
-            tempest_project::list_dir(path)
+            let started = crate::measurement::now();
+            let result = tempest_project::list_dir(path)
                 .map(Arc::new)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string());
+            (result, started, crate::measurement::now())
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, background_started, background_finished) = task.await;
+            let completed = crate::measurement::now();
+            crate::measurement::record(|m| {
+                m.listings.push(crate::state::measurement::Listing {
+                    path: request.path.to_string_lossy().into_owned(),
+                    requested,
+                    completed,
+                    background_started,
+                    background_finished,
+                    entries: result.as_ref().map_or(0, |entries| entries.len()),
+                    visible: None,
+                })
+            });
             let _ = this.update(cx, |this, cx| {
                 this.state.complete(&request, result);
                 this.advance_scene(cx);
@@ -81,10 +97,18 @@ impl ProjectTree {
         self.scene_ready = false;
         self.advance_scene(cx);
     }
+    pub fn scroll_to_offset(&mut self, offset: f32, cx: &mut Context<Self>) {
+        self.scroll
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(length(0.), length(-offset)));
+        cx.notify();
+    }
     pub fn scene_ready(&self) -> bool {
         self.scene_ready
     }
-    fn expand_path(&mut self, relative: &str, cx: &mut Context<Self>) -> bool {
+    pub fn expand_path(&mut self, relative: &str, cx: &mut Context<Self>) -> bool {
         let Some(key) = self.state.key_for_path(&self.root.join(relative)) else {
             return false;
         };
@@ -267,6 +291,9 @@ impl ProjectTree {
 }
 impl Render for ProjectTree {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.state.root_loaded() {
+            crate::measurement::root_rows();
+        }
         let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
         let c = &a.theme.color;

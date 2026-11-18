@@ -1,4 +1,5 @@
 mod menus;
+mod perf_driver;
 mod scene_driver;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
@@ -6,6 +7,7 @@ use gpui_component::Root;
 use tempest_ui::{assets::Assets, foundation::Foundation, theme_adapter};
 
 fn main() {
+    tempest_ui::measurement::init(std::time::Instant::now());
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--list-scenes")) {
         println!("{}", tempest_ui::state::scenes::names().join("\n"));
         return;
@@ -43,94 +45,110 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     }
-    gpui_platform::application()
-        .with_assets(Assets)
-        .run(move |cx: &mut App| {
-            gpui_component::init(cx);
-            cx.bind_keys(tempest_ui::actions::key_bindings(cx));
-            menus::install(cx);
-            theme_adapter::register_fonts(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit();
-                }
-            })
-            .detach();
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        theme_adapter::capture_size(),
-                        cx,
-                    ))),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some(title.clone().into()),
-                        appears_transparent: true,
-                        traffic_light_position: None,
-                    }),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    theme_adapter::apply_appearance(
-                        window.appearance(),
-                        appearance_override.as_deref(),
-                        cx,
-                    );
-                    let appearance_override = appearance_override.clone();
-                    window
-                        .observe_window_appearance(move |window, cx| {
-                            theme_adapter::apply_appearance(
-                                window.appearance(),
-                                appearance_override.as_deref(),
-                                cx,
-                            )
-                        })
-                        .detach();
-                    let view = cx.new(|cx| {
-                        let mut view = Foundation::new(window, cx);
-                        view.open_project(project.clone(), cx);
-                        if let Some(scene) = scene {
-                            for step in scene.steps {
-                                match step {
-                                    tempest_ui::state::scenes::Step::ShowShell => {
-                                        view.show_shell(cx)
-                                    }
-                                    tempest_ui::state::scenes::Step::MainTree => {
-                                        view.arrange_tree(tempest_ui::tree::TreeScene::Main, cx)
-                                    }
-                                    tempest_ui::state::scenes::Step::StressTree => {
-                                        view.arrange_tree(tempest_ui::tree::TreeScene::Stress, cx)
-                                    }
-                                    tempest_ui::state::scenes::Step::LongNameTree => {
-                                        view.arrange_tree(tempest_ui::tree::TreeScene::LongName, cx)
-                                    }
-                                    tempest_ui::state::scenes::Step::FocusEditor => {
-                                        view.focus_editor(window, cx)
-                                    }
-                                    tempest_ui::state::scenes::Step::HoverBack => {
-                                        view.hover_tooltip_when_laid_out("back", cx)
-                                    }
-                                    tempest_ui::state::scenes::Step::ShowSpecimen => {
-                                        view.show_specimen(cx)
-                                    }
+    tempest_ui::measurement::mark("before application");
+    let application = gpui_platform::application();
+    tempest_ui::measurement::mark("application created");
+    application.with_assets(Assets).run(move |cx: &mut App| {
+        tempest_ui::measurement::mark("app callback");
+        cx.on_app_quit(|cx| {
+            tempest_ui::measurement::collect(cx);
+            tempest_ui::measurement::report();
+            async {}
+        })
+        .detach();
+        gpui_component::init(cx);
+        tempest_ui::measurement::mark("component init");
+        cx.bind_keys(tempest_ui::actions::key_bindings(cx));
+        menus::install(cx);
+        tempest_ui::measurement::mark("menus installed");
+        theme_adapter::register_fonts(cx);
+        tempest_ui::measurement::mark("fonts registered");
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    theme_adapter::capture_size(),
+                    cx,
+                ))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title.clone().into()),
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
+                ..Default::default()
+            },
+            |window, cx| {
+                tempest_ui::measurement::mark("window callback");
+                theme_adapter::apply_appearance(
+                    window.appearance(),
+                    appearance_override.as_deref(),
+                    cx,
+                );
+                let appearance_override = appearance_override.clone();
+                window
+                    .observe_window_appearance(move |window, cx| {
+                        theme_adapter::apply_appearance(
+                            window.appearance(),
+                            appearance_override.as_deref(),
+                            cx,
+                        )
+                    })
+                    .detach();
+                tempest_ui::measurement::mark("appearance applied");
+                let view = cx.new(|cx| {
+                    let mut view = Foundation::new(window, cx);
+                    view.open_project(project.clone(), cx);
+                    if let Some(scene) = scene {
+                        for step in scene.steps {
+                            match step {
+                                tempest_ui::state::scenes::Step::ShowShell => view.show_shell(cx),
+                                tempest_ui::state::scenes::Step::MainTree => {
+                                    view.arrange_tree(tempest_ui::tree::TreeScene::Main, cx)
+                                }
+                                tempest_ui::state::scenes::Step::StressTree => {
+                                    view.arrange_tree(tempest_ui::tree::TreeScene::Stress, cx)
+                                }
+                                tempest_ui::state::scenes::Step::LongNameTree => {
+                                    view.arrange_tree(tempest_ui::tree::TreeScene::LongName, cx)
+                                }
+                                tempest_ui::state::scenes::Step::FocusEditor => {
+                                    view.focus_editor(window, cx)
+                                }
+                                tempest_ui::state::scenes::Step::HoverBack => {
+                                    view.hover_tooltip_when_laid_out("back", cx)
+                                }
+                                tempest_ui::state::scenes::Step::ShowSpecimen => {
+                                    view.show_specimen(cx)
                                 }
                             }
                         }
-                        view
-                    });
-                    if let Some(scene) = scene {
-                        scene_driver::start(
-                            window,
-                            view.clone(),
-                            scene.tooltip_required,
-                            scene.tree_required,
-                            cx,
-                        );
                     }
-                    cx.new(|cx| Root::new(view, window, cx))
-                },
-            )
-            .expect("open native foundation window");
-            cx.activate(true);
-        });
+                    view
+                });
+                tempest_ui::measurement::mark("view created");
+                tempest_ui::measurement::start(window, cx);
+                if let Some(scene) = scene.filter(|scene| !scene.name.starts_with("perf-")) {
+                    scene_driver::start(
+                        window,
+                        view.clone(),
+                        scene.tooltip_required,
+                        scene.tree_required,
+                        cx,
+                    );
+                }
+                if let Some(scene) = scene.filter(|scene| scene.name.starts_with("perf-")) {
+                    perf_driver::start(scene.name, window, view.clone(), cx);
+                }
+                cx.new(|cx| Root::new(view, window, cx))
+            },
+        )
+        .expect("open native foundation window");
+        cx.activate(true);
+    });
 }

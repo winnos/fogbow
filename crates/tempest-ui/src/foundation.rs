@@ -80,6 +80,21 @@ impl Foundation {
         }
     }
 
+    pub fn root_loaded(&self, cx: &App) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|tree| tree.read(cx).state.root_loaded())
+    }
+    pub fn expand_tree_path(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|tree| tree.update(cx, |tree, cx| tree.expand_path(path, cx)))
+    }
+    pub fn scroll_tree(&mut self, offset: f32, cx: &mut Context<Self>) {
+        if let Some(tree) = &self.project {
+            tree.update(cx, |tree, cx| tree.scroll_to_offset(offset, cx));
+        }
+    }
     pub fn tree_scene_ready(&self, cx: &App) -> bool {
         self.project
             .as_ref()
@@ -325,6 +340,9 @@ impl Render for Foundation {
             .font_family(a.ui_family())
             .text_size(length(a.scales.typography.ui_md.size))
             .line_height(length(a.scales.typography.ui_md.line))
+            .when(crate::measurement::enabled(), |el| {
+                el.child(crate::measurement::input_observer())
+            })
             .child(
                 div()
                     .id("titlebar")

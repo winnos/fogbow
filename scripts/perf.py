@@ -1,0 +1,126 @@
+"""Run opt-in app scenarios; compare app-owned readings with approved limits."""
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+PIN = 'c63de15a992d37f0d6cec03ac7631872838602cb'
+LARGE = ROOT / 'fixtures/large/TypeScript'
+
+
+def command(*args):
+    return subprocess.check_output(args, text=True).strip()
+
+
+def run(scenario, fixture, log):
+    with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
+        Path(runtime, 'trust.json').write_text('[]\n')
+        env = {**os.environ, 'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
+               'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime}
+        env['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
+        result = subprocess.run([str(ROOT / 'target/release/tempest'), str(fixture)],
+                                env=env, capture_output=True, text=True, timeout=45)
+        log.write_text(result.stdout + result.stderr)
+        if result.returncode or 'panicked at' in result.stderr or 'tempest-perf-failed' in result.stderr:
+            raise RuntimeError(f'{scenario}: exit={result.returncode}\n{result.stderr}')
+        lines = [line.removeprefix('tempest-measure-json ') for line in result.stderr.splitlines()
+                 if line.startswith('tempest-measure-json ')]
+        if len(lines) != 1:
+            raise RuntimeError(f'{scenario}: expected exactly one measurement record; see {log}')
+        value = json.loads(lines[0])
+        if value['submission_errors']:
+            raise RuntimeError(f'submission failed: {value["submission_errors"]}')
+        refresh = value['refresh_ms']
+        if refresh is None or abs(refresh - 10) > 0.1:
+            raise RuntimeError(f'{scenario}: window refresh={refresh} ms; requires main DELL P2425H at 100 Hz')
+        return value
+
+
+def readings(large, sample, tree):
+    values = {}
+    if large and sample:
+        for value in [large, sample]:
+            if value['interactive'] is None or value['root_frame'] is None:
+                raise RuntimeError('interactive mark requires submitted root rows and handled input')
+        values.update(folder_interactive=large['interactive'],
+                      folder_over_sample=large['interactive'] - sample['interactive'],
+                      folder_listings_before_interactive=large['listings_before_interactive'])
+        idle = lambda value: next(m['resident_mb'] for m in value['memory'] if m['name'] == 'interactive')
+        values.update(idle_resident=idle(large), idle_resident_over_sample=idle(large) - idle(sample))
+    if tree:
+        listing = [l for l in tree['listings'] if l['path'].endswith('/tests/baselines/reference')]
+        if len(listing) != 1 or listing[0]['entries'] < 10000 or listing[0]['visible'] is None:
+            raise RuntimeError('huge directory must be listed once with real rows submitted')
+        frames = sorted(tree['scroll_samples'])
+        if len(frames) < 2 or not tree['scroll_ticks'] or not tree['input_samples']:
+            raise RuntimeError('scroll / loading-input samples are absent')
+        values.update(huge_directory_expand=listing[0]['visible'] - listing[0]['requested'],
+                      input_frame_max=max(tree['input_samples']), scroll_frame_p95=frames[(len(frames) * 95 + 99) // 100 - 1],
+                      scroll_frame_max=max(frames),
+                      scroll_ticks_missed=100 * tree['scroll_ticks_missed'] / tree['scroll_ticks'])
+    return values
+
+
+def compare(limits, values):
+    rows, missed = [], False
+    for name, (limit, unit) in limits.items():
+        value = values.get(name)
+        if value is None:
+            rows.append(f'{name} | {limit:g} {unit} | n/a | not built yet')
+            continue
+        met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit
+        missed |= not met
+        rows.append(f'{name} | {limit:g} {unit} | {value:.3f} {unit} | {"met" if met else "missed"}')
+    return rows, missed
+
+
+def main():
+    if len(sys.argv) < 2:
+        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree]')
+    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree']
+    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree'}:
+        raise SystemExit('invalid label or scenario')
+    destination = ROOT / 'target/perf' / label
+    destination.mkdir(parents=True, exist_ok=True)
+    display = command('/usr/sbin/system_profiler', 'SPDisplaysDataType')
+    (destination / 'displays.txt').write_text(display + '\n')
+    dell = display.split('DELL P2425H:', 1)[-1].split('DELL P2319H:', 1)[0]
+    if 'DELL P2425H:' not in display or '100.00Hz' not in dell or 'Main Display: Yes' not in dell:
+        raise SystemExit('Requires main DELL P2425H at 100 Hz; ask coordinator before measuring')
+    if command('git', '-C', str(LARGE), 'rev-parse', 'HEAD') != PIN:
+        raise SystemExit('large fixture commit mismatch')
+    if command('git', '-C', str(LARGE), 'status', '--porcelain'):
+        raise SystemExit('large fixture is modified')
+    limits = {name: (float(value), unit) for name, value, unit in
+              (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
+    large = sample = tree = None
+    with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
+        fixture = Path(copy, 'ts-sample')
+        shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
+        for scenario in scenarios:
+            for kind, path in [('large', LARGE), *([('sample', fixture)] if scenario == 'perf-open' else [])]:
+                for attempt in [1, 2]:
+                    result = run(scenario, path, destination / f'{scenario}-{kind}-{attempt}.log')
+                if scenario == 'perf-open':
+                    if kind == 'large': large = result
+                    else: sample = result
+                else: tree = result
+    if command('git', '-C', str(LARGE), 'status', '--porcelain'):
+        raise SystemExit('large fixture changed during scenario')
+    rows, missed = compare(limits, readings(large, sample, tree))
+    table = 'DELL P2425H main 100 Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
+    (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
+    print(table, end='')
+    return int(missed)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
+        raise SystemExit(str(error))

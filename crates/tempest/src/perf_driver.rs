@@ -1,0 +1,116 @@
+//! Scripted scenarios use the same tree expansion and scroll entry points as input.
+use gpui::{App, Entity, MouseButton, MouseDownEvent, PlatformInput, Window};
+use std::time::{Duration, Instant};
+use tempest_ui::{foundation::Foundation, measurement};
+
+pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
+    window
+        .spawn(cx, async move |cx| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(2))
+                    .await;
+                let interactive = cx
+                    .update(|window, cx| {
+                        let frame =
+                            measurement::record(|m| m.root_frame.is_some()).unwrap_or(false);
+                        if frame && view.read(cx).root_loaded(cx) {
+                            window.dispatch_event(
+                                PlatformInput::MouseDown(MouseDownEvent {
+                                    button: MouseButton::Middle,
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                        }
+                        measurement::record(|m| m.interactive.is_some()).unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if interactive {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    fail("root rows / submitted root frame / handled input");
+                }
+            }
+            measurement::memory("interactive");
+            if scene == "perf-tree" {
+                for path in ["tests", "tests/baselines", "tests/baselines/reference"] {
+                    loop {
+                        let loaded = cx
+                            .update(|_, cx| {
+                                view.update(cx, |view, cx| view.expand_tree_path(path, cx))
+                            })
+                            .unwrap_or(false);
+                        if loaded {
+                            break;
+                        }
+                        cx.update(|window, cx| {
+                            window.dispatch_event(
+                                PlatformInput::MouseDown(MouseDownEvent {
+                                    button: MouseButton::Middle,
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                        })
+                        .ok();
+                        cx.background_executor()
+                            .timer(Duration::from_millis(5))
+                            .await;
+                        if Instant::now() >= deadline {
+                            fail(path);
+                        }
+                    }
+                }
+                // Let the final rows reach submission before the scroll interval starts.
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(2))
+                        .await;
+                    if measurement::record(|m| {
+                        m.listings.last().is_some_and(|l| l.visible.is_some())
+                    })
+                    .unwrap_or(false)
+                    {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        fail("huge directory rows submission");
+                    }
+                }
+                cx.update(|window, cx| begin_scroll(window, view.clone(), cx))
+                    .ok();
+                cx.background_executor()
+                    .timer(Duration::from_millis(10_100))
+                    .await;
+                measurement::memory("tree-scrolled");
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(20))
+                .await;
+            cx.update(|_, cx| cx.quit()).ok();
+        })
+        .detach();
+}
+fn begin_scroll(window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
+    let start = Instant::now();
+    let at = measurement::at(start);
+    measurement::record(|m| m.scroll_window = Some((at, at + 10_000.)));
+    scroll_frame(window, view, start, cx);
+}
+fn scroll_frame(window: &mut Window, view: Entity<Foundation>, start: Instant, _cx: &mut App) {
+    window.on_next_frame(move |window, cx| {
+        let elapsed = start.elapsed().as_secs_f32();
+        if elapsed >= 10. {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_tree(elapsed * 3_000., cx));
+        scroll_frame(window, view, start, cx);
+    });
+}
+fn fail(waiting: &str) -> ! {
+    eprintln!("tempest-perf-failed: timed out waiting for {waiting}");
+    std::process::exit(1)
+}
