@@ -16,7 +16,7 @@ rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["profiler"] }
 gpui-component = { version = "=0.10.0", default-features = false }
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["font-kit"] }
 tree-sitter = "=0.27.2"
