@@ -14,7 +14,7 @@ macro_rules! define_actions {
 action_table!(define_actions);
 
 pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
-    ACTIONS
+    let mut bindings: Vec<_> = ACTIONS
         .iter()
         .filter_map(|spec| {
             spec.shortcut.map(|shortcut| {
@@ -29,7 +29,14 @@ pub fn key_bindings(cx: &App) -> Vec<KeyBinding> {
                 .expect("fixed action shortcut must be valid")
             })
         })
-        .collect()
+        .collect();
+    // Root's default focus-navigation bindings must not consume our editor or
+    // modal keys before Foundation's key-down handler receives them.
+    bindings.extend([
+        KeyBinding::new("tab", gpui::NoAction, Some("Tempest")),
+        KeyBinding::new("shift-tab", gpui::NoAction, Some("Tempest")),
+    ]);
+    bindings
 }
 
 pub fn enabled(id: ActionId, context: &ActionContext, cx: &mut App) -> bool {

@@ -360,6 +360,7 @@ impl Render for Foundation {
             .id("app-shell")
             .relative()
             .track_focus(&self.focus_handle)
+            .key_context("Tempest")
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|_, _: &actions::Quit, _, cx| cx.quit()))
             })

@@ -1,6 +1,6 @@
 use crate::{actions, state::theme::Appearance};
 use crate::{foundation::Foundation, state::actions::ActionId, theme_adapter::ThemeAdapter};
-use gpui::{ClipboardItem, Entity};
+use gpui::{AppContext, ClipboardItem, Entity};
 use gpui::{TestAppContext, VisualTestContext};
 use tempest_text::Selection;
 
@@ -274,5 +274,45 @@ fn real_mouse_drag_double_click_and_modal_focus_paint(cx: &mut TestAppContext) {
     v.simulate_keystrokes("escape");
     owner.read_with(&v, |view, _| {
         assert!(view.dialog.is_none() && view.documents.active().unwrap().dirty)
+    });
+}
+
+#[gpui::test]
+fn tab_and_shift_tab_reach_editor_inside_the_application_root(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    std::fs::write(&path, "").unwrap();
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_global(ThemeAdapter::new(Appearance::Dark));
+        app.bind_keys(actions::key_bindings(app));
+    });
+    let mut owner = None;
+    let window = cx.add_window(|window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_document(path, cx);
+            view.focus_editor(window, cx);
+            view
+        });
+        owner = Some(view.clone());
+        gpui_component::Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    let owner = owner.unwrap();
+    let mut v = VisualTestContext::from_window(window.into(), cx);
+    v.simulate_keystrokes("tab Q shift-tab R");
+    assert_eq!(state(&owner, &v).0, "\tQ\tR");
+    owner.update(&mut v, |view, cx| {
+        view.close_document(view.documents.active.unwrap(), cx);
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("tab");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dialog.as_ref().unwrap().focused, 0)
+    });
+    v.simulate_keystrokes("shift-tab");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dialog.as_ref().unwrap().focused, 2)
     });
 }

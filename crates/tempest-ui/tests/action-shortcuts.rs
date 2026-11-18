@@ -18,11 +18,21 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
     cx.update(|app: &mut App| {
         let bindings = actions::key_bindings(app);
         assert_eq!(
-            bindings.len(),
+            bindings
+                .iter()
+                .filter(|binding| !gpui::is_no_action(binding.action()))
+                .count(),
             ACTIONS
                 .iter()
                 .filter(|spec| spec.shortcut.is_some())
                 .count()
+        );
+        assert_eq!(
+            bindings
+                .iter()
+                .filter(|binding| gpui::is_no_action(binding.action()))
+                .count(),
+            2
         );
         assert!(
             bindings
