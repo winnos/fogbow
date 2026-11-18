@@ -38,7 +38,16 @@ pub fn install(cx: &mut App) {
 }
 
 fn rows(model: &[Row]) -> Vec<MenuItem> {
-    model
+    // AppKit appends its automatic groups with their own leading separator.
+    // Keep the specification's system rows, but do not hand AppKit a trailing
+    // separator after those rows have been omitted from the native model.
+    let end = model
+        .iter()
+        .rposition(|row| {
+            !matches!(row, Row::Separator) && !matches!(row, Row::System(item) if item.automatic())
+        })
+        .map_or(0, |index| index + 1);
+    model[..end]
         .iter()
         .filter(|row| !matches!(row, Row::System(item) if item.automatic()))
         .map(|row| match row {
@@ -89,12 +98,31 @@ fn rows(model: &[Row]) -> Vec<MenuItem> {
 mod tests {
     use super::*;
     #[test]
+    fn automatic_system_menu_groups_supply_their_own_separator() {
+        for menu in MENUS {
+            let native = rows(menu.rows);
+            assert!(
+                !matches!(native.last(), Some(MenuItem::Separator)),
+                "{} must not leave a separator before AppKit's automatic items",
+                menu.title
+            );
+            assert!(
+                !native
+                    .windows(2)
+                    .any(|pair| matches!(pair, [MenuItem::Separator, MenuItem::Separator]))
+            );
+        }
+    }
+    #[test]
     fn native_adapter_preserves_actions_shortcuts_and_dynamic_validation() {
         fn check(model: &[Row], native: &[MenuItem]) {
-            let model: Vec<_> = model
+            let mut model: Vec<_> = model
                 .iter()
                 .filter(|row| !matches!(row, Row::System(item) if item.automatic()))
                 .collect();
+            while matches!(model.last(), Some(Row::Separator)) {
+                model.pop();
+            }
             assert_eq!(model.len(), native.len());
             for (model, native) in model.into_iter().zip(native) {
                 match (model, native) {
