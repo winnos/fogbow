@@ -20,8 +20,22 @@ pub struct Document {
     pub version: u64,
     pub read_only_reason: Option<String>,
     pub error: Option<String>,
+    pub mode: super::file_policy::FileMode,
+    pub valid_utf8: bool,
 }
 impl Document {
+    pub fn syntax_snapshot(&self) -> Option<Buffer> {
+        self.buffer
+            .as_ref()
+            .filter(|_| self.mode.language_features_enabled())
+            .map(Buffer::snapshot)
+    }
+    pub fn server_snapshot(&self) -> Option<Buffer> {
+        self.buffer
+            .as_ref()
+            .filter(|_| self.mode.language_features_enabled() && self.valid_utf8)
+            .map(Buffer::snapshot)
+    }
     pub fn key(&self) -> Option<&DocumentKey> {
         self.canonical.as_ref()
     }
@@ -103,6 +117,8 @@ impl Documents {
             version: 0,
             read_only_reason,
             error: None,
+            mode: Default::default(),
+            valid_utf8: false,
         });
         self.active = Some(id);
         Some(OpenRequest { id, path })
@@ -135,7 +151,9 @@ impl Documents {
                     doc.read_only_reason = opened.disk.read_only_reason().map(str::to_owned);
                 }
                 doc.canonical = Some(opened.disk.key().clone());
+                doc.valid_utf8 = opened.disk.read_only_reason().is_none();
                 doc.file = Some(opened.disk);
+                doc.mode = super::file_policy::FILE_THRESHOLDS.mode(opened.size_bytes);
                 doc.buffer = Some(opened.buffer);
             }
             Err(error) => self.tabs[index].error = Some(error),
@@ -238,6 +256,69 @@ mod tests {
             EditKind::Isolated,
             Duration::ZERO,
         )
+    }
+    #[test]
+    fn large_file_flag_refuses_parse_and_attach_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("large.js");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(super::super::file_policy::FILE_THRESHOLDS.large_file_bytes + 1)
+            .unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let doc = docs.get_mut(id).unwrap();
+        assert!(doc.syntax_snapshot().is_none());
+        assert!(doc.server_snapshot().is_none());
+        assert!(
+            doc.read_only_reason.is_none(),
+            "large files remain editable"
+        );
+        let len = doc.buffer.as_ref().unwrap().len_bytes();
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..len, "small now")],
+                SelectionSet::caret(0),
+                SelectionSet::caret(9),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "small now");
+        assert!(doc.dirty);
+        assert!(
+            !doc.mode.language_features_enabled(),
+            "mode is an open-time decision"
+        );
+        assert!(doc.syntax_snapshot().is_none());
+        assert!(doc.server_snapshot().is_none());
+        doc.file
+            .as_mut()
+            .unwrap()
+            .save(doc.buffer.as_ref().unwrap(), false)
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "small now");
+        let path = temp.path().join("normal.ts");
+        std::fs::write(&path, "const a = 1;").unwrap();
+        let normal = open(&mut docs, &path);
+        assert!(docs.get(normal).unwrap().syntax_snapshot().is_some());
+        assert!(docs.get(normal).unwrap().server_snapshot().is_some());
+        let disk = docs.get_mut(normal).unwrap().file.take();
+        assert!(
+            docs.get(normal).unwrap().server_snapshot().is_some(),
+            "a pending save can own the disk state"
+        );
+        docs.get_mut(normal).unwrap().file = disk;
+        docs.request_open(path, Some("Read-only definition target".into()));
+        assert!(
+            docs.get(normal).unwrap().server_snapshot().is_some(),
+            "valid read-only documents can use language services"
+        );
+        let invalid = temp.path().join("invalid.ts");
+        std::fs::write(&invalid, [255]).unwrap();
+        let invalid = open(&mut docs, &invalid);
+        assert!(docs.get(invalid).unwrap().server_snapshot().is_none());
     }
     #[test]
     fn opening_same_canonical_path_twice_returns_same_document() {

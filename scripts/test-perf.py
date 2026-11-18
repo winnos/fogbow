@@ -36,6 +36,18 @@ class ComparatorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'submitted text frame'):
             perf.readings(None, None, None, [('checker', {**value, 'files': [{'text': None}]})])
 
+    def test_memory_marks_require_all_real_scenario_points(self):
+        source = {'memory': [{'name': 'interactive', 'resident_mb': 110},
+                              {'name': 'source-tabs', 'resident_mb': 210},
+                              {'name': 'closed-tabs', 'resident_mb': 120}]}
+        performance = {'memory': [{'name': 'performance-tabs', 'resident_mb': 300}]}
+        values = perf.readings(None, None, None, memory=(source, performance))
+        self.assertEqual(values['source_tabs_resident'], 210)
+        self.assertEqual(values['performance_tabs_resident'], 300)
+        self.assertEqual(values['closed_tabs_resident_over_idle'], 10)
+        with self.assertRaisesRegex(RuntimeError, 'memory mark missing'):
+            perf.readings(None, None, None, memory=(source, {'memory': []}))
+
 
 if __name__ == '__main__':
     unittest.main()

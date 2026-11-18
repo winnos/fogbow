@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory]`. The script requires the pinned,
 clean TypeScript fixture and the main DELL P2425H at 100 Hz. It runs each scenario
 twice, reports the second run, and preserves both raw logs under
 `target/perf/<label>/`; the comparison table is `target/perf/<label>.txt`.
@@ -41,7 +41,7 @@ profiles are included in the app's final JSON for diagnosing misses. Files,
 coloured-view timings, and memory marks for open tabs are added when those
 behaviors exist; the empty file block is intentional before document rendering.
 
-`perf-file` opens `checker.ts`, `perf/typescript.js`, and `perf/min.js` through
+`perf-file` opens `checker.ts`, `perf/typescript.js`, `perf/min.js`, and `perf/huge.js` through
 normal asynchronous document loading. Its open endpoint requires the first
 submitted frame containing that document's text. The first two files scroll
 vertically; `min.js` reveals its longest line and scrolls horizontally, all for
@@ -56,3 +56,17 @@ origins without shaping offscreen segments. Local advances use the shaper's f32
 arithmetic and segment origins accumulate in f64. Document version changes
 invalidate the segment index. Opening a line builds this metadata once; scrolling
 does not rescan its text.
+
+`perf-memory` records the large fixture with the reference directory expanded
+and ten real compiler source files open, then after all tabs close. On a sample
+copy it opens `typescript.js`, `min.js`, and `huge.js`. Its closed-tab delta uses
+that same process's initial interactive RSS. Each memory scenario is warmed and
+read on the second run like the other scenarios.
+
+The file policy uses decimal bytes: large-file mode above 20,000,000; refusal
+above 256,000,000; segmented lines above 10,000. The background reader checks
+handle metadata before reading and bounds the read if the file grows. Document
+mode is set once at open and survives edits and saves. Language work must obtain
+`Document::syntax_snapshot` or `Document::server_snapshot`, which return none in
+large-file mode; server snapshots also refuse invalid UTF-8 while permitting
+valid read-only definition targets. Large files remain editable and saveable.

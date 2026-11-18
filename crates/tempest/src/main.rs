@@ -107,6 +107,9 @@ fn main() {
                     if let Some(scene) = scene {
                         for step in scene.steps {
                             match step {
+                                tempest_ui::state::scenes::Step::LargeFile => {
+                                    view.open_document(project.join("perf/huge.js"), cx)
+                                }
                                 tempest_ui::state::scenes::Step::ProjectMenu => {
                                     view.arrange_project_menu(cx)
                                 }

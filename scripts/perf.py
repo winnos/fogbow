@@ -25,13 +25,15 @@ def machine_snapshot():
             'processes': command('/bin/ps', '-axo', 'pid,ppid,pcpu,ucomm')}
 
 
-def run(scenario, fixture, log, file=None):
+def run(scenario, fixture, log, file=None, memory=None):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
         Path(runtime, 'trust.json').write_text('[]\n')
         env = {**os.environ, 'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
                'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime}
         if file:
             env['TEMPEST_PERF_FILE'] = file
+        if memory:
+            env['TEMPEST_PERF_MEMORY_KIND'] = memory
         context = {'thermal_before': command('/usr/bin/pmset', '-g', 'therm'),
                    'top_before': command('/usr/bin/top', '-l', '1', '-n', '15', '-o', 'cpu',
                                          '-stats', 'pid,cpu,time,threads,state'),
@@ -81,7 +83,7 @@ def run(scenario, fixture, log, file=None):
         return value
 
 
-def readings(large, sample, tree, files=()):
+def readings(large, sample, tree, files=(), memory=()):
     values = {}
     if large and sample:
         for value in [large, sample]:
@@ -118,6 +120,16 @@ def readings(large, sample, tree, files=()):
         values['scroll_frame_max'] = max(max(v['scroll_samples']) for v in scrolls)
         values['scroll_ticks_missed'] = max(100 * v['scroll_ticks_missed'] / v['scroll_ticks'] for v in scrolls)
         values['input_frame_max'] = max(max(v['input_samples']) for v in scrolls)
+    if memory:
+        source, performance = memory
+        def mark(value, name):
+            matches = [m['resident_mb'] for m in value['memory'] if m['name'] == name]
+            if len(matches) != 1:
+                raise RuntimeError('memory mark missing or duplicated: ' + name)
+            return matches[0]
+        values.update(source_tabs_resident=mark(source, 'source-tabs'),
+                      performance_tabs_resident=mark(performance, 'performance-tabs'),
+                      closed_tabs_resident_over_idle=mark(source, 'closed-tabs') - mark(source, 'interactive'))
     return values
 
 
@@ -136,9 +148,9 @@ def compare(limits, values):
 
 def main():
     if len(sys.argv) < 2:
-        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file]')
-    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file']
-    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file'}:
+        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory]')
+    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory']
+    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory'}:
         raise SystemExit('invalid label or scenario')
     destination = ROOT / 'target/perf' / label
     destination.mkdir(parents=True, exist_ok=True)
@@ -155,6 +167,7 @@ def main():
               (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
     large = sample = tree = None
     files = []
+    memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
         fixture = Path(copy, 'ts-sample')
         shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
@@ -162,21 +175,24 @@ def main():
             if scenario == 'perf-file':
                 for name, path, file in [('checker', LARGE, 'src/compiler/checker.ts'),
                                          ('typescript', fixture, 'perf/typescript.js'),
-                                         ('minified', fixture, 'perf/min.js')]:
+                                         ('minified', fixture, 'perf/min.js'),
+                                         ('huge', fixture, 'perf/huge.js')]:
                     for attempt in [1, 2]:
                         result = run(scenario, path, destination / f'{scenario}-{name}-{attempt}.log', file)
                     files.append((name, result))
                 continue
-            for kind, path in [('large', LARGE), *([('sample', fixture)] if scenario == 'perf-open' else [])]:
+            for kind, path in [('large', LARGE), *([('sample', fixture)] if scenario in ['perf-open', 'perf-memory'] else [])]:
                 for attempt in [1, 2]:
-                    result = run(scenario, path, destination / f'{scenario}-{kind}-{attempt}.log')
+                    result = run(scenario, path, destination / f'{scenario}-{kind}-{attempt}.log',
+                                 memory=kind if scenario == 'perf-memory' else None)
                 if scenario == 'perf-open':
                     if kind == 'large': large = result
                     else: sample = result
+                elif scenario == 'perf-memory': memory[kind] = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise SystemExit('large fixture changed during scenario')
-    rows, missed = compare(limits, readings(large, sample, tree, files))
+    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else ()))
     table = 'DELL P2425H main 100 Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
     (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
     print(table, end='')

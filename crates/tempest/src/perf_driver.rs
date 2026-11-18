@@ -84,6 +84,102 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     .await;
                 measurement::memory("file-scrolled");
             }
+            if scene == "perf-memory" {
+                let large = std::env::var("TEMPEST_PERF_MEMORY_KIND").as_deref() == Ok("large");
+                if large {
+                    for path in ["tests", "tests/baselines", "tests/baselines/reference"] {
+                        loop {
+                            let ready = cx
+                                .update(|_, cx| {
+                                    view.update(cx, |view, cx| view.expand_tree_path(path, cx))
+                                })
+                                .unwrap_or(false);
+                            if ready {
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(5))
+                                .await;
+                            if Instant::now() >= deadline {
+                                fail(path);
+                            }
+                        }
+                    }
+                }
+                let paths: &[&str] = if large {
+                    &[
+                        "src/compiler/checker.ts",
+                        "src/compiler/types.ts",
+                        "src/compiler/parser.ts",
+                        "src/compiler/scanner.ts",
+                        "src/compiler/utilities.ts",
+                        "src/compiler/transformer.ts",
+                        "src/compiler/visitorPublic.ts",
+                        "src/compiler/binder.ts",
+                        "src/compiler/commandLineParser.ts",
+                        "src/compiler/emitter.ts",
+                    ]
+                } else {
+                    &["perf/typescript.js", "perf/min.js", "perf/huge.js"]
+                };
+                cx.update(|_, cx| {
+                    view.update(cx, |view, cx| {
+                        let root = std::path::PathBuf::from(
+                            std::env::args_os().nth(1).expect("perf fixture root"),
+                        );
+                        for path in paths {
+                            view.open_document(root.join(path), cx);
+                        }
+                    });
+                })
+                .ok();
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(5))
+                        .await;
+                    if cx
+                        .update(|_, cx| {
+                            view.read(cx).documents_ready()
+                                && view.read(cx).open_document_ids().len() == paths.len()
+                        })
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        fail("all memory-scenario documents loaded");
+                    }
+                }
+                // Draw the adopted buffers and let retired frame closures release snapshots.
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                measurement::memory(if large {
+                    "source-tabs"
+                } else {
+                    "performance-tabs"
+                });
+                if large {
+                    cx.update(|_, cx| {
+                        view.update(cx, |view, cx| {
+                            for id in view.open_document_ids() {
+                                view.close_document(id, cx);
+                            }
+                        })
+                    })
+                    .ok();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    let closed = cx
+                        .update(|_, cx| view.read(cx).open_document_ids().is_empty())
+                        .unwrap_or(false);
+                    if !closed {
+                        fail("all source tabs closed");
+                    }
+                    measurement::memory("closed-tabs");
+                }
+            }
             if scene == "perf-tree" {
                 for path in ["tests", "tests/baselines", "tests/baselines/reference"] {
                     loop {

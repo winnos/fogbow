@@ -22,3 +22,5 @@ pub mod menu;
 pub mod toolbar;
 
 pub mod editor;
+
+pub mod file_policy;

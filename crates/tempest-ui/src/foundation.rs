@@ -516,10 +516,30 @@ impl Render for Foundation {
             .child(
                 div()
                     .id("statusbar")
+                    .debug_selector(|| "statusbar".into())
                     .flex_shrink_0()
                     .h(length(a.scales.metric.statusbar_height))
                     .border_t(length(a.scales.border.hairline))
-                    .border_color(color(a.theme.color.border_subtle)),
+                    .border_color(color(a.theme.color.border_subtle))
+                    .px(length(a.scales.space.step_3))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(length(a.scales.space.step_4))
+                    .text_size(length(a.scales.typography.ui_xs.size))
+                    .line_height(length(a.scales.typography.ui_xs.line))
+                    .text_color(color(a.theme.color.text_secondary))
+                    .child(div())
+                    .children(
+                        self.documents
+                            .active()
+                            .and_then(|doc| doc.mode.status_text())
+                            .map(|text| {
+                                div()
+                                    .debug_selector(|| "large-file-status".into())
+                                    .child(text)
+                            }),
+                    ),
             )
             .children(self.render_menu(a, cx))
             .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))
@@ -842,5 +862,52 @@ mod document_tests {
                 if name == "save.ts" { "xa" } else { "a" }
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod large_file_tests {
+    use super::Foundation;
+    use crate::{
+        state::{file_policy::FILE_THRESHOLDS, theme::Appearance},
+        theme_adapter::ThemeAdapter,
+    };
+    use gpui::{TestAppContext, VisualTestContext};
+    #[gpui::test]
+    fn large_file_notice_fits_the_right_group_and_follows_the_active_tab(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let large = temp.path().join("large.js");
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(FILE_THRESHOLDS.large_file_bytes + 1)
+            .unwrap();
+        let normal = temp.path().join("normal.js");
+        std::fs::write(&normal, "const a = 1;").unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_document(large.clone(), cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let bar = visual.debug_bounds("statusbar").unwrap();
+        let notice = visual
+            .debug_bounds("large-file-status")
+            .expect("actual painted status notice");
+        let padding = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_3);
+        assert!((f32::from(notice.right()) - f32::from(bar.right()) + padding).abs() < 0.1);
+        assert!(notice.left() >= bar.left());
+        assert!((f32::from(notice.center().y - bar.center().y)).abs() <= 0.5);
+        owner.update(&mut visual, |view, cx| view.open_document(normal, cx));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("large-file-status").is_none());
+        owner.update(&mut visual, |view, cx| view.open_document(large, cx));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("large-file-status").is_some());
     }
 }

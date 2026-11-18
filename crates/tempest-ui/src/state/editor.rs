@@ -118,7 +118,7 @@ mod tab_tests {
 
 /// Byte-sized chunks end at extended grapheme boundaries. Widths are font
 /// metrics, not byte counts; a tab retains its column in the original line.
-pub const LONG_LINE_BYTES: usize = 10_000;
+pub const LONG_LINE_BYTES: usize = super::file_policy::FILE_THRESHOLDS.long_line_bytes;
 const SEGMENT_BYTES: usize = 1024;
 #[derive(Debug, Clone)]
 pub struct Segment {
