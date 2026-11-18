@@ -30,7 +30,7 @@ pub struct Viewport {
     pub scrolling: bool,
     pub reveal_caret: bool,
     pub last_head: Option<usize>,
-    pub segment_version: Option<u64>,
+    pub segment_version: Option<(u64, u64)>,
     pub segments: HashMap<usize, Arc<LineSegments>>,
     pub glyph_widths: HashMap<String, f32>,
 }

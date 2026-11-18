@@ -17,7 +17,7 @@ use std::time::Duration;
 pub struct Foundation {
     focus: FocusState,
     pub(crate) input: crate::input::EditorInput,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     specimen: bool,
     font_sample_recorded: bool,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
@@ -293,13 +293,13 @@ impl Foundation {
                 .active()
                 .is_some_and(|d| d.read_only_reason.is_some()),
             has_selection: self
-                .documents
-                .active()
-                .is_some_and(|d| !d.selections.selections[0].is_empty()),
+                .visible_snapshot()
+                .is_some_and(|(_, s)| !s.selections[0].is_empty()),
             can_undo: self
                 .documents
                 .active()
-                .is_some_and(|d| d.history.can_undo()),
+                .is_some_and(|d| d.history.can_undo())
+                || self.composition().is_some(),
             can_redo: self
                 .documents
                 .active()
@@ -369,33 +369,39 @@ impl Render for Foundation {
                 el.on_action(cx.listener(|this, _: &actions::About, _, cx| this.request_about(cx)))
             })
             .when(ActionId::Undo.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|this, _: &actions::Undo, _, cx| {
-                    this.editor_action(ActionId::Undo, cx)
+                el.on_action(cx.listener(|this, _: &actions::Undo, window, cx| {
+                    this.editor_action(ActionId::Undo, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
                 }))
             })
             .when(ActionId::Redo.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|this, _: &actions::Redo, _, cx| {
-                    this.editor_action(ActionId::Redo, cx)
+                el.on_action(cx.listener(|this, _: &actions::Redo, window, cx| {
+                    this.editor_action(ActionId::Redo, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
                 }))
             })
             .when(ActionId::Cut.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|this, _: &actions::Cut, _, cx| {
-                    this.editor_action(ActionId::Cut, cx)
+                el.on_action(cx.listener(|this, _: &actions::Cut, window, cx| {
+                    this.editor_action(ActionId::Cut, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
                 }))
             })
             .when(ActionId::Copy.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|this, _: &actions::Copy, _, cx| {
-                    this.editor_action(ActionId::Copy, cx)
+                el.on_action(cx.listener(|this, _: &actions::Copy, window, cx| {
+                    this.editor_action(ActionId::Copy, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
                 }))
             })
             .when(ActionId::Paste.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|this, _: &actions::Paste, _, cx| {
-                    this.editor_action(ActionId::Paste, cx)
+                el.on_action(cx.listener(|this, _: &actions::Paste, window, cx| {
+                    this.editor_action(ActionId::Paste, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
                 }))
             })
             .when(ActionId::SelectAll.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|this, _: &actions::SelectAll, _, cx| {
-                    this.editor_action(ActionId::SelectAll, cx)
+                el.on_action(cx.listener(|this, _: &actions::SelectAll, window, cx| {
+                    this.editor_action(ActionId::SelectAll, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
                 }))
             })
             .when(self.menu_target.is_some() && self.dialog.is_none(), |el| {
@@ -495,6 +501,7 @@ impl Render for Foundation {
                     return;
                 }
                 this.editor_key(event, cx);
+                window.notify_text_input_changed(&this.focus_handle);
             }))
             .size_full()
             .flex()
@@ -506,6 +513,10 @@ impl Render for Foundation {
             .line_height(length(a.scales.typography.ui_md.line))
             .when(crate::measurement::enabled(), |el| {
                 el.child(crate::measurement::input_observer())
+            })
+            .when(crate::ime::logging(), |el| {
+                el.capture_key_down(|event, _, _| crate::ime::key_down(event))
+                    .capture_key_up(|event, _, _| crate::ime::key_up(event))
             })
             .child(self.toolbar(a, window))
             .child(

@@ -4,7 +4,7 @@ use gpui::{ClipboardItem, Entity};
 use gpui::{TestAppContext, VisualTestContext};
 use tempest_text::Selection;
 
-fn setup(
+pub(crate) fn setup(
     cx: &mut TestAppContext,
     text: &[u8],
 ) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
@@ -31,7 +31,7 @@ fn setup(
     let visual = VisualTestContext::from_window(window.into(), cx);
     (temp, owner, visual)
 }
-fn state(owner: &Entity<Foundation>, visual: &VisualTestContext) -> (String, Selection) {
+pub(crate) fn state(owner: &Entity<Foundation>, visual: &VisualTestContext) -> (String, Selection) {
     owner.read_with(visual, |view, _| {
         let doc = view.documents.active().unwrap();
         (

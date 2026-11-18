@@ -69,7 +69,7 @@ impl UndoHistory {
             self.break_group();
             return Ok(applied);
         }
-        let typing = kind == EditKind::Typing && is_single_character_edit(&applied);
+        let typing = kind == EditKind::Typing && is_typing_edit(&applied);
         let continues = typing
             && self.run.as_ref().is_some_and(|run| {
                 run.selections == applied.selections_before
@@ -128,7 +128,7 @@ impl UndoHistory {
     }
 }
 
-fn is_single_character_edit(applied: &AppliedTransaction) -> bool {
+fn is_typing_edit(applied: &AppliedTransaction) -> bool {
     let [edit] = applied.edits.as_slice() else {
         return false;
     };
@@ -142,7 +142,7 @@ fn is_single_character_edit(applied: &AppliedTransaction) -> bool {
         return false;
     }
     if edit.deleted_text.is_empty() {
-        edit.inserted_text.graphemes(true).count() == 1
+        !edit.inserted_text.is_empty()
             && before.head == edit.old_range.start
             && after.head == edit.new_range.end
     } else {

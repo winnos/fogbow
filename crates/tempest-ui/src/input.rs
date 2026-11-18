@@ -20,7 +20,10 @@ pub(crate) struct EditorInput {
     blink: CaretBlink,
     timer: Option<Task<()>>,
     pub drag: Option<DocumentId>,
-    goal: Option<usize>,
+    pub goal: Option<usize>,
+    pub composition: Option<crate::state::input::Composition>,
+    pub composition_generation: u64,
+    pub bounds: Option<(DocumentId, Bounds<Pixels>)>,
 }
 impl Default for EditorInput {
     fn default() -> Self {
@@ -30,11 +33,18 @@ impl Default for EditorInput {
             timer: None,
             drag: None,
             goal: None,
+            composition: None,
+            composition_generation: 0,
+            bounds: None,
         }
     }
 }
 impl Foundation {
+    pub(crate) fn input_now(&self) -> Duration {
+        self.input.epoch.elapsed()
+    }
     pub(crate) fn break_edit_run(&mut self) {
+        self.commit_composition();
         if let Some(doc) = self
             .documents
             .active
@@ -151,6 +161,14 @@ impl Foundation {
             return;
         }
         self.tooltips.hide_on_input();
+        if self.composition().is_some() {
+            if id == ActionId::Undo {
+                self.clear_composition();
+                self.reset_caret(cx);
+                return;
+            }
+            self.commit_composition();
+        }
         match id {
             ActionId::Paste => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -211,6 +229,13 @@ impl Foundation {
         if !self.editor_focused() {
             return;
         }
+        if self.composition().is_some()
+            && !event.keystroke.modifiers.platform
+            && !event.keystroke.modifiers.control
+        {
+            return;
+        }
+        self.commit_composition();
         let k = &event.keystroke;
         let m = k.modifiers;
         let movement = match (k.key.as_str(), m.platform, m.alt) {
@@ -261,7 +286,6 @@ impl Foundation {
             ("delete", false, false) => Some(EditCommand::Delete),
             ("enter", false, false) => Some(EditCommand::Newline),
             ("tab", false, false) => Some(EditCommand::Insert("\t")),
-            (_, false, _) => k.key_char.as_deref().map(EditCommand::Insert),
             _ => None,
         };
         if let Some(command) = command {
@@ -272,4 +296,4 @@ impl Foundation {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -23,7 +23,8 @@ pub(crate) struct EditorElement {
     viewport: Rc<RefCell<Viewport>>,
     focused: bool,
     caret_visible: bool,
-    version: u64,
+    version: (u64, u64),
+    marked: Option<std::ops::Range<usize>>,
 }
 #[derive(Clone)]
 struct TextSegment {
@@ -95,15 +96,19 @@ pub(crate) struct Layout {
 impl Foundation {
     pub(crate) fn editor(&self, focused: bool, cx: &Context<Self>) -> Option<EditorElement> {
         let doc = self.documents.active()?;
+        let (buffer, selections) = self.visible_snapshot()?;
         Some(EditorElement {
             owner: cx.entity(),
             document: doc.id,
-            buffer: doc.buffer.as_ref()?.snapshot(),
-            selections: doc.selections.clone(),
+            buffer,
+            selections,
             viewport: doc.viewport.clone(),
             focused,
             caret_visible: self.caret_visible(cx),
-            version: doc.version,
+            version: (doc.version, self.input.composition_generation),
+            marked: self
+                .composition()
+                .map(|c| c.range.start..c.range.start + c.text.len()),
         })
     }
     pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
@@ -205,6 +210,141 @@ fn line_index(
             .clone(),
     )
 }
+fn position_x(
+    buffer: &Buffer,
+    byte: usize,
+    cell: f32,
+    v: &mut Viewport,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> f32 {
+    let row = buffer.byte_to_line(byte);
+    let start = buffer.line_to_byte(row);
+    if let Some(index) = line_index(buffer, row, cell, v, a, window) {
+        shape_part(
+            buffer,
+            start,
+            &index.parts[index.at_byte(byte - start)],
+            a,
+            window,
+        )
+        .x_for_byte(byte - start)
+    } else {
+        let source = buffer.line(row).unwrap().to_string();
+        let (text, tabs) = expand_tabs(source.trim_end_matches('\n'));
+        f32::from(
+            shape(text, color(a.theme.color.text_primary), a, window)
+                .x_for_index(display_byte(byte - start, &tabs)),
+        )
+    }
+}
+impl Foundation {
+    pub(crate) fn input_range_bounds(
+        &self,
+        range: std::ops::Range<usize>,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Bounds<Pixels>> {
+        let doc = self.documents.active()?;
+        let (buffer, _) = self.visible_snapshot()?;
+        let a = cx.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let cell =
+            f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
+        let gutter = gutter_width(
+            buffer.line_count(),
+            cell,
+            s.metric.gutter_number_min_digits as usize,
+            s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
+        );
+        let start = buffer.utf16_offset_to_byte(range.start);
+        let row = buffer.byte_to_line(start);
+        let end = buffer
+            .utf16_offset_to_byte(range.end)
+            .min(if row + 1 < buffer.line_count() {
+                buffer.line_to_byte(row + 1) - 1
+            } else {
+                buffer.len_bytes()
+            })
+            .max(start);
+        let mut v = doc.viewport.borrow_mut();
+        let key = (doc.version, self.input.composition_generation);
+        if v.segment_version != Some(key) {
+            v.segments.clear();
+            v.segment_version = Some(key);
+        }
+        let left = position_x(&buffer, start, cell, &mut v, a, window);
+        let right = position_x(&buffer, end, cell, &mut v, a, window);
+        Some(Bounds::new(
+            bounds.origin
+                + point(
+                    length(gutter + left - v.x),
+                    length(s.space.step_1 + row as f32 * s.typography.code_md.line - v.y),
+                ),
+            size(
+                length((right - left).max(s.border.hairline)),
+                length(s.typography.code_md.line),
+            ),
+        ))
+    }
+    pub(crate) fn input_index_at(
+        &self,
+        point: Point<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<usize> {
+        let doc = self.documents.active()?;
+        let (document, bounds) = self.input.bounds?;
+        if document != doc.id {
+            return None;
+        }
+        let (buffer, _) = self.visible_snapshot()?;
+        let a = cx.global::<ThemeAdapter>();
+        let s = &a.scales;
+        let cell =
+            f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
+        let gutter = gutter_width(
+            buffer.line_count(),
+            cell,
+            s.metric.gutter_number_min_digits as usize,
+            s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
+        );
+        let mut v = doc.viewport.borrow_mut();
+        let key = (doc.version, self.input.composition_generation);
+        if v.segment_version != Some(key) {
+            v.segments.clear();
+            v.segment_version = Some(key);
+        }
+        let x = f32::from(point.x - bounds.origin.x) - gutter + v.x;
+        let row = ((f32::from(point.y - bounds.origin.y) - s.space.step_1 + v.y).max(0.)
+            / s.typography.code_md.line)
+            .floor() as usize;
+        let row = row.min(buffer.line_count() - 1);
+        let start = buffer.line_to_byte(row);
+        let byte = if let Some(index) = line_index(&buffer, row, cell, &mut v, a, window) {
+            let parts = &index.parts[index.visible(x, 0.)];
+            let part = parts
+                .iter()
+                .find(|p| p.x + p.width >= x)
+                .unwrap_or_else(|| parts.last().unwrap());
+            start + shape_part(&buffer, start, part, a, window).hit_test(x)
+        } else {
+            let source = buffer.line(row).unwrap().to_string();
+            let source = source.trim_end_matches('\n');
+            let (text, tabs) = expand_tabs(source);
+            start
+                + TextSegment {
+                    source: 0..source.len(),
+                    x: 0.,
+                    text: shape(text, color(a.theme.color.text_primary), a, window),
+                    tabs,
+                }
+                .hit_test(x)
+        };
+        Some(buffer.byte_to_utf16_offset(byte))
+    }
+}
 fn shape_part(
     buffer: &Buffer,
     row_start: usize,
@@ -293,26 +433,7 @@ impl Element for EditorElement {
         }
         // Reveal only after a caret move, never in response to a scroll.
         if v.reveal_caret {
-            let row_start = self.buffer.line_to_byte(caret_row);
-            let byte = selection.head - row_start;
-            let x =
-                if let Some(index) = line_index(&self.buffer, caret_row, cell, &mut v, a, window) {
-                    let part = shape_part(
-                        &self.buffer,
-                        row_start,
-                        &index.parts[index.at_byte(byte)],
-                        a,
-                        window,
-                    );
-                    part.x_for_byte(byte)
-                } else {
-                    let text = self.buffer.line(caret_row).unwrap().to_string();
-                    let (text, tabs) = expand_tabs(text.trim_end_matches('\n'));
-                    f32::from(
-                        shape(text, color(a.theme.color.text_primary), a, window)
-                            .x_for_index(display_byte(byte, &tabs)),
-                    )
-                };
+            let x = position_x(&self.buffer, selection.head, cell, &mut v, a, window);
             v.content_width = v.content_width.max(x + line_height);
             v.reveal(x, caret_row as f32 * line_height, line_height);
         }
@@ -475,6 +596,24 @@ impl Element for EditorElement {
                                     )
                                     .expect("editor glyph paint");
                             }
+                            if let Some(mark) = &self.marked {
+                                let start = mark.start.max(row.start);
+                                let end = mark.end.min(row.start + row.len);
+                                if start < end {
+                                    let left = row.x_for_byte(start - row.start);
+                                    let right = row.x_for_byte(end - row.start);
+                                    window.paint_quad(fill(
+                                        Bounds::new(
+                                            point(
+                                                x + length(left),
+                                                y + length(layout.line_height - s.border.hairline),
+                                            ),
+                                            size(length(right - left), length(s.border.hairline)),
+                                        ),
+                                        color(c.text_primary),
+                                    ));
+                                }
+                            }
                             if self.focused
                                 && self.caret_visible
                                 && self.buffer.byte_to_line(selection.head) == row.index
@@ -562,6 +701,17 @@ impl Element for EditorElement {
             });
             drop(v);
         });
+        self.owner.update(cx, |this, _| {
+            this.input.bounds = Some((self.document, bounds))
+        });
+        if self.focused {
+            let focus = self.owner.read(cx).focus_handle.clone();
+            window.handle_input(
+                &focus,
+                ElementInputHandler::new(bounds, self.owner.clone()),
+                cx,
+            );
+        }
         let document = self.document;
         let at = crate::measurement::now();
         crate::measurement::record(|m| m.text_drawn(document, at));

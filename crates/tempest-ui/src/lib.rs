@@ -23,3 +23,5 @@ mod toolbar;
 mod editor;
 
 mod input;
+
+mod ime;
