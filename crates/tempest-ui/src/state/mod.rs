@@ -13,3 +13,6 @@ pub mod tree;
 pub mod measurement;
 
 pub mod stripe;
+
+pub mod documents;
+pub mod dialog;

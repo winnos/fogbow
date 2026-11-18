@@ -107,6 +107,12 @@ fn main() {
                     if let Some(scene) = scene {
                         for step in scene.steps {
                             match step {
+                                tempest_ui::state::scenes::Step::MainDocuments => {
+                                    view.arrange_documents(false, cx)
+                                }
+                                tempest_ui::state::scenes::Step::DirtyClose => {
+                                    view.arrange_documents(true, cx)
+                                }
                                 tempest_ui::state::scenes::Step::ToggleProject => {
                                     view.toggle_project(window, cx)
                                 }

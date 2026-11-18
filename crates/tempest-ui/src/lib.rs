@@ -10,3 +10,8 @@ pub mod tooltip;
 pub mod tree;
 
 pub mod measurement;
+
+pub mod dialog;
+mod tabs;
+
+mod document_view;

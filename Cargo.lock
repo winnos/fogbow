@@ -6345,6 +6345,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempest-project",
  "tempest-syntax",
+ "tempest-text",
  "tempfile",
 ]
 

@@ -8,7 +8,7 @@ use crate::{
         stripe::{BUTTONS, Button, Group, ProjectPanel},
         tooltip::Content,
     },
-    theme_adapter::{ThemeAdapter, color, length, shadow, weight},
+    theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
 use std::path::PathBuf;
@@ -19,11 +19,16 @@ pub struct Foundation {
     focus_handle: FocusHandle,
     specimen: bool,
     font_sample_recorded: bool,
-    about_open: bool,
-    tooltips: TooltipHost,
+    pub(crate) dialog: Option<crate::state::dialog::Dialog>,
+    pub(crate) documents: crate::state::documents::Documents,
+    pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
+    pub(crate) tab_scroll: ScrollHandle,
+    pub(crate) project_root: Option<PathBuf>,
+    pub(crate) tooltips: TooltipHost,
     project: Option<Entity<ProjectTree>>,
-    requested_file: Option<PathBuf>,
     panel: ProjectPanel,
+    pub(crate) document_scene: Option<bool>,
+    pub(crate) document_scene_ready: bool,
 }
 
 impl Foundation {
@@ -35,9 +40,14 @@ impl Foundation {
             focus_handle,
             specimen: false,
             font_sample_recorded: false,
-            about_open: false,
+            document_scene: None,
+            document_scene_ready: false,
+            dialog: None,
+            documents: Default::default(),
+            hovered_tab: None,
+            tab_scroll: ScrollHandle::new(),
+            project_root: None,
             project: None,
-            requested_file: None,
             panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
         };
@@ -67,10 +77,10 @@ impl Foundation {
     }
 
     pub fn open_project(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.project_root = Some(root.clone());
         let project = cx.new(|cx| ProjectTree::new(root, cx));
         cx.subscribe(&project, |this, _, request: &OpenFileRequest, cx| {
-            this.requested_file = Some(request.0.clone());
-            cx.notify();
+            this.open_document(request.0.clone(), cx);
         })
         .detach();
         self.project = Some(project);
@@ -102,6 +112,7 @@ impl Foundation {
         self.project
             .as_ref()
             .is_some_and(|tree| tree.read(cx).scene_ready())
+            && (self.document_scene.is_none() || self.document_scene_ready)
     }
 
     pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -153,12 +164,15 @@ impl Foundation {
 
     pub fn request_about(&mut self, cx: &mut Context<Self>) {
         self.tooltips.hide_on_input();
-        self.about_open = true;
+        self.dialog = Some(crate::state::dialog::Dialog::notice(
+            ActionId::About.spec().title.into(),
+            format!("Tempest {}", env!("CARGO_PKG_VERSION")),
+        ));
         cx.notify();
     }
 
     pub fn dismiss_about(&mut self, cx: &mut Context<Self>) {
-        self.about_open = false;
+        self.dialog = None;
         cx.notify();
     }
 
@@ -247,79 +261,16 @@ impl Foundation {
 
     fn action_context(&self) -> ActionContext {
         ActionContext {
-            dialog_open: self.about_open,
+            dialog_open: self.dialog.is_some(),
+            has_active_tab: self.documents.active.is_some(),
+            read_only: self
+                .documents
+                .active()
+                .is_some_and(|d| d.read_only_reason.is_some()),
+            tab_count: self.documents.tabs.len(),
+            dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             ..Default::default()
         }
-    }
-
-    fn about_dialog(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Div {
-        div()
-            .absolute()
-            .top(length(a.scales.space.step_0))
-            .left(length(a.scales.space.step_0))
-            .size_full()
-            .bg(color(a.theme.color.surface_scrim))
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .absolute()
-                    .top(relative(a.scales.metric.dialog_top_fraction))
-                    .w(length(a.scales.metric.dialog_width))
-                    .p(length(a.scales.space.step_5))
-                    .pb(length(a.scales.space.step_4))
-                    .bg(color(a.theme.color.surface_overlay))
-                    .rounded(length(a.scales.radius.lg))
-                    .shadow(shadow(a.theme.shadow.dialog))
-                    .border(length(a.theme.shadow.dialog.ring.width))
-                    .border_color(color(a.theme.shadow.dialog.ring.color))
-                    .flex()
-                    .flex_col()
-                    .gap(length(a.scales.space.step_4))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(length(a.scales.space.step_2))
-                            .child(
-                                svg()
-                                    .path("icons/info.svg")
-                                    .size(length(a.scales.metric.icon_lg))
-                                    .text_color(color(a.theme.color.accent_fg)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(length(a.scales.typography.ui_lg.size))
-                                    .line_height(length(a.scales.typography.ui_lg.line))
-                                    .child(ActionId::About.spec().title),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_color(color(a.theme.color.text_secondary))
-                            .child(format!("Tempest {}", env!("CARGO_PKG_VERSION"))),
-                    )
-                    .child(
-                        div().flex().justify_end().child(
-                            div()
-                                .id("about-ok")
-                                .h(length(a.scales.metric.button_height))
-                                .min_w(length(a.scales.metric.button_min_width))
-                                .px(length(a.scales.space.step_3))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(length(a.scales.radius.md))
-                                .bg(color(a.theme.color.accent_base))
-                                .text_color(color(a.theme.color.text_on_accent))
-                                .font_weight(weight(&a.scales.typography.ui_md_strong))
-                                .border(length(a.scales.border.focus))
-                                .border_color(color(a.theme.color.focus_ring))
-                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_about(cx)))
-                                .child("OK"),
-                        ),
-                    ),
-            )
     }
 }
 
@@ -365,6 +316,13 @@ impl Render for Foundation {
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|_, _: &actions::Quit, _, cx| cx.quit()))
             })
+            .when(ActionId::CloseTab.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::CloseTab, _, cx| {
+                    if let Some(id) = this.documents.active {
+                        this.close_document(id, cx);
+                    }
+                }))
+            })
             .when(ActionId::Project.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Project, window, cx| {
                     this.toggle_project(window, cx)
@@ -386,7 +344,7 @@ impl Render for Foundation {
                 }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if this.about_open {
+                if this.dialog.is_some() {
                     return;
                 }
                 if event.pressed_button.is_some() {
@@ -416,9 +374,13 @@ impl Render for Foundation {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.tooltips.hide_on_input();
                 cx.notify();
-                if this.about_open {
-                    if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
-                        this.dismiss_about(cx);
+                if let Some(dialog) = &mut this.dialog {
+                    if let Some(choice) = dialog.key(
+                        &event.keystroke.key,
+                        event.keystroke.modifiers.platform,
+                        event.keystroke.modifiers.shift,
+                    ) {
+                        this.respond_dialog(choice, cx);
                     }
                     cx.stop_propagation();
                 }
@@ -502,14 +464,7 @@ impl Render for Foundation {
                                     this.focus_region(FocusRegion::Editor, window, cx)
                                 }),
                             )
-                            .child(
-                                div()
-                                    .id("tabstrip")
-                                    .flex_shrink_0()
-                                    .h(length(a.scales.metric.tabstrip_height))
-                                    .border_b(length(a.scales.border.hairline))
-                                    .border_color(color(a.theme.color.border_subtle)),
-                            )
+                            .child(self.tabstrip(a, cx))
                             .child(
                                 div()
                                     .id("editor-region")
@@ -527,7 +482,13 @@ impl Render for Foundation {
                     .border_color(color(a.theme.color.border_subtle)),
             )
             .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))
-            .when(self.about_open, |el| el.child(self.about_dialog(a, cx)))
+            .when_some(self.dialog.as_ref(), |el, dialog| {
+                let weak = cx.entity().downgrade();
+                el.child(crate::dialog::render(dialog, a, move |choice, _, cx| {
+                    weak.update(cx, |this, cx| this.respond_dialog(choice, cx))
+                        .ok();
+                }))
+            })
             .into_any_element()
     }
 }
@@ -619,5 +580,226 @@ mod stripe_tests {
                 assert!(!window.is_action_available(actions::action(button.action).as_ref(), app));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod document_tests {
+    use super::Foundation;
+    use crate::{actions, state::theme::Appearance, theme_adapter::ThemeAdapter};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use tempest_text::{Change, EditKind, SelectionSet, Transaction};
+    fn initialize(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            app.bind_keys(actions::key_bindings(app));
+        });
+    }
+    #[gpui::test]
+    fn arranged_documents_keep_the_first_tab_active_and_its_indicator_inside(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join("src/session")).unwrap();
+        for path in ["src/session/store.ts", "src/view.tsx", "bad-utf8.ts"] {
+            std::fs::write(
+                temp.path().join(path),
+                if path == "bad-utf8.ts" {
+                    vec![255]
+                } else {
+                    b"a".to_vec()
+                },
+            )
+            .unwrap();
+        }
+        initialize(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(temp.path().into(), cx);
+            shell.arrange_documents(false, cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.document_scene_ready);
+            assert_eq!(shell.documents.active, Some(1));
+            assert!(shell.documents.tabs[0].dirty);
+            assert!(shell.documents.tabs[2].read_only_reason.is_some());
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let tab = visual.debug_bounds("document-tab-1").unwrap();
+        let indicator = visual.debug_bounds("tab-indicator-1").unwrap();
+        assert!(indicator.left() >= tab.left() && indicator.right() <= tab.right());
+        assert_eq!(indicator.top(), tab.top());
+    }
+    #[gpui::test]
+    fn file_open_returns_while_a_real_fifo_read_is_blocked(cx: &mut TestAppContext) {
+        use std::{
+            ffi::CString,
+            os::unix::ffi::OsStrExt,
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+                mpsc,
+            },
+            time::Duration,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("delayed.ts");
+        let native = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // The FIFO is a real filesystem read that cannot finish until its writer starts.
+        assert_eq!(unsafe { libc::mkfifo(native.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = mpsc::channel();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let timeout = timed_out.clone();
+        let writer_path = path.clone();
+        let writer = std::thread::spawn(move || {
+            if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                timeout.store(true, Ordering::SeqCst);
+            }
+            std::fs::write(writer_path, b"a").unwrap();
+        });
+        initialize(cx);
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let shell = window.root(cx).unwrap();
+        shell.update(cx, |shell, cx| shell.open_document(path, cx));
+        tx.send(()).ok();
+        assert!(
+            !timed_out.load(Ordering::SeqCst),
+            "the UI waited for the file reader"
+        );
+        cx.run_until_parked();
+        writer.join().unwrap();
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell
+                    .documents
+                    .active()
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .serialize(),
+                "a"
+            )
+        });
+    }
+    #[gpui::test]
+    fn clicking_a_file_opens_a_tab_and_cmd_w_closes_it(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("a.ts"), "a").unwrap();
+        initialize(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(temp.path().into(), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let row = visual.debug_bounds("tree-row-0").unwrap();
+        visual.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        shell.read_with(&visual, |shell, _| {
+            assert_eq!(shell.documents.tabs.len(), 1);
+            assert!(shell.documents.active().unwrap().buffer.is_some());
+        });
+        visual.simulate_keystrokes("cmd-w");
+        visual.run_until_parked();
+        assert!(shell.read_with(&visual, |shell, _| shell.documents.tabs.is_empty()));
+    }
+    #[gpui::test]
+    fn switching_tab_scrolls_it_into_view(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        for index in 0..30 {
+            std::fs::write(temp.path().join(format!("module-{index:02}.ts")), "a").unwrap();
+        }
+        initialize(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            for index in 0..30 {
+                shell.open_document(temp.path().join(format!("module-{index:02}.ts")), cx);
+            }
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        for index in [0, 29, 0] {
+            let id = shell.read_with(&visual, |shell, _| shell.documents.tabs[index].id);
+            visual.update(|window, cx| {
+                shell.update(cx, |shell, cx| shell.switch_document(id, window, cx))
+            });
+            visual.run_until_parked();
+            let bounds = visual
+                .debug_bounds(if index == 29 {
+                    "document-tab-30"
+                } else {
+                    "document-tab-1"
+                })
+                .unwrap();
+            let viewport = visual.update(|window, _| window.viewport_size());
+            let a = ThemeAdapter::new(Appearance::Dark);
+            assert!(
+                f32::from(bounds.left())
+                    >= a.scales.metric.stripe_width + a.scales.metric.tree_width_default - 1.
+            );
+            assert!(bounds.right() <= viewport.width);
+        }
+    }
+    #[gpui::test]
+    fn dirty_dialog_keys_save_cancel_and_discard(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        initialize(cx);
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let shell = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        for (name, key) in [
+            ("cancel.ts", "escape"),
+            ("discard.ts", "cmd-d"),
+            ("save.ts", "enter"),
+        ] {
+            let path = temp.path().join(name);
+            std::fs::write(&path, "a").unwrap();
+            visual.update(|_, cx| {
+                shell.update(cx, |shell, cx| shell.open_document(path.clone(), cx))
+            });
+            visual.run_until_parked();
+            let id = shell.read_with(&visual, |shell, _| shell.documents.active.unwrap());
+            visual.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    let doc = shell.documents.get_mut(id).unwrap();
+                    doc.apply(
+                        &Transaction::new(
+                            vec![Change::new(0..0, "x")],
+                            SelectionSet::caret(0),
+                            SelectionSet::caret(1),
+                        ),
+                        EditKind::Isolated,
+                        std::time::Duration::ZERO,
+                    )
+                    .unwrap();
+                    shell.close_document(id, cx);
+                })
+            });
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("modal-panel").is_some());
+            visual.simulate_keystrokes(key);
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("modal-panel").is_none());
+            if name == "cancel.ts" {
+                assert!(
+                    shell.read_with(&visual, |shell, _| shell.documents.get(id).unwrap().dirty)
+                );
+            } else {
+                assert!(shell.read_with(&visual, |shell, _| shell.documents.get(id).is_none()));
+            }
+            assert_eq!(
+                std::fs::read_to_string(path).unwrap(),
+                if name == "save.ts" { "xa" } else { "a" }
+            );
+        }
     }
 }

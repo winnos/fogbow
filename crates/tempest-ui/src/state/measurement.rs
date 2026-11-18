@@ -39,6 +39,7 @@ pub struct MemoryMark {
 }
 #[derive(Debug, Default, Serialize)]
 pub struct FileTiming {
+    pub document: u64,
     pub path: String,
     pub requested: f64,
     pub text: Option<f64>,

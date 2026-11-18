@@ -9,6 +9,8 @@ pub enum Step {
     LongNameTree,
     FocusEditor,
     ToggleProject,
+    MainDocuments,
+    DirtyClose,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -19,10 +21,28 @@ pub struct Scene {
 }
 pub const SCENES: &[Scene] = &[
     Scene {
-        name: "project-hidden",
-        tree_required: false,
+        name: "dialog-dirty-close",
+        tree_required: true,
         tooltip_required: false,
-        steps: &[Step::ShowShell, Step::ToggleProject],
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::DirtyClose,
+            Step::FocusEditor,
+        ],
+    },
+    Scene {
+        name: "project-hidden",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::ToggleProject,
+        ],
     },
     Scene {
         name: "perf-open",
@@ -58,7 +78,12 @@ pub const SCENES: &[Scene] = &[
         name: "main",
         tree_required: true,
         tooltip_required: false,
-        steps: &[Step::ShowShell, Step::MainTree, Step::FocusEditor],
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+        ],
     },
     Scene {
         name: "tree-stress",

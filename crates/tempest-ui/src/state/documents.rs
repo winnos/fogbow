@@ -1,0 +1,327 @@
+//! Document ownership, canonical identity, and the single transaction boundary.
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tempest_project::{DocumentKey, FileState, OpenedFile, SaveError};
+use tempest_text::{AppliedTransaction, Buffer, EditKind, SelectionSet, Transaction, UndoHistory};
+
+pub type DocumentId = u64;
+pub struct Document {
+    pub id: DocumentId,
+    pub path: PathBuf,
+    pub file: Option<FileState>,
+    canonical: Option<DocumentKey>,
+    pub buffer: Option<Buffer>,
+    pub selections: SelectionSet,
+    pub history: UndoHistory,
+    pub dirty: bool,
+    pub version: u64,
+    pub read_only_reason: Option<String>,
+    pub error: Option<String>,
+}
+impl Document {
+    pub fn key(&self) -> Option<&DocumentKey> {
+        self.canonical.as_ref()
+    }
+    pub fn name(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+    /// All text changes, including replay and composition commits, enter here.
+    pub fn apply(
+        &mut self,
+        transaction: &Transaction,
+        kind: EditKind,
+        now: Duration,
+    ) -> Result<AppliedTransaction, String> {
+        if let Some(reason) = &self.read_only_reason {
+            return Err(reason.clone());
+        }
+        let buffer = self.buffer.as_mut().ok_or("The file is still loading")?;
+        let record = self
+            .history
+            .apply(transaction, buffer, &mut self.selections, kind, now)
+            .map_err(|e| e.to_string())?;
+        if !record.edits.is_empty() {
+            self.dirty = true;
+            self.version += 1;
+        }
+        Ok(record)
+    }
+}
+#[derive(Clone)]
+pub struct OpenRequest {
+    pub id: DocumentId,
+    pub path: PathBuf,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum CloseDecision {
+    Closed,
+    Ask(DocumentId),
+}
+#[derive(Default)]
+pub struct Documents {
+    pub tabs: Vec<Document>,
+    pub active: Option<DocumentId>,
+    next: DocumentId,
+}
+impl Documents {
+    /// No filesystem operation happens here; canonicalisation belongs to the reader.
+    pub fn request_open(
+        &mut self,
+        path: PathBuf,
+        read_only_reason: Option<String>,
+    ) -> Option<OpenRequest> {
+        if let Some(doc) = self
+            .tabs
+            .iter_mut()
+            .find(|d| d.path == path || d.key().is_some_and(|key| key.path() == path))
+        {
+            if read_only_reason.is_some() {
+                doc.read_only_reason = read_only_reason;
+            }
+            self.active = Some(doc.id);
+            return None;
+        }
+        self.next += 1;
+        let id = self.next;
+        self.tabs.push(Document {
+            id,
+            path: path.clone(),
+            file: None,
+            canonical: None,
+            buffer: None,
+            selections: SelectionSet::default(),
+            history: UndoHistory::new(Duration::from_millis(500)),
+            dirty: false,
+            version: 0,
+            read_only_reason,
+            error: None,
+        });
+        self.active = Some(id);
+        Some(OpenRequest { id, path })
+    }
+    pub fn complete_open(&mut self, id: DocumentId, result: Result<OpenedFile, String>) {
+        let Some(index) = self.tabs.iter().position(|d| d.id == id) else {
+            return;
+        };
+        match result {
+            Ok(opened) => {
+                if let Some(existing) = self
+                    .tabs
+                    .iter()
+                    .find(|d| d.id != id && d.key() == Some(opened.disk.key()))
+                    .map(|d| d.id)
+                {
+                    let reason = self.tabs[index].read_only_reason.clone();
+                    self.tabs.remove(index);
+                    if reason.is_some() {
+                        self.get_mut(existing).unwrap().read_only_reason = reason;
+                    }
+                    if self.active == Some(id) {
+                        self.active = Some(existing);
+                    }
+                    return;
+                }
+                let doc = &mut self.tabs[index];
+                doc.path = opened.disk.key().path().to_owned();
+                if doc.read_only_reason.is_none() {
+                    doc.read_only_reason = opened.disk.read_only_reason().map(str::to_owned);
+                }
+                doc.canonical = Some(opened.disk.key().clone());
+                doc.file = Some(opened.disk);
+                doc.buffer = Some(opened.buffer);
+            }
+            Err(error) => self.tabs[index].error = Some(error),
+        }
+    }
+    pub fn get(&self, id: DocumentId) -> Option<&Document> {
+        self.tabs.iter().find(|d| d.id == id)
+    }
+    pub fn get_mut(&mut self, id: DocumentId) -> Option<&mut Document> {
+        self.tabs.iter_mut().find(|d| d.id == id)
+    }
+    pub fn active(&self) -> Option<&Document> {
+        self.get(self.active?)
+    }
+    pub fn switch(&mut self, id: DocumentId) {
+        if self.get(id).is_some() {
+            self.active = Some(id);
+        }
+    }
+    pub fn request_close(&mut self, id: DocumentId) -> CloseDecision {
+        if self.get(id).is_some_and(|d| d.dirty) {
+            CloseDecision::Ask(id)
+        } else {
+            self.close(id);
+            CloseDecision::Closed
+        }
+    }
+    pub fn close(&mut self, id: DocumentId) {
+        if let Some(index) = self.tabs.iter().position(|d| d.id == id) {
+            self.tabs.remove(index);
+            if self.active == Some(id) {
+                self.active = self
+                    .tabs
+                    .get(index.min(self.tabs.len().saturating_sub(1)))
+                    .map(|d| d.id);
+            }
+        }
+    }
+    pub fn description(&self, id: DocumentId, root: &Path) -> Option<String> {
+        let doc = self.get(id)?;
+        if self
+            .tabs
+            .iter()
+            .filter(|d| d.path.file_name() == doc.path.file_name())
+            .count()
+            < 2
+        {
+            return None;
+        }
+        Some(
+            doc.path
+                .parent()?
+                .strip_prefix(root)
+                .unwrap_or(doc.path.parent()?)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+    pub fn complete_save(
+        &mut self,
+        id: DocumentId,
+        version: u64,
+        result: Result<FileState, (FileState, SaveError)>,
+    ) -> Result<bool, String> {
+        let Some(doc) = self.get_mut(id) else {
+            return Ok(false);
+        };
+        match result {
+            Ok(disk) => {
+                doc.file = Some(disk);
+                doc.dirty = doc.version != version;
+                Ok(!doc.dirty)
+            }
+            Err((disk, error)) => {
+                doc.file = Some(disk);
+                Err(error.to_string())
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempest_text::{Change, SelectionSet};
+    fn open(docs: &mut Documents, path: &Path) -> DocumentId {
+        let req = docs.request_open(path.into(), None).unwrap();
+        docs.complete_open(
+            req.id,
+            tempest_project::open_file(path).map_err(|e| e.to_string()),
+        );
+        req.id
+    }
+    fn edit(doc: &mut Document) -> Result<AppliedTransaction, String> {
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..0, "x")],
+                SelectionSet::caret(0),
+                SelectionSet::caret(1),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+    }
+    #[test]
+    fn opening_same_canonical_path_twice_returns_same_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "a").unwrap();
+        let alias = temp.path().join("alias.ts");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let second = open(&mut docs, &alias);
+        assert_ne!(id, second);
+        assert_eq!(docs.tabs.len(), 1);
+        assert_eq!(docs.active, Some(id));
+    }
+    #[test]
+    fn apply_transaction_is_rejected_on_read_only_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("bad.ts");
+        std::fs::write(&path, [255]).unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let doc = docs.get_mut(id).unwrap();
+        let before = doc.buffer.as_ref().unwrap().serialize();
+        assert!(edit(doc).is_err());
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), before);
+        assert!(!doc.dirty);
+    }
+    #[test]
+    fn closing_dirty_document_requires_a_decision() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "a").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        edit(docs.get_mut(id).unwrap()).unwrap();
+        assert_eq!(docs.request_close(id), CloseDecision::Ask(id));
+        assert!(docs.get(id).is_some());
+        docs.close(id);
+        assert!(docs.tabs.is_empty());
+    }
+    #[test]
+    fn failed_or_conflicting_save_keeps_document_open_and_dirty() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "a").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        edit(docs.get_mut(id).unwrap()).unwrap();
+        let doc = docs.get_mut(id).unwrap();
+        let mut disk = doc.file.take().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let error = disk.save(doc.buffer.as_ref().unwrap(), false).unwrap_err();
+        let version = doc.version;
+        assert!(docs.complete_save(id, version, Err((disk, error))).is_err());
+        assert!(docs.get(id).unwrap().dirty);
+        assert_eq!(docs.active, Some(id));
+        let doc = docs.get_mut(id).unwrap();
+        let mut disk = doc.file.take().unwrap();
+        let version = doc.version;
+        std::fs::create_dir(&path).unwrap();
+        let error = disk.save(doc.buffer.as_ref().unwrap(), true).unwrap_err();
+        assert!(matches!(error, SaveError::Io(_)));
+        assert!(docs.complete_save(id, version, Err((disk, error))).is_err());
+        assert!(docs.get(id).unwrap().dirty);
+    }
+    #[test]
+    fn tab_description_appears_only_for_same_named_open_files() {
+        let mut docs = Documents::default();
+        let root = Path::new("/repo");
+        let first = docs.request_open(root.join("one/a.ts"), None).unwrap().id;
+        assert!(docs.description(first, root).is_none());
+        docs.request_open(root.join("two/a.ts"), None);
+        assert_eq!(docs.description(first, root).as_deref(), Some("one"));
+    }
+    #[test]
+    fn open_request_returns_before_the_file_is_read() {
+        let mut docs = Documents::default();
+        let path = PathBuf::from("/a path that cannot exist/file.ts");
+        let req = docs.request_open(path.clone(), None).unwrap();
+        assert_eq!(req.path, path);
+        assert!(docs.get(req.id).unwrap().buffer.is_none());
+        assert_eq!(docs.active, Some(req.id));
+        docs.close(req.id);
+        docs.complete_open(req.id, Err("late failure".into()));
+        assert!(docs.tabs.is_empty());
+    }
+}
