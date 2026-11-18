@@ -21,3 +21,14 @@ allow = ["CC0-1.0"]
 name = "option-ext"
 version = "=0.2.0"
 allow = ["MPL-2.0"]
+
+# Narrow approval for unmodified native-platform dependencies.
+[[licenses.exceptions]]
+name = "cbindgen"
+version = "=0.28.0"
+allow = ["MPL-2.0"]
+
+[[licenses.exceptions]]
+name = "dwrote"
+version = "=0.11.5"
+allow = ["MPL-2.0"]
