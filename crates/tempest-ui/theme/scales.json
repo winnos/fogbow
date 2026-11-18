@@ -1,0 +1,172 @@
+{
+  "font": {
+    "ui": {
+      "family": "system-ui (SF Pro on macOS)",
+      "gpui": ".SystemUIFont",
+      "bundled": false,
+      "licence": "OS-provided, not redistributed"
+    },
+    "code": {
+      "family": "IBM Plex Mono",
+      "bundled": true,
+      "weights": [
+        "400",
+        "400 italic",
+        "600"
+      ],
+      "licence": "OFL-1.1",
+      "fallback": [
+        "SF Mono",
+        "Menlo"
+      ]
+    }
+  },
+  "type": {
+    "ui.xs": {
+      "size": 11,
+      "line": 14,
+      "weight": 400
+    },
+    "ui.sm": {
+      "size": 12,
+      "line": 16,
+      "weight": 400
+    },
+    "ui.md": {
+      "size": 13,
+      "line": 18,
+      "weight": 400
+    },
+    "ui.md.strong": {
+      "size": 13,
+      "line": 18,
+      "weight": 600
+    },
+    "ui.lg": {
+      "size": 15,
+      "line": 20,
+      "weight": 600
+    },
+    "code.md": {
+      "size": 13,
+      "line": 20,
+      "weight": 400
+    },
+    "code.sm": {
+      "size": 12,
+      "line": 18,
+      "weight": 400
+    },
+    "ui.xs.strong": {
+      "size": 11,
+      "line": 14,
+      "weight": 600
+    },
+    "ui.sm.strong": {
+      "size": 12,
+      "line": 16,
+      "weight": 600
+    }
+  },
+  "space": {
+    "0": 0,
+    "0.5": 2,
+    "1": 4,
+    "1.5": 6,
+    "2": 8,
+    "3": 12,
+    "4": 16,
+    "5": 20,
+    "6": 24,
+    "8": 32
+  },
+  "radius": {
+    "none": 0,
+    "xs": 2,
+    "sm": 4,
+    "md": 6,
+    "lg": 10,
+    "full": 999
+  },
+  "border": {
+    "hairline": 1,
+    "focus": 2,
+    "indicator": 2,
+    "focus-offset": 2
+  },
+  "motion": {
+    "instant": 0,
+    "hover.ms": 80,
+    "press.ms": 60,
+    "chevron.ms": 100,
+    "popover.in.ms": 120,
+    "popover.out.ms": 80,
+    "dialog.in.ms": 150,
+    "dialog.out.ms": 100,
+    "hover-card.delay.ms": 350,
+    "tooltip.delay.ms": 600,
+    "caret.blink.after.ms": 500,
+    "caret.blink.period.ms": 1060,
+    "easing.out": "cubic-bezier(0.2, 0, 0, 1)",
+    "reduced-motion": "all durations 0 except caret blink",
+    "submenu.open.delay.ms": 150,
+    "menu.close.ms": 0,
+    "spinner.period.ms": 1000
+  },
+  "metric": {
+    "titlebar.height": 38,
+    "tabstrip.height": 34,
+    "statusbar.height": 24,
+    "tree.width.default": 248,
+    "tree.width.min": 180,
+    "tree.row.height": 24,
+    "tree.indent": 12,
+    "tree.chevron.box": 16,
+    "icon.sm": 14,
+    "icon.md": 16,
+    "icon.stroke": 1.5,
+    "tab.padding-x": 12,
+    "tab.min-width": 96,
+    "tab.max-width": 220,
+    "tab.close.box": 18,
+    "gutter.marker-lane": 14,
+    "gutter.number-min-digits": 3,
+    "gutter.pad-left": 4,
+    "gutter.pad-right": 16,
+    "caret.width": 2,
+    "squiggle.thickness": 1,
+    "hovercard.max-width": 520,
+    "dialog.width": 440,
+    "button.height": 28,
+    "scrollbar.width": 10,
+    "toolbar.button.width": 26,
+    "toolbar.button.height": 24,
+    "toolbar.widget.height": 24,
+    "toolbar.widget.max-width": 220,
+    "stripe.width": 40,
+    "stripe.button.size": 28,
+    "menu.min-width": 220,
+    "menu.max-width": 360,
+    "menu.row.height": 24,
+    "menu.inset": 4,
+    "menu.row.padding-x": 8,
+    "menu.shortcut.gap": 24,
+    "menu.separator.gap": 4,
+    "menu.chevron.size": 14,
+    "tooltip.max-width": 280,
+    "tree.header.height": 28,
+    "tree.header.tracking-em": 0.06,
+    "tab.dirty-dot": 8,
+    "tab.lock": 12,
+    "gutter.marker-dot": 7,
+    "status.dot": 7,
+    "squiggle.offset": 3,
+    "squiggle.wavelength": 4,
+    "squiggle.amplitude": 1.5,
+    "squiggle.dot": 2,
+    "icon.lg": 20,
+    "button.min-width": 88,
+    "dialog.top-fraction": 0.22,
+    "scrollbar.inset": 2
+  }
+}

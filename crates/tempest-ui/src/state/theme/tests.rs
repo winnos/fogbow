@@ -1,0 +1,126 @@
+use super::*;
+use serde_json::Value;
+
+fn sources() -> [&'static str; 3] {
+    [
+        Theme::source(Appearance::Dark),
+        Theme::source(Appearance::Light),
+        Scales::SOURCE,
+    ]
+}
+fn key_paths(value: &Value, prefix: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    if let Some(object) = value.as_object() {
+        for (key, child) in object {
+            let path = format!("{prefix}/{key}");
+            paths.push(path.clone());
+            paths.extend(key_paths(child, &path));
+        }
+    }
+    paths.sort();
+    paths
+}
+fn valid(index: usize, value: Value) -> bool {
+    if index == 2 {
+        serde_json::from_value::<Scales>(value).is_ok()
+    } else {
+        serde_json::from_value::<Theme>(value).is_ok()
+    }
+}
+#[test]
+fn both_themes_parse_and_have_identical_key_sets() {
+    Theme::load(Appearance::Dark).unwrap();
+    Theme::load(Appearance::Light).unwrap();
+    Scales::load().unwrap();
+    let dark: Value = serde_json::from_str(sources()[0]).unwrap();
+    let light: Value = serde_json::from_str(sources()[1]).unwrap();
+    assert_eq!(key_paths(&dark, ""), key_paths(&light, ""));
+}
+#[test]
+fn unknown_or_missing_token_key_fails_to_load() {
+    for (index, source) in sources().into_iter().enumerate() {
+        let original: Value = serde_json::from_str(source).unwrap();
+        assert!(valid(index, original.clone()));
+        for path in key_paths(&original, "") {
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            let mut missing = original.clone();
+            missing
+                .pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove(key);
+            assert!(!valid(index, missing), "accepted missing {path}");
+            let mut unknown = original.clone();
+            unknown
+                .pointer_mut(parent)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert("unexpected-token".into(), Value::Null);
+            assert!(!valid(index, unknown), "accepted unknown field at {parent}");
+        }
+    }
+}
+#[test]
+fn every_listed_contrast_pair_meets_its_minimum() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        for pair in Theme::load(appearance).unwrap().contrast_pairs() {
+            assert!(
+                pair.ratio >= pair.minimum,
+                "{appearance:?}: {} on {}: {:.3} < {}",
+                pair.foreground,
+                pair.background,
+                pair.ratio,
+                pair.minimum
+            );
+        }
+    }
+}
+#[test]
+fn syntax_lookup_uses_longest_prefix_and_falls_back_to_variable() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let theme = Theme::load(appearance).unwrap();
+        let syntax = &theme.syntax;
+        assert_eq!(
+            syntax.color_for("@string.special.key.extra"),
+            syntax.string_special_key.color
+        );
+        assert_eq!(syntax.color_for("function.unknown"), syntax.function.color);
+        assert_eq!(
+            syntax.color_for("unrecognised.capture"),
+            syntax.variable.color
+        );
+    }
+}
+#[test]
+fn shadow_strings_parse_to_offset_blur_colour_ring() {
+    let dark = Theme::load(Appearance::Dark).unwrap();
+    assert_eq!(
+        dark.shadow.popover,
+        Shadow {
+            offset: [0., 8.],
+            blur: 24.,
+            color: Color::parse("#00000073").unwrap(),
+            ring: Ring {
+                width: 1.,
+                color: Color::parse("#2B313D").unwrap()
+            }
+        }
+    );
+    let light = Theme::load(Appearance::Light).unwrap();
+    assert_eq!(light.shadow.dialog.offset, [0., 16.]);
+    assert_eq!(light.shadow.dialog.blur, 48.);
+    assert_eq!(light.shadow.dialog.ring.width, 1.);
+    assert_eq!(
+        light.shadow.dialog.ring.color,
+        Color::parse("#AEB7C6").unwrap()
+    );
+    for invalid in [
+        "0 8px 24px #00000073",
+        "0 8px -1px #00000073, 0 0 0 1px #2B313D",
+        "0 NaN 24px #00000073, 0 0 0 1px #2B313D",
+    ] {
+        assert!(Shadow::parse(invalid).is_err());
+    }
+}

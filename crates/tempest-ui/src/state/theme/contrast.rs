@@ -1,0 +1,154 @@
+use super::{Color, Theme};
+
+pub fn contrast_ratio(a: Color, b: Color) -> f64 {
+    fn luminance(color: Color) -> f64 {
+        assert_eq!(color.0[3], 255, "contrast pairs require opaque colours");
+        let channel = |byte: u8| {
+            let s = f64::from(byte) / 255.;
+            if s <= 0.04045 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(color.0[0]) + 0.7152 * channel(color.0[1]) + 0.0722 * channel(color.0[2])
+    }
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+pub struct ContrastPair {
+    pub foreground: &'static str,
+    pub background: &'static str,
+    pub ratio: f64,
+    pub minimum: f64,
+}
+impl Theme {
+    pub fn contrast_pairs(&self) -> Vec<ContrastPair> {
+        let colors = self.color.entries();
+        let color = |name| {
+            colors
+                .iter()
+                .find(|(key, _)| *key == name)
+                .expect("known contrast token")
+                .1
+        };
+        let mut pairs = Vec::new();
+        let mut add = |foreground, a, background, b, minimum| {
+            pairs.push(ContrastPair {
+                foreground,
+                background,
+                ratio: contrast_ratio(a, b),
+                minimum,
+            })
+        };
+        let surfaces = [
+            "surface.chrome",
+            "surface.editor",
+            "surface.raised",
+            "surface.overlay",
+            "fill.hover",
+            "fill.active",
+            "fill.selected",
+        ];
+        for foreground in ["text.primary", "text.secondary", "text.muted"] {
+            for (index, &background) in surfaces.iter().enumerate() {
+                if (foreground == "text.secondary" && background == "fill.active")
+                    || (foreground == "text.muted" && index >= 5)
+                {
+                    continue;
+                }
+                add(
+                    foreground,
+                    color(foreground),
+                    background,
+                    color(background),
+                    4.5,
+                );
+            }
+        }
+        for background in ["accent.base", "accent.hover", "accent.pressed"] {
+            add(
+                "text.on-accent",
+                color("text.on-accent"),
+                background,
+                color(background),
+                4.5,
+            );
+        }
+        for background in &surfaces[..3] {
+            add(
+                "accent.fg",
+                color("accent.fg"),
+                background,
+                color(background),
+                4.5,
+            );
+        }
+        for (foreground, background) in [
+            ("editor.line-number", "surface.editor"),
+            ("editor.line-number-active", "editor.current-line"),
+            ("status.ready", "surface.chrome"),
+        ] {
+            add(
+                foreground,
+                color(foreground),
+                background,
+                color(background),
+                4.5,
+            );
+        }
+        for foreground in ["diag.error", "diag.warning", "diag.info", "diag.hint"] {
+            for background in ["surface.raised", "surface.editor"] {
+                add(
+                    foreground,
+                    color(foreground),
+                    background,
+                    color(background),
+                    4.5,
+                );
+            }
+        }
+        for foreground in ["file.ts", "file.tsx", "file.js", "file.json", "folder"] {
+            for background in ["surface.chrome", "fill.selected"] {
+                add(
+                    foreground,
+                    color(foreground),
+                    background,
+                    color(background),
+                    3.,
+                );
+            }
+        }
+        for background in ["surface.chrome", "surface.editor", "surface.overlay"] {
+            add(
+                "focus.ring",
+                color("focus.ring"),
+                background,
+                color(background),
+                3.,
+            );
+        }
+        for background in ["surface.editor", "editor.current-line", "editor.selection"] {
+            add(
+                "editor.caret",
+                color("editor.caret"),
+                background,
+                color(background),
+                3.,
+            );
+        }
+        add(
+            "border.strong",
+            color("border.strong"),
+            "surface.overlay",
+            color("surface.overlay"),
+            1.5,
+        );
+        for (name, foreground) in self.syntax.entries() {
+            for background in ["surface.editor", "editor.current-line", "editor.selection"] {
+                add(name, foreground, background, color(background), 4.5);
+            }
+        }
+        pairs
+    }
+}

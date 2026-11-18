@@ -1,0 +1,335 @@
+use super::{Color, ItalicSyntaxStyle, Shadow, SyntaxStyle};
+use serde::Deserialize;
+
+macro_rules! tokens {
+    ($name:ident { $($field:ident : $ty:ty => $key:literal),* $(,)? }) => {
+        #[derive(Debug, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name { $(#[serde(rename = $key)] pub $field: $ty),* }
+    };
+}
+
+tokens!(Colors {
+    surface_chrome: Color => "surface.chrome",
+    surface_editor: Color => "surface.editor",
+    surface_raised: Color => "surface.raised",
+    surface_overlay: Color => "surface.overlay",
+    surface_scrim: Color => "surface.scrim",
+    fill_hover: Color => "fill.hover",
+    fill_active: Color => "fill.active",
+    fill_selected: Color => "fill.selected",
+    fill_selected_inactive: Color => "fill.selected-inactive",
+    border_subtle: Color => "border.subtle",
+    border_default: Color => "border.default",
+    border_strong: Color => "border.strong",
+    text_primary: Color => "text.primary",
+    text_secondary: Color => "text.secondary",
+    text_muted: Color => "text.muted",
+    text_disabled: Color => "text.disabled",
+    text_on_accent: Color => "text.on-accent",
+    accent_base: Color => "accent.base",
+    accent_hover: Color => "accent.hover",
+    accent_pressed: Color => "accent.pressed",
+    accent_fg: Color => "accent.fg",
+    focus_ring: Color => "focus.ring",
+    editor_current_line: Color => "editor.current-line",
+    editor_selection: Color => "editor.selection",
+    editor_selection_inactive: Color => "editor.selection-inactive",
+    editor_caret: Color => "editor.caret",
+    editor_line_number: Color => "editor.line-number",
+    editor_line_number_active: Color => "editor.line-number-active",
+    diag_error: Color => "diag.error",
+    diag_warning: Color => "diag.warning",
+    diag_info: Color => "diag.info",
+    diag_hint: Color => "diag.hint",
+    status_ready: Color => "status.ready",
+    status_busy: Color => "status.busy",
+    status_off: Color => "status.off",
+    file_ts: Color => "file.ts",
+    file_tsx: Color => "file.tsx",
+    file_js: Color => "file.js",
+    file_json: Color => "file.json",
+    file_default: Color => "file.default",
+    folder: Color => "folder",
+    scrollbar_thumb: Color => "scrollbar.thumb",
+    scrollbar_thumb_hover: Color => "scrollbar.thumb-hover",
+});
+
+tokens!(Syntax {
+    keyword: SyntaxStyle => "keyword",
+    string: SyntaxStyle => "string",
+    string_special: SyntaxStyle => "string.special",
+    escape: SyntaxStyle => "escape",
+    number: SyntaxStyle => "number",
+    constant: SyntaxStyle => "constant",
+    constant_builtin: SyntaxStyle => "constant.builtin",
+    comment: ItalicSyntaxStyle => "comment",
+    function: SyntaxStyle => "function",
+    function_method: SyntaxStyle => "function.method",
+    function_builtin: SyntaxStyle => "function.builtin",
+    constructor: SyntaxStyle => "constructor",
+    r#type: SyntaxStyle => "type",
+    type_builtin: SyntaxStyle => "type.builtin",
+    variable: SyntaxStyle => "variable",
+    variable_parameter: SyntaxStyle => "variable.parameter",
+    variable_builtin: ItalicSyntaxStyle => "variable.builtin",
+    property: SyntaxStyle => "property",
+    operator: SyntaxStyle => "operator",
+    punctuation_bracket: SyntaxStyle => "punctuation.bracket",
+    punctuation_delimiter: SyntaxStyle => "punctuation.delimiter",
+    punctuation_special: SyntaxStyle => "punctuation.special",
+    tag: SyntaxStyle => "tag",
+    attribute: SyntaxStyle => "attribute",
+    string_special_key: SyntaxStyle => "string.special.key",
+    label: SyntaxStyle => "label",
+    embedded: SyntaxStyle => "embedded",
+});
+
+tokens!(Shadows {
+    popover: Shadow => "popover",
+    dialog: Shadow => "dialog",
+});
+
+tokens!(TypeScale {
+    ui_xs: TypeStyle => "ui.xs",
+    ui_sm: TypeStyle => "ui.sm",
+    ui_md: TypeStyle => "ui.md",
+    ui_md_strong: TypeStyle => "ui.md.strong",
+    ui_lg: TypeStyle => "ui.lg",
+    code_md: TypeStyle => "code.md",
+    code_sm: TypeStyle => "code.sm",
+    ui_xs_strong: TypeStyle => "ui.xs.strong",
+    ui_sm_strong: TypeStyle => "ui.sm.strong",
+});
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TypeStyle {
+    pub size: f32,
+    pub line: f32,
+    pub weight: u16,
+}
+
+tokens!(Space {
+    step_0: f32 => "0",
+    step_0_5: f32 => "0.5",
+    step_1: f32 => "1",
+    step_1_5: f32 => "1.5",
+    step_2: f32 => "2",
+    step_3: f32 => "3",
+    step_4: f32 => "4",
+    step_5: f32 => "5",
+    step_6: f32 => "6",
+    step_8: f32 => "8",
+});
+
+tokens!(Radius {
+    none: f32 => "none",
+    xs: f32 => "xs",
+    sm: f32 => "sm",
+    md: f32 => "md",
+    lg: f32 => "lg",
+    full: f32 => "full",
+});
+
+tokens!(Border {
+    hairline: f32 => "hairline",
+    focus: f32 => "focus",
+    indicator: f32 => "indicator",
+    focus_offset: f32 => "focus-offset",
+});
+
+tokens!(Motion {
+    instant: f32 => "instant",
+    hover_ms: f32 => "hover.ms",
+    press_ms: f32 => "press.ms",
+    chevron_ms: f32 => "chevron.ms",
+    popover_in_ms: f32 => "popover.in.ms",
+    popover_out_ms: f32 => "popover.out.ms",
+    dialog_in_ms: f32 => "dialog.in.ms",
+    dialog_out_ms: f32 => "dialog.out.ms",
+    hover_card_delay_ms: f32 => "hover-card.delay.ms",
+    tooltip_delay_ms: f32 => "tooltip.delay.ms",
+    caret_blink_after_ms: f32 => "caret.blink.after.ms",
+    caret_blink_period_ms: f32 => "caret.blink.period.ms",
+    easing_out: String => "easing.out",
+    reduced_motion: String => "reduced-motion",
+    submenu_open_delay_ms: f32 => "submenu.open.delay.ms",
+    menu_close_ms: f32 => "menu.close.ms",
+    spinner_period_ms: f32 => "spinner.period.ms",
+});
+
+tokens!(Metric {
+    titlebar_height: f32 => "titlebar.height",
+    tabstrip_height: f32 => "tabstrip.height",
+    statusbar_height: f32 => "statusbar.height",
+    tree_width_default: f32 => "tree.width.default",
+    tree_width_min: f32 => "tree.width.min",
+    tree_row_height: f32 => "tree.row.height",
+    tree_indent: f32 => "tree.indent",
+    tree_chevron_box: f32 => "tree.chevron.box",
+    icon_sm: f32 => "icon.sm",
+    icon_md: f32 => "icon.md",
+    icon_stroke: f32 => "icon.stroke",
+    tab_padding_x: f32 => "tab.padding-x",
+    tab_min_width: f32 => "tab.min-width",
+    tab_max_width: f32 => "tab.max-width",
+    tab_close_box: f32 => "tab.close.box",
+    gutter_marker_lane: f32 => "gutter.marker-lane",
+    gutter_number_min_digits: f32 => "gutter.number-min-digits",
+    gutter_pad_left: f32 => "gutter.pad-left",
+    gutter_pad_right: f32 => "gutter.pad-right",
+    caret_width: f32 => "caret.width",
+    squiggle_thickness: f32 => "squiggle.thickness",
+    hovercard_max_width: f32 => "hovercard.max-width",
+    dialog_width: f32 => "dialog.width",
+    button_height: f32 => "button.height",
+    scrollbar_width: f32 => "scrollbar.width",
+    toolbar_button_width: f32 => "toolbar.button.width",
+    toolbar_button_height: f32 => "toolbar.button.height",
+    toolbar_widget_height: f32 => "toolbar.widget.height",
+    toolbar_widget_max_width: f32 => "toolbar.widget.max-width",
+    stripe_width: f32 => "stripe.width",
+    stripe_button_size: f32 => "stripe.button.size",
+    menu_min_width: f32 => "menu.min-width",
+    menu_max_width: f32 => "menu.max-width",
+    menu_row_height: f32 => "menu.row.height",
+    menu_inset: f32 => "menu.inset",
+    menu_row_padding_x: f32 => "menu.row.padding-x",
+    menu_shortcut_gap: f32 => "menu.shortcut.gap",
+    menu_separator_gap: f32 => "menu.separator.gap",
+    menu_chevron_size: f32 => "menu.chevron.size",
+    tooltip_max_width: f32 => "tooltip.max-width",
+    tree_header_height: f32 => "tree.header.height",
+    tree_header_tracking_em: f32 => "tree.header.tracking-em",
+    tab_dirty_dot: f32 => "tab.dirty-dot",
+    tab_lock: f32 => "tab.lock",
+    gutter_marker_dot: f32 => "gutter.marker-dot",
+    status_dot: f32 => "status.dot",
+    squiggle_offset: f32 => "squiggle.offset",
+    squiggle_wavelength: f32 => "squiggle.wavelength",
+    squiggle_amplitude: f32 => "squiggle.amplitude",
+    squiggle_dot: f32 => "squiggle.dot",
+    icon_lg: f32 => "icon.lg",
+    button_min_width: f32 => "button.min-width",
+    dialog_top_fraction: f32 => "dialog.top-fraction",
+    scrollbar_inset: f32 => "scrollbar.inset",
+});
+
+tokens!(UiFont {
+    family: String => "family",
+    gpui: String => "gpui",
+    bundled: bool => "bundled",
+    licence: String => "licence",
+});
+
+tokens!(CodeFont {
+    family: String => "family",
+    bundled: bool => "bundled",
+    weights: Vec<String> => "weights",
+    licence: String => "licence",
+    fallback: Vec<String> => "fallback",
+});
+
+tokens!(Fonts {
+    ui: UiFont => "ui",
+    code: CodeFont => "code",
+});
+
+impl Syntax {
+    pub fn entries(&self) -> [(&'static str, Color); 27] {
+        [
+            ("keyword", self.keyword.color),
+            ("string", self.string.color),
+            ("string.special", self.string_special.color),
+            ("escape", self.escape.color),
+            ("number", self.number.color),
+            ("constant", self.constant.color),
+            ("constant.builtin", self.constant_builtin.color),
+            ("comment", self.comment.color),
+            ("function", self.function.color),
+            ("function.method", self.function_method.color),
+            ("function.builtin", self.function_builtin.color),
+            ("constructor", self.constructor.color),
+            ("type", self.r#type.color),
+            ("type.builtin", self.type_builtin.color),
+            ("variable", self.variable.color),
+            ("variable.parameter", self.variable_parameter.color),
+            ("variable.builtin", self.variable_builtin.color),
+            ("property", self.property.color),
+            ("operator", self.operator.color),
+            ("punctuation.bracket", self.punctuation_bracket.color),
+            ("punctuation.delimiter", self.punctuation_delimiter.color),
+            ("punctuation.special", self.punctuation_special.color),
+            ("tag", self.tag.color),
+            ("attribute", self.attribute.color),
+            ("string.special.key", self.string_special_key.color),
+            ("label", self.label.color),
+            ("embedded", self.embedded.color),
+        ]
+    }
+
+    pub fn color_for(&self, capture: &str) -> Color {
+        let entries = self.entries();
+        let mut prefix = capture.strip_prefix('@').unwrap_or(capture);
+        loop {
+            if let Some((_, color)) = entries.iter().find(|(key, _)| *key == prefix) {
+                return *color;
+            }
+            match prefix.rsplit_once('.') {
+                Some((parent, _)) => prefix = parent,
+                None => return self.variable.color,
+            }
+        }
+    }
+}
+
+impl Colors {
+    pub fn entries(&self) -> [(&'static str, Color); 43] {
+        [
+            ("surface.chrome", self.surface_chrome),
+            ("surface.editor", self.surface_editor),
+            ("surface.raised", self.surface_raised),
+            ("surface.overlay", self.surface_overlay),
+            ("surface.scrim", self.surface_scrim),
+            ("fill.hover", self.fill_hover),
+            ("fill.active", self.fill_active),
+            ("fill.selected", self.fill_selected),
+            ("fill.selected-inactive", self.fill_selected_inactive),
+            ("border.subtle", self.border_subtle),
+            ("border.default", self.border_default),
+            ("border.strong", self.border_strong),
+            ("text.primary", self.text_primary),
+            ("text.secondary", self.text_secondary),
+            ("text.muted", self.text_muted),
+            ("text.disabled", self.text_disabled),
+            ("text.on-accent", self.text_on_accent),
+            ("accent.base", self.accent_base),
+            ("accent.hover", self.accent_hover),
+            ("accent.pressed", self.accent_pressed),
+            ("accent.fg", self.accent_fg),
+            ("focus.ring", self.focus_ring),
+            ("editor.current-line", self.editor_current_line),
+            ("editor.selection", self.editor_selection),
+            ("editor.selection-inactive", self.editor_selection_inactive),
+            ("editor.caret", self.editor_caret),
+            ("editor.line-number", self.editor_line_number),
+            ("editor.line-number-active", self.editor_line_number_active),
+            ("diag.error", self.diag_error),
+            ("diag.warning", self.diag_warning),
+            ("diag.info", self.diag_info),
+            ("diag.hint", self.diag_hint),
+            ("status.ready", self.status_ready),
+            ("status.busy", self.status_busy),
+            ("status.off", self.status_off),
+            ("file.ts", self.file_ts),
+            ("file.tsx", self.file_tsx),
+            ("file.js", self.file_js),
+            ("file.json", self.file_json),
+            ("file.default", self.file_default),
+            ("folder", self.folder),
+            ("scrollbar.thumb", self.scrollbar_thumb),
+            ("scrollbar.thumb-hover", self.scrollbar_thumb_hover),
+        ]
+    }
+}
