@@ -4,6 +4,7 @@
 cargo build --workspace
 cargo test --workspace
 cargo deny check licenses
+scripts/check-layering.sh
 ```
 
 # Layering
