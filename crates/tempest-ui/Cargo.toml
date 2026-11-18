@@ -13,3 +13,4 @@ gpui-component.workspace = true
 
 [dev-dependencies]
 sha2 = "=0.10.9"
+gpui = { workspace = true, features = ["test-support"] }

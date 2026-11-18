@@ -1,0 +1,157 @@
+//! Fixed action metadata and pure availability rules. The owner of a behavior
+//! supplies its handler; metadata alone never makes an action live.
+mod table;
+pub(crate) use table::action_table;
+
+pub const CTRL: u8 = 1;
+pub const ALT: u8 = 2;
+pub const SHIFT: u8 = 4;
+pub const CMD: u8 = 8;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct Shortcut {
+    pub key: &'static str,
+    pub modifiers: u8,
+}
+
+impl Shortcut {
+    pub fn text(self) -> String {
+        let mut text = String::new();
+        for (flag, glyph) in [(CTRL, "⌃"), (ALT, "⌥"), (SHIFT, "⇧"), (CMD, "⌘")] {
+            if self.modifiers & flag != 0 {
+                text.push_str(glyph);
+            }
+        }
+        text.push_str(&self.key.to_uppercase());
+        text
+    }
+
+    pub fn keystroke(self) -> String {
+        let mut text = String::new();
+        for (flag, name) in [
+            (CTRL, "ctrl-"),
+            (ALT, "alt-"),
+            (SHIFT, "shift-"),
+            (CMD, "cmd-"),
+        ] {
+            if self.modifiers & flag != 0 {
+                text.push_str(name);
+            }
+        }
+        text.push_str(self.key);
+        text
+    }
+}
+
+const fn key(key: &'static str, modifiers: u8) -> Option<Shortcut> {
+    Some(Shortcut { key, modifiers })
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ActionContext {
+    pub dialog_open: bool,
+    pub has_active_tab: bool,
+    pub read_only: bool,
+    pub large_file: bool,
+    pub has_selection: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub server_ready: bool,
+    pub dirty_count: usize,
+    pub tab_count: usize,
+    pub project_visible: bool,
+}
+
+pub type EnabledRule = fn(&ActionContext) -> bool;
+
+#[derive(Debug)]
+pub struct ActionSpec {
+    pub id: ActionId,
+    pub title: &'static str,
+    /// Short labels mandated by nested/context menus, still from this table.
+    pub context_title: Option<&'static str>,
+    pub shortcut: Option<Shortcut>,
+    pub milestone: u8,
+    pub enabled_rule: Option<EnabledRule>,
+}
+
+impl ActionSpec {
+    pub fn enabled(&self, context: &ActionContext, handler_present: bool) -> bool {
+        !context.dialog_open
+            && handler_present
+            && self.milestone == 1
+            && self.enabled_rule.is_some_and(|rule| rule(context))
+    }
+
+    pub fn tooltip_lines(&self) -> Vec<String> {
+        let title = match self.shortcut {
+            Some(shortcut) => format!("{} ({})", self.title, shortcut.text()),
+            None => self.title.to_owned(),
+        };
+        let mut lines = vec![title];
+        if self.milestone > 1 {
+            lines.push(format!("Coming in milestone {}", self.milestone));
+        }
+        lines
+    }
+}
+
+macro_rules! define_table {
+    ($( $id:ident, $title:literal, $context_title:expr, $shortcut:expr, $milestone:literal, $rule:expr; )*) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        pub enum ActionId { $( $id, )* }
+        pub static ACTIONS: &[ActionSpec] = &[$(ActionSpec {
+            id: ActionId::$id, title: $title, context_title: $context_title,
+            shortcut: $shortcut, milestone: $milestone, enabled_rule: $rule,
+        },)*];
+        impl ActionId {
+            pub fn spec(self) -> &'static ActionSpec { &ACTIONS[self as usize] }
+        }
+    }
+}
+action_table!(define_table);
+
+fn always(_: &ActionContext) -> bool {
+    true
+}
+fn active(c: &ActionContext) -> bool {
+    c.has_active_tab
+}
+fn writable(c: &ActionContext) -> bool {
+    active(c) && !c.read_only
+}
+fn selected(c: &ActionContext) -> bool {
+    active(c) && c.has_selection
+}
+fn cut(c: &ActionContext) -> bool {
+    writable(c) && c.has_selection
+}
+fn undo(c: &ActionContext) -> bool {
+    writable(c) && c.can_undo
+}
+fn redo(c: &ActionContext) -> bool {
+    writable(c) && c.can_redo
+}
+fn back(c: &ActionContext) -> bool {
+    c.can_go_back
+}
+fn forward(c: &ActionContext) -> bool {
+    c.can_go_forward
+}
+fn definition(c: &ActionContext) -> bool {
+    active(c) && c.server_ready && !c.large_file
+}
+fn dirty(c: &ActionContext) -> bool {
+    c.dirty_count > 0
+}
+fn others(c: &ActionContext) -> bool {
+    active(c) && c.tab_count > 1
+}
+fn tabs(c: &ActionContext) -> bool {
+    c.tab_count > 0
+}
+
+#[cfg(test)]
+mod tests;

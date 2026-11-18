@@ -27,6 +27,7 @@ fn main() {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
+            cx.bind_keys(tempest_ui::actions::key_bindings(cx));
             theme_adapter::register_fonts(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
