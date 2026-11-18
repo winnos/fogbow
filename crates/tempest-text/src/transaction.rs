@@ -1,6 +1,6 @@
 use std::{fmt, ops::Range};
 
-use crate::{Buffer, TextError, buffer::normalize_line_endings};
+use crate::{Buffer, BytePoint, TextError, buffer::normalize_line_endings};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Selection {
@@ -122,8 +122,8 @@ impl Transaction {
             let start = new_cursor + (change.range.start - old_cursor);
             let end = start + change.range.len();
             let deleted_text = staged.slice(start..end)?.to_string();
-            let start_position = BytePoint::at(&staged, start);
-            let old_end_position = BytePoint::at(&staged, end);
+            let start_position = staged.byte_to_utf8_position(start);
+            let old_end_position = staged.byte_to_utf8_position(end);
             staged.delete(start..end)?;
             // Inverse changes carry exact deleted bytes, including a lone CR
             // that an earlier edit may have placed next to an LF.
@@ -136,7 +136,7 @@ impl Transaction {
                 new_range: start..new_end,
                 start_position,
                 old_end_position,
-                new_end_position: BytePoint::at(&staged, new_end),
+                new_end_position: staged.byte_to_utf8_position(new_end),
                 inserted_text: change.text.clone(),
                 deleted_text,
             });
@@ -152,23 +152,6 @@ impl Transaction {
             selections_before: self.selections_before.clone(),
             selections_after: self.selections_after.clone(),
         })
-    }
-}
-
-/// Zero-based row and UTF-8 byte column, suitable for incremental parsers.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BytePoint {
-    pub row: usize,
-    pub column: usize,
-}
-
-impl BytePoint {
-    fn at(buffer: &Buffer, byte: usize) -> Self {
-        let row = buffer.byte_to_line(byte);
-        Self {
-            row,
-            column: byte - buffer.line_to_byte(row),
-        }
     }
 }
 
