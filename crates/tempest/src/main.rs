@@ -5,10 +5,29 @@ use gpui_component::Root;
 use tempest_ui::{assets::Assets, foundation::Foundation, theme_adapter};
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--list-scenes") {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--list-scenes")) {
         println!("{}", tempest_ui::state::scenes::names().join("\n"));
         return;
     }
+    let Some(project) = std::env::args_os().nth(1) else {
+        eprintln!("Usage: tempest <folder>");
+        std::process::exit(2);
+    };
+    let project = std::fs::canonicalize(&project).unwrap_or_else(|error| {
+        eprintln!("Cannot open project folder: {error}");
+        std::process::exit(2);
+    });
+    if !project.is_dir() {
+        eprintln!("Project path must be a folder");
+        std::process::exit(2);
+    }
+    let title = format!(
+        "Tempest — {}",
+        project
+            .file_name()
+            .unwrap_or(project.as_os_str())
+            .to_string_lossy()
+    );
     let scene = std::env::var("TEMPEST_SCENE").ok().map(|name| {
         tempest_ui::state::scenes::find(&name).unwrap_or_else(|error| {
             eprintln!("{error}");
@@ -43,7 +62,7 @@ fn main() {
                         cx,
                     ))),
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Tempest".into()),
+                        title: Some(title.clone().into()),
                         appears_transparent: true,
                         traffic_light_position: None,
                     }),
@@ -66,10 +85,13 @@ fn main() {
                         })
                         .detach();
                     let view = cx.new(|cx| {
-                        let mut view = Foundation::new(cx);
+                        let mut view = Foundation::new(window, cx);
                         if let Some(scene) = scene {
                             for step in scene.steps {
                                 match step {
+                                    tempest_ui::state::scenes::Step::ShowShell => {
+                                        view.show_shell(cx)
+                                    }
                                     tempest_ui::state::scenes::Step::ShowSpecimen => {
                                         view.show_specimen(cx)
                                     }

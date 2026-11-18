@@ -2,16 +2,23 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     ShowSpecimen,
+    ShowShell,
 }
 #[derive(Debug)]
 pub struct Scene {
     pub name: &'static str,
     pub steps: &'static [Step],
 }
-pub const SCENES: &[Scene] = &[Scene {
-    name: "specimen",
-    steps: &[Step::ShowSpecimen],
-}];
+pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "specimen",
+        steps: &[Step::ShowSpecimen],
+    },
+    Scene {
+        name: "shell",
+        steps: &[Step::ShowShell],
+    },
+];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
     SCENES
