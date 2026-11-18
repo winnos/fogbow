@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 //! The single conversion boundary from Squall data to toolkit presentation.
 use crate::{
     assets::FONTS,

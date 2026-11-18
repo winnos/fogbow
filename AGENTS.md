@@ -5,6 +5,8 @@ cargo build --workspace
 cargo test --workspace
 cargo deny check licenses
 scripts/check-layering.sh
+scripts/check-tokens.sh
+cargo clippy --workspace -- -D clippy::disallowed_methods
 ```
 
 # Layering

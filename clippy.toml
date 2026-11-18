@@ -1,0 +1,18 @@
+# gpui-pre =0.3.12 re-exports from color.rs and geometry.rs.
+# Token conversion is allowed only in tempest-ui/src/theme_adapter.rs.
+disallowed-methods = [
+    { path = "gpui::rgb", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::rgba", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::hsla", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::black", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::white", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::red", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::green", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::blue", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::yellow", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::transparent_black", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::transparent_white", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::opaque_grey", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::px", reason = "Convert Squall tokens in theme_adapter.rs" },
+    { path = "gpui::rems", reason = "Convert Squall tokens in theme_adapter.rs" },
+]
