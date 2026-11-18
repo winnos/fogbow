@@ -205,7 +205,7 @@ impl Foundation {
             };
             right = right.child(self.tooltips.anchor(
                 control.target,
-                Content::Action(control.action),
+                Content::ToolbarAction(control.action),
                 button,
                 a,
             ));
@@ -288,6 +288,28 @@ mod tests {
             app.set_global(ThemeAdapter::new(Appearance::Dark));
             app.bind_keys(actions::key_bindings(app));
         });
+    }
+    #[gpui::test]
+    fn toolbar_tooltips_use_toolbar_labels_without_tool_window_shortcuts(cx: &mut TestAppContext) {
+        init(cx);
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        for (target, expected) in [
+            ("toolbar-run", ["Run", "Coming in milestone 4"]),
+            ("toolbar-debug", ["Debug", "Coming in milestone 5"]),
+            (
+                "toolbar-settings",
+                ["Settings (⌘,)", "Coming in milestone 2"],
+            ),
+        ] {
+            shell.read_with(cx, |shell, _| {
+                let content = shell.tooltips.content_for(target).unwrap();
+                assert_eq!(content.lines(), expected);
+            });
+        }
+        assert_eq!(ActionId::Run.spec().tooltip_lines()[0], "Run (⌘4)");
+        assert_eq!(ActionId::Debug.spec().tooltip_lines()[0], "Debug (⌘5)");
     }
     #[gpui::test]
     fn project_widget_opens_the_shared_menu_and_copy_path_uses_the_project_root(

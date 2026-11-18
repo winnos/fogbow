@@ -65,6 +65,10 @@ impl TooltipHost {
             .size_full(),
         )
     }
+    #[cfg(test)]
+    pub(crate) fn content_for(&self, id: &str) -> Option<Content> {
+        self.anchors.borrow().get(id).map(|t| t.content.clone())
+    }
     pub fn target_at(&self, x: f32, y: f32) -> Option<String> {
         self.anchors
             .borrow()
@@ -113,16 +117,32 @@ impl TooltipHost {
             .flex_col();
         match &target.content {
             Content::Text(text) => panel = panel.child(text.clone()),
-            Content::Action(id) => {
+            Content::Action(id) | Content::ToolbarAction(id) => {
                 let spec = id.spec();
-                let lines = spec.tooltip_lines();
+                let lines = target.content.lines();
+                let toolbar = matches!(target.content, Content::ToolbarAction(_));
+                let title = if toolbar && *id == crate::state::actions::ActionId::Settings {
+                    "Settings"
+                } else {
+                    spec.title
+                };
+                let shortcut = if toolbar
+                    && matches!(
+                        id,
+                        crate::state::actions::ActionId::Run
+                            | crate::state::actions::ActionId::Debug
+                    ) {
+                    None
+                } else {
+                    spec.tooltip_shortcut()
+                };
                 panel = panel.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(length(s.space.step_1_5))
-                        .child(spec.title)
-                        .when_some(spec.tooltip_shortcut(), |el, shortcut| {
+                        .child(title)
+                        .when_some(shortcut, |el, shortcut| {
                             el.child(
                                 div()
                                     .text_color(color(a.theme.color.text_muted))

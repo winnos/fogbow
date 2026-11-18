@@ -4,7 +4,26 @@ use super::actions::ActionId;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Action(ActionId),
+    ToolbarAction(ActionId),
     Text(String),
+}
+impl Content {
+    pub fn lines(&self) -> Vec<String> {
+        match self {
+            Self::Action(id) => id.spec().tooltip_lines(),
+            Self::ToolbarAction(id) => {
+                let mut lines = id.spec().tooltip_lines();
+                lines[0] = match id {
+                    ActionId::Run => "Run".into(),
+                    ActionId::Debug => "Debug".into(),
+                    ActionId::Settings => "Settings (⌘,)".into(),
+                    _ => lines[0].clone(),
+                };
+                lines
+            }
+            Self::Text(text) => vec![text.clone()],
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
