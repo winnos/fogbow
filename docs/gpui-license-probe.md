@@ -1,5 +1,9 @@
 # Dependency license probe
 
+Historical result from the first dispatch. For the approved narrow policy and
+the subsequent native-platform rejection, see
+[the resumed probe](gpui-platform-license-probe.md).
+
 The foundation dispatch stopped before building or opening the GUI.
 The candidate was gpui-component `=0.10.0` with no optional features and
 its exact required gpui-pre `=0.3.12` (aliased as `gpui`, direct default
