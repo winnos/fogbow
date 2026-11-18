@@ -19,10 +19,10 @@ def command(*args):
 
 
 def machine_snapshot():
-    # comm excludes arguments: never record credentials from another process.
+    # ucomm is the kernel accounting name; comm can contain rewritten argv.
     return {'at_ns': time.time_ns(),
             'load': command('/usr/sbin/sysctl', '-n', 'vm.loadavg'),
-            'processes': command('/bin/ps', '-axo', 'pid,ppid,pcpu,comm')}
+            'processes': command('/bin/ps', '-axo', 'pid,ppid,pcpu,ucomm')}
 
 
 def run(scenario, fixture, log, file=None):
@@ -34,7 +34,7 @@ def run(scenario, fixture, log, file=None):
             env['TEMPEST_PERF_FILE'] = file
         context = {'thermal_before': command('/usr/bin/pmset', '-g', 'therm'),
                    'top_before': command('/usr/bin/top', '-l', '1', '-n', '15', '-o', 'cpu',
-                                         '-stats', 'pid,command,cpu,time,threads,state'),
+                                         '-stats', 'pid,cpu,time,threads,state'),
                    'samples': [machine_snapshot()]}
         finished = threading.Event()
         def monitor():
@@ -161,7 +161,8 @@ def main():
         for scenario in scenarios:
             if scenario == 'perf-file':
                 for name, path, file in [('checker', LARGE, 'src/compiler/checker.ts'),
-                                         ('typescript', fixture, 'perf/typescript.js')]:
+                                         ('typescript', fixture, 'perf/typescript.js'),
+                                         ('minified', fixture, 'perf/min.js')]:
                     for attempt in [1, 2]:
                         result = run(scenario, path, destination / f'{scenario}-{name}-{attempt}.log', file)
                     files.append((name, result))

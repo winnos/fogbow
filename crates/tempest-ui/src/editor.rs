@@ -1,5 +1,7 @@
-//! Tempest's viewport-only editor element. The rope is shared, never flattened.
-use crate::state::editor::{display_byte, expand_tabs};
+//! Viewport-only editor layout over shared rope snapshots and bounded shaped segments.
+use crate::state::editor::{
+    LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
+};
 use crate::{
     foundation::Foundation,
     state::{
@@ -9,8 +11,9 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 use tempest_text::{Buffer, SelectionSet};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) struct EditorElement {
     owner: Entity<Foundation>,
@@ -19,17 +22,66 @@ pub(crate) struct EditorElement {
     selections: SelectionSet,
     viewport: Rc<RefCell<Viewport>>,
     focused: bool,
+    version: u64,
 }
+#[derive(Clone)]
+struct TextSegment {
+    source: std::ops::Range<usize>,
+    x: f32,
+    text: ShapedLine,
+    tabs: Vec<(usize, usize)>,
+}
+impl TextSegment {
+    fn x_for_byte(&self, byte: usize) -> f32 {
+        self.x
+            + f32::from(
+                self.text.x_for_index(display_byte(
+                    byte.saturating_sub(self.source.start)
+                        .min(self.source.len()),
+                    &self.tabs,
+                )),
+            )
+    }
+    fn hit_test(&self, x: f32) -> usize {
+        let index = self.text.closest_index_for_x(length(x - self.x));
+        let byte = source_byte(index, &self.tabs).min(self.source.len());
+        // Toolkit glyph indices can fall inside an extended grapheme.
+        let display = display_byte(byte, &self.tabs);
+        let boundary = self
+            .text
+            .text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(self.text.len()))
+            .min_by_key(|i| i.abs_diff(display))
+            .unwrap_or(0);
+        self.source.start + source_byte(boundary, &self.tabs)
+    }
+}
+#[derive(Clone)]
 struct Row {
     index: usize,
     start: usize,
-    text: ShapedLine,
+    len: usize,
+    parts: Vec<TextSegment>,
     number: ShapedLine,
-    tabs: Vec<(usize, usize)>,
 }
 impl Row {
-    fn display(&self, byte: usize) -> usize {
-        display_byte(byte, &self.tabs)
+    fn x_for_byte(&self, byte: usize) -> f32 {
+        let part = self
+            .parts
+            .iter()
+            .find(|p| byte <= p.source.end)
+            .unwrap_or_else(|| self.parts.last().unwrap());
+        part.x_for_byte(byte)
+    }
+    fn hit_test(&self, x: f32) -> usize {
+        let part = self
+            .parts
+            .iter()
+            .find(|p| x <= p.x + f32::from(p.text.width()))
+            .unwrap_or_else(|| self.parts.last().unwrap());
+        self.start + part.hit_test(x)
     }
 }
 pub(crate) struct Layout {
@@ -49,7 +101,36 @@ impl Foundation {
             selections: doc.selections.clone(),
             viewport: doc.viewport.clone(),
             focused,
+            version: doc.version,
         })
+    }
+    pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            && let Some(buffer) = &doc.buffer
+        {
+            let row = (0..buffer.line_count())
+                .max_by_key(|row| buffer.line(*row).unwrap().len_bytes())
+                .unwrap_or(0);
+            doc.selections = SelectionSet::caret(buffer.line_to_byte(row));
+            doc.viewport.borrow_mut().reveal_caret = true;
+        }
+        cx.notify();
+    }
+    pub fn scroll_editor_by_axis(&mut self, offset: f32, horizontal: bool, cx: &mut Context<Self>) {
+        if let Some(doc) = self.documents.active() {
+            let (x, y) = {
+                let v = doc.viewport.borrow();
+                (v.x, v.y)
+            };
+            self.scroll_editor(
+                if horizontal { offset } else { x },
+                if horizontal { y } else { offset },
+                cx,
+            );
+        }
     }
     pub fn scroll_editor(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
         if let Some(doc) = self.documents.active() {
@@ -58,8 +139,12 @@ impl Foundation {
         }
     }
 }
+#[cfg(test)]
+thread_local! { static SHAPED_TEXT: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) }; }
 fn shape(text: String, ink: Hsla, a: &ThemeAdapter, window: &Window) -> ShapedLine {
     let len = text.len();
+    #[cfg(test)]
+    SHAPED_TEXT.with(|calls| calls.borrow_mut().push(len));
     window.text_system().shape_line(
         text.into(),
         length(a.scales.typography.code_md.size),
@@ -77,6 +162,65 @@ fn shape(text: String, ink: Hsla, a: &ThemeAdapter, window: &Window) -> ShapedLi
         }],
         None,
     )
+}
+/// Width probes are cached per distinct non-ASCII grapheme, not per segment.
+/// ASCII uses Plex Mono's cell advance; no offscreen segment is shaped.
+fn line_index(
+    buffer: &Buffer,
+    row: usize,
+    cell: f32,
+    v: &mut Viewport,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> Option<Arc<LineSegments>> {
+    if buffer.line(row).unwrap().len_bytes() <= LONG_LINE_BYTES {
+        return None;
+    }
+    Some(
+        v.segments
+            .entry(row)
+            .or_insert_with(|| {
+                let started = crate::measurement::enabled().then(std::time::Instant::now);
+                let text = buffer.line(row).unwrap().to_string();
+                let index = Arc::new(LineSegments::new(text.trim_end_matches('\n'), cell, |g| {
+                    *v.glyph_widths.entry(g.to_owned()).or_insert_with(|| {
+                        f32::from(
+                            shape(g.to_owned(), color(a.theme.color.text_primary), a, window)
+                                .width(),
+                        )
+                    })
+                }));
+                if let Some(started) = started {
+                    crate::measurement::mark(&format!(
+                        "long-line-index row={row} bytes={} segments={} build_ms={:.3}",
+                        index.len,
+                        index.parts.len(),
+                        started.elapsed().as_secs_f64() * 1000.
+                    ));
+                }
+                index
+            })
+            .clone(),
+    )
+}
+fn shape_part(
+    buffer: &Buffer,
+    row_start: usize,
+    part: &Segment,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> TextSegment {
+    let source = buffer
+        .slice(row_start + part.bytes.start..row_start + part.bytes.end)
+        .unwrap()
+        .to_string();
+    let (text, tabs) = expand_tabs_at(&source, part.column);
+    TextSegment {
+        source: part.bytes.clone(),
+        x: part.x,
+        text: shape(text, color(a.theme.color.text_primary), a, window),
+        tabs,
+    }
 }
 impl IntoElement for EditorElement {
     type Element = Self;
@@ -128,6 +272,10 @@ impl Element for EditorElement {
             s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
         );
         let mut v = self.viewport.borrow_mut();
+        if v.segment_version != Some(self.version) {
+            v.segments.clear();
+            v.segment_version = Some(self.version);
+        }
         v.width = (f32::from(bounds.size.width) - gutter).max(0.);
         v.height = (f32::from(bounds.size.height) - s.space.step_1).max(0.);
         v.content_height = self.buffer.line_count() as f32 * line_height;
@@ -143,13 +291,26 @@ impl Element for EditorElement {
         }
         // Reveal only after a caret move, never in response to a scroll.
         if v.reveal_caret {
-            let text = self.buffer.line(caret_row).unwrap().to_string();
-            let (text, tabs) = expand_tabs(text.trim_end_matches('\n'));
-            let shaped = shape(text, color(a.theme.color.text_primary), a, window);
-            let x = f32::from(shaped.x_for_index(display_byte(
-                selection.head - self.buffer.line_to_byte(caret_row),
-                &tabs,
-            )));
+            let row_start = self.buffer.line_to_byte(caret_row);
+            let byte = selection.head - row_start;
+            let x =
+                if let Some(index) = line_index(&self.buffer, caret_row, cell, &mut v, a, window) {
+                    let part = shape_part(
+                        &self.buffer,
+                        row_start,
+                        &index.parts[index.at_byte(byte)],
+                        a,
+                        window,
+                    );
+                    part.x_for_byte(byte)
+                } else {
+                    let text = self.buffer.line(caret_row).unwrap().to_string();
+                    let (text, tabs) = expand_tabs(text.trim_end_matches('\n'));
+                    f32::from(
+                        shape(text, color(a.theme.color.text_primary), a, window)
+                            .x_for_index(display_byte(byte, &tabs)),
+                    )
+                };
             v.content_width = v.content_width.max(x + line_height);
             v.reveal(x, caret_row as f32 * line_height, line_height);
         }
@@ -158,17 +319,38 @@ impl Element for EditorElement {
             .visible
             .clone()
             .map(|index| {
-                let text = self.buffer.line(index).unwrap().to_string();
-                let (text, tabs) = expand_tabs(text.trim_end_matches('\n'));
-                let text = shape(text, color(a.theme.color.text_primary), a, window);
-                v.content_width = v
-                    .content_width
-                    .max(f32::from(text.width()) + s.space.step_4);
+                let start = self.buffer.line_to_byte(index);
+                let (len, parts, width) = if let Some(segments) =
+                    line_index(&self.buffer, index, cell, &mut v, a, window)
+                {
+                    let parts = segments.parts[segments.visible(v.x, v.width)]
+                        .iter()
+                        .map(|part| shape_part(&self.buffer, start, part, a, window))
+                        .collect();
+                    (segments.len, parts, segments.width)
+                } else {
+                    let source = self.buffer.line(index).unwrap().to_string();
+                    let source = source.trim_end_matches('\n');
+                    let (text, tabs) = expand_tabs(source);
+                    let text = shape(text, color(a.theme.color.text_primary), a, window);
+                    let width = f32::from(text.width());
+                    (
+                        source.len(),
+                        vec![TextSegment {
+                            source: 0..source.len(),
+                            x: 0.,
+                            text,
+                            tabs,
+                        }],
+                        width,
+                    )
+                };
+                v.content_width = v.content_width.max(width + s.space.step_4);
                 Row {
                     index,
-                    start: self.buffer.line_to_byte(index),
-                    tabs,
-                    text,
+                    start,
+                    len,
+                    parts,
                     number: shape(
                         (index + 1).to_string(),
                         color(if index == caret_row {
@@ -248,16 +430,16 @@ impl Element for EditorElement {
                             let x = text_left - length(scroll_x);
                             let end = self.buffer.line_to_byte(row.index + 1);
                             if range.start < end && range.end > row.start {
-                                let left = row.text.x_for_index(row.display(
-                                    range.start.saturating_sub(row.start).min(row.text.len()),
+                                let left = length(row.x_for_byte(
+                                    range.start.saturating_sub(row.start).min(row.len),
                                 ));
                                 let right = if range.end >= end
                                     && row.index + 1 < self.buffer.line_count()
                                 {
                                     length(v.width + scroll_x)
                                 } else {
-                                    row.text.x_for_index(row.display(
-                                        range.end.saturating_sub(row.start).min(row.text.len()),
+                                    length(row.x_for_byte(
+                                        range.end.saturating_sub(row.start).min(row.len),
                                     ))
                                 };
                                 window.paint_quad(quad(
@@ -279,21 +461,21 @@ impl Element for EditorElement {
                                     BorderStyle::Solid,
                                 ));
                             }
-                            row.text
-                                .paint(
-                                    point(x, y),
-                                    length(layout.line_height),
-                                    TextAlign::Left,
-                                    None,
-                                    window,
-                                    cx,
-                                )
-                                .expect("editor glyph paint");
+                            for part in &row.parts {
+                                part.text
+                                    .paint(
+                                        point(x + length(part.x), y),
+                                        length(layout.line_height),
+                                        TextAlign::Left,
+                                        None,
+                                        window,
+                                        cx,
+                                    )
+                                    .expect("editor glyph paint");
+                            }
                             if self.focused && self.buffer.byte_to_line(selection.head) == row.index
                             {
-                                let caret = row
-                                    .text
-                                    .x_for_index(row.display(selection.head - row.start));
+                                let caret = length(row.x_for_byte(selection.head - row.start));
                                 window.paint_quad(fill(
                                     Bounds::new(
                                         point(x + caret, y),
@@ -406,6 +588,45 @@ impl Element for EditorElement {
             }
         });
         let owner = self.owner.clone();
+        let hitbox = layout.hitbox.clone();
+        let rows = layout.rows.clone();
+        let viewport = self.viewport.clone();
+        let document = self.document;
+        let gutter = layout.gutter;
+        let top = layout.top;
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble
+                || event.button != MouseButton::Left
+                || !hitbox.is_hovered(window)
+            {
+                return;
+            }
+            let v = viewport.borrow();
+            let y = f32::from(event.position.y - bounds.origin.y) - top + v.y;
+            let row = (y.max(0.) / line_height).floor() as usize;
+            let Some(row) = rows.iter().find(|r| r.index == row) else {
+                return;
+            };
+            let x = f32::from(event.position.x - bounds.origin.x) - gutter + v.x;
+            let byte = row.hit_test(x);
+            drop(v);
+            owner.update(cx, |this, cx| {
+                if this.dialog.is_some()
+                    || this.menu.is_some()
+                    || this.documents.active != Some(document)
+                {
+                    return;
+                }
+                this.focus_editor(window, cx);
+                if let Some(doc) = this.documents.get_mut(document) {
+                    doc.selections = SelectionSet::caret(byte);
+                    doc.viewport.borrow_mut().reveal_caret = true;
+                }
+                cx.notify();
+            });
+            cx.stop_propagation();
+        });
+        let owner = self.owner.clone();
         let viewport = self.viewport.clone();
         let hitbox = layout.hitbox.clone();
         window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
@@ -426,6 +647,156 @@ mod tests {
     use crate::{foundation::Foundation, state::theme::Appearance, theme_adapter::ThemeAdapter};
     use gpui::{TestAppContext, VisualTestContext};
     use tempest_text::SelectionSet;
+    #[gpui::test]
+    fn only_segments_in_the_visible_columns_are_shaped(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("long.js");
+        std::fs::write(&path, "0".repeat(1_000_000)).unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+        });
+        super::SHAPED_TEXT.with(|calls| calls.borrow_mut().clear());
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_document(path, cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        super::SHAPED_TEXT.with(|calls| {
+            let calls = calls.borrow();
+            assert!(calls.contains(&1024), "real editor must shape segments");
+            assert!(
+                calls.iter().all(|len| *len <= 1024),
+                "never shape the entire line: {calls:?}"
+            );
+            assert!(
+                calls.len() < 30,
+                "only visible columns plus segment overscan"
+            );
+        });
+        owner.update(&mut visual, |view, cx| {
+            view.scroll_editor(30_000., 0., cx);
+        });
+        visual.run_until_parked();
+        owner.read_with(&visual, |view, _| {
+            let v = view.documents.active().unwrap().viewport.borrow();
+            let index = &v.segments[&0];
+            assert_eq!(v.x, 30_000.);
+            let visible = index.visible(v.x, v.width);
+            assert!(visible.start > 0 && visible.len() <= 4);
+        });
+        let bounds = visual.debug_bounds("editor-column").unwrap();
+        let click = visual.update(|_, app| {
+            let s = &app.global::<ThemeAdapter>().scales;
+            bounds.origin
+                + gpui::point(
+                    crate::theme_adapter::length(200.),
+                    crate::theme_adapter::length(
+                        s.metric.tabstrip_height + s.space.step_1 + s.typography.code_md.line / 2.,
+                    ),
+                )
+        });
+        visual.simulate_mouse_down(click, gpui::MouseButton::Left, gpui::Modifiers::default());
+        visual.simulate_mouse_up(click, gpui::MouseButton::Left, gpui::Modifiers::default());
+        visual.run_until_parked();
+        owner.read_with(&visual, |view, _| {
+            assert!(
+                view.documents.active().unwrap().selections.selections[0].head > 3000,
+                "real click uses the horizontal scroll and segment origin"
+            );
+        });
+        super::SHAPED_TEXT.with(|calls| calls.borrow_mut().clear());
+        owner.update(&mut visual, |view, cx| {
+            let doc = view.documents.get_mut(1).unwrap();
+            doc.selections = SelectionSet::caret(900_000);
+            cx.notify();
+        });
+        visual.run_until_parked();
+        owner.read_with(&visual, |view, _| {
+            let v = view.documents.active().unwrap().viewport.borrow();
+            assert!(v.x > 1_000_000., "caret revealed without prefix shaping");
+        });
+        super::SHAPED_TEXT.with(|calls| {
+            assert!(
+                calls.borrow().iter().all(|len| *len <= 1024),
+                "reveal must stay segmented"
+            );
+        });
+        // Edits change the version: stale segment byte ranges must not survive.
+        owner.update(&mut visual, |view, cx| {
+            let doc = view.documents.get_mut(1).unwrap();
+            let before = doc.selections.clone();
+            doc.apply(
+                &tempest_text::Transaction::new(
+                    vec![tempest_text::Change::new(0..0, "x")],
+                    before.clone(),
+                    before,
+                ),
+                tempest_text::EditKind::Isolated,
+                std::time::Duration::ZERO,
+            )
+            .unwrap();
+            cx.notify();
+        });
+        visual.run_until_parked();
+        owner.read_with(&visual, |view, _| {
+            assert_eq!(
+                view.documents.active().unwrap().viewport.borrow().segments[&0].len,
+                1_000_001
+            );
+        });
+    }
+    #[gpui::test]
+    fn hit_test_and_caret_position_agree_across_a_segment_border(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+        });
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let ink = crate::theme_adapter::color(a.theme.color.text_primary);
+            let text = format!("{}e\u{301}\t界👩‍💻{}", "0".repeat(1023), "0".repeat(12_000));
+            let buffer = tempest_text::Buffer::new(&text);
+            let cell = f32::from(super::shape("0".into(), ink, a, window).width());
+            let index = super::LineSegments::new(&text, cell, |g| {
+                f32::from(super::shape(g.to_owned(), ink, a, window).width())
+            });
+            let row = super::Row {
+                index: 0,
+                start: 0,
+                len: text.len(),
+                parts: index.parts[..2]
+                    .iter()
+                    .map(|p| super::shape_part(&buffer, 0, p, a, window))
+                    .collect(),
+                number: super::shape("1".into(), ink, a, window),
+            };
+            let seam = index.parts[1].bytes.start;
+            assert_eq!(seam, 1026, "combining cluster belongs to the first segment");
+            assert!(
+                (row.parts[0].x + f32::from(row.parts[0].text.width()) - row.parts[1].x).abs()
+                    < 0.05,
+                "measured segment origins must be continuous: shaped={} next={} cell={}",
+                f32::from(row.parts[0].text.width()),
+                row.parts[1].x,
+                cell
+            );
+            for byte in [1022, 1023, 1026, 1027, 1030, 1041, 1042] {
+                let x = row.x_for_byte(byte);
+                assert_eq!(row.hit_test(x), byte, "byte {byte} at x={x}");
+            }
+            let part = &row.parts[1];
+            assert_eq!(part.tabs.len(), 1);
+            assert_eq!(part.hit_test(part.x), seam);
+        });
+    }
     #[gpui::test]
     fn editor_only_lays_out_visible_rows_and_keeps_each_tabs_viewport(cx: &mut TestAppContext) {
         let temp = tempfile::Builder::new()

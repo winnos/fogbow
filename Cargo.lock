@@ -6347,6 +6347,7 @@ dependencies = [
  "tempest-syntax",
  "tempest-text",
  "tempfile",
+ "unicode-segmentation",
 ]
 
 [[package]]

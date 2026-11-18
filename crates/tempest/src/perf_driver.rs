@@ -72,7 +72,12 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         fail("first submitted file text");
                     }
                 }
-                cx.update(|window, cx| begin_scroll(window, view.clone(), true, cx))
+                let horizontal = path == "perf/min.js";
+                if horizontal {
+                    cx.update(|_, cx| view.update(cx, |view, cx| view.reveal_longest_line(cx)))
+                        .ok();
+                }
+                cx.update(|window, cx| begin_scroll(window, view.clone(), Some(horizontal), cx))
                     .ok();
                 cx.background_executor()
                     .timer(Duration::from_millis(10_100))
@@ -124,7 +129,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         fail("huge directory rows submission");
                     }
                 }
-                cx.update(|window, cx| begin_scroll(window, view.clone(), false, cx))
+                cx.update(|window, cx| begin_scroll(window, view.clone(), None, cx))
                     .ok();
                 cx.background_executor()
                     .timer(Duration::from_millis(10_100))
@@ -138,7 +143,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
         })
         .detach();
 }
-fn begin_scroll(window: &mut Window, view: Entity<Foundation>, editor: bool, cx: &mut App) {
+fn begin_scroll(window: &mut Window, view: Entity<Foundation>, editor: Option<bool>, cx: &mut App) {
     let start = Instant::now();
     let at = measurement::at(start);
     measurement::record(|m| m.scroll_window = Some((at, at + 10_000.)));
@@ -148,7 +153,7 @@ fn scroll_frame(
     window: &mut Window,
     view: Entity<Foundation>,
     start: Instant,
-    editor: bool,
+    editor: Option<bool>,
     _cx: &mut App,
 ) {
     window.on_next_frame(move |window, cx| {
@@ -157,8 +162,8 @@ fn scroll_frame(
             return;
         }
         view.update(cx, |view, cx| {
-            if editor {
-                view.scroll_editor(0., elapsed * 3_000., cx)
+            if let Some(horizontal) = editor {
+                view.scroll_editor_by_axis(elapsed * 3_000., horizontal, cx)
             } else {
                 view.scroll_tree(elapsed * 3_000., cx)
             }

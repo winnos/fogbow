@@ -11,6 +11,7 @@ libc = "=0.2.191"
 log = "=0.4.35"
 tempest-project = { path = "../tempest-project" }
 tempest-syntax = { path = "../tempest-syntax" }
+unicode-segmentation.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 gpui.workspace = true

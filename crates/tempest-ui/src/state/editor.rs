@@ -1,5 +1,6 @@
 //! Viewport arithmetic; no document-wide layout or widest-line scan.
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range, sync::Arc};
+use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
 pub fn visible_lines(scroll: f32, height: f32, line_height: f32, count: usize) -> Range<usize> {
     let first = (scroll.max(0.) / line_height).floor() as usize;
@@ -29,6 +30,9 @@ pub struct Viewport {
     pub scrolling: bool,
     pub reveal_caret: bool,
     pub last_head: Option<usize>,
+    pub segment_version: Option<u64>,
+    pub segments: HashMap<usize, Arc<LineSegments>>,
+    pub glyph_widths: HashMap<String, f32>,
 }
 impl Viewport {
     pub fn scroll_to(&mut self, x: f32, y: f32) {
@@ -88,21 +92,7 @@ mod tests {
 
 /// The map stores only tabs, so ordinary lines need no offset table.
 pub fn expand_tabs(text: &str) -> (String, Vec<(usize, usize)>) {
-    let mut result = String::with_capacity(text.len());
-    let mut tabs = Vec::new();
-    let mut column = 0;
-    for (byte, ch) in text.char_indices() {
-        if ch == '\t' {
-            let spaces = 4 - column % 4;
-            result.extend(std::iter::repeat_n(' ', spaces));
-            tabs.push((byte, result.len() - byte - 1));
-            column += spaces;
-        } else {
-            result.push(ch);
-            column += 1;
-        }
-    }
-    (result, tabs)
+    expand_tabs_at(text, 0)
 }
 pub fn display_byte(byte: usize, tabs: &[(usize, usize)]) -> usize {
     byte + tabs
@@ -123,5 +113,187 @@ mod tab_tests {
         assert_eq!(display_byte(2, &tabs), 4);
         assert_eq!(display_byte(5, &tabs), 7);
         assert_eq!(display_byte(6, &tabs), 10);
+    }
+}
+
+/// Byte-sized chunks end at extended grapheme boundaries. Widths are font
+/// metrics, not byte counts; a tab retains its column in the original line.
+pub const LONG_LINE_BYTES: usize = 10_000;
+const SEGMENT_BYTES: usize = 1024;
+#[derive(Debug, Clone)]
+pub struct Segment {
+    pub bytes: Range<usize>,
+    pub x: f32,
+    pub width: f32,
+    pub column: usize,
+}
+#[derive(Debug)]
+pub struct LineSegments {
+    pub parts: Vec<Segment>,
+    pub width: f32,
+    pub len: usize,
+}
+impl LineSegments {
+    pub fn new(text: &str, cell: f32, mut glyph_width: impl FnMut(&str) -> f32) -> Self {
+        let mut parts = Vec::new();
+        let mut ascii_width = vec![0_f32; SEGMENT_BYTES + 2];
+        for i in 1..ascii_width.len() {
+            ascii_width[i] = ascii_width[i - 1] + cell;
+        }
+        let (mut start, mut x, mut column) = (0, 0_f64, 0);
+        loop {
+            let mut end = (start + SEGMENT_BYTES).min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            if end < text.len() {
+                let mut cursor = GraphemeCursor::new(end, text.len(), true);
+                if !cursor.is_boundary(text, 0).expect("complete line context") {
+                    end = cursor
+                        .next_boundary(text, 0)
+                        .expect("complete line context")
+                        .unwrap_or(text.len());
+                }
+            }
+            let part = &text[start..end];
+            let initial_column = column;
+            // Most generated source is ASCII. Find only segment boundaries with
+            // the Unicode cursor, avoiding a grapheme walk over every ASCII byte.
+            let width = if part.is_ascii() && !part.contains('\t') {
+                column += part.len();
+                ascii_width[part.len()]
+            } else {
+                let mut width = 0_f32;
+                for grapheme in part.graphemes(true) {
+                    if grapheme == "\t" {
+                        let spaces = 4 - column % 4;
+                        for _ in 0..spaces {
+                            width += cell;
+                        }
+                        column += spaces;
+                    } else {
+                        width += if grapheme.is_ascii() {
+                            cell
+                        } else {
+                            glyph_width(grapheme)
+                        };
+                        column += grapheme.chars().count();
+                    }
+                }
+                width
+            };
+            parts.push(Segment {
+                bytes: start..end,
+                x: x as f32,
+                width,
+                column: initial_column,
+            });
+            // Match local native f32 advances, but retain precise distant origins.
+            x += f64::from(width);
+            start = end;
+            if start == text.len() {
+                break;
+            }
+        }
+        Self {
+            parts,
+            width: x as f32,
+            len: text.len(),
+        }
+    }
+    pub fn visible(&self, x: f32, width: f32) -> Range<usize> {
+        let first = self.parts.partition_point(|p| p.x + p.width < x);
+        let end = self.parts.partition_point(|p| p.x <= x + width);
+        first.saturating_sub(1)..end.saturating_add(1).min(self.parts.len())
+    }
+    pub fn at_byte(&self, byte: usize) -> usize {
+        self.parts
+            .partition_point(|p| p.bytes.end <= byte)
+            .min(self.parts.len() - 1)
+    }
+}
+
+pub fn expand_tabs_at(text: &str, initial_column: usize) -> (String, Vec<(usize, usize)>) {
+    let mut result = String::with_capacity(text.len());
+    let mut tabs = Vec::new();
+    let mut column = initial_column;
+    for (byte, ch) in text.char_indices() {
+        if ch == '\t' {
+            let spaces = 4 - column % 4;
+            result.extend(std::iter::repeat_n(' ', spaces));
+            tabs.push((byte, result.len() - byte - 1));
+            column += spaces;
+        } else {
+            result.push(ch);
+            column += 1;
+        }
+    }
+    (result, tabs)
+}
+
+pub fn source_byte(display: usize, tabs: &[(usize, usize)]) -> usize {
+    let mut previous = 0;
+    for &(byte, extra) in tabs {
+        if display < byte + previous {
+            break;
+        }
+        if display < byte + 1 + extra {
+            return byte;
+        }
+        previous = extra;
+    }
+    display.saturating_sub(previous)
+}
+
+#[cfg(test)]
+mod segment_tests {
+    use super::*;
+    #[test]
+    fn segments_cover_a_long_line_without_splitting_a_grapheme() {
+        let text = format!(
+            "{}{}{}",
+            "x".repeat(1023),
+            "e\u{301}👩‍💻🇻🇳\t".repeat(1500),
+            "z"
+        );
+        let index = LineSegments::new(&text, 8., |_| 8.);
+        let boundaries: Vec<_> = text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(text.len()))
+            .collect();
+        assert_eq!(index.parts.first().unwrap().bytes.start, 0);
+        assert_eq!(index.parts.last().unwrap().bytes.end, text.len());
+        for (i, part) in index.parts.iter().enumerate() {
+            assert!(boundaries.contains(&part.bytes.start));
+            assert!(boundaries.contains(&part.bytes.end));
+            assert!(part.bytes.len() <= SEGMENT_BYTES + 16);
+            if i > 0 {
+                assert_eq!(index.parts[i - 1].bytes.end, part.bytes.start);
+                assert!((index.parts[i - 1].x + index.parts[i - 1].width - part.x).abs() < 0.02);
+            }
+        }
+        assert!(
+            index.parts[0].bytes.end > 1024,
+            "do not split the combining cluster"
+        );
+        let visible = index.visible(20_000., 100.);
+        assert!(visible.len() <= 4 && visible.start > 0);
+        assert_eq!(index.at_byte(index.parts[1].bytes.start), 1);
+        assert_eq!(index.at_byte(text.len()), index.parts.len() - 1);
+    }
+    #[test]
+    fn segment_tabs_keep_the_original_columns_and_reverse_map() {
+        let text = format!("{}e\u{301}\tế\tz", "a".repeat(1023));
+        let index = LineSegments::new(&text, 8., |_| 8.);
+        let part = &index.parts[1];
+        let (expanded, tabs) = expand_tabs_at(&text[part.bytes.clone()], part.column);
+        assert_eq!(part.column, 1025);
+        assert_eq!(expanded, "   ế   z");
+        for byte in [0, 1, 4, 5, 6] {
+            assert_eq!(source_byte(display_byte(byte, &tabs), &tabs), byte);
+        }
+        assert_eq!(source_byte(2, &tabs), 0);
+        assert_eq!(source_byte(8, &tabs), 4);
     }
 }

@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file]`. The script requires the pinned,
 clean TypeScript fixture and the main DELL P2425H at 100 Hz. It runs each scenario
 twice, reports the second run, and preserves both raw logs under
 `target/perf/<label>/`; the comparison table is `target/perf/<label>.txt`.
@@ -40,3 +40,19 @@ RSS uses Mach task info in decimal MB. Startup stage and slow-frame phase
 profiles are included in the app's final JSON for diagnosing misses. Files,
 coloured-view timings, and memory marks for open tabs are added when those
 behaviors exist; the empty file block is intentional before document rendering.
+
+`perf-file` opens `checker.ts`, `perf/typescript.js`, and `perf/min.js` through
+normal asynchronous document loading. Its open endpoint requires the first
+submitted frame containing that document's text. The first two files scroll
+vertically; `min.js` reveals its longest line and scrolls horizontally, all for
+ten seconds at 3,000 pixels per second. The table uses the worst scenario's
+p95, maximum, and missed-tick percentage rather than pooling samples.
+
+Lines above 10,000 bytes use 1,024-byte segments extended to a grapheme boundary.
+Only visible segments plus one segment of overscan on either side are shaped.
+The cached index retains source bytes, original tab columns and segment origins;
+Plex Mono's ASCII cell and cached non-ASCII grapheme width probes establish the
+origins without shaping offscreen segments. Local advances use the shaper's f32
+arithmetic and segment origins accumulate in f64. Document version changes
+invalidate the segment index. Opening a line builds this metadata once; scrolling
+does not rescan its text.
