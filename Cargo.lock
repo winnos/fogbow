@@ -5938,6 +5938,7 @@ dependencies = [
  "gpui-component",
  "gpui-pre",
  "gpui-pre-platform",
+ "tempest-ui",
 ]
 
 [[package]]
@@ -5966,8 +5967,11 @@ version = "0.1.0"
 name = "tempest-ui"
 version = "0.1.0"
 dependencies = [
+ "gpui-component",
+ "gpui-pre",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

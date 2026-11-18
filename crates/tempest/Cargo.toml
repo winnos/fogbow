@@ -9,3 +9,4 @@ license.workspace = true
 gpui.workspace = true
 gpui-platform.workspace = true
 gpui-component.workspace = true
+tempest-ui = { path = "../tempest-ui" }

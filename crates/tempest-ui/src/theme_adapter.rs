@@ -1,0 +1,326 @@
+//! The single conversion boundary from Squall data to toolkit presentation.
+use crate::{
+    assets::FONTS,
+    state::theme::{Appearance, Color, Scales, Shadow, Theme, TypeStyle},
+};
+use gpui::{
+    App, BoxShadow, Font, FontWeight, Global, Hsla, Pixels, SharedString, Size, WindowAppearance,
+    font, point, px, rgba, size,
+};
+use std::borrow::Cow;
+
+pub struct ThemeAdapter {
+    pub theme: Theme,
+    pub scales: Scales,
+}
+impl Global for ThemeAdapter {}
+impl ThemeAdapter {
+    pub fn new(appearance: Appearance) -> Self {
+        Self {
+            theme: Theme::load(appearance).expect("embedded Squall theme"),
+            scales: Scales::load().expect("embedded Squall scales"),
+        }
+    }
+    pub fn ui_family(&self) -> SharedString {
+        self.scales.font.ui.gpui.clone().into()
+    }
+    pub fn code_family(&self) -> SharedString {
+        self.scales.font.code.family.clone().into()
+    }
+    pub fn font(&self, code: bool, style: &TypeStyle, italic: bool) -> Font {
+        let mut result = font(if code {
+            self.code_family()
+        } else {
+            self.ui_family()
+        });
+        result.weight = weight(style);
+        if italic {
+            result = result.italic();
+        }
+        result
+    }
+}
+
+pub fn length(value: f32) -> Pixels {
+    px(value)
+}
+pub fn color(value: Color) -> Hsla {
+    rgba(u32::from_be_bytes(value.0)).into()
+}
+pub fn weight(style: &TypeStyle) -> FontWeight {
+    FontWeight(f32::from(style.weight))
+}
+pub fn shadow(value: Shadow) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: color(value.color),
+        offset: point(length(value.offset[0]), length(value.offset[1])),
+        blur_radius: length(value.blur),
+        spread_radius: length(0.),
+        inset: false,
+    }]
+}
+// Scene geometry is a harness contract, not a user-interface design token.
+pub fn capture_size() -> Size<Pixels> {
+    size(length(1440.), length(900.))
+}
+
+pub fn selected_appearance(
+    system: Appearance,
+    override_value: Option<&str>,
+) -> Result<Appearance, String> {
+    match override_value {
+        None => Ok(system),
+        Some("dark") => Ok(Appearance::Dark),
+        Some("light") => Ok(Appearance::Light),
+        Some(value) => Err(format!(
+            "invalid TEMPEST_APPEARANCE {value:?}; expected dark or light"
+        )),
+    }
+}
+pub fn system_appearance(value: WindowAppearance) -> Appearance {
+    match value {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => Appearance::Dark,
+        _ => Appearance::Light,
+    }
+}
+pub fn register_fonts(cx: &App) {
+    cx.text_system()
+        .add_fonts(FONTS.iter().map(|font| Cow::Borrowed(font.bytes)).collect())
+        .expect("embedded complete Plex fonts");
+}
+
+macro_rules! component_mapping {
+    ($($field:ident => $($token:ident).+),+ $(,)?) => {
+        pub const COMPONENT_TOKEN_MAPPING: &[(&str, &str)] = &[$((stringify!($field), stringify!($($token).+))),+];
+        fn component_colors(theme: &Theme) -> gpui_component::theme::ThemeColor {
+            let mut colors = gpui_component::theme::ThemeColor::default();
+            $(colors.$field = color(theme.$($token).+);)+
+            colors
+        }
+    };
+}
+component_mapping!(
+    accent => color.fill_hover,
+    accent_foreground => color.text_primary,
+    accordion => color.surface_chrome,
+    background => color.surface_editor,
+    border => color.border_default,
+    button => color.surface_chrome,
+    button_active => color.fill_active,
+    button_foreground => color.text_primary,
+    button_hover => color.fill_hover,
+    button_danger => color.diag_error,
+    button_danger_active => color.diag_error,
+    button_danger_foreground => color.text_primary,
+    button_danger_hover => color.diag_error,
+    button_info => color.diag_info,
+    button_info_active => color.diag_info,
+    button_info_foreground => color.text_primary,
+    button_info_hover => color.diag_info,
+    button_primary => color.accent_base,
+    button_primary_active => color.accent_pressed,
+    button_primary_foreground => color.text_on_accent,
+    button_primary_hover => color.accent_hover,
+    button_secondary => color.fill_active,
+    button_secondary_active => color.fill_active,
+    button_secondary_foreground => color.text_primary,
+    button_secondary_hover => color.fill_hover,
+    button_success => color.status_ready,
+    button_success_active => color.status_ready,
+    button_success_foreground => color.text_primary,
+    button_success_hover => color.status_ready,
+    button_warning => color.diag_warning,
+    button_warning_active => color.diag_warning,
+    button_warning_foreground => color.text_primary,
+    button_warning_hover => color.diag_warning,
+    group_box => color.surface_raised,
+    group_box_foreground => color.text_primary,
+    caret => color.editor_caret,
+    chart_1 => color.diag_info,
+    chart_2 => color.file_tsx,
+    chart_3 => color.diag_info,
+    chart_4 => color.file_json,
+    chart_5 => color.diag_warning,
+    chart_bullish => color.status_ready,
+    chart_bearish => color.diag_warning,
+    chart_grid => color.border_subtle,
+    danger => color.diag_error,
+    danger_active => color.diag_error,
+    danger_foreground => color.text_primary,
+    danger_hover => color.diag_error,
+    description_list_label => color.surface_chrome,
+    description_list_label_foreground => color.text_muted,
+    drag_border => color.border_strong,
+    drop_target => color.fill_selected,
+    foreground => color.text_primary,
+    info => color.diag_info,
+    info_active => color.diag_info,
+    info_foreground => color.text_primary,
+    info_hover => color.diag_info,
+    input => color.surface_editor,
+    link => color.text_primary,
+    link_active => color.text_primary,
+    link_hover => color.text_primary,
+    list => color.surface_editor,
+    list_active => color.fill_active,
+    list_active_border => color.border_strong,
+    list_even => color.surface_chrome,
+    list_head => color.surface_chrome,
+    list_hover => color.fill_selected,
+    list_highlight_foreground => color.text_primary,
+    muted => color.fill_active,
+    muted_foreground => color.text_muted,
+    popover => color.surface_overlay,
+    popover_foreground => color.text_primary,
+    primary => color.accent_base,
+    primary_active => color.accent_pressed,
+    primary_foreground => color.text_on_accent,
+    primary_hover => color.accent_hover,
+    progress_bar => color.accent_base,
+    ring => color.focus_ring,
+    scrollbar => color.surface_chrome,
+    scrollbar_thumb => color.scrollbar_thumb,
+    scrollbar_thumb_hover => color.scrollbar_thumb_hover,
+    secondary => color.fill_active,
+    secondary_active => color.fill_active,
+    secondary_foreground => color.text_primary,
+    secondary_hover => color.fill_hover,
+    selection => color.fill_selected,
+    sidebar => color.surface_chrome,
+    sidebar_accent => color.fill_selected,
+    sidebar_accent_foreground => color.text_primary,
+    sidebar_border => color.border_default,
+    sidebar_foreground => color.text_primary,
+    sidebar_primary => color.surface_chrome,
+    sidebar_primary_foreground => color.text_primary,
+    skeleton => color.fill_active,
+    slider_bar => color.accent_base,
+    slider_thumb => color.surface_chrome,
+    success => color.status_ready,
+    success_foreground => color.text_primary,
+    success_hover => color.status_ready,
+    success_active => color.status_ready,
+    switch => color.fill_active,
+    switch_thumb => color.surface_chrome,
+    tab => color.fill_active,
+    tab_active => color.surface_raised,
+    tab_active_foreground => color.text_primary,
+    tab_bar => color.surface_chrome,
+    tab_bar_segmented => color.fill_active,
+    tab_foreground => color.text_muted,
+    table => color.surface_editor,
+    table_active => color.fill_active,
+    table_active_border => color.border_strong,
+    table_even => color.surface_chrome,
+    table_head => color.surface_chrome,
+    table_head_foreground => color.text_primary,
+    table_foot => color.surface_chrome,
+    table_foot_foreground => color.text_primary,
+    table_hover => color.fill_selected,
+    table_row_border => color.border_default,
+    title_bar => color.surface_chrome,
+    title_bar_border => color.border_default,
+    status_bar => color.surface_chrome,
+    status_bar_border => color.border_default,
+    warning => color.diag_warning,
+    warning_active => color.diag_warning,
+    warning_hover => color.diag_warning,
+    warning_foreground => color.text_primary,
+    overlay => color.surface_scrim,
+    window_border => color.border_default,
+    red => color.diag_error,
+    red_light => color.diag_error,
+    green => color.status_ready,
+    green_light => color.status_ready,
+    blue => color.diag_info,
+    blue_light => color.diag_info,
+    yellow => color.diag_warning,
+    yellow_light => color.diag_warning,
+    magenta => color.file_json,
+    magenta_light => color.file_json,
+    cyan => color.file_tsx,
+    cyan_light => color.file_tsx,
+);
+
+pub fn apply_to_gpui_component(adapter: &ThemeAdapter, cx: &mut App) {
+    let mode = match adapter.theme.appearance {
+        Appearance::Dark => gpui_component::ThemeMode::Dark,
+        Appearance::Light => gpui_component::ThemeMode::Light,
+    };
+    gpui_component::Theme::change(mode, None, cx);
+    gpui_component::Theme::update(cx, |theme| {
+        theme.colors = component_colors(&adapter.theme);
+        theme.font_family = adapter.ui_family();
+        theme.font_size = length(adapter.scales.typography.ui_md.size);
+        theme.mono_font_family = adapter.code_family();
+        theme.mono_font_size = length(adapter.scales.typography.code_md.size);
+        theme.radius = length(adapter.scales.radius.md);
+        theme.radius_lg = length(adapter.scales.radius.lg);
+        theme.window_radius = length(adapter.scales.radius.none);
+        theme.shadow = true;
+    });
+}
+
+pub fn apply_appearance(system: WindowAppearance, override_value: Option<&str>, cx: &mut App) {
+    let appearance = selected_appearance(system_appearance(system), override_value)
+        .expect("validated appearance override");
+    let adapter = ThemeAdapter::new(appearance);
+    apply_to_gpui_component(&adapter, cx);
+    cx.set_global(adapter);
+    cx.refresh_windows();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+    #[test]
+    fn every_gpui_component_theme_field_has_a_token_mapping() {
+        let recorded: Vec<String> = serde_json::from_str(include_str!(
+            "../../../docs/gpui-component-color-fields.json"
+        ))
+        .unwrap();
+        let expected = recorded.iter().map(String::as_str).collect::<BTreeSet<_>>();
+        assert_eq!(
+            COMPONENT_TOKEN_MAPPING
+                .iter()
+                .map(|(field, _)| *field)
+                .collect::<BTreeSet<_>>(),
+            expected
+        );
+        assert_eq!(COMPONENT_TOKEN_MAPPING.len(), expected.len());
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let adapter = ThemeAdapter::new(appearance);
+            let actual = serde_json::to_value(component_colors(&adapter.theme)).unwrap();
+            assert_eq!(
+                actual
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>(),
+                expected
+            );
+            assert!(
+                COMPONENT_TOKEN_MAPPING
+                    .iter()
+                    .all(|(_, token)| !token.is_empty())
+            );
+        }
+    }
+    #[test]
+    fn appearance_override_selects_the_named_theme() {
+        assert_eq!(
+            selected_appearance(Appearance::Light, Some("dark")).unwrap(),
+            Appearance::Dark
+        );
+        assert_eq!(
+            selected_appearance(Appearance::Dark, Some("light")).unwrap(),
+            Appearance::Light
+        );
+        for system in [Appearance::Dark, Appearance::Light] {
+            assert_eq!(selected_appearance(system, None).unwrap(), system);
+        }
+        assert!(selected_appearance(Appearance::Light, Some("invalid")).is_err());
+    }
+}
