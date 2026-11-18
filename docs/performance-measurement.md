@@ -12,6 +12,11 @@ A missed limit exits nonzero. Targets are approved data in
 
 `TEMPEST_MEASURE=1` enables blocks 1–8 on stderr at normal application quit.
 Unset means no measurement collection, journal polling, or diagnostic logger.
+Coarse shell/startup spans include wall and thread CPU time. For detailed tree
+row construction, layout and label spans, also set `TEMPEST_PROFILE=1`.
+Detailed tracing is for diagnosis: it allocates a record per span and must be
+unset for ordinary comparison batches. Both modes use the same submitted-frame
+endpoint, scenarios, targets and missed-tick denominator; no timing is subtracted.
 The runner supplies its process-spawn timestamp through
 `TEMPEST_PROCESS_START_NS`; the app converts the initial wall-clock offset once
 and then uses a monotonic clock. Direct launches without this variable start

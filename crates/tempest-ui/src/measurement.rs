@@ -17,7 +17,11 @@ impl WorkSpan {
     pub fn new(scope: &'static str) -> Self {
         Self {
             scope,
-            started: enabled().then(|| (Instant::now(), thread_cpu_ms())),
+            started: with_session(|session| {
+                (session.detailed || scope.starts_with("shell.") || scope.starts_with("startup."))
+                    .then(|| (Instant::now(), thread_cpu_ms()))
+            })
+            .flatten(),
         }
     }
 }
@@ -65,7 +69,7 @@ fn profiled_with_frame(
 ) -> gpui::AnyElement {
     use gpui::Element as _;
     let inner = element.into_any_element();
-    if enabled() {
+    if with_session(|session| session.detailed || frame_scope.is_some()).unwrap_or(false) {
         Profiled {
             inner,
             scopes,
@@ -138,6 +142,7 @@ impl gpui::Element for Profiled {
 struct Session {
     start: Instant,
     state: Mutex<Measurement>,
+    detailed: bool,
 }
 static SESSION: OnceLock<Option<Session>> = OnceLock::new();
 #[cfg(test)]
@@ -185,6 +190,7 @@ pub fn init(_entry: Instant) {
             Session {
                 start: Instant::now().checked_sub(offset).unwrap(),
                 state: Mutex::new(Measurement::default()),
+                detailed: std::env::var("TEMPEST_PROFILE").as_deref() == Ok("1"),
             }
         })
     });
@@ -437,6 +443,7 @@ mod tests {
                 *s.borrow_mut() = Some(Session {
                     start: Instant::now(),
                     state: Mutex::default(),
+                    detailed: true,
                 })
             });
             Self
@@ -446,6 +453,20 @@ mod tests {
         fn drop(&mut self) {
             TEST_SESSION.with(|s| *s.borrow_mut() = None);
         }
+    }
+    #[test]
+    fn normal_measurement_keeps_coarse_cpu_spans_without_per_row_tracing() {
+        let _session = SessionGuard::new();
+        TEST_SESSION.with(|slot| slot.borrow_mut().as_mut().unwrap().detailed = false);
+        drop(super::WorkSpan::new("tree.rows.build"));
+        drop(super::WorkSpan::new("tree.label.measure"));
+        record(|m| assert!(m.work_profiles.is_empty()));
+        drop(super::WorkSpan::new("shell.draw"));
+        record(|m| {
+            assert_eq!(m.work_profiles.len(), 1);
+            assert_eq!(m.work_profiles[0].scope, "shell.draw");
+            assert!(m.work_profiles[0].cpu_ms >= 0.);
+        });
     }
     #[gpui::test]
     fn prepared_project_is_adopted_without_a_second_listing(cx: &mut TestAppContext) {
