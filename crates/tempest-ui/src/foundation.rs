@@ -1,12 +1,15 @@
+use crate::tooltip::TooltipHost;
 use crate::{
     actions, specimen,
     state::{
         actions::{ActionContext, ActionId},
         focus::{FocusRegion, FocusState},
+        tooltip::Content,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
 use gpui::{prelude::*, *};
+use std::time::Duration;
 
 pub struct Foundation {
     focus: FocusState,
@@ -14,6 +17,7 @@ pub struct Foundation {
     specimen: bool,
     font_sample_recorded: bool,
     about_open: bool,
+    tooltips: TooltipHost,
 }
 
 impl Foundation {
@@ -26,6 +30,7 @@ impl Foundation {
             specimen: false,
             font_sample_recorded: false,
             about_open: false,
+            tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
         };
         shell.show_shell(cx);
         shell
@@ -47,7 +52,51 @@ impl Foundation {
         cx.notify();
     }
 
+    pub fn tooltip_visible(&self) -> bool {
+        self.tooltips.visible()
+    }
+
+    fn hover_tooltip(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        if self.tooltips.hover(id) {
+            let delay = self.tooltips.delay_ms();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.tooltips.tick();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub fn hover_tooltip_when_laid_out(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                match this.update(cx, |this, cx| {
+                    if this.tooltips.has_target(id) {
+                        this.hover_tooltip(Some(id), cx);
+                        true
+                    } else {
+                        false
+                    }
+                }) {
+                    Ok(true) | Err(_) => break,
+                    Ok(false) => (),
+                }
+            }
+        })
+        .detach();
+    }
+
     pub fn request_about(&mut self, cx: &mut Context<Self>) {
+        self.tooltips.hide_on_input();
         self.about_open = true;
         cx.notify();
     }
@@ -169,6 +218,7 @@ impl Render for Foundation {
             return specimen::render(a).into_any_element();
         }
         let context = self.action_context();
+        self.tooltips.begin_frame();
         div()
             .id("app-shell")
             .relative()
@@ -179,7 +229,49 @@ impl Render for Foundation {
             .when(ActionId::About.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::About, _, cx| this.request_about(cx)))
             })
+            .on_hover(cx.listener(|this, hovered, _, cx| {
+                if !hovered {
+                    this.hover_tooltip(None, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.tooltips.hide_on_input();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.about_open {
+                    return;
+                }
+                if event.pressed_button.is_some() {
+                    this.tooltips.hide_on_input();
+                    cx.notify();
+                    return;
+                }
+                let id = this
+                    .tooltips
+                    .target_at(event.position.x.into(), event.position.y.into());
+                this.hover_tooltip(id.as_deref(), cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.tooltips.hide_on_input();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.tooltips.hide_on_input();
+                    cx.notify();
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.tooltips.hide_on_input();
+                cx.notify();
                 if this.about_open {
                     if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
                         this.dismiss_about(cx);
@@ -211,8 +303,18 @@ impl Render for Foundation {
                     ))
                     .pt(length(a.scales.space.step_1))
                     .gap(length(a.scales.space.step_0_5))
-                    .child(navigation_button(ActionId::Back, a))
-                    .child(navigation_button(ActionId::Forward, a)),
+                    .child(self.tooltips.anchor(
+                        "back",
+                        Content::Action(ActionId::Back),
+                        navigation_button(ActionId::Back, a),
+                        a,
+                    ))
+                    .child(self.tooltips.anchor(
+                        "forward",
+                        Content::Action(ActionId::Forward),
+                        navigation_button(ActionId::Forward, a),
+                        a,
+                    )),
             )
             .child(
                 div()
@@ -279,6 +381,7 @@ impl Render for Foundation {
                     .border_t(length(a.scales.border.hairline))
                     .border_color(color(a.theme.color.border_subtle)),
             )
+            .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))
             .when(self.about_open, |el| el.child(self.about_dialog(a, cx)))
             .into_any_element()
     }

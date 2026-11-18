@@ -3,20 +3,29 @@
 pub enum Step {
     ShowSpecimen,
     ShowShell,
+    HoverBack,
 }
 #[derive(Debug)]
 pub struct Scene {
     pub name: &'static str,
+    pub tooltip_required: bool,
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
     Scene {
         name: "specimen",
+        tooltip_required: false,
         steps: &[Step::ShowSpecimen],
     },
     Scene {
         name: "shell",
+        tooltip_required: false,
         steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "tooltip-live",
+        tooltip_required: true,
+        steps: &[Step::ShowShell, Step::HoverBack],
     },
 ];
 

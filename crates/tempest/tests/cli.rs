@@ -23,6 +23,6 @@ fn scene_inventory_is_available_without_a_folder() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        "specimen\nshell\n"
+        "specimen\nshell\ntooltip-live\n"
     );
 }

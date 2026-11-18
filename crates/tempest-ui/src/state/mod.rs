@@ -5,3 +5,5 @@ pub mod scenes;
 pub mod theme;
 
 pub mod menus;
+
+pub mod tooltip;

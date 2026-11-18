@@ -94,6 +94,9 @@ fn main() {
                                     tempest_ui::state::scenes::Step::ShowShell => {
                                         view.show_shell(cx)
                                     }
+                                    tempest_ui::state::scenes::Step::HoverBack => {
+                                        view.hover_tooltip_when_laid_out("back", cx)
+                                    }
                                     tempest_ui::state::scenes::Step::ShowSpecimen => {
                                         view.show_specimen(cx)
                                     }
@@ -102,8 +105,8 @@ fn main() {
                         }
                         view
                     });
-                    if scene.is_some() {
-                        scene_driver::start(window, cx);
+                    if let Some(scene) = scene {
+                        scene_driver::start(window, view.clone(), scene.tooltip_required, cx);
                     }
                     cx.new(|cx| Root::new(view, window, cx))
                 },

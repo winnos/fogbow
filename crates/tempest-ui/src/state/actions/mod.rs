@@ -85,9 +85,14 @@ impl ActionSpec {
             && self.enabled_rule.is_some_and(|rule| rule(context))
     }
 
+    pub fn tooltip_shortcut(&self) -> Option<String> {
+        self.shortcut
+            .map(|shortcut| format!("({})", shortcut.text()))
+    }
+
     pub fn tooltip_lines(&self) -> Vec<String> {
-        let title = match self.shortcut {
-            Some(shortcut) => format!("{} ({})", self.title, shortcut.text()),
+        let title = match self.tooltip_shortcut() {
+            Some(shortcut) => format!("{} {}", self.title, shortcut),
             None => self.title.to_owned(),
         };
         let mut lines = vec![title];
