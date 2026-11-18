@@ -10,6 +10,7 @@ use gpui::Context;
 use std::path::PathBuf;
 impl Foundation {
     pub fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.break_edit_run();
         let Some(request) = self.documents.request_open(path, None) else {
             self.ensure_active_tab_visible();
             cx.notify();
@@ -108,6 +109,7 @@ impl Foundation {
             _ => self.dialog = None,
         }
         self.ensure_active_tab_visible();
+        self.reset_caret(cx);
         cx.notify();
     }
     fn save_document_for_close(&mut self, id: DocumentId, cx: &mut Context<Self>) {

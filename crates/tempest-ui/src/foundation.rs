@@ -16,6 +16,7 @@ use std::time::Duration;
 
 pub struct Foundation {
     focus: FocusState,
+    pub(crate) input: crate::input::EditorInput,
     focus_handle: FocusHandle,
     specimen: bool,
     font_sample_recorded: bool,
@@ -42,6 +43,7 @@ impl Foundation {
         window.focus(&focus_handle, cx);
         let mut shell = Self {
             focus: FocusState::default(),
+            input: Default::default(),
             focus_handle,
             specimen: false,
             font_sample_recorded: false,
@@ -76,6 +78,7 @@ impl Foundation {
     }
 
     fn focus_region(&mut self, region: FocusRegion, window: &mut Window, cx: &mut Context<Self>) {
+        self.break_edit_run();
         self.focus.set(region);
         if let Some(project) = &self.project {
             project.update(cx, |tree, cx| {
@@ -134,8 +137,12 @@ impl Foundation {
 
     pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_region(FocusRegion::Editor, window, cx);
+        self.reset_caret(cx);
     }
 
+    pub(crate) fn editor_focused(&self) -> bool {
+        self.focus.owns(FocusRegion::Editor) && self.dialog.is_none() && self.menu.is_none()
+    }
     pub fn tooltip_visible(&self) -> bool {
         self.tooltips.visible()
     }
@@ -277,7 +284,7 @@ impl Foundation {
             .child(group(self, Group::Bottom))
     }
 
-    fn action_context(&self) -> ActionContext {
+    pub(crate) fn action_context(&self) -> ActionContext {
         ActionContext {
             dialog_open: self.dialog.is_some(),
             has_active_tab: self.documents.active.is_some(),
@@ -285,6 +292,18 @@ impl Foundation {
                 .documents
                 .active()
                 .is_some_and(|d| d.read_only_reason.is_some()),
+            has_selection: self
+                .documents
+                .active()
+                .is_some_and(|d| !d.selections.selections[0].is_empty()),
+            can_undo: self
+                .documents
+                .active()
+                .is_some_and(|d| d.history.can_undo()),
+            can_redo: self
+                .documents
+                .active()
+                .is_some_and(|d| d.history.can_redo()),
             tab_count: self.documents.tabs.len(),
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             ..Default::default()
@@ -348,6 +367,36 @@ impl Render for Foundation {
             })
             .when(ActionId::About.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::About, _, cx| this.request_about(cx)))
+            })
+            .when(ActionId::Undo.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Undo, _, cx| {
+                    this.editor_action(ActionId::Undo, cx)
+                }))
+            })
+            .when(ActionId::Redo.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Redo, _, cx| {
+                    this.editor_action(ActionId::Redo, cx)
+                }))
+            })
+            .when(ActionId::Cut.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Cut, _, cx| {
+                    this.editor_action(ActionId::Cut, cx)
+                }))
+            })
+            .when(ActionId::Copy.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Copy, _, cx| {
+                    this.editor_action(ActionId::Copy, cx)
+                }))
+            })
+            .when(ActionId::Paste.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Paste, _, cx| {
+                    this.editor_action(ActionId::Paste, cx)
+                }))
+            })
+            .when(ActionId::SelectAll.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::SelectAll, _, cx| {
+                    this.editor_action(ActionId::SelectAll, cx)
+                }))
             })
             .when(self.menu_target.is_some() && self.dialog.is_none(), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Open, _, cx| {
@@ -443,7 +492,9 @@ impl Render for Foundation {
                         this.respond_dialog(choice, cx);
                     }
                     cx.stop_propagation();
+                    return;
                 }
+                this.editor_key(event, cx);
             }))
             .size_full()
             .flex()

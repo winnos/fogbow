@@ -22,6 +22,7 @@ pub(crate) struct EditorElement {
     selections: SelectionSet,
     viewport: Rc<RefCell<Viewport>>,
     focused: bool,
+    caret_visible: bool,
     version: u64,
 }
 #[derive(Clone)]
@@ -101,6 +102,7 @@ impl Foundation {
             selections: doc.selections.clone(),
             viewport: doc.viewport.clone(),
             focused,
+            caret_visible: self.caret_visible(cx),
             version: doc.version,
         })
     }
@@ -473,7 +475,9 @@ impl Element for EditorElement {
                                     )
                                     .expect("editor glyph paint");
                             }
-                            if self.focused && self.buffer.byte_to_line(selection.head) == row.index
+                            if self.focused
+                                && self.caret_visible
+                                && self.buffer.byte_to_line(selection.head) == row.index
                             {
                                 let caret = length(row.x_for_byte(selection.head - row.start));
                                 window.paint_quad(fill(
@@ -604,7 +608,7 @@ impl Element for EditorElement {
             let v = viewport.borrow();
             let y = f32::from(event.position.y - bounds.origin.y) - top + v.y;
             let row = (y.max(0.) / line_height).floor() as usize;
-            let Some(row) = rows.iter().find(|r| r.index == row) else {
+            let Some(row) = rows.iter().min_by_key(|r| r.index.abs_diff(row)) else {
                 return;
             };
             let x = f32::from(event.position.x - bounds.origin.x) - gutter + v.x;
@@ -618,10 +622,8 @@ impl Element for EditorElement {
                     return;
                 }
                 this.focus_editor(window, cx);
-                if let Some(doc) = this.documents.get_mut(document) {
-                    doc.selections = SelectionSet::caret(byte);
-                    doc.viewport.borrow_mut().reveal_caret = true;
-                }
+                this.select_at(byte, event.modifiers.shift, event.click_count == 2, cx);
+                this.input.drag = Some(document);
                 cx.notify();
             });
             cx.stop_propagation();
@@ -629,14 +631,37 @@ impl Element for EditorElement {
         let owner = self.owner.clone();
         let viewport = self.viewport.clone();
         let hitbox = layout.hitbox.clone();
-        window.on_mouse_event(move |_: &MouseMoveEvent, phase, window, cx| {
+        let rows = layout.rows.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble {
+                let dragging = owner.read(cx).input.drag == Some(document)
+                    && event.pressed_button == Some(MouseButton::Left);
+                if dragging && !rows.is_empty() {
+                    let v = viewport.borrow();
+                    let y = f32::from(event.position.y - bounds.origin.y) - top + v.y;
+                    let index = (y.max(0.) / line_height).floor() as usize;
+                    let row = rows.iter().min_by_key(|r| r.index.abs_diff(index)).unwrap();
+                    let x = f32::from(event.position.x - bounds.origin.x) - gutter + v.x;
+                    let byte = row.hit_test(x);
+                    drop(v);
+                    owner.update(cx, |this, cx| {
+                        if this.editor_focused() && this.documents.active == Some(document) {
+                            this.select_at(byte, true, false, cx);
+                        }
+                    });
+                }
                 let hovered = hitbox.is_hovered(window);
                 if viewport.borrow().hovered != hovered {
                     viewport.borrow_mut().hovered = hovered;
                     viewport.borrow_mut().scrolling = false;
                     owner.update(cx, |_, cx| cx.notify());
                 }
+            }
+        });
+        let owner = self.owner.clone();
+        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+            if phase == DispatchPhase::Bubble {
+                owner.update(cx, |this, _| this.input.drag = None);
             }
         });
     }
@@ -647,6 +672,44 @@ mod tests {
     use crate::{foundation::Foundation, state::theme::Appearance, theme_adapter::ThemeAdapter};
     use gpui::{TestAppContext, VisualTestContext};
     use tempest_text::SelectionSet;
+    #[gpui::test]
+    fn pixel_to_byte_hit_test_with_wide_and_combining_characters(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+        });
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, app| {
+            let a = app.global::<ThemeAdapter>();
+            let ink = crate::theme_adapter::color(a.theme.color.text_primary);
+            let text = "a界e\u{301}👩‍💻z";
+            let row = super::Row {
+                index: 0,
+                start: 0,
+                len: text.len(),
+                parts: vec![super::TextSegment {
+                    source: 0..text.len(),
+                    x: 0.,
+                    text: super::shape(text.into(), ink, a, window),
+                    tabs: vec![],
+                }],
+                number: super::shape("1".into(), ink, a, window),
+            };
+            for byte in [0, 1, 4, 7, 18, 19] {
+                assert_eq!(row.hit_test(row.x_for_byte(byte)), byte, "byte {byte}");
+            }
+            let start = row.x_for_byte(4);
+            let end = row.x_for_byte(7);
+            for x in [start + (end - start) * 0.2, start + (end - start) * 0.8] {
+                assert!(
+                    [4, 7].contains(&row.hit_test(x)),
+                    "never land within a combining cluster"
+                );
+            }
+        });
+    }
     #[gpui::test]
     fn only_segments_in_the_visible_columns_are_shaped(cx: &mut TestAppContext) {
         let temp = tempfile::tempdir().unwrap();

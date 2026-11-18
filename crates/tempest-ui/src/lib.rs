@@ -21,3 +21,5 @@ mod menu;
 mod toolbar;
 
 mod editor;
+
+mod input;

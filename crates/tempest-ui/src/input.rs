@@ -1,0 +1,275 @@
+//! Editor commands share the document transaction boundary and action identities.
+use crate::{
+    foundation::Foundation,
+    state::{
+        actions::ActionId,
+        documents::{DocumentEdit, DocumentId},
+        input::CaretBlink,
+    },
+    theme_adapter::ThemeAdapter,
+};
+use gpui::*;
+use std::time::{Duration, Instant};
+use tempest_text::{
+    EditCommand, EditKind, Movement, Selection, SelectionSet, edit_transaction, move_selection,
+    select_all, word_range_at_offset,
+};
+
+pub(crate) struct EditorInput {
+    epoch: Instant,
+    blink: CaretBlink,
+    timer: Option<Task<()>>,
+    pub drag: Option<DocumentId>,
+    goal: Option<usize>,
+}
+impl Default for EditorInput {
+    fn default() -> Self {
+        Self {
+            epoch: Instant::now(),
+            blink: Default::default(),
+            timer: None,
+            drag: None,
+            goal: None,
+        }
+    }
+}
+impl Foundation {
+    pub(crate) fn break_edit_run(&mut self) {
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        {
+            doc.history.break_group();
+        }
+        self.input.goal = None;
+        self.input.drag = None;
+    }
+    pub(crate) fn reset_caret(&mut self, cx: &mut Context<Self>) {
+        self.input.blink.reset(self.input.epoch.elapsed());
+        let motion = &cx.global::<ThemeAdapter>().scales.motion;
+        let pause = Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.);
+        let period = Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.);
+        self.input.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(pause).await;
+            loop {
+                if this
+                    .update(cx, |this, cx| {
+                        if !this.editor_focused() {
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .ok()
+                    != Some(true)
+                {
+                    break;
+                }
+                cx.background_executor().timer(period / 2).await;
+            }
+        }));
+        cx.notify();
+    }
+    pub(crate) fn caret_visible(&self, cx: &App) -> bool {
+        let motion = &cx.global::<ThemeAdapter>().scales.motion;
+        self.input.blink.visible(
+            self.input.epoch.elapsed(),
+            Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.),
+            Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.),
+        )
+    }
+    pub(crate) fn edit(
+        &mut self,
+        command: EditCommand<'_>,
+        kind: EditKind,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.input.epoch.elapsed();
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            && let Some(buffer) = &doc.buffer
+            && let Ok(tx) = edit_transaction(buffer, doc.selections.selections[0], command)
+        {
+            let _ = doc.apply(&tx, kind, now);
+            doc.viewport.borrow_mut().reveal_caret = true;
+        }
+        self.input.goal = None;
+        self.reset_caret(cx);
+    }
+    pub(crate) fn select_at(
+        &mut self,
+        byte: usize,
+        extend: bool,
+        word: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        {
+            let selection = if word {
+                let Some(range) = doc
+                    .buffer
+                    .as_ref()
+                    .and_then(|b| word_range_at_offset(b, byte).ok())
+                else {
+                    return;
+                };
+                Selection {
+                    anchor: range.start,
+                    head: range.end,
+                }
+            } else {
+                Selection {
+                    anchor: if extend {
+                        doc.selections.selections[0].anchor
+                    } else {
+                        byte
+                    },
+                    head: byte,
+                }
+            };
+            doc.selections = SelectionSet {
+                selections: vec![selection],
+            };
+            doc.history.break_group();
+            doc.viewport.borrow_mut().reveal_caret = true;
+        }
+        self.input.goal = None;
+        self.reset_caret(cx);
+    }
+    pub(crate) fn editor_action(&mut self, id: ActionId, cx: &mut Context<Self>) {
+        if self.dialog.is_some() || self.menu.is_some() {
+            return;
+        }
+        let context = self.action_context();
+        if !id.spec().enabled(&context, true) {
+            return;
+        }
+        self.tooltips.hide_on_input();
+        match id {
+            ActionId::Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.edit(EditCommand::Insert(&text), EditKind::Isolated, cx);
+                }
+            }
+            ActionId::Copy | ActionId::Cut => {
+                let text = self
+                    .documents
+                    .active()
+                    .and_then(|doc| {
+                        doc.buffer
+                            .as_ref()
+                            .and_then(|b| b.slice(doc.selections.selections[0].range()).ok())
+                    })
+                    .map(|s| s.to_string());
+                if let Some(text) = text {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                if id == ActionId::Cut {
+                    self.edit(EditCommand::Insert(""), EditKind::Isolated, cx);
+                }
+            }
+            ActionId::Undo | ActionId::Redo => {
+                if let Some(doc) = self
+                    .documents
+                    .active
+                    .and_then(|id| self.documents.get_mut(id))
+                {
+                    let edit = if id == ActionId::Redo {
+                        DocumentEdit::Redo
+                    } else {
+                        DocumentEdit::Undo
+                    };
+                    let _ = doc.apply(edit, EditKind::Isolated, self.input.epoch.elapsed());
+                    doc.viewport.borrow_mut().reveal_caret = true;
+                }
+            }
+            ActionId::SelectAll => {
+                if let Some(doc) = self
+                    .documents
+                    .active
+                    .and_then(|id| self.documents.get_mut(id))
+                    && let Some(buffer) = &doc.buffer
+                {
+                    doc.selections = SelectionSet {
+                        selections: vec![select_all(buffer)],
+                    };
+                    doc.history.break_group();
+                }
+            }
+            _ => return,
+        }
+        self.input.goal = None;
+        self.reset_caret(cx);
+    }
+    pub(crate) fn editor_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if !self.editor_focused() {
+            return;
+        }
+        let k = &event.keystroke;
+        let m = k.modifiers;
+        let movement = match (k.key.as_str(), m.platform, m.alt) {
+            ("left", true, _) | ("home", false, false) => Some(Movement::LineStart),
+            ("right", true, _) | ("end", false, false) => Some(Movement::LineEnd),
+            ("up", true, _) => Some(Movement::DocumentStart),
+            ("down", true, _) => Some(Movement::DocumentEnd),
+            ("left", false, true) => Some(Movement::WordLeft),
+            ("right", false, true) => Some(Movement::WordRight),
+            ("left", false, false) => Some(Movement::Left),
+            ("right", false, false) => Some(Movement::Right),
+            ("up", false, false) => Some(Movement::Up),
+            ("down", false, false) => Some(Movement::Down),
+            _ => None,
+        };
+        if let Some(movement) = movement.filter(|_| !m.control) {
+            if let Some(doc) = self
+                .documents
+                .active
+                .and_then(|id| self.documents.get_mut(id))
+                && let Some(buffer) = &doc.buffer
+                && let Ok(moved) = move_selection(
+                    buffer,
+                    doc.selections.selections[0],
+                    movement,
+                    m.shift,
+                    self.input.goal,
+                )
+            {
+                doc.selections = SelectionSet {
+                    selections: vec![moved.selection],
+                };
+                self.input.goal = moved.goal_column;
+                doc.history.break_group();
+                doc.viewport.borrow_mut().reveal_caret = true;
+            }
+            self.reset_caret(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if m.control {
+            return;
+        }
+        let command = match (k.key.as_str(), m.platform, m.alt) {
+            ("backspace", true, _) => Some(EditCommand::DeleteToLineStart),
+            ("backspace", false, true) => Some(EditCommand::DeleteWordLeft),
+            ("backspace", false, false) => Some(EditCommand::Backspace),
+            ("delete", false, false) => Some(EditCommand::Delete),
+            ("enter", false, false) => Some(EditCommand::Newline),
+            ("tab", false, false) => Some(EditCommand::Insert("\t")),
+            (_, false, _) => k.key_char.as_deref().map(EditCommand::Insert),
+            _ => None,
+        };
+        if let Some(command) = command {
+            self.edit(command, EditKind::Typing, cx);
+            cx.stop_propagation();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

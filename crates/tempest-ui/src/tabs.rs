@@ -192,6 +192,7 @@ impl Foundation {
         }
     }
     pub fn switch_document(&mut self, id: DocumentId, window: &mut Window, cx: &mut Context<Self>) {
+        self.break_edit_run();
         self.documents.switch(id);
         self.ensure_active_tab_visible();
         self.focus_editor(window, cx);

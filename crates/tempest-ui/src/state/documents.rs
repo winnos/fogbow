@@ -7,6 +7,16 @@ use tempest_project::{DocumentKey, FileState, OpenedFile, SaveError};
 use tempest_text::{AppliedTransaction, Buffer, EditKind, SelectionSet, Transaction, UndoHistory};
 
 pub type DocumentId = u64;
+pub enum DocumentEdit<'a> {
+    Transaction(&'a Transaction),
+    Undo,
+    Redo,
+}
+impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
+    fn from(tx: &'a Transaction) -> Self {
+        Self::Transaction(tx)
+    }
+}
 pub struct Document {
     pub id: DocumentId,
     pub path: PathBuf,
@@ -47,25 +57,31 @@ impl Document {
             .into_owned()
     }
     /// All text changes, including replay and composition commits, enter here.
-    pub fn apply(
+    pub fn apply<'a>(
         &mut self,
-        transaction: &Transaction,
+        edit: impl Into<DocumentEdit<'a>>,
         kind: EditKind,
         now: Duration,
-    ) -> Result<AppliedTransaction, String> {
+    ) -> Result<Vec<AppliedTransaction>, String> {
         if let Some(reason) = &self.read_only_reason {
             return Err(reason.clone());
         }
         let buffer = self.buffer.as_mut().ok_or("The file is still loading")?;
-        let record = self
-            .history
-            .apply(transaction, buffer, &mut self.selections, kind, now)
-            .map_err(|e| e.to_string())?;
-        if !record.edits.is_empty() {
-            self.dirty = true;
-            self.version += 1;
+        let records = match edit.into() {
+            DocumentEdit::Transaction(tx) => self
+                .history
+                .apply(tx, buffer, &mut self.selections, kind, now)
+                .map(|record| vec![record]),
+            DocumentEdit::Undo => self.history.undo(buffer, &mut self.selections),
+            DocumentEdit::Redo => self.history.redo(buffer, &mut self.selections),
         }
-        Ok(record)
+        .map_err(|e| e.to_string())?;
+        let changes = records.iter().filter(|r| !r.edits.is_empty()).count();
+        if changes != 0 {
+            self.dirty = true;
+            self.version += changes as u64;
+        }
+        Ok(records)
     }
 }
 #[derive(Clone)]
@@ -246,7 +262,7 @@ mod tests {
         );
         req.id
     }
-    fn edit(doc: &mut Document) -> Result<AppliedTransaction, String> {
+    fn edit(doc: &mut Document) -> Result<Vec<AppliedTransaction>, String> {
         doc.apply(
             &Transaction::new(
                 vec![Change::new(0..0, "x")],
@@ -406,5 +422,39 @@ mod tests {
         docs.close(req.id);
         docs.complete_open(req.id, Err("late failure".into()));
         assert!(docs.tabs.is_empty());
+    }
+    #[test]
+    fn document_apply_returns_replay_records_and_guards_read_only_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "original").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let doc = docs.get_mut(id).unwrap();
+        edit(doc).unwrap();
+        let records = doc
+            .apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].edits[0].deleted_text, "x");
+        assert_eq!(doc.version, 2);
+        doc.read_only_reason = Some("Definition target".into());
+        assert!(
+            doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+                .is_err()
+        );
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "original");
+        assert_eq!(doc.version, 2);
+        doc.read_only_reason = None;
+        doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "xoriginal");
+        doc.read_only_reason = Some("Definition target".into());
+        assert!(
+            doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+                .is_err()
+        );
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "xoriginal");
+        assert_eq!(doc.version, 3);
     }
 }
