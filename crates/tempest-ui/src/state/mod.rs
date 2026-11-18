@@ -3,3 +3,5 @@ pub mod actions;
 pub mod focus;
 pub mod scenes;
 pub mod theme;
+
+pub mod menus;

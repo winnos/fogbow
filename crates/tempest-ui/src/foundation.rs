@@ -4,7 +4,7 @@ use crate::{
         actions::{ActionContext, ActionId},
         focus::{FocusRegion, FocusState},
     },
-    theme_adapter::{ThemeAdapter, color, length},
+    theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
 use gpui::{prelude::*, *};
 
@@ -13,6 +13,7 @@ pub struct Foundation {
     focus_handle: FocusHandle,
     specimen: bool,
     font_sample_recorded: bool,
+    about_open: bool,
 }
 
 impl Foundation {
@@ -24,6 +25,7 @@ impl Foundation {
             focus_handle,
             specimen: false,
             font_sample_recorded: false,
+            about_open: false,
         };
         shell.show_shell(cx);
         shell
@@ -45,8 +47,91 @@ impl Foundation {
         cx.notify();
     }
 
+    pub fn request_about(&mut self, cx: &mut Context<Self>) {
+        self.about_open = true;
+        cx.notify();
+    }
+
+    pub fn dismiss_about(&mut self, cx: &mut Context<Self>) {
+        self.about_open = false;
+        cx.notify();
+    }
+
     fn action_context(&self) -> ActionContext {
-        ActionContext::default()
+        ActionContext {
+            dialog_open: self.about_open,
+            ..Default::default()
+        }
+    }
+
+    fn about_dialog(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Div {
+        div()
+            .absolute()
+            .top(length(a.scales.space.step_0))
+            .left(length(a.scales.space.step_0))
+            .size_full()
+            .bg(color(a.theme.color.surface_scrim))
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .top(relative(a.scales.metric.dialog_top_fraction))
+                    .w(length(a.scales.metric.dialog_width))
+                    .p(length(a.scales.space.step_5))
+                    .pb(length(a.scales.space.step_4))
+                    .bg(color(a.theme.color.surface_overlay))
+                    .rounded(length(a.scales.radius.lg))
+                    .shadow(shadow(a.theme.shadow.dialog))
+                    .border(length(a.theme.shadow.dialog.ring.width))
+                    .border_color(color(a.theme.shadow.dialog.ring.color))
+                    .flex()
+                    .flex_col()
+                    .gap(length(a.scales.space.step_4))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(length(a.scales.space.step_2))
+                            .child(
+                                svg()
+                                    .path("icons/info.svg")
+                                    .size(length(a.scales.metric.icon_lg))
+                                    .text_color(color(a.theme.color.accent_fg)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(length(a.scales.typography.ui_lg.size))
+                                    .line_height(length(a.scales.typography.ui_lg.line))
+                                    .child(ActionId::About.spec().title),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_color(color(a.theme.color.text_secondary))
+                            .child(format!("Tempest {}", env!("CARGO_PKG_VERSION"))),
+                    )
+                    .child(
+                        div().flex().justify_end().child(
+                            div()
+                                .id("about-ok")
+                                .h(length(a.scales.metric.button_height))
+                                .min_w(length(a.scales.metric.button_min_width))
+                                .px(length(a.scales.space.step_3))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(length(a.scales.radius.md))
+                                .bg(color(a.theme.color.accent_base))
+                                .text_color(color(a.theme.color.text_on_accent))
+                                .font_weight(weight(&a.scales.typography.ui_md_strong))
+                                .border(length(a.scales.border.focus))
+                                .border_color(color(a.theme.color.focus_ring))
+                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_about(cx)))
+                                .child("OK"),
+                        ),
+                    ),
+            )
     }
 }
 
@@ -83,12 +168,23 @@ impl Render for Foundation {
             }
             return specimen::render(a).into_any_element();
         }
+        let context = self.action_context();
         div()
             .id("app-shell")
+            .relative()
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &actions::Quit, _, cx| {
-                if actions::enabled(ActionId::Quit, &this.action_context(), cx) {
-                    cx.quit();
+            .when(ActionId::Quit.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|_, _: &actions::Quit, _, cx| cx.quit()))
+            })
+            .when(ActionId::About.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::About, _, cx| this.request_about(cx)))
+            })
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.about_open {
+                    if matches!(event.keystroke.key.as_str(), "escape" | "enter") {
+                        this.dismiss_about(cx);
+                    }
+                    cx.stop_propagation();
                 }
             }))
             .size_full()
@@ -183,6 +279,7 @@ impl Render for Foundation {
                     .border_t(length(a.scales.border.hairline))
                     .border_color(color(a.theme.color.border_subtle)),
             )
+            .when(self.about_open, |el| el.child(self.about_dialog(a, cx)))
             .into_any_element()
     }
 }
