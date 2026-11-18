@@ -11,3 +11,5 @@ pub mod tooltip;
 pub mod tree;
 
 pub mod measurement;
+
+pub mod stripe;

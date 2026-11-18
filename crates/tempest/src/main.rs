@@ -107,6 +107,9 @@ fn main() {
                     if let Some(scene) = scene {
                         for step in scene.steps {
                             match step {
+                                tempest_ui::state::scenes::Step::ToggleProject => {
+                                    view.toggle_project(window, cx)
+                                }
                                 tempest_ui::state::scenes::Step::ShowShell => view.show_shell(cx),
                                 tempest_ui::state::scenes::Step::MainTree => {
                                     view.arrange_tree(tempest_ui::tree::TreeScene::Main, cx)

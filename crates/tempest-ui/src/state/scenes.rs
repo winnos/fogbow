@@ -8,6 +8,7 @@ pub enum Step {
     StressTree,
     LongNameTree,
     FocusEditor,
+    ToggleProject,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -17,6 +18,12 @@ pub struct Scene {
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "project-hidden",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::ToggleProject],
+    },
     Scene {
         name: "perf-open",
         tree_required: false,

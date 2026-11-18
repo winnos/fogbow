@@ -5,6 +5,7 @@ use crate::{
     state::{
         actions::{ActionContext, ActionId},
         focus::{FocusRegion, FocusState},
+        stripe::{BUTTONS, Button, Group, ProjectPanel},
         tooltip::Content,
     },
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
@@ -22,6 +23,7 @@ pub struct Foundation {
     tooltips: TooltipHost,
     project: Option<Entity<ProjectTree>>,
     requested_file: Option<PathBuf>,
+    panel: ProjectPanel,
 }
 
 impl Foundation {
@@ -36,6 +38,7 @@ impl Foundation {
             about_open: false,
             project: None,
             requested_file: None,
+            panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
         };
         shell.show_shell(cx);
@@ -159,6 +162,89 @@ impl Foundation {
         cx.notify();
     }
 
+    pub fn toggle_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel.toggle(&mut self.focus);
+        if let Some(project) = &self.project {
+            project.update(cx, |tree, cx| {
+                tree.set_focused(self.focus.owns(FocusRegion::Tree), cx)
+            });
+        }
+        window.focus(&self.focus_handle, cx);
+        self.tooltips.hide_on_input();
+        cx.notify();
+    }
+
+    fn stripe_button(&mut self, button: &Button, a: &ThemeAdapter) -> AnyElement {
+        let live = button.action == ActionId::Project;
+        let open = live && self.panel.visible;
+        let mut element = div()
+            .id(button.target)
+            .debug_selector({
+                let target = button.target;
+                move || target.to_string()
+            })
+            .size(length(a.scales.metric.stripe_button_size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(length(a.scales.radius.sm))
+            .when(open, |el| el.bg(color(a.theme.color.fill_active)))
+            .child(
+                svg()
+                    .path(button.icon)
+                    .size(length(a.scales.metric.icon_md))
+                    .text_color(color(if open {
+                        a.theme.color.text_primary
+                    } else if live {
+                        a.theme.color.text_secondary
+                    } else {
+                        a.theme.color.text_disabled
+                    })),
+            );
+        if live {
+            element = element
+                .cursor_pointer()
+                .when(!open, |el| {
+                    el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
+                })
+                .active(|style| style.bg(color(a.theme.color.fill_active)))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(actions::Project), cx));
+        }
+        self.tooltips
+            .anchor(button.target, Content::Action(button.action), element, a)
+            .into_any_element()
+    }
+
+    fn stripe(&mut self, a: &ThemeAdapter) -> Stateful<Div> {
+        let group = |this: &mut Self, group| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(length(a.scales.space.step_1))
+                .children(
+                    BUTTONS
+                        .iter()
+                        .filter(|b| b.group == group)
+                        .map(|b| this.stripe_button(b, a))
+                        .collect::<Vec<_>>(),
+                )
+        };
+        div()
+            .id("stripe")
+            .flex_shrink_0()
+            .w(length(a.scales.metric.stripe_width))
+            .border_r(length(a.scales.border.hairline))
+            .border_color(color(a.theme.color.border_subtle))
+            .py(length(a.scales.space.step_1_5))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .child(group(self, Group::Top))
+            .child(group(self, Group::Bottom))
+    }
+
     fn action_context(&self) -> ActionContext {
         ActionContext {
             dialog_open: self.about_open,
@@ -279,6 +365,11 @@ impl Render for Foundation {
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|_, _: &actions::Quit, _, cx| cx.quit()))
             })
+            .when(ActionId::Project.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Project, window, cx| {
+                    this.toggle_project(window, cx)
+                }))
+            })
             .when(ActionId::About.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::About, _, cx| this.request_about(cx)))
             })
@@ -377,33 +468,30 @@ impl Render for Foundation {
                     .flex()
                     .flex_1()
                     .min_h(length(a.scales.space.step_0))
-                    .child(
-                        div()
-                            .id("stripe")
-                            .flex_shrink_0()
-                            .w(length(a.scales.metric.stripe_width))
-                            .border_r(length(a.scales.border.hairline))
-                            .border_color(color(a.theme.color.border_subtle)),
-                    )
-                    .child(
-                        div()
-                            .id("project-region")
-                            .flex_shrink_0()
-                            .w(length(a.scales.metric.tree_width_default))
-                            .min_w(length(a.scales.metric.tree_width_min))
-                            .border_r(length(a.scales.border.hairline))
-                            .border_color(color(a.theme.color.border_subtle))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.focus_region(FocusRegion::Tree, window, cx)
-                                }),
-                            )
-                            .children(self.project.clone()),
-                    )
+                    .child(self.stripe(a))
+                    .when(self.panel.visible, |el| {
+                        el.child(
+                            div()
+                                .id("project-region")
+                                .debug_selector(|| "project-region".into())
+                                .flex_shrink_0()
+                                .w(length(self.panel.width))
+                                .min_w(length(a.scales.metric.tree_width_min))
+                                .border_r(length(a.scales.border.hairline))
+                                .border_color(color(a.theme.color.border_subtle))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.focus_region(FocusRegion::Tree, window, cx)
+                                    }),
+                                )
+                                .children(self.project.clone()),
+                        )
+                    })
                     .child(
                         div()
                             .id("editor-column")
+                            .debug_selector(|| "editor-column".into())
                             .flex()
                             .flex_col()
                             .flex_1()
@@ -441,5 +529,95 @@ impl Render for Foundation {
             .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))
             .when(self.about_open, |el| el.child(self.about_dialog(a, cx)))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod stripe_tests {
+    use super::Foundation;
+    use crate::state::theme::Appearance;
+    use crate::{
+        actions,
+        state::{actions::ActionId, focus::FocusRegion, stripe::BUTTONS},
+        theme_adapter::ThemeAdapter,
+    };
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn project_shortcut_hides_and_restores_the_retained_tree(cx: &mut TestAppContext) {
+        let fixture = tempfile::Builder::new()
+            .prefix("Dự án thử ")
+            .tempdir()
+            .unwrap();
+        std::fs::create_dir(fixture.path().join("src")).unwrap();
+        std::fs::write(fixture.path().join("src/a.ts"), "export const a = 1;\n").unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            app.bind_keys(actions::key_bindings(app));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(fixture.path().to_owned(), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| {
+            assert!(!shell.expand_tree_path("src", cx));
+        });
+        cx.run_until_parked();
+        let tree = shell.read_with(cx, |shell, _| shell.project.clone().unwrap());
+        tree.read_with(cx, |tree, _| assert!(tree.state.is_expanded(&[0])));
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let before = visual.debug_bounds("project-region").unwrap();
+        visual.simulate_keystrokes("cmd-1");
+        visual.run_until_parked();
+        shell.read_with(&visual, |shell, _| {
+            assert!(!shell.panel.visible);
+            assert!(shell.focus.owns(FocusRegion::Editor));
+            assert_eq!(shell.project.as_ref(), Some(&tree));
+        });
+        assert!(visual.debug_bounds("project-region").is_none());
+        let editor = visual.debug_bounds("editor-column").unwrap();
+        let adapter = ThemeAdapter::new(Appearance::Dark);
+        assert_eq!(f32::from(editor.left()), adapter.scales.metric.stripe_width);
+        visual.simulate_keystrokes("cmd-1");
+        visual.run_until_parked();
+        assert_eq!(visual.debug_bounds("project-region").unwrap(), before);
+        tree.read_with(&visual, |tree, _| {
+            assert!(tree.state.is_expanded(&[0]));
+            assert!(tree.state.is_loaded(&[0]));
+            assert_eq!(tree.state.len(), 2);
+        });
+        let button = visual.debug_bounds("stripe-project").unwrap();
+        visual.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        assert!(!shell.read_with(&visual, |shell, _| shell.panel.visible));
+    }
+
+    #[gpui::test]
+    fn future_stripe_button_ignores_click_and_key(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            app.bind_keys(actions::key_bindings(app));
+        });
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let terminal = visual.debug_bounds("stripe-terminal").unwrap();
+        visual.simulate_mouse_down(terminal.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(terminal.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_keystrokes("alt-f12");
+        visual.run_until_parked();
+        assert!(shell.read_with(&visual, |shell, _| shell.panel.visible));
+        visual.update(|window, app| {
+            for button in BUTTONS.iter().filter(|b| b.action != ActionId::Project) {
+                assert!(!window.is_action_available(actions::action(button.action).as_ref(), app));
+            }
+        });
     }
 }

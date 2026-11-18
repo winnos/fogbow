@@ -33,7 +33,10 @@ fn shell_exposes_quit_and_keeps_unbuilt_actions_disabled(cx: &mut TestAppContext
         for spec in ACTIONS {
             assert_eq!(
                 actions::enabled(spec.id, &ActionContext::default(), app),
-                matches!(spec.id, ActionId::Quit | ActionId::About),
+                matches!(
+                    spec.id,
+                    ActionId::Quit | ActionId::About | ActionId::Project
+                ),
                 "{:?}",
                 spec.id
             );
