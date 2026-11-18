@@ -35,6 +35,50 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
             }
             measurement::memory("interactive");
+            if scene == "perf-file" {
+                let path = std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path");
+                cx.update(|_, cx| {
+                    view.update(cx, |view, cx| {
+                        view.open_document(
+                            std::path::PathBuf::from(
+                                std::env::args_os().nth(1).expect("perf fixture root"),
+                            )
+                            .join(&path),
+                            cx,
+                        )
+                    })
+                })
+                .ok();
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(2))
+                        .await;
+                    let ready = measurement::record(|m| m.files.iter().any(|f| f.text.is_some()))
+                        .unwrap_or(false);
+                    if ready {
+                        break;
+                    }
+                    cx.update(|window, cx| {
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Middle,
+                                ..Default::default()
+                            }),
+                            cx,
+                        )
+                    })
+                    .ok();
+                    if Instant::now() >= deadline {
+                        fail("first submitted file text");
+                    }
+                }
+                cx.update(|window, cx| begin_scroll(window, view.clone(), true, cx))
+                    .ok();
+                cx.background_executor()
+                    .timer(Duration::from_millis(10_100))
+                    .await;
+                measurement::memory("file-scrolled");
+            }
             if scene == "perf-tree" {
                 for path in ["tests", "tests/baselines", "tests/baselines/reference"] {
                     loop {
@@ -80,7 +124,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         fail("huge directory rows submission");
                     }
                 }
-                cx.update(|window, cx| begin_scroll(window, view.clone(), cx))
+                cx.update(|window, cx| begin_scroll(window, view.clone(), false, cx))
                     .ok();
                 cx.background_executor()
                     .timer(Duration::from_millis(10_100))
@@ -94,20 +138,32 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
         })
         .detach();
 }
-fn begin_scroll(window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
+fn begin_scroll(window: &mut Window, view: Entity<Foundation>, editor: bool, cx: &mut App) {
     let start = Instant::now();
     let at = measurement::at(start);
     measurement::record(|m| m.scroll_window = Some((at, at + 10_000.)));
-    scroll_frame(window, view, start, cx);
+    scroll_frame(window, view, start, editor, cx);
 }
-fn scroll_frame(window: &mut Window, view: Entity<Foundation>, start: Instant, _cx: &mut App) {
+fn scroll_frame(
+    window: &mut Window,
+    view: Entity<Foundation>,
+    start: Instant,
+    editor: bool,
+    _cx: &mut App,
+) {
     window.on_next_frame(move |window, cx| {
         let elapsed = start.elapsed().as_secs_f32();
         if elapsed >= 10. {
             return;
         }
-        view.update(cx, |view, cx| view.scroll_tree(elapsed * 3_000., cx));
-        scroll_frame(window, view, start, cx);
+        view.update(cx, |view, cx| {
+            if editor {
+                view.scroll_editor(0., elapsed * 3_000., cx)
+            } else {
+                view.scroll_tree(elapsed * 3_000., cx)
+            }
+        });
+        scroll_frame(window, view, start, editor, cx);
     });
 }
 fn fail(waiting: &str) -> ! {

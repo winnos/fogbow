@@ -501,7 +501,15 @@ impl Render for Foundation {
                                 div()
                                     .id("editor-region")
                                     .flex_1()
-                                    .bg(color(a.theme.color.surface_editor)),
+                                    .min_h(length(a.scales.space.step_0))
+                                    .overflow_hidden()
+                                    .bg(color(a.theme.color.surface_editor))
+                                    .children(self.editor(
+                                        self.focus.owns(FocusRegion::Editor)
+                                            && self.dialog.is_none()
+                                            && self.menu.is_none(),
+                                        cx,
+                                    )),
                             ),
                     ),
             )

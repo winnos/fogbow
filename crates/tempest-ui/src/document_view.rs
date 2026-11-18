@@ -146,15 +146,26 @@ impl Foundation {
         }
         let id = self.documents.tabs[0].id;
         let doc = self.documents.get_mut(id).unwrap();
-        use tempest_text::{Change, EditKind, SelectionSet, Transaction};
+        use tempest_text::{Change, EditKind, Selection, SelectionSet, Transaction};
         let selection = doc.selections.clone();
-        let end = doc.buffer.as_ref().unwrap().len_bytes();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let end = buffer.len_bytes();
+        let after = buffer
+            .line(27)
+            .and_then(|line| {
+                line.to_string().find("session").map(|column| {
+                    let start = buffer.line_to_byte(27) + column;
+                    SelectionSet {
+                        selections: vec![Selection {
+                            anchor: start,
+                            head: start + "session".len(),
+                        }],
+                    }
+                })
+            })
+            .unwrap_or_else(|| SelectionSet::caret(0));
         doc.apply(
-            &Transaction::new(
-                vec![Change::new(end..end, " ")],
-                selection,
-                SelectionSet::caret(0),
-            ),
+            &Transaction::new(vec![Change::new(end..end, " ")], selection, after),
             EditKind::Isolated,
             std::time::Duration::ZERO,
         )
@@ -165,5 +176,51 @@ impl Foundation {
         if close {
             self.close_document(id, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{foundation::Foundation, state::theme::Appearance, theme_adapter::ThemeAdapter};
+    use gpui::TestAppContext;
+    #[gpui::test]
+    fn main_scene_selects_session_on_line_28_through_the_document_transaction(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::Builder::new()
+            .prefix("Dự án thử ")
+            .tempdir()
+            .unwrap();
+        std::fs::create_dir_all(temp.path().join("src/session")).unwrap();
+        std::fs::write(
+            temp.path().join("src/session/store.ts"),
+            include_str!("../../../fixtures/ts-sample/src/session/store.ts"),
+        )
+        .unwrap();
+        std::fs::write(temp.path().join("src/view.tsx"), "view").unwrap();
+        std::fs::write(temp.path().join("bad-utf8.ts"), [255]).unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_project(temp.path().into(), cx);
+            view.arrange_documents(false, cx);
+            view
+        });
+        cx.run_until_parked();
+        window.root(cx).unwrap().read_with(cx, |view, _| {
+            let doc = view.documents.active().unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            let selection = doc.selections.selections[0];
+            assert_eq!(buffer.byte_to_line(selection.head), 27);
+            assert_eq!(
+                buffer.slice(selection.range()).unwrap().to_string(),
+                "session"
+            );
+            assert!(doc.dirty);
+            assert_eq!(doc.version, 1);
+        });
     }
 }

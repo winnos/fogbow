@@ -24,6 +24,12 @@ pub struct Scene {
 }
 pub const SCENES: &[Scene] = &[
     Scene {
+        name: "perf-file",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
         name: "menu-project",
         tree_required: true,
         tooltip_required: false,

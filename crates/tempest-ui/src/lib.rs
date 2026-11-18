@@ -19,3 +19,5 @@ mod document_view;
 mod menu;
 
 mod toolbar;
+
+mod editor;

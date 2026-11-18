@@ -14,9 +14,11 @@ pub mod measurement;
 
 pub mod stripe;
 
-pub mod documents;
 pub mod dialog;
+pub mod documents;
 
 pub mod menu;
 
 pub mod toolbar;
+
+pub mod editor;

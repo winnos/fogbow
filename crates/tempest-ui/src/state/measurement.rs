@@ -68,11 +68,22 @@ pub struct Measurement {
     #[serde(skip)]
     pending_inputs: Vec<f64>,
     #[serde(skip)]
+    pending_text: Vec<(u64, f64)>,
+    #[serde(skip)]
     pub scroll_window: Option<(f64, f64)>,
     #[serde(skip)]
     previous_scroll_signal: Option<f64>,
 }
 impl Measurement {
+    pub fn text_drawn(&mut self, document: u64, at: f64) {
+        if self
+            .files
+            .iter()
+            .any(|f| f.document == document && f.text.is_none())
+        {
+            self.pending_text.push((document, at));
+        }
+    }
     pub fn input(&mut self, at: f64) {
         if self.interactive.is_none() && self.root_frame.is_some_and(|frame| at >= frame) {
             self.interactive = Some(at);
@@ -99,6 +110,20 @@ impl Measurement {
             } else {
                 true
             }
+        });
+        self.pending_text.retain(|(document, at)| {
+            if *at > submitted {
+                return true;
+            }
+            if *at >= draw_start
+                && let Some(file) = self
+                    .files
+                    .iter_mut()
+                    .find(|f| f.document == *document && f.text.is_none())
+            {
+                file.text = Some(submitted);
+            }
+            false
         });
         for listing in &mut self.listings {
             if listing.visible.is_none() && listing.completed <= draw_start {
@@ -169,5 +194,33 @@ mod tests {
         assert_eq!(m.input_samples, [2., 3.]);
         m.submitted(9., 10., None, None);
         assert_eq!(m.input_samples, [2., 3., 2.]);
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+    #[test]
+    fn file_timing_needs_its_own_painted_text_and_the_matching_submission() {
+        let mut m = Measurement::default();
+        m.files.push(FileTiming {
+            document: 1,
+            requested: 1.,
+            ..Default::default()
+        });
+        m.files.push(FileTiming {
+            document: 2,
+            requested: 1.,
+            ..Default::default()
+        });
+        m.submitted(2., 3., None, None);
+        assert!(m.files.iter().all(|f| f.text.is_none()));
+        m.text_drawn(2, 5.);
+        m.text_drawn(2, 8.);
+        m.submitted(4., 6., None, None);
+        assert_eq!(m.files[1].text, Some(6.));
+        assert!(m.files[0].text.is_none());
+        m.submitted(7., 9., None, None);
+        assert_eq!(m.files[1].text, Some(6.));
     }
 }

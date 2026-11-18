@@ -84,7 +84,7 @@ def main():
     if not BINARY.is_file():
         raise RuntimeError('build first: cargo build --release -p tempest')
     available = subprocess.check_output([str(BINARY), '--list-scenes'], env={k: v for k, v in os.environ.items() if k != 'TEMPEST_SCENE'}, text=True).splitlines()
-    scenes = sys.argv[2:] or available
+    scenes = sys.argv[2:] or [scene for scene in available if not scene.startswith('perf-')]
     for scene in scenes:
         if scene not in available:
             raise RuntimeError(f'unknown scene {scene!r}; available scenes: {", ".join(available)}')
