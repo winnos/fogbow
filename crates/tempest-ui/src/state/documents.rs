@@ -27,6 +27,7 @@ pub struct Document {
     pub viewport: std::rc::Rc<std::cell::RefCell<super::editor::Viewport>>,
     pub history: UndoHistory,
     pub dirty: bool,
+    saved_history_version: u64,
     pub version: u64,
     pub read_only_reason: Option<String>,
     pub error: Option<String>,
@@ -78,7 +79,7 @@ impl Document {
         .map_err(|e| e.to_string())?;
         let changes = records.iter().filter(|r| !r.edits.is_empty()).count();
         if changes != 0 {
-            self.dirty = true;
+            self.dirty = self.history.version() != self.saved_history_version;
             self.version += changes as u64;
         }
         Ok(records)
@@ -130,6 +131,7 @@ impl Documents {
             viewport: Default::default(),
             history: UndoHistory::new(Duration::from_millis(500)),
             dirty: false,
+            saved_history_version: 0,
             version: 0,
             read_only_reason,
             error: None,
@@ -231,7 +233,7 @@ impl Documents {
     pub fn complete_save(
         &mut self,
         id: DocumentId,
-        version: u64,
+        history_version: u64,
         result: Result<FileState, (FileState, SaveError)>,
     ) -> Result<bool, String> {
         let Some(doc) = self.get_mut(id) else {
@@ -240,7 +242,8 @@ impl Documents {
         match result {
             Ok(disk) => {
                 doc.file = Some(disk);
-                doc.dirty = doc.version != version;
+                doc.saved_history_version = history_version;
+                doc.dirty = doc.history.version() != history_version;
                 Ok(!doc.dirty)
             }
             Err((disk, error)) => {
@@ -272,6 +275,60 @@ mod tests {
             EditKind::Isolated,
             Duration::ZERO,
         )
+    }
+    #[test]
+    fn undo_to_saved_history_clears_dirty_and_redo_restores_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "original").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let doc = docs.get_mut(id).unwrap();
+        edit(doc).unwrap();
+        assert!(doc.dirty);
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "original");
+        assert!(!doc.dirty);
+        doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert!(doc.dirty);
+    }
+    #[test]
+    fn saved_history_survives_async_edits_redo_and_a_new_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "original").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let doc = docs.get_mut(id).unwrap();
+        edit(doc).unwrap();
+        let saved = doc.history.version();
+        doc.history.break_group();
+        let mut disk = doc.file.take().unwrap();
+        disk.save(doc.buffer.as_ref().unwrap(), false).unwrap();
+        doc.selections = SelectionSet::caret(0);
+        edit(doc).unwrap();
+        assert!(!docs.complete_save(id, saved, Ok(disk)).unwrap());
+        let doc = docs.get_mut(id).unwrap();
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert!(!doc.dirty);
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "xoriginal");
+        doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert!(doc.dirty);
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert!(doc.dirty);
+        edit(doc).unwrap();
+        assert!(
+            doc.dirty,
+            "a new branch must not reuse the saved history identity"
+        );
+        assert!(!doc.history.can_redo());
     }
     #[test]
     fn large_file_flag_refuses_parse_and_attach_requests() {

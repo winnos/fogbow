@@ -14,6 +14,8 @@ pub enum EditKind {
 
 #[derive(Debug)]
 struct Group {
+    before: u64,
+    after: u64,
     inverse: Vec<Transaction>,
 }
 
@@ -32,6 +34,8 @@ pub struct UndoHistory {
     redo: Vec<Group>,
     run: Option<Run>,
     pause: Duration,
+    version: u64,
+    next_version: u64,
 }
 
 impl UndoHistory {
@@ -41,7 +45,15 @@ impl UndoHistory {
             redo: Vec::new(),
             run: None,
             pause,
+            version: 0,
+            next_version: 0,
         }
+    }
+
+    /// Identity of the current history state; undo restores the previous identity.
+    /// New edits always get a fresh identity, including edits after undo.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     pub fn can_undo(&self) -> bool {
@@ -79,10 +91,16 @@ impl UndoHistory {
             });
         if !continues {
             self.undo.push(Group {
+                before: self.version,
+                after: self.version,
                 inverse: Vec::new(),
             });
         }
-        self.undo.last_mut().unwrap().inverse.push(applied.invert());
+        self.next_version += 1;
+        self.version = self.next_version;
+        let group = self.undo.last_mut().unwrap();
+        group.after = self.version;
+        group.inverse.push(applied.invert());
         self.redo.clear();
         // The whitespace belongs to the preceding word, then closes that run.
         let whitespace = applied.edits[0]
@@ -106,6 +124,7 @@ impl UndoHistory {
             return Ok(Vec::new());
         };
         let (opposite, records) = replay(group, buffer, selections)?;
+        self.version = group.before;
         self.undo.pop();
         self.redo.push(opposite);
         self.break_group();
@@ -121,6 +140,7 @@ impl UndoHistory {
             return Ok(Vec::new());
         };
         let (opposite, records) = replay(group, buffer, selections)?;
+        self.version = group.after;
         self.redo.pop();
         self.undo.push(opposite);
         self.break_group();
@@ -175,5 +195,12 @@ fn replay(
     }
     *buffer = staged;
     *selections = staged_selections;
-    Ok((Group { inverse }, records))
+    Ok((
+        Group {
+            before: group.before,
+            after: group.after,
+            inverse,
+        },
+        records,
+    ))
 }

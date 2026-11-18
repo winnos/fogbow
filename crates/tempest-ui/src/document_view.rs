@@ -126,7 +126,8 @@ impl Foundation {
         let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
             return;
         };
-        let version = doc.version;
+        let version = doc.history.version();
+        doc.history.break_group();
         if let Some(dialog) = &mut self.dialog {
             dialog.busy = true;
         }
