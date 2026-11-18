@@ -7,3 +7,5 @@ pub mod theme;
 pub mod menus;
 
 pub mod tooltip;
+
+pub mod tree;

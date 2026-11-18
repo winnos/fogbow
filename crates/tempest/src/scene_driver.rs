@@ -17,6 +17,7 @@ pub fn start(
     window: &mut Window,
     view: gpui::Entity<tempest_ui::foundation::Foundation>,
     tooltip_required: bool,
+    tree_required: bool,
     cx: &mut App,
 ) {
     let trust_store = tempfile::Builder::new()
@@ -66,7 +67,7 @@ pub fn start(
             }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
-            let arranged = cx.update(|_, cx| !tooltip_required || view.read(cx).tooltip_visible()).unwrap_or(false);
+            let arranged = cx.update(|_, cx| (!tooltip_required || view.read(cx).tooltip_visible()) && (!tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());

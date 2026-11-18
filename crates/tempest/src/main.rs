@@ -88,11 +88,24 @@ fn main() {
                         .detach();
                     let view = cx.new(|cx| {
                         let mut view = Foundation::new(window, cx);
+                        view.open_project(project.clone(), cx);
                         if let Some(scene) = scene {
                             for step in scene.steps {
                                 match step {
                                     tempest_ui::state::scenes::Step::ShowShell => {
                                         view.show_shell(cx)
+                                    }
+                                    tempest_ui::state::scenes::Step::MainTree => {
+                                        view.arrange_tree(tempest_ui::tree::TreeScene::Main, cx)
+                                    }
+                                    tempest_ui::state::scenes::Step::StressTree => {
+                                        view.arrange_tree(tempest_ui::tree::TreeScene::Stress, cx)
+                                    }
+                                    tempest_ui::state::scenes::Step::LongNameTree => {
+                                        view.arrange_tree(tempest_ui::tree::TreeScene::LongName, cx)
+                                    }
+                                    tempest_ui::state::scenes::Step::FocusEditor => {
+                                        view.focus_editor(window, cx)
                                     }
                                     tempest_ui::state::scenes::Step::HoverBack => {
                                         view.hover_tooltip_when_laid_out("back", cx)
@@ -106,7 +119,13 @@ fn main() {
                         view
                     });
                     if let Some(scene) = scene {
-                        scene_driver::start(window, view.clone(), scene.tooltip_required, cx);
+                        scene_driver::start(
+                            window,
+                            view.clone(),
+                            scene.tooltip_required,
+                            scene.tree_required,
+                            cx,
+                        );
                     }
                     cx.new(|cx| Root::new(view, window, cx))
                 },

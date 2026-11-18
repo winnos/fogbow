@@ -4,28 +4,54 @@ pub enum Step {
     ShowSpecimen,
     ShowShell,
     HoverBack,
+    MainTree,
+    StressTree,
+    LongNameTree,
+    FocusEditor,
 }
 #[derive(Debug)]
 pub struct Scene {
     pub name: &'static str,
+    pub tree_required: bool,
     pub tooltip_required: bool,
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
     Scene {
         name: "specimen",
+        tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowSpecimen],
     },
     Scene {
         name: "shell",
+        tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
     Scene {
         name: "tooltip-live",
+        tree_required: false,
         tooltip_required: true,
         steps: &[Step::ShowShell, Step::HoverBack],
+    },
+    Scene {
+        name: "main",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::FocusEditor],
+    },
+    Scene {
+        name: "tree-stress",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::StressTree],
+    },
+    Scene {
+        name: "tree-long-name",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::LongNameTree],
     },
 ];
 

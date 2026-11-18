@@ -1,4 +1,5 @@
 use crate::tooltip::TooltipHost;
+use crate::tree::{OpenFileRequest, ProjectTree, TreeScene};
 use crate::{
     actions, specimen,
     state::{
@@ -9,6 +10,7 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
 use gpui::{prelude::*, *};
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub struct Foundation {
@@ -18,6 +20,8 @@ pub struct Foundation {
     font_sample_recorded: bool,
     about_open: bool,
     tooltips: TooltipHost,
+    project: Option<Entity<ProjectTree>>,
+    requested_file: Option<PathBuf>,
 }
 
 impl Foundation {
@@ -30,6 +34,8 @@ impl Foundation {
             specimen: false,
             font_sample_recorded: false,
             about_open: false,
+            project: None,
+            requested_file: None,
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
         };
         shell.show_shell(cx);
@@ -48,8 +54,40 @@ impl Foundation {
 
     fn focus_region(&mut self, region: FocusRegion, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.set(region);
+        if let Some(project) = &self.project {
+            project.update(cx, |tree, cx| {
+                tree.set_focused(region == FocusRegion::Tree, cx)
+            });
+        }
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    pub fn open_project(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let project = cx.new(|cx| ProjectTree::new(root, cx));
+        cx.subscribe(&project, |this, _, request: &OpenFileRequest, cx| {
+            this.requested_file = Some(request.0.clone());
+            cx.notify();
+        })
+        .detach();
+        self.project = Some(project);
+        cx.notify();
+    }
+
+    pub fn arrange_tree(&mut self, scene: TreeScene, cx: &mut Context<Self>) {
+        if let Some(project) = &self.project {
+            project.update(cx, |tree, cx| tree.arrange(scene, cx));
+        }
+    }
+
+    pub fn tree_scene_ready(&self, cx: &App) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|tree| tree.read(cx).scene_ready())
+    }
+
+    pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_region(FocusRegion::Editor, window, cx);
     }
 
     pub fn tooltip_visible(&self) -> bool {
@@ -342,7 +380,8 @@ impl Render for Foundation {
                                 cx.listener(|this, _, window, cx| {
                                     this.focus_region(FocusRegion::Tree, window, cx)
                                 }),
-                            ),
+                            )
+                            .children(self.project.clone()),
                     )
                     .child(
                         div()

@@ -45,6 +45,13 @@ impl ThemeAdapter {
 pub fn length(value: f32) -> Pixels {
     px(value)
 }
+/// Suppress a toolkit-owned fill when the widget spec calls for no track.
+pub fn no_fill() -> Hsla {
+    gpui::transparent_black()
+}
+pub fn rotation(turns: f32) -> gpui::Transformation {
+    gpui::Transformation::rotate(gpui::radians(turns * std::f32::consts::TAU))
+}
 pub fn color(value: Color) -> Hsla {
     rgba(u32::from_be_bytes(value.0)).into()
 }

@@ -6,3 +6,5 @@ pub mod state;
 pub mod theme_adapter;
 
 pub mod tooltip;
+
+pub mod tree;
