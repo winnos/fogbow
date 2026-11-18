@@ -345,6 +345,7 @@ pub fn navigation_button(id: ActionId, adapter: &ThemeAdapter) -> Stateful<Div> 
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _span = crate::measurement::WorkSpan::new("shell.build");
         let a = cx.global::<ThemeAdapter>();
         if self.specimen {
             if !self.font_sample_recorded {
@@ -355,7 +356,7 @@ impl Render for Foundation {
         }
         let context = self.action_context();
         self.tooltips.begin_frame();
-        div()
+        let element = div()
             .id("app-shell")
             .relative()
             .track_focus(&self.focus_handle)
@@ -632,7 +633,12 @@ impl Render for Foundation {
                         .ok();
                 }))
             })
-            .into_any_element()
+            .into_any_element();
+        crate::measurement::profiled_frame(
+            element,
+            ["shell.layout", "shell.prepaint", "shell.paint"],
+            "shell.draw",
+        )
     }
 }
 

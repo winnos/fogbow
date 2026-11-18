@@ -49,10 +49,29 @@ fn thread_cpu_ms() -> f64 {
 
 /// Instruments existing elements without changing their layout or identity.
 pub fn profiled(element: impl IntoElement, scopes: [&'static str; 3]) -> gpui::AnyElement {
+    profiled_with_frame(element, scopes, None)
+}
+pub fn profiled_frame(
+    element: impl IntoElement,
+    scopes: [&'static str; 3],
+    frame_scope: &'static str,
+) -> gpui::AnyElement {
+    profiled_with_frame(element, scopes, Some(frame_scope))
+}
+fn profiled_with_frame(
+    element: impl IntoElement,
+    scopes: [&'static str; 3],
+    frame_scope: Option<&'static str>,
+) -> gpui::AnyElement {
     use gpui::Element as _;
     let inner = element.into_any_element();
     if enabled() {
-        Profiled { inner, scopes }.into_any()
+        Profiled {
+            inner,
+            scopes,
+            frame_scope,
+        }
+        .into_any()
     } else {
         inner
     }
@@ -60,6 +79,7 @@ pub fn profiled(element: impl IntoElement, scopes: [&'static str; 3]) -> gpui::A
 struct Profiled {
     inner: gpui::AnyElement,
     scopes: [&'static str; 3],
+    frame_scope: Option<&'static str>,
 }
 impl gpui::IntoElement for Profiled {
     type Element = Self;
@@ -68,7 +88,7 @@ impl gpui::IntoElement for Profiled {
     }
 }
 impl gpui::Element for Profiled {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Option<WorkSpan>;
     type PrepaintState = ();
     fn id(&self) -> Option<gpui::ElementId> {
         None
@@ -82,16 +102,17 @@ impl gpui::Element for Profiled {
         _: Option<&gpui::InspectorElementId>,
         window: &mut Window,
         cx: &mut App,
-    ) -> (gpui::LayoutId, ()) {
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        let frame_span = self.frame_scope.map(WorkSpan::new);
         let _span = WorkSpan::new(self.scopes[0]);
-        (self.inner.request_layout(window, cx), ())
+        (self.inner.request_layout(window, cx), frame_span)
     }
     fn prepaint(
         &mut self,
         _: Option<&gpui::GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
         _: gpui::Bounds<gpui::Pixels>,
-        _: &mut (),
+        _: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -103,13 +124,14 @@ impl gpui::Element for Profiled {
         _: Option<&gpui::GlobalElementId>,
         _: Option<&gpui::InspectorElementId>,
         _: gpui::Bounds<gpui::Pixels>,
-        _: &mut (),
+        frame_span: &mut Self::RequestLayoutState,
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
     ) {
         let _span = WorkSpan::new(self.scopes[2]);
         self.inner.paint(window, cx);
+        drop(frame_span.take());
     }
 }
 
