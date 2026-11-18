@@ -1,0 +1,51 @@
+//! Only scenes whose real application entry points exist are registered here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    ShowSpecimen,
+}
+#[derive(Debug)]
+pub struct Scene {
+    pub name: &'static str,
+    pub steps: &'static [Step],
+}
+pub const SCENES: &[Scene] = &[Scene {
+    name: "specimen",
+    steps: &[Step::ShowSpecimen],
+}];
+
+pub fn find(name: &str) -> Result<&'static Scene, String> {
+    SCENES
+        .iter()
+        .find(|scene| scene.name == name)
+        .ok_or_else(|| {
+            format!(
+                "unknown scene {name:?}; available scenes: {}",
+                names().join(", ")
+            )
+        })
+}
+pub fn names() -> Vec<&'static str> {
+    SCENES.iter().map(|scene| scene.name).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unknown_scene_name_is_rejected_with_the_list() {
+        let error = find("unknown").unwrap_err();
+        assert!(error.contains("unknown scene"));
+        for name in names() {
+            assert!(error.contains(name));
+        }
+    }
+    #[test]
+    fn every_registered_scene_has_steps() {
+        assert!(!SCENES.is_empty());
+        let mut names = std::collections::BTreeSet::new();
+        for scene in SCENES {
+            assert!(!scene.steps.is_empty(), "{}", scene.name);
+            assert!(names.insert(scene.name));
+        }
+    }
+}

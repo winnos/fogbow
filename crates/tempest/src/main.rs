@@ -1,8 +1,20 @@
+mod scene_driver;
+
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use gpui_component::Root;
 use tempest_ui::{assets::Assets, foundation::Foundation, theme_adapter};
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--list-scenes") {
+        println!("{}", tempest_ui::state::scenes::names().join("\n"));
+        return;
+    }
+    let scene = std::env::var("TEMPEST_SCENE").ok().map(|name| {
+        tempest_ui::state::scenes::find(&name).unwrap_or_else(|error| {
+            eprintln!("{error}");
+            std::process::exit(1);
+        })
+    });
     let appearance_override = std::env::var("TEMPEST_APPEARANCE").ok();
     if let Err(error) = theme_adapter::selected_appearance(
         tempest_ui::state::theme::Appearance::Light,
@@ -11,7 +23,6 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     }
-    let specimen = std::env::var("TEMPEST_SCENE").as_deref() == Ok("specimen");
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
@@ -55,11 +66,20 @@ fn main() {
                         .detach();
                     let view = cx.new(|cx| {
                         let mut view = Foundation::new(cx);
-                        if specimen {
-                            view.show_specimen(cx);
+                        if let Some(scene) = scene {
+                            for step in scene.steps {
+                                match step {
+                                    tempest_ui::state::scenes::Step::ShowSpecimen => {
+                                        view.show_specimen(cx)
+                                    }
+                                }
+                            }
                         }
                         view
                     });
+                    if scene.is_some() {
+                        scene_driver::start(window, cx);
+                    }
                     cx.new(|cx| Root::new(view, window, cx))
                 },
             )

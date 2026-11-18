@@ -5939,6 +5939,7 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "tempest-ui",
+ "tempfile",
 ]
 
 [[package]]
