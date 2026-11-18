@@ -6021,6 +6021,9 @@ version = "0.1.0"
 [[package]]
 name = "tempest-project"
 version = "0.1.0"
+dependencies = [
+ "tempest-text",
+]
 
 [[package]]
 name = "tempest-syntax"
