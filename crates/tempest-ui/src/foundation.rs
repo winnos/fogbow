@@ -25,7 +25,10 @@ pub struct Foundation {
     pub(crate) tab_scroll: ScrollHandle,
     pub(crate) project_root: Option<PathBuf>,
     pub(crate) tooltips: TooltipHost,
-    project: Option<Entity<ProjectTree>>,
+    pub(crate) project: Option<Entity<ProjectTree>>,
+    pub(crate) menu: Option<crate::menu::Session>,
+    pub(crate) menu_target: Option<crate::tree::ContextMenuRequest>,
+    pub(crate) menu_generation: usize,
     panel: ProjectPanel,
     pub(crate) document_scene: Option<bool>,
     pub(crate) document_scene_ready: bool,
@@ -48,6 +51,9 @@ impl Foundation {
             tab_scroll: ScrollHandle::new(),
             project_root: None,
             project: None,
+            menu: None,
+            menu_target: None,
+            menu_generation: 0,
             panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
         };
@@ -82,6 +88,13 @@ impl Foundation {
         cx.subscribe(&project, |this, _, request: &OpenFileRequest, cx| {
             this.open_document(request.0.clone(), cx);
         })
+        .detach();
+        cx.subscribe(
+            &project,
+            |this, _, request: &crate::tree::ContextMenuRequest, cx| {
+                this.open_tree_menu(request.clone(), cx);
+            },
+        )
         .detach();
         self.project = Some(project);
         cx.notify();
@@ -123,7 +136,7 @@ impl Foundation {
         self.tooltips.visible()
     }
 
-    fn hover_tooltip(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn hover_tooltip(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
         if self.tooltips.hover(id) {
             let delay = self.tooltips.delay_ms();
             cx.spawn(async move |this, cx| {
@@ -331,6 +344,28 @@ impl Render for Foundation {
             .when(ActionId::About.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::About, _, cx| this.request_about(cx)))
             })
+            .when(self.menu_target.is_some() && self.dialog.is_none(), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Open, _, cx| {
+                    this.run_menu_action(ActionId::Open, cx)
+                }))
+                .on_action(cx.listener(|this, _: &actions::Expand, _, cx| {
+                    this.run_menu_action(ActionId::Expand, cx)
+                }))
+                .on_action(cx.listener(|this, _: &actions::Collapse, _, cx| {
+                    this.run_menu_action(ActionId::Collapse, cx)
+                }))
+                .on_action(cx.listener(|this, _: &actions::CopyPath, _, cx| {
+                    this.run_menu_action(ActionId::CopyPath, cx)
+                }))
+                .on_action(cx.listener(|this, _: &actions::CopyRelativePath, _, cx| {
+                    this.run_menu_action(ActionId::CopyRelativePath, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &actions::RevealInFinder, _, cx| {
+                        this.run_menu_action(ActionId::RevealInFinder, cx)
+                    },
+                ))
+            })
             .on_hover(cx.listener(|this, hovered, _, cx| {
                 if !hovered {
                     this.hover_tooltip(None, cx);
@@ -371,9 +406,15 @@ impl Render for Foundation {
                     cx.notify();
                 }),
             )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.tooltips.hide_on_input();
                 cx.notify();
+                if this.menu.is_some() {
+                    let effect = this.menu.as_mut().unwrap().state.key(&event.keystroke.key);
+                    this.menu_effect(effect, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if let Some(dialog) = &mut this.dialog {
                     if let Some(choice) = dialog.key(
                         &event.keystroke.key,
@@ -481,6 +522,7 @@ impl Render for Foundation {
                     .border_t(length(a.scales.border.hairline))
                     .border_color(color(a.theme.color.border_subtle)),
             )
+            .children(self.render_menu(a, cx))
             .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))
             .when_some(self.dialog.as_ref(), |el, dialog| {
                 let weak = cx.entity().downgrade();

@@ -1,12 +1,23 @@
 //! Virtualised, token-styled project rows. Blocking directory reads run only on
 //! the background executor and arrive as one shared directory vector.
+use crate::state::tooltip::Rect;
 use crate::{
     state::tree::{FileTint, ListingRequest, NodeKey, TreeState, file_glyph},
     theme_adapter::{ThemeAdapter, color, length, no_fill, rotation, weight},
 };
 use gpui::{prelude::*, *};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+
+#[derive(Clone)]
+pub struct ContextMenuRequest {
+    pub key: NodeKey,
+    pub path: PathBuf,
+    pub folder: bool,
+    pub expanded: bool,
+    pub pointer: Rect,
+    pub label: Rect,
+}
 
 pub struct OpenFileRequest(pub PathBuf);
 #[derive(Clone, Copy)]
@@ -22,8 +33,11 @@ pub struct ProjectTree {
     scroll: UniformListScrollHandle,
     scene: Option<TreeScene>,
     scene_ready: bool,
+    pub(crate) context_target: Option<NodeKey>,
+    labels: Rc<RefCell<BTreeMap<NodeKey, Rect>>>,
 }
 impl EventEmitter<OpenFileRequest> for ProjectTree {}
+impl EventEmitter<ContextMenuRequest> for ProjectTree {}
 impl ProjectTree {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut tree = Self {
@@ -33,6 +47,8 @@ impl ProjectTree {
             scroll: UniformListScrollHandle::new(),
             scene: None,
             scene_ready: false,
+            context_target: None,
+            labels: Rc::default(),
         };
         if let Some(request) = tree.state.request_root() {
             tree.load(request, cx);
@@ -91,6 +107,49 @@ impl ProjectTree {
             cx.emit(OpenFileRequest(path));
         }
         cx.notify();
+    }
+    pub fn toggle_target(&mut self, key: &[usize], cx: &mut Context<Self>) {
+        if let Some(request) = self.state.toggle(key) {
+            self.load(request, cx);
+        }
+        cx.notify();
+    }
+    pub fn request_context(&mut self, key: NodeKey, pointer: Rect, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.state.row_for_key(&key) else {
+            return false;
+        };
+        let Some(label) = self.labels.borrow().get(&key).copied() else {
+            return false;
+        };
+        let request = ContextMenuRequest {
+            path: entry.path.clone(),
+            folder: entry.is_dir,
+            expanded: self.state.is_expanded(&key),
+            pointer,
+            label,
+            key: key.clone(),
+        };
+        self.context_target = Some(key);
+        cx.emit(request);
+        cx.notify();
+        true
+    }
+    pub fn request_context_path(&mut self, path: &std::path::Path, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.state.key_for_path(path) else {
+            return false;
+        };
+        let Some(label) = self.labels.borrow().get(&key).copied() else {
+            return false;
+        };
+        self.request_context(
+            key,
+            Rect {
+                x: label.x + label.width,
+                y: label.y,
+                ..Rect::default()
+            },
+            cx,
+        )
     }
     pub fn arrange(&mut self, scene: TreeScene, cx: &mut Context<Self>) {
         self.scene = Some(scene);
@@ -178,6 +237,10 @@ impl ProjectTree {
         let c = &a.theme.color;
         let key = row.key.clone();
         let selected = self.state.selected() == Some(key.as_slice());
+        let outlined = self.context_target.as_ref() == Some(&key);
+        let right_key = key.clone();
+        let label_key = key.clone();
+        let labels = self.labels.clone();
         let (icon, tint) = if row.entry.is_dir {
             (
                 if row.expanded {
@@ -255,10 +318,47 @@ impl ProjectTree {
                     .when(!selected, |el| {
                         el.hover(|style| style.bg(color(c.fill_hover)))
                     })
+                    .when(outlined, |el| {
+                        el.child(
+                            div()
+                                .absolute()
+                                .inset(length(s.border.hairline))
+                                .rounded(length(s.radius.sm))
+                                .border(length(s.border.hairline))
+                                .border_color(color(c.border_strong)),
+                        )
+                    })
+                    .relative()
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.request_context(
+                                right_key.clone(),
+                                Rect {
+                                    x: event.position.x.into(),
+                                    y: event.position.y.into(),
+                                    ..Rect::default()
+                                },
+                                cx,
+                            );
+                            cx.stop_propagation();
+                        }),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                            if !event.modifiers.control {
+                            if event.modifiers.control {
+                                this.request_context(
+                                    key.clone(),
+                                    Rect {
+                                        x: event.position.x.into(),
+                                        y: event.position.y.into(),
+                                        ..Rect::default()
+                                    },
+                                    cx,
+                                );
+                                cx.stop_propagation();
+                            } else {
                                 this.activate(key.clone(), cx);
                             }
                         }),
@@ -282,7 +382,28 @@ impl ProjectTree {
                                 div()
                                     .min_w(length(s.space.step_0))
                                     .text_ellipsis()
-                                    .child(row.entry.name.to_string_lossy().into_owned()),
+                                    .relative()
+                                    .child(row.entry.name.to_string_lossy().into_owned())
+                                    .child(
+                                        canvas(
+                                            move |bounds, _, _| {
+                                                labels.borrow_mut().insert(
+                                                    label_key,
+                                                    Rect {
+                                                        x: bounds.origin.x.into(),
+                                                        y: bounds.origin.y.into(),
+                                                        width: bounds.size.width.into(),
+                                                        height: bounds.size.height.into(),
+                                                    },
+                                                );
+                                            },
+                                            |_, _, _, _| {},
+                                        )
+                                        .absolute()
+                                        .top(length(s.space.step_0))
+                                        .left(length(s.space.step_0))
+                                        .size_full(),
+                                    ),
                             ),
                     ),
             )

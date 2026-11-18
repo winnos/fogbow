@@ -11,6 +11,7 @@ pub enum Step {
     ToggleProject,
     MainDocuments,
     DirtyClose,
+    TreeMenu,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -20,6 +21,18 @@ pub struct Scene {
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "menu-context-tree",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::TreeMenu,
+        ],
+    },
     Scene {
         name: "dialog-dirty-close",
         tree_required: true,

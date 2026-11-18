@@ -107,6 +107,9 @@ fn main() {
                     if let Some(scene) = scene {
                         for step in scene.steps {
                             match step {
+                                tempest_ui::state::scenes::Step::TreeMenu => {
+                                    view.arrange_tree_menu(cx)
+                                }
                                 tempest_ui::state::scenes::Step::MainDocuments => {
                                     view.arrange_documents(false, cx)
                                 }

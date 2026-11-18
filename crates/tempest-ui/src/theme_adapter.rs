@@ -332,3 +332,41 @@ mod tests {
         assert!(selected_appearance(Appearance::Light, Some("invalid")).is_err());
     }
 }
+
+/// Fade progress from the token-timed popup animation.
+pub fn fade<T: gpui::Styled>(mut element: T, progress: f32) -> T {
+    element.style().opacity = Some(progress);
+    element
+}
+
+/// Convert the design data's CSS cubic curve to normalized animation progress.
+pub fn easing(value: &str) -> Box<dyn Fn(f32) -> f32> {
+    let points: Vec<f32> = value
+        .strip_prefix("cubic-bezier(")
+        .and_then(|v| v.strip_suffix(')'))
+        .expect("embedded animation curve")
+        .split(',')
+        .map(|v| v.trim().parse().expect("curve coordinate"))
+        .collect();
+    let [x1, y1, x2, y2]: [f32; 4] = points.try_into().expect("four curve coordinates");
+    Box::new(move |progress| {
+        let curve = |t: f32, a: f32, b: f32| {
+            3. * (1. - t).powi(2) * t * a + 3. * (1. - t) * t * t * b + t.powi(3)
+        };
+        let (mut low, mut high) = (0., 1.);
+        for _ in 0..20 {
+            let mid = (low + high) / 2.;
+            if curve(mid, x1, x2) < progress {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        curve((low + high) / 2., y1, y2)
+    })
+}
+
+/// Numeric shortcut and status columns keep their digit advances.
+pub fn tabular_figures() -> gpui::FontFeatures {
+    gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}

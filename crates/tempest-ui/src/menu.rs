@@ -1,0 +1,719 @@
+//! One token-styled popup shell, painted in the application's window.
+use crate::{
+    actions,
+    foundation::Foundation,
+    state::{
+        actions::ActionId,
+        menu::{Effect, MenuState, Row, place, relative_path},
+        tooltip::{Content, Rect},
+    },
+    theme_adapter::{ThemeAdapter, color, easing, fade, length, shadow, tabular_figures},
+};
+use gpui::{prelude::*, *};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+type RowBounds = Rc<RefCell<Vec<Vec<Rect>>>>;
+
+pub(crate) struct Session {
+    pub state: MenuState,
+    anchor: Rect,
+    protected: Option<Rect>,
+    widget: bool,
+    started: Instant,
+    closing: bool,
+    bounds: RowBounds,
+}
+impl Foundation {
+    pub(crate) fn open_tree_menu(
+        &mut self,
+        request: crate::tree::ContextMenuRequest,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_menu(cx);
+        if let Some(tree) = &self.project {
+            tree.update(cx, |tree, cx| {
+                tree.context_target = Some(request.key.clone());
+                cx.notify();
+            });
+        }
+        self.menu_generation += 1;
+        self.menu = Some(Session {
+            state: MenuState::new(crate::state::menu::tree_rows(
+                request.folder,
+                request.expanded,
+            )),
+            anchor: request.pointer,
+            protected: Some(request.label),
+            widget: false,
+            started: Instant::now(),
+            closing: false,
+            bounds: Rc::default(),
+        });
+        self.menu_target = Some(request);
+        self.tooltips.hide_on_input();
+        cx.notify();
+    }
+    pub(crate) fn clear_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.menu_target = None;
+        self.tooltips.hide_on_input();
+        if let Some(tree) = &self.project {
+            tree.update(cx, |tree, cx| {
+                tree.context_target = None;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+    fn dismiss_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        if menu.closing {
+            return;
+        }
+        menu.closing = true;
+        self.tooltips.hide_on_input();
+        let generation = self.menu_generation;
+        let delay = cx.global::<ThemeAdapter>().scales.motion.popover_out_ms as u64;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.menu_generation == generation {
+                    this.clear_menu(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+    pub(crate) fn run_menu_action(&mut self, id: ActionId, cx: &mut Context<Self>) {
+        let target = self.menu_target.clone();
+        let root = self.project_root.clone();
+        self.clear_menu(cx);
+        let Some(target) = target else {
+            return;
+        };
+        match id {
+            ActionId::Open => self.open_document(target.path, cx),
+            ActionId::Expand | ActionId::Collapse => {
+                if let Some(tree) = &self.project {
+                    tree.update(cx, |tree, cx| tree.toggle_target(&target.key, cx));
+                }
+            }
+            ActionId::CopyPath => cx.write_to_clipboard(ClipboardItem::new_string(
+                target.path.to_string_lossy().into_owned(),
+            )),
+            ActionId::CopyRelativePath => {
+                if let Some(path) = root.and_then(|root| relative_path(&root, &target.path)) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        path.to_string_lossy().into_owned(),
+                    ));
+                }
+            }
+            ActionId::RevealInFinder => cx.reveal_path(&target.path),
+            _ => (),
+        }
+    }
+    pub(crate) fn menu_effect(
+        &mut self,
+        effect: Effect,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match effect {
+            Effect::Close => self.dismiss_menu(cx),
+            Effect::Run(id) => {
+                // Keep the target until the one action handler consumes it.
+                self.menu = None;
+                if let Some(tree) = &self.project {
+                    tree.update(cx, |tree, cx| {
+                        tree.context_target = None;
+                        cx.notify();
+                    });
+                }
+                window.dispatch_action(actions::action(id), cx);
+                cx.notify();
+            }
+            Effect::None => cx.notify(),
+        }
+    }
+    fn hover_menu_row(&mut self, depth: usize, row: usize, cx: &mut Context<Self>) {
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        if menu.closing {
+            return;
+        }
+        let now = menu.started.elapsed().as_millis() as u64;
+        menu.state.hover(depth, Some(row), now);
+        let generation = self.menu_generation;
+        let delay = cx
+            .global::<ThemeAdapter>()
+            .scales
+            .motion
+            .submenu_open_delay_ms as u64;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(delay))
+                .await;
+            this.update(cx, |this, cx| {
+                if this.menu_generation == generation
+                    && let Some(menu) = &mut this.menu
+                {
+                    menu.state
+                        .tick(menu.started.elapsed().as_millis() as u64, delay);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+    pub fn arrange_tree_menu(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                let done = this.update(cx, |this, cx| {
+                    if !this.document_scene_ready {
+                        return false;
+                    }
+                    let Some(path) = this
+                        .project_root
+                        .as_ref()
+                        .map(|root| root.join("src/session/types.ts"))
+                    else {
+                        return false;
+                    };
+                    this.project.as_ref().is_some_and(|tree| {
+                        tree.update(cx, |tree, cx| tree.request_context_path(&path, cx))
+                    })
+                });
+                if !matches!(done, Ok(false)) {
+                    break;
+                }
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(10))
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(menu) = &mut this.menu {
+                    menu.state.key("down");
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+    pub(crate) fn render_menu(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let s = &a.scales;
+        let mut overlay = div()
+            .id("menu-overlay")
+            .debug_selector(|| "menu-overlay".into())
+            .absolute()
+            .top(length(s.space.step_0))
+            .left(length(s.space.step_0))
+            .size_full()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.dismiss_menu(cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| this.dismiss_menu(cx)),
+            );
+        menu.bounds
+            .borrow_mut()
+            .resize(menu.state.levels.len(), vec![]);
+        for (depth, level) in menu.state.levels.iter().enumerate() {
+            menu.bounds.borrow_mut()[depth].resize(level.rows.len(), Rect::default());
+            let mut panel = div()
+                .id(("menu-panel", depth))
+                .debug_selector(move || format!("menu-panel-{depth}"))
+                .min_w(length(s.metric.menu_min_width))
+                .max_w(length(s.metric.menu_max_width))
+                .flex()
+                .flex_col()
+                .py(length(s.metric.menu_inset - s.border.hairline))
+                .bg(color(a.theme.color.surface_raised))
+                .rounded(length(s.radius.md))
+                .border(length(a.theme.shadow.popover.ring.width))
+                .border_color(color(a.theme.shadow.popover.ring.color))
+                .shadow(shadow(a.theme.shadow.popover))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+            for (index, row) in level.rows.iter().enumerate() {
+                if row.action.is_none() {
+                    panel = panel.child(
+                        div()
+                            .my(length(s.metric.menu_separator_gap))
+                            .mx(length(-s.border.hairline))
+                            .h(length(s.border.hairline))
+                            .bg(color(a.theme.color.border_default)),
+                    );
+                } else {
+                    panel = panel.child(self.menu_row(
+                        row,
+                        depth,
+                        index,
+                        level.highlighted == Some(index),
+                        a,
+                        cx,
+                    ));
+                }
+            }
+            let duration = if menu.closing {
+                s.motion.popover_out_ms
+            } else {
+                s.motion.popover_in_ms
+            };
+            let closing = menu.closing;
+            let rise = s.space.step_1;
+            let offset_y = Rc::new(Cell::new(0.));
+            let animated_offset = offset_y.clone();
+            let panel = panel.with_animation(
+                (
+                    if closing { "menu-out" } else { "menu-in" },
+                    self.menu_generation * 32 + depth,
+                ),
+                Animation::new(Duration::from_millis(duration as u64))
+                    .with_easing(easing(&s.motion.easing_out)),
+                move |el, p| {
+                    let visible = if closing { 1. - p } else { p };
+                    animated_offset.set(-rise * (1. - visible));
+                    fade(el, visible)
+                },
+            );
+            let anchor = if depth == 0 {
+                menu.anchor
+            } else {
+                Rect::default()
+            };
+            let parent = if depth > 0 {
+                Some((
+                    menu.bounds.clone(),
+                    depth - 1,
+                    menu.state.levels[depth - 1].highlighted.unwrap(),
+                ))
+            } else {
+                None
+            };
+            overlay = overlay.child(MenuLayer {
+                anchor,
+                parent,
+                protected: if depth == 0 { menu.protected } else { None },
+                widget: menu.widget && depth == 0,
+                margin: s.space.step_2,
+                offset_y,
+                child: panel.into_any_element(),
+            });
+        }
+        Some(overlay.into_any_element())
+    }
+    fn menu_row(
+        &self,
+        row: &Row,
+        depth: usize,
+        index: usize,
+        highlighted: bool,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let s = &a.scales;
+        let id = row.action.unwrap();
+        let bounds = self.menu.as_ref().unwrap().bounds.clone();
+        let mut el = div()
+            .id(("menu-row", depth * 32 + index))
+            .debug_selector(move || format!("menu-row-{depth}-{index}"))
+            .relative()
+            .h(length(s.metric.menu_row_height))
+            .flex_shrink_0()
+            .mx(length(s.metric.menu_inset - s.border.hairline))
+            .px(length(s.metric.menu_row_padding_x))
+            .rounded(length(s.radius.sm))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(length(s.metric.menu_shortcut_gap))
+            .text_color(color(if row.enabled {
+                a.theme.color.text_primary
+            } else {
+                a.theme.color.text_disabled
+            }))
+            .when(highlighted && row.enabled, |el| {
+                el.bg(color(a.theme.color.fill_selected))
+            })
+            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                if *hovered {
+                    this.hover_menu_row(depth, index, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .min_w(length(s.space.step_0))
+                    .text_ellipsis()
+                    .child(row.title()),
+            )
+            .child(
+                canvas(
+                    move |rect, _, _| {
+                        bounds.borrow_mut()[depth][index] = Rect {
+                            x: rect.origin.x.into(),
+                            y: rect.origin.y.into(),
+                            width: rect.size.width.into(),
+                            height: rect.size.height.into(),
+                        };
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top(length(s.space.step_0))
+                .left(length(s.space.step_0))
+                .size_full(),
+            );
+        if row.has_submenu() {
+            el = el.child(
+                svg()
+                    .path("icons/chevron-right.svg")
+                    .size(length(s.metric.menu_chevron_size))
+                    .flex_shrink_0()
+                    .text_color(color(if row.enabled {
+                        a.theme.color.text_muted
+                    } else {
+                        a.theme.color.text_disabled
+                    })),
+            );
+        } else if let Some(shortcut) = id.spec().shortcut {
+            el = el.child(
+                div()
+                    .flex_shrink_0()
+                    .font_features(tabular_figures())
+                    .text_color(color(if !row.enabled {
+                        a.theme.color.text_disabled
+                    } else if highlighted {
+                        a.theme.color.text_secondary
+                    } else {
+                        a.theme.color.text_muted
+                    }))
+                    .child(shortcut.text()),
+            );
+        }
+        if row.enabled {
+            el = el.on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(menu) = &mut this.menu {
+                    let effect = menu.state.activate(depth, index);
+                    this.menu_effect(effect, window, cx);
+                }
+            }));
+        } else if id.spec().milestone > 1 {
+            el = self
+                .tooltips
+                .anchor(&format!("menu-{depth}-{index}"), Content::Action(id), el, a);
+        }
+        el.into_any_element()
+    }
+}
+
+struct MenuLayer {
+    anchor: Rect,
+    parent: Option<(RowBounds, usize, usize)>,
+    protected: Option<Rect>,
+    widget: bool,
+    margin: f32,
+    offset_y: Rc<Cell<f32>>,
+    child: AnyElement,
+}
+impl IntoElement for MenuLayer {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl Element for MenuLayer {
+    type RequestLayoutState = LayoutId;
+    type PrepaintState = ();
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, LayoutId) {
+        let child = self.child.request_layout(window, cx);
+        (
+            window.request_layout(
+                Style {
+                    position: Position::Absolute,
+                    ..Default::default()
+                },
+                [child],
+                cx,
+            ),
+            child,
+        )
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        child: &mut LayoutId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let b = window.layout_bounds(*child);
+        let viewport = window.viewport_size();
+        let anchor = self
+            .parent
+            .as_ref()
+            .map_or(self.anchor, |(bounds, depth, index)| {
+                let row = bounds.borrow()[*depth][*index];
+                Rect {
+                    x: row.x + row.width,
+                    y: row.y,
+                    width: row.width,
+                    ..Rect::default()
+                }
+            });
+        let [x, y] = place(
+            anchor,
+            [b.size.width.into(), b.size.height.into()],
+            [viewport.width.into(), viewport.height.into()],
+            self.margin,
+            self.protected,
+            self.widget,
+        );
+        window.with_element_offset(
+            point(
+                length(x) - b.origin.x,
+                length(y + self.offset_y.get()) - b.origin.y,
+            ),
+            |window| self.child.prepaint(window, cx),
+        );
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut LayoutId,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        actions,
+        foundation::Foundation,
+        state::{actions::ActionId, theme::Appearance},
+        theme_adapter::ThemeAdapter,
+    };
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            app.bind_keys(actions::key_bindings(app));
+        });
+    }
+    #[gpui::test]
+    fn right_click_does_not_change_the_tree_selection_and_keys_open_the_target(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::Builder::new()
+            .prefix("Dự án thử ")
+            .tempdir()
+            .unwrap();
+        std::fs::write(temp.path().join("a.ts"), "a").unwrap();
+        std::fs::write(temp.path().join("b.ts"), "b").unwrap();
+        init(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(temp.path().into(), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let a = visual.debug_bounds("tree-row-0").unwrap();
+        let b = visual.debug_bounds("tree-row-1").unwrap();
+        visual.simulate_mouse_down(a.center(), MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        for modifiers in [
+            Modifiers::default(),
+            Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        ] {
+            visual.simulate_mouse_down(
+                b.center(),
+                if modifiers.control {
+                    MouseButton::Left
+                } else {
+                    MouseButton::Right
+                },
+                modifiers,
+            );
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("menu-panel-0").is_some());
+            let overlay = visual.debug_bounds("menu-overlay").unwrap();
+            assert_eq!(
+                f32::from(overlay.top()),
+                0.,
+                "click-away layer must cover the app viewport"
+            );
+            shell.read_with(&visual, |shell, _| {
+                let label = shell.menu_target.as_ref().unwrap().label;
+                assert!(
+                    label.y >= f32::from(b.top())
+                        && label.y + label.height <= f32::from(b.bottom()),
+                    "context label anchor must live inside its actual row"
+                );
+            });
+            shell.read_with(&visual, |shell, cx| {
+                assert_eq!(
+                    shell.project.as_ref().unwrap().read(cx).state.selected(),
+                    Some([0].as_slice())
+                );
+                assert_eq!(
+                    shell
+                        .project
+                        .as_ref()
+                        .unwrap()
+                        .read(cx)
+                        .context_target
+                        .as_deref(),
+                    Some([1].as_slice())
+                );
+            });
+            visual.simulate_keystrokes("escape");
+            visual
+                .executor()
+                .advance_clock(std::time::Duration::from_millis(100));
+            visual.run_until_parked();
+            shell.read_with(&visual, |shell, _| {
+                assert_eq!(shell.documents.tabs.len(), 1)
+            });
+            assert!(visual.debug_bounds("menu-panel-0").is_none());
+        }
+        visual.simulate_mouse_down(b.center(), MouseButton::Right, Modifiers::default());
+        visual.run_until_parked();
+        visual.simulate_keystrokes("down enter");
+        visual.run_until_parked();
+        shell.read_with(&visual, |shell, cx| {
+            assert!(shell.menu.is_none());
+            assert!(shell.menu_target.is_none());
+            assert_eq!(shell.documents.tabs.len(), 2);
+            assert_eq!(
+                shell.documents.active().unwrap().path,
+                temp.path().join("b.ts").canonicalize().unwrap()
+            );
+            assert!(
+                shell
+                    .project
+                    .as_ref()
+                    .unwrap()
+                    .read(cx)
+                    .context_target
+                    .is_none()
+            );
+        });
+    }
+    #[gpui::test]
+    fn menu_click_away_dismisses_without_opening_a_document(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("a.ts"), "a").unwrap();
+        init(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(temp.path().into(), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let row = visual.debug_bounds("tree-row-0").unwrap();
+        visual.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+        visual.run_until_parked();
+        let editor = visual.debug_bounds("editor-column").unwrap();
+        visual.simulate_mouse_down(editor.center(), MouseButton::Left, Modifiers::default());
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        visual.run_until_parked();
+        shell.read_with(&visual, |shell, _| {
+            assert!(shell.menu.is_none());
+            assert!(shell.documents.tabs.is_empty());
+        });
+    }
+    #[gpui::test]
+    fn tree_menu_copies_real_paths_and_disabled_rows_have_no_handler(cx: &mut TestAppContext) {
+        let temp = tempfile::Builder::new()
+            .prefix("Dự án thử ")
+            .tempdir()
+            .unwrap();
+        std::fs::write(temp.path().join("kiểu.ts"), "a").unwrap();
+        init(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(temp.path().into(), cx);
+            shell
+        });
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let row = visual.debug_bounds("tree-row-0").unwrap();
+        for (keys, expected) in [
+            (
+                "down down enter",
+                temp.path().join("kiểu.ts").to_string_lossy().into_owned(),
+            ),
+            ("down down down enter", "kiểu.ts".into()),
+        ] {
+            visual.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+            visual.run_until_parked();
+            visual.simulate_keystrokes(keys);
+            visual.run_until_parked();
+            visual.update(|_, cx| {
+                assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), expected)
+            });
+        }
+        visual.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
+        visual.run_until_parked();
+        visual.update(|window, cx| {
+            for id in [
+                ActionId::New,
+                ActionId::NewFile,
+                ActionId::NewFolder,
+                ActionId::Rename,
+                ActionId::MoveToTrash,
+            ] {
+                assert!(!window.is_action_available(actions::action(id).as_ref(), cx));
+            }
+        });
+    }
+}

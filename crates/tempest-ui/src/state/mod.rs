@@ -16,3 +16,5 @@ pub mod stripe;
 
 pub mod documents;
 pub mod dialog;
+
+pub mod menu;

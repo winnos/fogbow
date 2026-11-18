@@ -15,3 +15,5 @@ pub mod dialog;
 mod tabs;
 
 mod document_view;
+
+mod menu;
