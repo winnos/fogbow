@@ -21,3 +21,6 @@ cargo run -p tempest
 UI state logic stays gpui-free. The LSP crate does not depend on UI or syntax.
 
 Licensed under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
+
+Dependency licence notices and the narrowly approved transitive exceptions are
+listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

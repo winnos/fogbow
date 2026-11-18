@@ -1,6 +1,7 @@
 [licenses]
 allow = [
     "MIT",
+    "0BSD",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
@@ -9,3 +10,14 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
+
+# Narrow approval for unmodified transitive dependencies of gpui-component.
+[[licenses.exceptions]]
+name = "notify"
+version = "=8.2.2"
+allow = ["CC0-1.0"]
+
+[[licenses.exceptions]]
+name = "option-ext"
+version = "=0.2.0"
+allow = ["MPL-2.0"]
