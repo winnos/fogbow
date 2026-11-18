@@ -16,7 +16,7 @@ use tempest_text::{
 };
 
 pub(crate) struct EditorInput {
-    epoch: Instant,
+    pub(crate) epoch: Instant,
     blink: CaretBlink,
     timer: Option<Task<()>>,
     pub drag: Option<DocumentId>,
@@ -100,11 +100,12 @@ impl Foundation {
     }
     pub(crate) fn caret_visible(&self, cx: &App) -> bool {
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
-        self.input.blink.visible(
-            self.input.epoch.elapsed(),
-            Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.),
-            Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.),
-        )
+        self.document_scene_ready
+            || self.input.blink.visible(
+                self.input.epoch.elapsed(),
+                Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.),
+                Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.),
+            )
     }
     pub(crate) fn edit(
         &mut self,
