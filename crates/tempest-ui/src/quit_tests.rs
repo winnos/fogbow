@@ -172,7 +172,7 @@ fn quit_save_runs_the_conflict_check_per_document(cx: &mut TestAppContext) {
     v.run_until_parked();
     owner.read_with(&v, |view, _| {
         assert!(view.dialog.as_ref().unwrap().is_conflict());
-        assert!(view.save_batch.is_none());
+        assert!(view.save_batch.is_some());
         assert!(!view.lsp_shutdown_started);
         assert!(!view.documents.tabs[0].dirty);
         assert!(view.documents.tabs[1].dirty);
@@ -185,10 +185,10 @@ fn quit_save_runs_the_conflict_check_per_document(cx: &mut TestAppContext) {
         std::fs::read_to_string(temp.path().join("b.ts")).unwrap(),
         "external"
     );
-    // Resolving the file conflict must not resume the aborted quit.
+    // Resolving the conflict resumes the pending quit.
     v.simulate_keystrokes("enter");
     v.run_until_parked();
-    owner.read_with(&v, |view, _| assert!(!view.lsp_shutdown_started));
+    owner.read_with(&v, |view, _| assert!(view.lsp_shutdown_started));
 }
 #[gpui::test]
 fn save_all_runs_the_conflict_check_per_document_and_stops_at_the_first_failure(
@@ -232,4 +232,43 @@ fn save_all_stops_at_an_io_error_without_saving_later_documents(cx: &mut TestApp
         "b.ts"
     );
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+#[gpui::test]
+fn quit_conflict_reload_continues_remaining_saves(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = setup(cx);
+    change_disk(&temp.path().join("a.ts"));
+    v.simulate_keystrokes("cmd-q");
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    owner.update(&mut v, |view, cx| {
+        view.respond_dialog(crate::state::dialog::Choice::Reload, cx)
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.lsp_shutdown_started);
+        assert!(view.documents.tabs.iter().all(|d| !d.dirty));
+    });
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("a.ts")).unwrap(),
+        "external"
+    );
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("b.ts")).unwrap(),
+        "xb.ts"
+    );
+}
+#[gpui::test]
+fn cancelling_quit_conflict_abandons_pending_quit(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = setup(cx);
+    change_disk(&temp.path().join("a.ts"));
+    v.simulate_keystrokes("cmd-q");
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.save_batch.is_none());
+        assert!(!view.lsp_shutdown_started);
+    });
 }

@@ -124,7 +124,10 @@ impl Foundation {
                 self.start_save(id, close, true, cx);
             }
             (Some(id), Choice::Reload) => self.reload_document(id, cx),
-            _ => self.dialog = None,
+            _ => {
+                self.dialog = None;
+                self.save_batch = None;
+            }
         }
         self.ensure_active_tab_visible();
         self.reset_caret(cx);
@@ -187,7 +190,11 @@ impl Foundation {
                         }
                     }
                     Err(tempest_project::SaveError::Conflict) => {
-                        this.save_batch = None;
+                        if !this.save_batch.as_ref().is_some_and(|batch| {
+                            matches!(batch.purpose, crate::state::documents::SavePurpose::Quit)
+                        }) {
+                            this.save_batch = None;
+                        }
                         if let Some(doc) = this.documents.get(id) {
                             this.dialog = Some(Dialog::conflict(
                                 id,
@@ -216,7 +223,8 @@ impl Foundation {
     }
     fn document_path(&self, id: DocumentId) -> String {
         let doc = self.documents.get(id).expect("open document");
-        self.project_root.as_ref()
+        self.project_root
+            .as_ref()
             .and_then(|root| doc.path.strip_prefix(root).ok())
             .unwrap_or(&doc.path)
             .to_string_lossy()
@@ -253,6 +261,11 @@ impl Foundation {
                 this.dialog = result
                     .err()
                     .map(|e| Dialog::notice("Could not reload file".into(), e));
+                if this.dialog.is_none() {
+                    this.advance_save_batch(cx);
+                } else {
+                    this.save_batch = None;
+                }
                 this.request_syntax(id, Vec::new(), cx);
                 this.sync_language_server(cx);
                 this.reset_caret(cx);
