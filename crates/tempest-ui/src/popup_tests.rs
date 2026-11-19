@@ -462,3 +462,90 @@ fn cmd_shift_p_in_quick_open_switches_to_the_palette(cx: &mut TestAppContext) {
     v.simulate_input("view");
     assert_eq!(names(&owner, &v), ["src/components/view.tsx"]);
 }
+
+#[test]
+fn go_to_line_parses_three_forms_and_clamps() {
+    use crate::state::popup::LineColumn;
+    let buffer = tempest_text::Buffer::new("first\nsecond\nlast");
+    for (query, current, expected) in [
+        ("2", 1, (2, 1)),
+        (":7", 2, (2, 7)),
+        ("2:3", 1, (2, 3)),
+        ("999:999", 1, (3, 5)),
+        ("0:0", 1, (1, 1)),
+    ] {
+        let target = LineColumn::parse(query, current).unwrap();
+        assert_eq!(buffer.line_col(target.byte(&buffer)), expected, "{query}");
+    }
+    for query in ["", "abc", "2:word", "2:3:4", "-1", ":", "1:"] {
+        assert!(LineColumn::parse(query, 1).is_none(), "{query}");
+    }
+}
+#[gpui::test]
+fn caret_position_reads_42_7_after_entering_42_7(cx: &mut TestAppContext) {
+    let source = "abcdefghij\n".repeat(50);
+    let (_temp, owner, mut v) = setup(cx, source.as_bytes());
+    v.simulate_keystrokes("ctrl-g");
+    v.simulate_input("42:7");
+    assert_eq!(query(&owner, &v), "42:7");
+    let panel = v.debug_bounds("picker-panel").unwrap();
+    owner.read_with(&v, |view, app| {
+        assert_eq!(
+            f32::from(panel.size.width),
+            app.global::<crate::theme_adapter::ThemeAdapter>()
+                .scales
+                .metric
+                .go_to_line_width
+        );
+        assert!(view.popup.as_ref().unwrap().state.input_only);
+        assert_eq!(view.documents.active().unwrap().version, 0);
+    });
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.caret_position().as_deref(), Some("42:7"));
+    });
+}
+#[gpui::test]
+fn column_inside_a_decomposed_letter_snaps_to_the_grapheme_boundary(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, "ae\u{301}z".as_bytes());
+    v.simulate_keystrokes("ctrl-g");
+    v.simulate_input("1:3");
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections[0].head,
+            1
+        );
+        assert_eq!(view.caret_position().as_deref(), Some("1:2"));
+    });
+}
+#[gpui::test]
+fn back_returns_to_the_position_before_the_jump(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"abcdefghij\nsecond line");
+    v.simulate_keystrokes("right right ctrl-g");
+    v.simulate_input("2:4");
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.caret_position().as_deref(), Some("2:4"))
+    });
+    v.simulate_keystrokes("cmd-[");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.caret_position().as_deref(), Some("1:3"))
+    });
+}
+#[gpui::test]
+fn non_numeric_input_moves_nothing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    v.simulate_keystrokes("right right ctrl-g");
+    v.simulate_input("not a number");
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.selections.selections[0].head, 2);
+        assert_eq!(doc.version, 0);
+        assert!(!doc.dirty && view.popup.is_some());
+        assert!(!view.action_context().can_go_back);
+    });
+}

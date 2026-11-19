@@ -4,7 +4,7 @@ use crate::{
     state::{
         actions::ActionId,
         focus::FocusRegion,
-        popup::{Effect, Files, ListState, Popup},
+        popup::{Effect, Files, LineColumn, ListState, Popup},
     },
     theme_adapter::{ThemeAdapter, color, length, no_fill, shadow},
 };
@@ -47,6 +47,49 @@ impl Foundation {
             query_scroll: Cell::default(),
         });
         cx.notify();
+    }
+    pub(crate) fn open_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+        self.begin_popup(window, cx);
+        self.popup = Some(Session {
+            state: Popup::input_only(),
+            actions: Vec::new(),
+            files: None,
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+        });
+        cx.notify();
+    }
+    fn line_target(&self) -> Option<LineColumn> {
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let (line, _) = buffer.line_col(doc.selections.selections[0].head);
+        LineColumn::parse(&self.line_input.as_ref()?.text(), line)
+    }
+    fn accept_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.line_target() else {
+            return;
+        };
+        let doc = self.documents.active().unwrap();
+        let Some(buffer) = &doc.buffer else {
+            return;
+        };
+        let id = doc.id;
+        let byte = target.byte(buffer);
+        self.sync_navigation_history();
+        if let Some(origin) = crate::state::navigation::Location::active(&self.documents) {
+            self.history.jumped(
+                origin.clone(),
+                crate::state::navigation::Location {
+                    key: origin.key,
+                    byte,
+                },
+            );
+        }
+        self.close_popup(window, cx);
+        self.place_navigation(id, byte, cx);
     }
     fn begin_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_menu(cx);
@@ -232,6 +275,14 @@ impl Foundation {
             return true;
         }
         self.sync_popup(cx);
+        if self.popup.as_ref().unwrap().state.input_only {
+            match key {
+                "enter" => self.accept_line(window, cx),
+                "escape" => self.close_popup(window, cx),
+                _ => {}
+            }
+            return true;
+        }
         let effect = self.popup.as_mut().unwrap().state.key(key);
         self.popup_effect(effect, window, cx);
         true
@@ -352,6 +403,12 @@ impl Foundation {
         let popup = self.popup.as_ref()?;
         let s = &a.scales;
         let c = &a.theme.color;
+        let input_only = popup.state.input_only;
+        let width = if input_only {
+            s.metric.go_to_line_width
+        } else {
+            s.metric.picker_width
+        };
         let count = popup.state.filtered.len();
         let rows = count.max(1).min(s.metric.picker_max_rows as usize);
         let size = window.viewport_size();
@@ -359,11 +416,11 @@ impl Foundation {
             .id("picker-panel")
             .debug_selector(|| "picker-panel".into())
             .absolute()
-            .left((size.width - length(s.metric.picker_width)) / 2.)
+            .left((size.width - length(width)) / 2.)
             .top(length(
                 (f32::from(size.height) * s.metric.picker_top_fraction).round(),
             ))
-            .w(length(s.metric.picker_width))
+            .w(length(width))
             .rounded(length(s.radius.md))
             .bg(color(c.surface_raised))
             .shadow(shadow(a.theme.shadow.popover))
@@ -472,21 +529,37 @@ impl Foundation {
                                         .child("Indexing files…"),
                                 )
                             })
-                            .when(popup.state.state() == ListState::NoResults, |el| {
-                                el.child(
-                                    div()
-                                        .h_full()
-                                        .px(length(s.metric.menu_row_padding_x))
-                                        .flex()
-                                        .items_center()
-                                        .text_color(color(c.text_muted))
-                                        .child(if popup.files.is_some() {
-                                            "No matching files"
-                                        } else {
-                                            "No matching commands"
-                                        }),
-                                )
-                            }),
+                            .when(
+                                input_only || popup.state.state() == ListState::NoResults,
+                                |el| {
+                                    el.child(
+                                        div()
+                                            .h_full()
+                                            .px(length(s.metric.menu_row_padding_x))
+                                            .flex()
+                                            .items_center()
+                                            .text_color(color(c.text_muted))
+                                            .child(if input_only {
+                                                self.line_target().map_or_else(
+                                                    || {
+                                                        "Type a line number, or line:column"
+                                                            .to_owned()
+                                                    },
+                                                    |target| {
+                                                        format!(
+                                                            "Go to line {}, column {}",
+                                                            target.line, target.column
+                                                        )
+                                                    },
+                                                )
+                                            } else if popup.files.is_some() {
+                                                "No matching files".to_owned()
+                                            } else {
+                                                "No matching commands".to_owned()
+                                            }),
+                                    )
+                                },
+                            ),
                     ),
             );
         Some(
@@ -635,7 +708,9 @@ pub(crate) fn paint_query(
     let value = buffer.serialize();
     let empty = value.is_empty();
     let text = if empty {
-        if popup.files.is_some() {
+        if popup.state.input_only {
+            "Line or line:column"
+        } else if popup.files.is_some() {
             "Type a file name"
         } else {
             "Type a command name"

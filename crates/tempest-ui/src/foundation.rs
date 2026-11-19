@@ -565,6 +565,11 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(ActionId::GoToLine.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::GoToLine, window, cx| {
+                    this.open_go_to_line(window, cx)
+                }))
+            })
             .when(ActionId::GoToFile.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::GoToFile, window, cx| {
                     this.open_quick_open(window, cx)

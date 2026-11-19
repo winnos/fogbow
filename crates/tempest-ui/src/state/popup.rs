@@ -23,6 +23,7 @@ pub enum Effect {
 }
 #[derive(Clone)]
 pub struct Popup {
+    pub input_only: bool,
     pub items: Arc<[Item]>,
     pub filtered: Arc<[RankedMatch]>,
     /// Row in the filtered view, never a disabled item.
@@ -35,6 +36,7 @@ pub struct Popup {
 impl Popup {
     pub fn new(items: Vec<Item>, max_visible: usize) -> Self {
         let mut popup = Self {
+            input_only: false,
             items: items.into(),
             filtered: Arc::from([]),
             selected: None,
@@ -44,6 +46,11 @@ impl Popup {
             indexing: false,
         };
         popup.refilter();
+        popup
+    }
+    pub fn input_only() -> Self {
+        let mut popup = Self::new(Vec::new(), 1);
+        popup.input_only = true;
         popup
     }
     pub fn indexing(max_visible: usize) -> Self {
@@ -338,5 +345,54 @@ impl Files {
         let mut result = self.initial.clone();
         result.filter(visible_query);
         result
+    }
+}
+
+/// One-based Unicode scalar coordinates, matching the status bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineColumn {
+    pub line: usize,
+    pub column: usize,
+}
+impl LineColumn {
+    pub fn parse(query: &str, current_line: usize) -> Option<Self> {
+        let number = |text: &str| {
+            (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| text.parse::<usize>().ok())
+                .flatten()
+                .map(|n| n.max(1))
+        };
+        let (line, column) = match query.trim().split_once(':') {
+            Some((line, column)) => (
+                if line.is_empty() {
+                    current_line
+                } else {
+                    number(line)?
+                },
+                number(column)?,
+            ),
+            None => (number(query.trim())?, 1),
+        };
+        Some(Self { line, column })
+    }
+    pub fn byte(self, buffer: &tempest_text::Buffer) -> usize {
+        use unicode_segmentation::UnicodeSegmentation;
+        let row = self.line.saturating_sub(1).min(buffer.line_count() - 1);
+        let text = buffer.line(row).unwrap().to_string();
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        let column = text
+            .char_indices()
+            .nth(self.column.saturating_sub(1))
+            .map_or(text.len(), |(byte, _)| byte);
+        let snapped = if column == text.len() {
+            column
+        } else {
+            text.grapheme_indices(true)
+                .map(|(byte, _)| byte)
+                .take_while(|&byte| byte <= column)
+                .last()
+                .unwrap_or(0)
+        };
+        buffer.line_to_byte(row) + snapped
     }
 }

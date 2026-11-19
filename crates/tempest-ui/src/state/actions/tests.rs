@@ -120,6 +120,7 @@ fn enabled_rule_table() {
         Project,
         CommandPalette,
         GoToFile,
+        GoToLine,
         Back,
         Forward,
         GoToDefinition,
@@ -187,6 +188,7 @@ fn enabled_rule_table() {
                     Paste,
                     SelectAll,
                     GoToDefinition,
+                    GoToLine,
                     CloseOthers,
                 ]
                 .into_iter()
