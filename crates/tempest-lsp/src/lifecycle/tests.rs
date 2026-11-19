@@ -615,3 +615,67 @@ fn untrusted_launch_excludes_project_interpreters_and_relative_path() {
         }
     });
 }
+
+fn check_untrusted_typescript_verification(source: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    run(async {
+        let external = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let mut peer = process_peer(external.path(), "silent", false);
+        let mut script = std::fs::read_to_string(&peer.command).unwrap();
+        script = script.replace("'source':'user-setting'", &format!("'source':'{source}'"));
+        if source == "missing" {
+            script = script.replace("send({'jsonrpc':'2.0','method':'$/typescriptVersion','params':{'version':'5.9.3','source':'missing'}})", "pass");
+        }
+        std::fs::write(&peer.command, script).unwrap();
+        let lib = external.path().join("typescript/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("tsserver.js"), "").unwrap();
+        std::fs::write(
+            lib.parent().unwrap().join("package.json"),
+            r#"{"version":"5.9.3"}"#,
+        )
+        .unwrap();
+        peer.forced_tsserver_path = Some(lib.join("tsserver.js"));
+        let node = external.path().join("node");
+        std::fs::write(&node, "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n").unwrap();
+        std::fs::set_permissions(node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut opts = options(project.path());
+        opts.path =
+            std::env::join_paths([external.path(), Path::new("/usr/bin"), Path::new("/bin")])
+                .unwrap();
+        let (mut server, mut events) = Server::start(Discovery::Found(peer), opts);
+        let outcome = tokio::time::timeout(Duration::from_secs(12), async {
+            loop {
+                if let Event::State { state, .. } = events.recv().await.unwrap() {
+                    match state {
+                        State::Ready { .. } => break true,
+                        State::Stopped(_) => break false,
+                        _ => (),
+                    }
+                }
+            }
+        })
+        .await
+        .unwrap();
+        server.shutdown().await;
+        assert_eq!(
+            outcome,
+            source == "user-setting",
+            "reported source {source}"
+        );
+    });
+}
+
+#[test]
+fn untrusted_server_rejects_unverified_typescript_before_ready() {
+    check_untrusted_typescript_verification("workspace");
+}
+#[test]
+fn untrusted_server_accepts_verified_typescript_before_ready() {
+    check_untrusted_typescript_verification("user-setting");
+}
+#[test]
+fn untrusted_server_stops_when_typescript_verification_is_missing() {
+    check_untrusted_typescript_verification("missing");
+}

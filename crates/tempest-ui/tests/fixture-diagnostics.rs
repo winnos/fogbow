@@ -37,6 +37,13 @@ fn copy_fixture(source: &Path, destination: &Path) {
 }
 #[test]
 fn real_server_reports_exactly_the_two_designed_fixture_diagnostics() {
+    check_real_fixture_diagnostics(true);
+}
+#[test]
+fn untrusted_external_server_reports_real_fixture_diagnostics() {
+    check_real_fixture_diagnostics(false);
+}
+fn check_real_fixture_diagnostics(trusted: bool) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
     assert!(
         source
@@ -57,7 +64,13 @@ fn real_server_reports_exactly_the_two_designed_fixture_diagnostics() {
     .unwrap();
     let opened = tempest_project::open_file(root.join("src/session/store.ts")).unwrap();
     let key = opened.disk.key().clone();
+    let external_bin = source.join("node_modules/.bin").canonicalize().unwrap();
+    let path = std::env::join_paths(std::iter::once(external_bin).chain(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )))
+    .unwrap();
     let environment = Environment {
+        path,
         log: Some(temp.path().join("trace.jsonl")),
         memory_mb: 768,
         ..Default::default()
@@ -67,7 +80,7 @@ fn real_server_reports_exactly_the_two_designed_fixture_diagnostics() {
         .build()
         .unwrap()
         .block_on(async {
-            let (session, mut rx) = Session::start(root, true, environment);
+            let (session, mut rx) = Session::start(root, trusted, environment);
             session.send(Command::Open {
                 key: key.clone(),
                 language: "typescript".into(),

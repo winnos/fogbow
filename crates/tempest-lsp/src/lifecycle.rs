@@ -306,6 +306,46 @@ async fn supervise(
         };
         let protocol = async {
             let encoding = handshake(&router, &options, &found).await?;
+            if let Some(forced) = &found.forced_tsserver_path {
+                let expected = std::fs::read(
+                    forced
+                        .parent()
+                        .unwrap()
+                        .parent()
+                        .unwrap()
+                        .join("package.json"),
+                )
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .and_then(|value| value["version"].as_str().map(str::to_owned))
+                .ok_or_else(|| {
+                    rpc::Error::Protocol("Cannot verify forced TypeScript version".into())
+                })?;
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    loop {
+                        match incoming.recv().await {
+                            Some(rpc::Event::Notification { method, params })
+                                if method == "$/typescriptVersion" =>
+                            {
+                                if params["source"] != "user-setting"
+                                    || params["version"] != expected
+                                {
+                                    return Err(rpc::Error::Protocol(
+                                        "Untrusted server did not use forced TypeScript".into(),
+                                    ));
+                                }
+                                let _ = events.send(notification_event(id, method, params));
+                                return Ok(());
+                            }
+                            Some(rpc::Event::Closed(error)) => return Err(error),
+                            None => return Err(rpc::Error::Closed),
+                            _ => (),
+                        }
+                    }
+                })
+                .await
+                .map_err(|_| rpc::Error::Protocol("TypeScript verification timed out".into()))??;
+            }
             *connection.lock().unwrap() = Some(Connection {
                 router: router.clone(),
                 encoding,

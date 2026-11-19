@@ -52,7 +52,12 @@ the server may select the project's TypeScript.
 
 Untrusted folders use only a PATH server whose resolved executable is outside
 the project, with an explicit path to TypeScript adjacent to that server and
-outside the project. If either is missing, language support stays off; editing
+outside the project. Node is resolved to an absolute executable outside the
+project; the child uses an external working directory and a PATH containing
+only canonical absolute directories outside the project. Node loader options
+are removed. The server must report the forced TypeScript version and
+`user-setting` source before becoming ready. If either tool is missing,
+language support stays off; editing
 still works. A Don't Trust answer is not persisted. For example, to use the
 fixture's tools as an external installation while opening a different folder:
 
