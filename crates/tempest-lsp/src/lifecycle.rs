@@ -38,6 +38,7 @@ pub enum State {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Diagnostics(crate::diagnostics::Batch),
+    Progress(crate::progress::Progress),
     State {
         server: ServerId,
         state: State,
@@ -242,6 +243,8 @@ async fn supervise(
             child.stdin.take().unwrap(),
             options.trace.clone(),
         );
+        let progress = crate::progress::Tracker::new(id);
+        progress.register(&router);
         let mut stderr = child.stderr.take().unwrap();
         let trace = options.trace.clone();
         let transport = Transport {
@@ -276,6 +279,12 @@ async fn supervise(
             while let Some(event) = incoming.recv().await {
                 match event {
                     rpc::Event::Notification { method, params } => {
+                        if method == "$/progress" {
+                            if let Some(update) = progress.update(params) {
+                                let _ = events.send(Event::Progress(update));
+                            }
+                            continue;
+                        }
                         let event = notification_event(id, method, params);
                         let _ = events.send(event);
                     }
@@ -299,6 +308,9 @@ async fn supervise(
             }
         };
         let was_ready = connection.lock().unwrap().take().is_some();
+        for update in progress.stop() {
+            let _ = events.send(Event::Progress(update));
+        }
         if matches!(end, End::Quit) {
             if was_ready {
                 let _ = tokio::time::timeout(

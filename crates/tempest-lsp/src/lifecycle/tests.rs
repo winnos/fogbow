@@ -147,7 +147,7 @@ while True:
         if line.lower().startswith(b'content-length:'): length = int(line.split(b':')[1])
     message = json.loads(sys.stdin.buffer.read(length))
     with open('received.jsonl', 'a') as log: log.write(json.dumps(message) + '\n')
-    method = message['method']
+    method = message.get('method')
     if method == 'initialize':
         if config['flood']:
             sys.stderr.buffer.write(b'x' * (2 * 1024 * 1024))
@@ -158,6 +158,9 @@ while True:
     elif method == 'initialized':
         send({'jsonrpc':'2.0','method':'$/typescriptVersion','params':{'version':'5.9.3','source':'user-setting'}})
     elif method == 'test/crash': sys.exit(7)
+    elif method == 'test/progress':
+        send({'jsonrpc':'2.0','id':'create','method':'window/workDoneProgress/create','params':{'token':'load'}})
+        send({'jsonrpc':'2.0','method':'$/progress','params':{'token':'load','value':{'kind':'begin','title':'Loading project','percentage':10}}})
     elif method == 'shutdown': send({'jsonrpc':'2.0','id':message['id'],'result':None})
     elif method == 'exit':
         open('exited', 'w').write('yes')
@@ -378,5 +381,45 @@ fn not_found_and_shutdown_before_ready_do_not_restart() {
             }
         ));
         assert!(events.recv().await.is_none());
+    });
+}
+
+#[test]
+fn server_stop_closes_open_progress() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let (mut server, mut events) = Server::start(
+            Discovery::Found(process_peer(root.path(), "silent", false)),
+            options(root.path()),
+        );
+        ready(&mut events, server.id(), 1).await;
+        assert!(matches!(
+            events.recv().await.unwrap(),
+            Event::TypeScriptVersion { .. }
+        ));
+        server
+            .connection()
+            .unwrap()
+            .router
+            .notify("test/progress", Value::Null)
+            .await
+            .unwrap();
+        let Event::Progress(mut progress) = events.recv().await.unwrap() else {
+            panic!("expected progress begin")
+        };
+        assert_eq!(progress.server, server.id());
+        assert_eq!(progress.title, "Loading project");
+        assert!(!progress.done);
+        server
+            .connection()
+            .unwrap()
+            .router
+            .notify("test/crash", Value::Null)
+            .await
+            .unwrap();
+        progress.done = true;
+        assert_eq!(events.recv().await.unwrap(), Event::Progress(progress));
+        ready(&mut events, server.id(), 2).await;
+        server.shutdown().await;
     });
 }
