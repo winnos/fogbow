@@ -10,6 +10,7 @@ go to definition (F12 or ⌘-click), and Back/Forward (⌘[ / ⌘]). Definition
 jumps into `node_modules` open read-only tabs. Save checks disk modification
 time and offers Overwrite/Reload; closing dirty tabs or quitting offers
 Save/Don't Save/Cancel. Save All is ⌥⌘S. Dark/light appearance follows macOS.
+See [file saving and line-ending policy](docs/file-saving.md) for mixed LF/CRLF files.
 
 ## Build and run
 
@@ -97,7 +98,16 @@ The runner warms each scenario and reads its second run, retains logs and
 machine context in `target/perf/final/`, and exits nonzero for a missed limit.
 Use different labels for three runs of the same binary. See
 [measurement methods and current results](docs/performance-measurement.md).
-The final three batches still miss scroll/RSS limits; performance acceptance is open.
+The following known limits are accepted for M1; the next milestone will
+investigate renderer stalls and an alternative allocator:
+
+- On DELL P2425H at 100 Hz, scroll frame maxima remain 25–40 ms and display
+  ticks are missed, with about 2–3 ms of Tempest CPU work in those slow frames.
+- After closing all tabs, PT6(d) RSS remains 145–150 MB above idle because of
+  allocator retention; the ownership checks found zero live document owners.
+- The physical-key keystroke run remains pending the user's own typing.
+
+These are accepted limitations, not passing measurements.
 The approved submitted-frame budgets are p95 ≤10 ms, scroll max ≤20 ms and
 missed display ticks ≤1%; all targets remain in `scripts/perf-targets.txt`.
 Physical-key latency requires the user's own typing and is recorded separately.
