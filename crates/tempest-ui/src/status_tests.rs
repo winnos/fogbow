@@ -70,3 +70,23 @@ fn caret_position_is_absent_when_no_document_is_open(cx: &mut TestAppContext) {
     assert!(v.debug_bounds("caret-position").is_none());
     owner.read_with(&v, |view, _| assert_eq!(view.caret_position(), None));
 }
+
+#[gpui::test]
+fn ready_status_dot_matches_mock_inset(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = setup(cx, b"x");
+    owner.update(&mut v, |view, cx| {
+        let mut trust =
+            crate::state::trust::FolderTrust::load(temp.path().into(), temp.path().join("trust"));
+        trust.dont_trust();
+        view.folder_trust = Some(trust);
+        view.lsp_status.state = Some(tempest_lsp::lifecycle::State::Ready {
+            encoding: tempest_lsp::lifecycle::Encoding::Utf16,
+            generation: 1,
+        });
+        cx.notify();
+    });
+    v.run_until_parked();
+    let dot = v.debug_bounds("status-ready-dot").unwrap();
+    assert_eq!(f32::from(dot.origin.x), 18.);
+    assert_eq!(f32::from(dot.size.width), 7.);
+}

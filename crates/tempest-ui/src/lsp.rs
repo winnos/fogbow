@@ -180,6 +180,7 @@ impl Foundation {
         div()
             .id("language-server-status")
             .debug_selector(|| "language-server-status".into())
+            .pl(length(a.scales.space.step_1_5))
             .flex()
             .items_center()
             .gap(length(a.scales.space.step_2))
@@ -187,6 +188,7 @@ impl Foundation {
             .when(mark == Mark::Ready, |el| {
                 el.child(
                     div()
+                        .debug_selector(|| "status-ready-dot".into())
                         .size(length(a.scales.metric.status_dot))
                         .rounded(length(a.scales.radius.full))
                         .bg(color(tint)),
