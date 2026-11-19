@@ -20,7 +20,9 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         });
                         let frame =
                             measurement::record(|m| m.root_frame.is_some()).unwrap_or(false);
-                        if frame && view.read(cx).root_loaded(cx) {
+                        // Submission can precede native activation. Wait before the first
+                        // scripted input; later foreground loss remains a hard failure.
+                        if frame && view.read(cx).root_loaded(cx) && window.is_window_active() {
                             require_foreground(window);
                             window.dispatch_event(
                                 PlatformInput::MouseDown(MouseDownEvent {
