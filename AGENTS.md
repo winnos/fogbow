@@ -3,10 +3,13 @@
 ```sh
 cargo build --workspace
 cargo test --workspace
+cargo fmt --all -- --check
 cargo deny check licenses
 scripts/check-layering.sh
 scripts/check-tokens.sh
 cargo clippy --workspace -- -D clippy::disallowed_methods
+python3 scripts/test-perf.py
+cargo build --release -p tempest
 ```
 
 # Layering
@@ -24,3 +27,11 @@ the project is licensed MIT OR Apache-2.0.
 
 One focused conventional commit per item, single line, no body or AI references.
 Do not push or open a pull request without an explicit request.
+
+# Native verification
+
+Use [the measurement guide](docs/performance-measurement.md) for native perf and
+[the visual bar sheet](docs/visual-review.md) for screenshots. Keep the release
+binary fixed across a measurement set; native scripts build nothing. Targets
+and fixture pins are approved data, not tuning knobs. A new visual value is a
+new token in both Squall themes; run the token gate after changes.

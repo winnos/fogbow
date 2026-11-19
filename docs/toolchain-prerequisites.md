@@ -34,7 +34,9 @@ build 25G83. `system_profiler SPDisplaysDataType` reported:
 
 Both displays are online and unmirrored. The built-in panel was not listed
 as active. The GIGABYTE's current reading differs from the plan's previous
-100 Hz reading. The measurement display remains pending user choice.
+100 Hz reading. The historical measurement display was pending user choice at this step.
+The final measurement record uses DELL P2425H main at 100 Hz; see
+[the measurement guide](performance-measurement.md).
 
 Node is v22.23.3; npm is 10.9.9; Git is 2.50.0. No gpui pin or shader
 feature has been selected at this prerequisite stage.
