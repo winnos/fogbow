@@ -35,7 +35,11 @@ fn shell_exposes_quit_and_keeps_unbuilt_actions_disabled(cx: &mut TestAppContext
                 actions::enabled(spec.id, &ActionContext::default(), app),
                 matches!(
                     spec.id,
-                    ActionId::Quit | ActionId::CloseWindow | ActionId::About | ActionId::Project
+                    ActionId::Quit
+                        | ActionId::CloseWindow
+                        | ActionId::About
+                        | ActionId::Project
+                        | ActionId::CommandPalette
                 ),
                 "{:?}",
                 spec.id

@@ -43,3 +43,7 @@ mod tab_menu_tests;
 #[cfg(test)]
 mod status_tests;
 mod tab_closing;
+
+mod popup;
+#[cfg(test)]
+mod popup_tests;

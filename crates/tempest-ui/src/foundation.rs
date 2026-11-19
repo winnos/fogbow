@@ -56,6 +56,8 @@ pub struct Foundation {
     pub(crate) tooltips: TooltipHost,
     pub(crate) project: Option<Entity<ProjectTree>>,
     pub(crate) menu: Option<crate::menu::Session>,
+    pub(crate) popup: Option<crate::popup::Session>,
+    pub(crate) popup_action: Option<ActionId>,
     pub(crate) menu_target: Option<crate::tree::ContextMenuRequest>,
     pub(crate) tab_bounds: std::rc::Rc<
         std::cell::RefCell<
@@ -112,6 +114,8 @@ impl Foundation {
             project_root: None,
             project: None,
             menu: None,
+            popup: None,
+            popup_action: None,
             menu_target: None,
             tab_menu_target: None,
             tab_bounds: Default::default(),
@@ -149,7 +153,12 @@ impl Foundation {
         cx.notify();
     }
 
-    fn focus_region(&mut self, region: FocusRegion, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_region(
+        &mut self,
+        region: FocusRegion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.break_edit_run();
         self.focus.set(region);
         if let Some(project) = &self.project {
@@ -180,7 +189,9 @@ impl Foundation {
         cx.subscribe(
             &project,
             |this, _, request: &crate::tree::ContextMenuRequest, cx| {
-                this.open_tree_menu(request.clone(), cx);
+                if this.popup.is_none() {
+                    this.open_tree_menu(request.clone(), cx);
+                }
             },
         )
         .detach();
@@ -240,6 +251,9 @@ impl Foundation {
             |_, _, _| (),
             move |bounds, _, window, cx| {
                 let focus = owner.read(cx).focus_handle.clone();
+                let bounds = owner.update(cx, |view, cx| {
+                    crate::popup::paint_query(view, bounds, window, cx)
+                });
                 owner.update(cx, |this, _| this.input.line_bounds = Some(bounds));
                 window.handle_input(&focus, ElementInputHandler::new(bounds, owner.clone()), cx);
                 let at = crate::measurement::now();
@@ -407,6 +421,7 @@ impl Foundation {
 
     pub(crate) fn action_context(&self) -> ActionContext {
         let mut context = ActionContext {
+            popup_open: self.popup.is_some(),
             dialog_open: self.dialog.is_some() || self.save_batch.is_some() || self.quit_started,
             has_active_tab: self.documents.active.is_some(),
             read_only: self
@@ -509,6 +524,13 @@ impl Render for Foundation {
         self.sync_navigation_history();
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
+        if self.dialog.is_some() && self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+        self.sync_popup(cx);
+        if let Some(id) = self.popup_action.take() {
+            window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
+        }
         let _span = crate::measurement::WorkSpan::new("shell.build");
         let a = cx.global::<ThemeAdapter>();
         if self.specimen {
@@ -525,6 +547,16 @@ impl Render for Foundation {
             .relative()
             .track_focus(&self.focus_handle)
             .key_context("Tempest")
+            .when(
+                ActionId::CommandPalette.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::CommandPalette, window, cx| {
+                            this.open_palette(window, cx)
+                        }),
+                    )
+                },
+            )
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| this.request_quit(cx)))
             })
@@ -620,27 +652,31 @@ impl Render for Foundation {
                     window.notify_text_input_changed(&this.focus_handle);
                 }))
             })
-            .when(self.menu_target.is_some() && self.dialog.is_none(), |el| {
-                el.on_action(cx.listener(|this, _: &actions::Open, _, cx| {
-                    this.run_menu_action(ActionId::Open, cx)
-                }))
-                .on_action(cx.listener(|this, _: &actions::Expand, _, cx| {
-                    this.run_menu_action(ActionId::Expand, cx)
-                }))
-                .on_action(cx.listener(|this, _: &actions::Collapse, _, cx| {
-                    this.run_menu_action(ActionId::Collapse, cx)
-                }))
-                .on_action(cx.listener(
-                    |this, _: &actions::CopyRelativePath, _, cx| {
-                        this.run_menu_action(ActionId::CopyRelativePath, cx)
-                    },
-                ))
-            })
+            .when(
+                self.menu_target.is_some() && self.dialog.is_none() && self.popup.is_none(),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::Open, _, cx| {
+                        this.run_menu_action(ActionId::Open, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::Expand, _, cx| {
+                        this.run_menu_action(ActionId::Expand, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::Collapse, _, cx| {
+                        this.run_menu_action(ActionId::Collapse, cx)
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &actions::CopyRelativePath, _, cx| {
+                            this.run_menu_action(ActionId::CopyRelativePath, cx)
+                        },
+                    ))
+                },
+            )
             .when(
                 (self.menu_target.is_some()
                     || self.project_menu_target
                     || self.tab_menu_target.is_some())
-                    && self.dialog.is_none(),
+                    && self.dialog.is_none()
+                    && self.popup.is_none(),
                 |el| {
                     el.on_action(cx.listener(|this, _: &actions::CopyPath, _, cx| {
                         this.run_menu_action(ActionId::CopyPath, cx)
@@ -652,13 +688,14 @@ impl Render for Foundation {
                     ))
                 },
             )
-            .when(self.project_root.is_some() && self.dialog.is_none(), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &actions::ProjectMenu, _, cx| {
+            .when(
+                self.project_root.is_some() && self.dialog.is_none() && self.popup.is_none(),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::ProjectMenu, _, cx| {
                         this.toggle_project_menu(cx)
-                    }),
-                )
-            })
+                    }))
+                },
+            )
             .when(crate::measurement::enabled(), |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -704,7 +741,9 @@ impl Render for Foundation {
                     cx.notify();
                     return;
                 }
-                this.hover_diagnostic_at(event.position.x.into(), event.position.y.into(), cx);
+                if this.popup.is_none() {
+                    this.hover_diagnostic_at(event.position.x.into(), event.position.y.into(), cx);
+                }
                 let id = this
                     .tooltips
                     .target_at(event.position.x.into(), event.position.y.into());
@@ -742,6 +781,10 @@ impl Render for Foundation {
                     ) {
                         this.respond_dialog(choice, cx);
                     }
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.popup.is_some() && this.popup_key(event, window, cx) {
                     cx.stop_propagation();
                     return;
                 }
@@ -868,10 +911,11 @@ impl Render for Foundation {
                             })),
                     ),
             )
-            .when(self.line_input.is_some(), |el| {
+            .when(self.line_input.is_some() && self.popup.is_none(), |el| {
                 el.child(self.line_input_element(cx))
             })
             .children(self.render_diagnostic_hover(a, cx))
+            .children(self.render_popup(a, window, cx))
             .children(self.render_menu(a, cx))
             .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))
             .when_some(self.dialog.as_ref(), |el, dialog| {

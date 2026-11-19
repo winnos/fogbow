@@ -29,7 +29,7 @@ macro_rules! action_table {
             Terminal, "Terminal", None, key("f12", ALT), 4, None, true;
             Run, "Run", None, key("4", CMD), 4, None, true;
             Debug, "Debug", None, key("5", CMD), 5, None, true;
-            CommandPalette, "Command Palette…", None, None, 2, None, true;
+            CommandPalette, "Command Palette…", None, key("p", SHIFT | CMD), 2, Some(always), true;
             ZoomIn, "Zoom In", None, None, 2, None, true;
             ZoomOut, "Zoom Out", None, None, 2, None, true;
             ActualSize, "Actual Size", None, None, 2, None, true;

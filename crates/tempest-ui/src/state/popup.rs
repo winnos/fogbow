@@ -287,3 +287,23 @@ mod tests {
         assert_eq!(popup.key("enter"), Effect::None);
     }
 }
+
+/// Commands use the editor context captured before the query takes focus.
+pub fn palette(
+    context: &super::actions::ActionContext,
+    max_visible: usize,
+) -> (Popup, Vec<super::actions::ActionId>) {
+    let actions: Vec<_> = super::actions::ACTIONS
+        .iter()
+        .filter(|spec| spec.is_built() && spec.palette_listable)
+        .map(|spec| spec.id)
+        .collect();
+    let items = actions
+        .iter()
+        .map(|id| Item {
+            text: id.spec().title.into(),
+            enabled: id.spec().enabled(context, true),
+        })
+        .collect();
+    (Popup::new(items, max_visible), actions)
+}

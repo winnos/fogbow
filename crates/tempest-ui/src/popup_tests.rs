@@ -1,0 +1,270 @@
+use crate::{
+    foundation::Foundation,
+    input::tests::setup,
+    state::actions::{ACTIONS, ActionId},
+};
+use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
+
+fn query(owner: &Entity<Foundation>, v: &VisualTestContext) -> String {
+    owner.read_with(v, |view, _| view.line_input.as_ref().unwrap().text())
+}
+fn names(owner: &Entity<Foundation>, v: &VisualTestContext) -> Vec<String> {
+    owner.read_with(v, |view, _| {
+        let p = &view.popup.as_ref().unwrap().state;
+        p.filtered
+            .iter()
+            .map(|m| p.items[m.index].text.clone())
+            .collect()
+    })
+}
+fn palette(v: &mut VisualTestContext) {
+    v.simulate_keystrokes("cmd-shift-p");
+    v.run_until_parked();
+}
+#[gpui::test]
+fn palette_opens_filters_and_runs_toggle_project(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    let before = v.debug_bounds("project-region");
+    palette(&mut v);
+    v.simulate_input("project");
+    assert_eq!(names(&owner, &v), ["Project"]);
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    v.update(|window, app| {
+        window.simulate_next_frame(app);
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| assert!(view.popup.is_none()));
+    assert_ne!(v.debug_bounds("project-region").is_some(), before.is_some());
+}
+#[gpui::test]
+fn typing_into_palette_with_no_tab_open_filters(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"");
+    owner.update(&mut v, |view, _| {
+        view.documents.tabs.clear();
+        view.documents.active = None;
+    });
+    palette(&mut v);
+    v.simulate_input("project");
+    assert_eq!(query(&owner, &v), "project");
+    assert_eq!(names(&owner, &v), ["Project"]);
+}
+#[gpui::test]
+fn printable_key_reaches_the_query_exactly_once(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_keystrokes("p");
+    assert_eq!(query(&owner, &v), "p");
+}
+#[gpui::test]
+fn palette_backspace_reconstruction_filters_on_the_final_word(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_keystrokes("p r o j e c t backspace backspace backspace");
+    v.simulate_input("ếct");
+    assert_eq!(query(&owner, &v), "projếct");
+    assert_eq!(names(&owner, &v), ["Project"]);
+}
+#[gpui::test]
+fn palette_filters_on_marked_text_before_commit(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("pro");
+    assert_eq!(query(&owner, &v), "pro");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "jếct", None, window, cx)
+        })
+    });
+    v.run_until_parked();
+    assert_eq!(query(&owner, &v), "projếct");
+    assert_eq!(names(&owner, &v), ["Project"]);
+    owner.read_with(&v, |view, _| {
+        assert!(view.line_input.as_ref().unwrap().composition().is_some())
+    });
+}
+#[gpui::test]
+fn enter_during_composition_does_not_accept_a_row(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("pro");
+    assert_eq!(query(&owner, &v), "pro");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "ject", None, window, cx)
+        })
+    });
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
+}
+#[gpui::test]
+fn palette_lists_built_actions_only_with_their_shortcuts(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    owner.read_with(&v, |view, _| {
+        let p = view.popup.as_ref().unwrap();
+        assert_eq!(
+            p.actions,
+            ACTIONS
+                .iter()
+                .filter(|s| s.is_built() && s.palette_listable)
+                .map(|s| s.id)
+                .collect::<Vec<_>>()
+        );
+        assert!(!p.actions.contains(&ActionId::OpenRecent));
+        assert!(
+            !p.state.items[p
+                .actions
+                .iter()
+                .position(|id| *id == ActionId::Redo)
+                .unwrap()]
+            .enabled
+        );
+    });
+    assert!(v.debug_bounds("picker-shortcut-⌘C").is_some());
+    assert_eq!(
+        ActionId::CommandPalette.spec().shortcut.unwrap().text(),
+        "⇧⌘P"
+    );
+}
+#[gpui::test]
+fn palette_run_copy_copies_the_editor_selection(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    v.simulate_keystrokes("cmd-a");
+    palette(&mut v);
+    v.simulate_input("copy");
+    assert_eq!(names(&owner, &v), ["Copy"]);
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    v.update(|window, app| {
+        window.simulate_next_frame(app);
+    });
+    v.run_until_parked();
+    v.update(|_, app| {
+        assert_eq!(
+            app.read_from_clipboard().unwrap().text().unwrap(),
+            "original"
+        )
+    });
+}
+#[gpui::test]
+fn escape_closes_and_returns_focus_to_the_editor(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"");
+    palette(&mut v);
+    v.simulate_keystrokes("escape");
+    v.simulate_input("editor");
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none() && view.editor_focused());
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize(),
+            "editor"
+        );
+    });
+}
+#[gpui::test]
+fn cmd_w_with_palette_open_leaves_the_tab_open(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_keystrokes("cmd-w cmd-s cmd-q cmd-1 cmd-[");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.tabs.len(), 1);
+        assert!(view.popup.is_some() && !view.quit_started && view.dialog.is_none());
+        for spec in ACTIONS {
+            let live = matches!(
+                spec.id,
+                ActionId::Undo
+                    | ActionId::Redo
+                    | ActionId::Cut
+                    | ActionId::Copy
+                    | ActionId::Paste
+                    | ActionId::SelectAll
+                    | ActionId::GoToFile
+                    | ActionId::CommandPalette
+            );
+            if !live {
+                assert!(!spec.enabled(&view.action_context(), true), "{:?}", spec.id);
+            }
+        }
+    });
+}
+#[gpui::test]
+fn paste_into_palette_with_no_tab_open(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"");
+    owner.update(&mut v, |view, _| {
+        view.documents.tabs.clear();
+        view.documents.active = None;
+    });
+    palette(&mut v);
+    v.update(|_, app| app.write_to_clipboard(gpui::ClipboardItem::new_string("project".into())));
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(query(&owner, &v), "project");
+    assert_eq!(names(&owner, &v), ["Project"]);
+}
+#[gpui::test]
+fn paste_into_palette_over_a_read_only_document(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    owner.update(&mut v, |view, _| {
+        view.documents.get_mut(1).unwrap().read_only_reason = Some("Definition target".into())
+    });
+    palette(&mut v);
+    v.update(|_, app| app.write_to_clipboard(gpui::ClipboardItem::new_string("project".into())));
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(query(&owner, &v), "project");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().version, 0)
+    });
+}
+#[gpui::test]
+fn cmd_c_in_palette_copies_the_selected_query_text(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("query");
+    v.simulate_keystrokes("cmd-a cmd-c");
+    v.update(|_, app| assert_eq!(app.read_from_clipboard().unwrap().text().unwrap(), "query"));
+    assert_eq!(query(&owner, &v), "query");
+}
+#[gpui::test]
+fn cmd_z_in_palette_leaves_the_document_version_unchanged(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("query");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(query(&owner, &v), "");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.version, 0);
+        assert!(!doc.dirty && !doc.history.can_undo());
+        assert_eq!(doc.server_snapshot().unwrap().serialize(), "original");
+    });
+}
+
+#[gpui::test]
+fn picker_query_bounds_follow_the_row_and_scroll_to_the_caret(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    let row = v.debug_bounds("picker-input").unwrap();
+    let panel = v.debug_bounds("picker-panel").unwrap();
+    owner.read_with(&v, |view, app| {
+        let s = &app.global::<crate::theme_adapter::ThemeAdapter>().scales;
+        let bounds = view.input.line_bounds.unwrap();
+        assert_eq!(
+            bounds.origin.x,
+            panel.origin.x + crate::theme_adapter::length(s.metric.picker_input_padding_x)
+        );
+        assert!(bounds.origin.y > row.origin.y && bounds.bottom() < row.bottom());
+    });
+    v.simulate_input(&"long query ".repeat(100));
+    owner.read_with(&v, |view, _| {
+        assert!(view.input.line_bounds.unwrap().origin.x < row.origin.x)
+    });
+    v.simulate_keystrokes("home");
+    owner.read_with(&v, |view, _| {
+        assert!(view.input.line_bounds.unwrap().origin.x > row.origin.x)
+    });
+}

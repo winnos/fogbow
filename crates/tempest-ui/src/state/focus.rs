@@ -3,6 +3,7 @@ pub enum FocusRegion {
     #[default]
     Tree,
     Editor,
+    Query,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -25,11 +26,16 @@ mod tests {
     #[test]
     fn exactly_one_region_owns_focus_at_a_time() {
         let mut state = FocusState::default();
-        for region in [FocusRegion::Tree, FocusRegion::Editor, FocusRegion::Tree] {
+        for region in [
+            FocusRegion::Tree,
+            FocusRegion::Editor,
+            FocusRegion::Query,
+            FocusRegion::Tree,
+        ] {
             state.set(region);
             assert!(state.owns(region));
             assert_eq!(
-                [FocusRegion::Tree, FocusRegion::Editor]
+                [FocusRegion::Tree, FocusRegion::Editor, FocusRegion::Query]
                     .into_iter()
                     .filter(|r| state.owns(*r))
                     .count(),
