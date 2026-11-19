@@ -24,22 +24,22 @@ mod editor;
 
 mod input;
 
+mod diagnostics;
+mod history;
 mod ime;
+mod lsp;
+mod navigation;
 mod syntax;
 mod trust;
-mod lsp;
-mod diagnostics;
-mod navigation;
-mod history;
 
-#[cfg(test)]
-mod save_tests;
 #[cfg(test)]
 mod quit_tests;
 mod quitting;
 #[cfg(test)]
+mod save_tests;
+#[cfg(test)]
 mod tab_menu_tests;
 
-mod tab_closing;
 #[cfg(test)]
 mod status_tests;
+mod tab_closing;

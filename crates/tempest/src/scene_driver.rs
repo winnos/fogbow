@@ -107,7 +107,9 @@ fn arrange(
     use tempest_ui::state::scenes::Step;
     let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
     for step in scene.steps {
-        if features_main(scene) && base_step(step)==overlays {continue;}
+        if features_main(scene) && base_step(step) == overlays {
+            continue;
+        }
         match step {
             Step::NotFoundDocument => view.open_document(root.join("a.ts"), cx),
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
@@ -120,7 +122,11 @@ fn arrange(
             Step::MainDocuments => view.arrange_documents(false, cx),
             Step::Quit => view.arrange_quit(cx),
             Step::SaveConflict => view.arrange_save_conflict(cx),
-            Step::DirtyClose => {if let Some(id)=view.open_document_ids().first().copied() {view.close_document(id,cx);}},
+            Step::DirtyClose => {
+                if let Some(id) = view.open_document_ids().first().copied() {
+                    view.close_document(id, cx);
+                }
+            }
             Step::ToggleProject => view.toggle_project(window, cx),
             Step::ShowShell => view.show_shell(cx),
             Step::MainTree => view.arrange_tree(tempest_ui::tree::TreeScene::Main, cx),
@@ -133,28 +139,66 @@ fn arrange(
     }
 }
 
-fn features_main(scene:&tempest_ui::state::scenes::Scene)->bool {
-    scene.name!="dialog-trust" && scene.steps.contains(&tempest_ui::state::scenes::Step::MainDocuments)
+fn features_main(scene: &tempest_ui::state::scenes::Scene) -> bool {
+    scene.name != "dialog-trust"
+        && scene
+            .steps
+            .contains(&tempest_ui::state::scenes::Step::MainDocuments)
 }
-fn base_step(step:&tempest_ui::state::scenes::Step)->bool {
+fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
     use tempest_ui::state::scenes::Step;
-    matches!(step,Step::ShowShell|Step::MainTree|Step::MainDocuments|Step::FocusEditor)
+    matches!(
+        step,
+        Step::ShowShell | Step::MainTree | Step::MainDocuments | Step::FocusEditor
+    )
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn every_main_derived_scene_uses_real_definition_tabs_except_the_unanswered_trust_dialog() {
-        for name in ["main","dialog-quit","dialog-conflict","dialog-dirty-close","project-hidden","menu-context-tree","menu-context-editor","menu-context-tab","menu-project","tooltip-disabled"] {
-            let scene=tempest_ui::state::scenes::find(name).unwrap();
-            assert!(features_main(scene),"{name} still uses the spine-only tab");
+        for name in [
+            "main",
+            "dialog-quit",
+            "dialog-conflict",
+            "dialog-dirty-close",
+            "project-hidden",
+            "menu-context-tree",
+            "menu-context-editor",
+            "menu-context-tab",
+            "menu-project",
+            "tooltip-disabled",
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            assert!(features_main(scene), "{name} still uses the spine-only tab");
         }
-        for name in ["dialog-trust","shell","status-not-found"] { assert!(!features_main(tempest_ui::state::scenes::find(name).unwrap())); }
+        for name in ["dialog-trust", "shell", "status-not-found"] {
+            assert!(!features_main(
+                tempest_ui::state::scenes::find(name).unwrap()
+            ));
+        }
     }
     #[test]
     fn main_scene_overlays_are_deferred_until_the_real_definition_has_completed() {
         use tempest_ui::state::scenes::Step;
-        for step in [Step::Quit,Step::SaveConflict,Step::DirtyClose,Step::TreeMenu,Step::EditorMenu,Step::TabMenu,Step::ProjectMenu,Step::HoverRun,Step::ToggleProject] {assert!(!base_step(&step),"{step:?} blocks the definition action too early");}
-        for step in [Step::MainDocuments,Step::MainTree,Step::FocusEditor] {assert!(base_step(&step));}
+        for step in [
+            Step::Quit,
+            Step::SaveConflict,
+            Step::DirtyClose,
+            Step::TreeMenu,
+            Step::EditorMenu,
+            Step::TabMenu,
+            Step::ProjectMenu,
+            Step::HoverRun,
+            Step::ToggleProject,
+        ] {
+            assert!(
+                !base_step(&step),
+                "{step:?} blocks the definition action too early"
+            );
+        }
+        for step in [Step::MainDocuments, Step::MainTree, Step::FocusEditor] {
+            assert!(base_step(&step));
+        }
     }
 }

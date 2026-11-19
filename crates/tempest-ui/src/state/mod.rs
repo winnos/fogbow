@@ -25,9 +25,9 @@ pub mod editor;
 
 pub mod file_policy;
 
+pub mod diagnostics;
 pub mod input;
+pub mod lsp;
+pub mod navigation;
 pub mod syntax;
 pub mod trust;
-pub mod lsp;
-pub mod diagnostics;
-pub mod navigation;

@@ -382,21 +382,35 @@ fn editor_menu_definition_uses_the_clicked_position_and_shared_action(cx: &mut T
     v.run_until_parked();
     let point = v.update(|window, cx| {
         let view = owner.read(cx);
-        view.input_range_bounds(8..8, view.input.bounds.unwrap().1, window, cx).unwrap().center()
+        view.input_range_bounds(8..8, view.input.bounds.unwrap().1, window, cx)
+            .unwrap()
+            .center()
     });
     v.simulate_mouse_down(point, gpui::MouseButton::Right, gpui::Modifiers::default());
     v.run_until_parked();
     owner.read_with(&v, |view, _| {
-        assert_eq!(view.documents.active().unwrap().selections.selections[0].head, 10);
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections[0].head,
+            10
+        );
         let menu = view.menu.as_ref().expect("editor menu");
         assert!(menu.state.levels[0].rows[0].enabled);
     });
     v.simulate_keystrokes("down enter");
     requested(&fixture, &mut v, 1);
-    let request = fixture.messages().into_iter().find(|message| message["method"] == "textDocument/definition").unwrap();
-    assert_eq!(request["params"]["position"], json!({"line":0,"character":8}));
+    let request = fixture
+        .messages()
+        .into_iter()
+        .find(|message| message["method"] == "textDocument/definition")
+        .unwrap();
+    assert_eq!(
+        request["params"]["position"],
+        json!({"line":0,"character":8})
+    );
     response(&fixture, target(&fixture));
-    wait(&owner, &mut v, |view| view.documents.tabs.len() == 2 && !view.definition_pending());
+    wait(&owner, &mut v, |view| {
+        view.documents.tabs.len() == 2 && !view.definition_pending()
+    });
     owner.read_with(&v, |view, _| {
         assert!(view.documents.active().unwrap().read_only_reason.is_some());
         assert!(view.menu.is_none());

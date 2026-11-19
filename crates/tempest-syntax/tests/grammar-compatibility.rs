@@ -39,7 +39,11 @@ fn grammars_load_in_tree_sitter_0_27() {
         let mut parser = Parser::new();
         parser.set_language(&language).expect(name);
         let tree = parser.parse(source, None).expect(name);
-        assert!(!tree.root_node().has_error(), "{name}: {}", tree.root_node());
+        assert!(
+            !tree.root_node().has_error(),
+            "{name}: {}",
+            tree.root_node()
+        );
         Query::new(&language, highlights).expect(name);
         if name == "javascript with JSX" || name == "tsx" {
             Query::new(&language, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY).expect(name);
