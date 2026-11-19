@@ -26,6 +26,17 @@ pub struct Scene {
 }
 pub const SCENES: &[Scene] = &[
     Scene {
+        name: "dialog-trust",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+        ],
+    },
+    Scene {
         name: "syntax-tsx",
         tree_required: false,
         tooltip_required: false,

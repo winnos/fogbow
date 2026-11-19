@@ -13,6 +13,11 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     .await;
                 let interactive = cx
                     .update(|window, cx| {
+                        view.update(cx, |view, cx| {
+                            if view.trust_dialog_visible() {
+                                view.answer_folder_trust(false, cx);
+                            }
+                        });
                         let frame =
                             measurement::record(|m| m.root_frame.is_some()).unwrap_or(false);
                         if frame && view.read(cx).root_loaded(cx) {

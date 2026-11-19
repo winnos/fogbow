@@ -115,8 +115,16 @@ pub fn render(
                     el.child(
                         div()
                             .pl(length(s.metric.icon_lg + s.space.step_2))
+                            .flex()
+                            .flex_col()
+                            .gap(length(s.space.step_2))
                             .text_color(color(c.text_secondary))
-                            .child(dialog.body.clone()),
+                            .children(
+                                dialog
+                                    .body
+                                    .split("\n\n")
+                                    .map(|paragraph| div().child(paragraph.to_owned())),
+                            ),
                     )
                 })
                 .child(

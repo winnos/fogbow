@@ -6,6 +6,11 @@ use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions
 use gpui_component::Root;
 use tempest_ui::{assets::Assets, foundation::Foundation, theme_adapter};
 
+struct RuntimeTrust {
+    _temporary: Option<tempfile::TempDir>,
+}
+impl gpui::Global for RuntimeTrust {}
+
 fn main() {
     tempest_ui::measurement::init(std::time::Instant::now());
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--list-scenes")) {
@@ -37,6 +42,21 @@ fn main() {
             std::process::exit(1);
         })
     });
+    let temporary_trust = scene.map(|_| {
+        tempfile::Builder::new()
+            .prefix("tempest-scene-")
+            .tempdir()
+            .expect("temporary scene trust store")
+    });
+    let trust_directory = temporary_trust
+        .as_ref()
+        .map(|temp| temp.path().to_owned())
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(
+                std::env::var_os("HOME").expect("HOME for Tempest app support"),
+            )
+            .join("Library/Application Support/Tempest")
+        });
     let appearance_override = std::env::var("TEMPEST_APPEARANCE").ok();
     if let Err(error) = theme_adapter::selected_appearance(
         tempest_ui::state::theme::Appearance::Light,
@@ -49,6 +69,9 @@ fn main() {
     let application = gpui_platform::application();
     tempest_ui::measurement::mark("application created");
     application.with_assets(Assets).run(move |cx: &mut App| {
+        cx.set_global(RuntimeTrust {
+            _temporary: temporary_trust,
+        });
         tempest_ui::measurement::mark("app callback");
         cx.on_app_quit(|cx| {
             tempest_ui::measurement::collect(cx);
@@ -114,67 +137,13 @@ fn main() {
                 let view = cx.new(|cx| {
                     let mut view = Foundation::new(window, cx);
                     view.attach_project(project.clone(), project_tree.clone(), cx);
-                    if let Some(scene) = scene {
-                        for step in scene.steps {
-                            match step {
-                                tempest_ui::state::scenes::Step::SyntaxTsx => {
-                                    view.open_document(project.join("src/view.tsx"), cx)
-                                }
-                                tempest_ui::state::scenes::Step::LargeFile => {
-                                    view.open_document(project.join("perf/huge.js"), cx)
-                                }
-                                tempest_ui::state::scenes::Step::ProjectMenu => {
-                                    view.arrange_project_menu(cx)
-                                }
-                                tempest_ui::state::scenes::Step::HoverRun => {
-                                    view.hover_tooltip_when_laid_out("toolbar-run", cx)
-                                }
-                                tempest_ui::state::scenes::Step::TreeMenu => {
-                                    view.arrange_tree_menu(cx)
-                                }
-                                tempest_ui::state::scenes::Step::MainDocuments => {
-                                    view.arrange_documents(false, cx)
-                                }
-                                tempest_ui::state::scenes::Step::DirtyClose => {
-                                    view.arrange_documents(true, cx)
-                                }
-                                tempest_ui::state::scenes::Step::ToggleProject => {
-                                    view.toggle_project(window, cx)
-                                }
-                                tempest_ui::state::scenes::Step::ShowShell => view.show_shell(cx),
-                                tempest_ui::state::scenes::Step::MainTree => {
-                                    view.arrange_tree(tempest_ui::tree::TreeScene::Main, cx)
-                                }
-                                tempest_ui::state::scenes::Step::StressTree => {
-                                    view.arrange_tree(tempest_ui::tree::TreeScene::Stress, cx)
-                                }
-                                tempest_ui::state::scenes::Step::LongNameTree => {
-                                    view.arrange_tree(tempest_ui::tree::TreeScene::LongName, cx)
-                                }
-                                tempest_ui::state::scenes::Step::FocusEditor => {
-                                    view.focus_editor(window, cx)
-                                }
-                                tempest_ui::state::scenes::Step::HoverBack => {
-                                    view.hover_tooltip_when_laid_out("back", cx)
-                                }
-                                tempest_ui::state::scenes::Step::ShowSpecimen => {
-                                    view.show_specimen(cx)
-                                }
-                            }
-                        }
-                    }
+                    view.begin_folder_trust(trust_directory.clone(), cx);
                     view
                 });
                 tempest_ui::measurement::mark("view created");
                 tempest_ui::measurement::start(window, cx);
                 if let Some(scene) = scene.filter(|scene| !scene.name.starts_with("perf-")) {
-                    scene_driver::start(
-                        window,
-                        view.clone(),
-                        scene.tooltip_required,
-                        scene.tree_required,
-                        cx,
-                    );
+                    scene_driver::start(window, view.clone(), scene, cx);
                 }
                 if let Some(scene) = scene.filter(|scene| scene.name.starts_with("perf-")) {
                     perf_driver::start(scene.name, window, view.clone(), cx);

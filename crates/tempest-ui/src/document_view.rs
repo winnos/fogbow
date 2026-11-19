@@ -99,6 +99,10 @@ impl Foundation {
         if self.dialog.as_ref().is_some_and(|d| d.busy) {
             return;
         }
+        if self.trust_dialog_visible() {
+            self.answer_folder_trust(choice == Choice::Trust, cx);
+            return;
+        }
         let id = self.dialog.as_ref().and_then(|d| d.document);
         match (id, choice) {
             (Some(id), Choice::DontSave) => {

@@ -26,3 +26,4 @@ mod input;
 
 mod ime;
 mod syntax;
+mod trust;

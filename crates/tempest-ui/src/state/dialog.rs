@@ -5,6 +5,8 @@ pub enum Choice {
     Save,
     DontSave,
     Cancel,
+    Trust,
+    DontTrust,
 }
 #[derive(Debug, Clone)]
 pub struct Button {
@@ -24,6 +26,26 @@ pub struct Dialog {
     pub document: Option<super::documents::DocumentId>,
 }
 impl Dialog {
+    pub fn trust(path: String) -> Self {
+        Self {
+            busy: false,
+            glyph: "icons/shield-check.svg",
+            title: "Trust this folder?".into(),
+            path: Some(path),
+            body: "If you trust it, Tempest may run the TypeScript language server and the TypeScript version installed inside this folder (node_modules) to show errors and jump to definitions. Only trust folders whose code you would run yourself.\n\nIf you don't trust it, Tempest uses only the language server installed on your system, with that server's own TypeScript, and does not load the copy in this folder.".into(),
+            buttons: vec![
+                Button { choice: Choice::DontTrust, title: "Don't Trust", primary: false },
+                Button { choice: Choice::Trust, title: "Trust", primary: true },
+            ],
+            focused: 0,
+            document: None,
+        }
+    }
+    pub fn is_trust(&self) -> bool {
+        self.buttons
+            .first()
+            .is_some_and(|b| b.choice == Choice::DontTrust)
+    }
     pub fn notice(title: String, body: String) -> Self {
         Self {
             busy: false,
@@ -73,12 +95,16 @@ impl Dialog {
             return None;
         }
         match key {
-            "escape" => Some(if self.document.is_some() {
+            "escape" => Some(if self.is_trust() {
+                Choice::DontTrust
+            } else if self.document.is_some() {
                 Choice::Cancel
             } else {
                 Choice::Ok
             }),
-            "enter" => Some(if self.document.is_some() {
+            "enter" => Some(if self.is_trust() {
+                self.buttons[self.focused].choice
+            } else if self.document.is_some() {
                 Choice::Save
             } else {
                 Choice::Ok
@@ -99,6 +125,35 @@ impl Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn trust_dialog_initial_focus_is_dont_trust() {
+        let dialog = Dialog::trust("/Dự án thử".into());
+        assert_eq!(dialog.buttons[dialog.focused].choice, Choice::DontTrust);
+        assert_eq!(
+            dialog
+                .buttons
+                .iter()
+                .filter(|button| button.primary)
+                .count(),
+            1
+        );
+        assert_eq!(dialog.glyph, "icons/shield-check.svg");
+    }
+    #[test]
+    fn return_on_trust_dialog_activates_only_the_focused_button() {
+        let mut dialog = Dialog::trust("/project".into());
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::DontTrust));
+        dialog.key("tab", false, false);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::Trust));
+        dialog.key("tab", false, true);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::DontTrust));
+    }
+    #[test]
+    fn escape_on_trust_dialog_answers_dont_trust() {
+        let mut dialog = Dialog::trust("/project".into());
+        dialog.key("tab", false, false);
+        assert_eq!(dialog.key("escape", false, false), Some(Choice::DontTrust));
+    }
     #[test]
     fn dirty_close_dialog_focus_return_escape_and_cmd_d() {
         let mut dialog = Dialog::dirty(7, "a.ts", "src/a.ts".into());

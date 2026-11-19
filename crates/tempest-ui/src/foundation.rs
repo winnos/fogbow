@@ -21,6 +21,7 @@ pub struct Foundation {
     specimen: bool,
     font_sample_recorded: bool,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
+    pub(crate) folder_trust: Option<crate::state::trust::FolderTrust>,
     pub(crate) documents: crate::state::documents::Documents,
     pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
     pub(crate) tab_scroll: ScrollHandle,
@@ -50,6 +51,7 @@ impl Foundation {
             document_scene: None,
             document_scene_ready: false,
             dialog: None,
+            folder_trust: None,
             documents: Default::default(),
             hovered_tab: None,
             tab_scroll: ScrollHandle::new(),
@@ -196,6 +198,9 @@ impl Foundation {
     }
 
     pub fn request_about(&mut self, cx: &mut Context<Self>) {
+        if self.trust_dialog_visible() {
+            return;
+        }
         self.clear_menu(cx);
         self.tooltips.hide_on_input();
         self.dialog = Some(crate::state::dialog::Dialog::notice(

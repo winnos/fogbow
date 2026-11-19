@@ -1,5 +1,5 @@
 use gpui::{
-    App, AsyncWindowContext, Global, Window,
+    App, AsyncWindowContext, Window,
     profiler::{self, FrameEvent, FrameTimingCollector},
 };
 use std::{
@@ -8,26 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct SceneSession {
-    _trust_store: tempfile::TempDir,
-}
-impl Global for SceneSession {}
-
 pub fn start(
     window: &mut Window,
     view: gpui::Entity<tempest_ui::foundation::Foundation>,
-    tooltip_required: bool,
-    tree_required: bool,
+    scene: &'static tempest_ui::state::scenes::Scene,
     cx: &mut App,
 ) {
-    let trust_store = tempfile::Builder::new()
-        .prefix("tempest-scene-")
-        .tempdir()
-        .expect("temporary scene trust store");
-    std::fs::write(trust_store.path().join("trust.json"), "[]\n").expect("empty scene trust store");
-    cx.set_global(SceneSession {
-        _trust_store: trust_store,
-    });
     profiler::set_trace_enabled(true);
     let collector = FrameTimingCollector::new();
     let window_id = window.window_handle().window_id();
@@ -37,6 +23,7 @@ pub fn start(
         let started = Instant::now();
         let mut collector = collector;
         let mut submitted = None;
+        let mut steps_arranged = false;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -65,9 +52,21 @@ pub fn start(
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
+            if !steps_arranged {
+                steps_arranged = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if scene.name != "dialog-trust" && view.trust_dialog_visible() {
+                        view.answer_folder_trust(false, cx);
+                    }
+                    if scene.name == "dialog-trust" && !view.trust_dialog_visible() || scene.name != "dialog-trust" && view.server_trust().is_none() {
+                        return false;
+                    }
+                    arrange(scene, view, window, cx);
+                    true
+                })).unwrap_or(false);
+            }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
-            let arranged = cx.update(|_, cx| view.read(cx).documents_ready() && view.read(cx).active_syntax_ready() && (!tooltip_required || view.read(cx).tooltip_visible()) && (!tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
@@ -80,4 +79,33 @@ pub fn start(
             if cx.update(|_,_| ()).is_err() { break; }
         }
     }).detach();
+}
+
+fn arrange(
+    scene: &tempest_ui::state::scenes::Scene,
+    view: &mut tempest_ui::foundation::Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<tempest_ui::foundation::Foundation>,
+) {
+    use tempest_ui::state::scenes::Step;
+    let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
+    for step in scene.steps {
+        match step {
+            Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
+            Step::LargeFile => view.open_document(root.join("perf/huge.js"), cx),
+            Step::ProjectMenu => view.arrange_project_menu(cx),
+            Step::HoverRun => view.hover_tooltip_when_laid_out("toolbar-run", cx),
+            Step::TreeMenu => view.arrange_tree_menu(cx),
+            Step::MainDocuments => view.arrange_documents(false, cx),
+            Step::DirtyClose => view.arrange_documents(true, cx),
+            Step::ToggleProject => view.toggle_project(window, cx),
+            Step::ShowShell => view.show_shell(cx),
+            Step::MainTree => view.arrange_tree(tempest_ui::tree::TreeScene::Main, cx),
+            Step::StressTree => view.arrange_tree(tempest_ui::tree::TreeScene::Stress, cx),
+            Step::LongNameTree => view.arrange_tree(tempest_ui::tree::TreeScene::LongName, cx),
+            Step::FocusEditor => view.focus_editor(window, cx),
+            Step::HoverBack => view.hover_tooltip_when_laid_out("back", cx),
+            Step::ShowSpecimen => view.show_specimen(cx),
+        }
+    }
 }
