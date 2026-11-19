@@ -1,0 +1,80 @@
+use gpui::{App, Context, IntoElement, Render, TestAppContext, Window, div};
+use std::{cell::Cell, rc::Rc};
+use tempest_ui::{
+    actions,
+    state::actions::{ACTIONS, ActionContext, ActionId},
+};
+
+struct ShortcutTarget;
+impl Render for ShortcutTarget {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+#[gpui::test]
+fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
+    let calls = Rc::new(Cell::new(0));
+    cx.update(|app: &mut App| {
+        let bindings = actions::key_bindings(app);
+        assert_eq!(
+            bindings
+                .iter()
+                .filter(|binding| !gpui::is_no_action(binding.action()))
+                .count(),
+            ACTIONS
+                .iter()
+                .filter(|spec| spec.shortcut.is_some())
+                .count()
+        );
+        assert_eq!(
+            bindings
+                .iter()
+                .filter(|binding| gpui::is_no_action(binding.action()))
+                .count(),
+            2
+        );
+        assert!(
+            bindings
+                .iter()
+                .any(|binding| binding.action().partial_eq(&actions::NewFile))
+        );
+        app.bind_keys(bindings);
+        let calls = calls.clone();
+        app.on_action::<actions::Copy>(move |_, _| calls.set(calls.get() + 1));
+    });
+    let window = cx.add_window(|_, _| ShortcutTarget);
+    let count = cx.read(|app| app.windows().len());
+    // The control shortcut proves this window actually receives bound actions.
+    cx.simulate_keystrokes(window.into(), "cmd-c");
+    assert_eq!(calls.get(), 1);
+    cx.simulate_keystrokes(window.into(), "cmd-n");
+    assert_eq!(calls.get(), 1);
+    cx.update(|app| {
+        assert_eq!(app.windows().len(), count);
+        for spec in ACTIONS {
+            if spec.milestone > 1 {
+                assert!(
+                    !app.is_action_available(actions::action(spec.id).as_ref()),
+                    "{:?}",
+                    spec.id
+                );
+            }
+        }
+        let context = ActionContext {
+            has_active_tab: true,
+            has_selection: true,
+            ..Default::default()
+        };
+        assert!(actions::enabled(ActionId::Copy, &context, app));
+        assert!(!actions::enabled(ActionId::Save, &context, app));
+        assert!(!actions::enabled(
+            ActionId::Copy,
+            &ActionContext {
+                dialog_open: true,
+                ..context
+            },
+            app
+        ));
+    });
+}

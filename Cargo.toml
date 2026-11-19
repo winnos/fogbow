@@ -1,0 +1,31 @@
+[workspace]
+members = [
+    "crates/tempest",
+    "crates/tempest-ui",
+    "crates/tempest-text",
+    "crates/tempest-syntax",
+    "crates/tempest-lsp",
+    "crates/tempest-project",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["profiler"] }
+gpui-component = { version = "=0.10.0", default-features = false }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", default-features = false, features = ["font-kit"] }
+tree-sitter = "=0.27.2"
+tree-sitter-typescript = "=0.23.2"
+tree-sitter-javascript = "=0.25.0"
+tree-sitter-json = "=0.24.8"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+ropey = { version = "=1.6.1", default-features = false, features = ["simd"] }
+proptest = "=1.7.0"
+unicode-segmentation = "=1.13.3"
+tokio = { version = "=1.54.1", features = ["io-util", "rt", "sync", "time", "process"] }

@@ -1,0 +1,2 @@
+crlf.ts -text whitespace=cr-at-eol
+bad-utf8.ts -text -diff

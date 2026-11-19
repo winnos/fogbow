@@ -1,0 +1,63 @@
+# Third-party notices
+
+Tempest is licensed MIT OR Apache-2.0. Dependencies retain their own licences.
+The following unmodified crates are transitive dependencies of gpui-component
+0.10.0 or gpui-pre-platform 0.3.12 and have narrowly approved exceptions in `deny.toml`:
+
+| Crate | Version | Licence | Source |
+|---|---|---|---|
+| notify | 8.2.2 | CC0-1.0 | https://crates.io/crates/notify/8.2.2 and https://github.com/notify-rs/notify |
+| option-ext | 0.2.0 | MPL-2.0 | https://crates.io/crates/option-ext/0.2.0 and https://github.com/soc/option-ext |
+| cbindgen | 0.28.0 | MPL-2.0 | https://crates.io/crates/cbindgen/0.28.0 and https://github.com/mozilla/cbindgen |
+| dwrote | 0.11.5 | MPL-2.0 | https://crates.io/crates/dwrote/0.11.5 and https://github.com/servo/dwrote-rs |
+
+The source of option-ext 0.2.0 is available from crates.io, including the
+[complete source archive](https://crates.io/api/v1/crates/option-ext/0.2.0/download).
+Its MPL-covered files are used unmodified; no files from these crates are copied
+into Tempest's source tree. The MPL-2.0 licence text is included in the published
+crate source. notify's CC0-1.0 text is also in its published source archive.
+
+cbindgen 0.28.0 is a build dependency of gpui-pre-apple and is not linked into
+the application. dwrote 0.11.5 is a Windows-only dependency of zed-font-kit and
+is not compiled on macOS. Their MPL-covered files are used unmodified, and no
+files are copied into Tempest's source tree. Complete source and MPL-2.0 text
+are available in the published crates.io archives:
+[cbindgen](https://crates.io/api/v1/crates/cbindgen/0.28.0/download) and
+[dwrote](https://crates.io/api/v1/crates/dwrote/0.11.5/download).
+
+0BSD is allowed generally; this covers enum-iterator 2.3.0 and
+enum-iterator-derive 1.5.0 in the gpui-component dependency graph. CC0-1.0 and
+MPL-2.0 are not generally allowed: the exceptions above apply only to the named
+crate versions. Any other off-allowlist dependency requires a new review.
+
+## Major runtime dependencies
+
+The versions below are pinned by the workspace and Cargo.lock; consult each
+published source archive for its complete licence text and transitive notices.
+No dependency licence is replaced by Tempest's own licence.
+
+| Dependency | Direct version | Licence | Source |
+|---|---|---|---|
+| gpui-pre / gpui-pre-platform | 0.3.12 | Apache-2.0 | [gpui-pre](https://crates.io/crates/gpui-pre/0.3.12), [platform](https://crates.io/crates/gpui-pre-platform/0.3.12) |
+| gpui-component | 0.10.0 | Apache-2.0 | [source](https://crates.io/crates/gpui-component/0.10.0) |
+| Ropey | 1.6.1 | MIT | [source](https://crates.io/crates/ropey/1.6.1) |
+| tree-sitter | 0.27.2 | MIT | [source](https://crates.io/crates/tree-sitter/0.27.2) |
+| tree-sitter-typescript | 0.23.2 | MIT | [source](https://crates.io/crates/tree-sitter-typescript/0.23.2) |
+| tree-sitter-javascript | 0.25.0 | MIT | [source](https://crates.io/crates/tree-sitter-javascript/0.25.0) |
+| tree-sitter-json | 0.24.8 | MIT | [source](https://crates.io/crates/tree-sitter-json/0.24.8) |
+| Tokio | 1.54.1 | MIT | [source](https://crates.io/crates/tokio/1.54.1) |
+
+The toolkit also brings Ropey 2.0.0-beta.1 (MIT OR Apache-2.0).
+The exceptions listed above remain exact-version exceptions; this inventory
+adds no allowlist entry or exception. No Zed GPL editor source is copied into
+Tempest. The permitted toolkit crates keep their own Apache-2.0 licences.
+
+## Bundled fonts and icons
+
+IBM Plex Mono 1.1.0 complete TTFs (regular, italic and semibold) are bundled
+unmodified under SIL OFL-1.1, with the upstream licence text. Lucide Static
+1.74.0 SVGs are ISC/MIT; the recorded SVG change is stroke width 2 to 1.5.
+The full source URLs, upstream revision, per-file hashes, licence texts and
+changes are in [the bundled asset manifest](crates/tempest-ui/assets/README.md).
+The font's reserved name and licence remain with the font; it is not relicensed
+under Tempest's MIT OR Apache-2.0 terms.

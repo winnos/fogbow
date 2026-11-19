@@ -1,0 +1,388 @@
+//! Scripted scenarios use the same tree expansion and scroll entry points as input.
+use gpui::{App, Entity, MouseButton, MouseDownEvent, PlatformInput, Window};
+use std::time::{Duration, Instant};
+use tempest_ui::{foundation::Foundation, measurement};
+
+pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
+    window
+        .spawn(cx, async move |cx| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(2))
+                    .await;
+                let interactive = cx
+                    .update(|window, cx| {
+                        view.update(cx, |view, cx| {
+                            if view.trust_dialog_visible() {
+                                view.answer_folder_trust(false, cx);
+                            }
+                        });
+                        let frame =
+                            measurement::record(|m| m.root_frame.is_some()).unwrap_or(false);
+                        // Submission can precede native activation. Wait before the first
+                        // scripted input; later foreground loss remains a hard failure.
+                        if frame && view.read(cx).root_loaded(cx) && window.is_window_active() {
+                            require_foreground(window);
+                            window.dispatch_event(
+                                PlatformInput::MouseDown(MouseDownEvent {
+                                    button: MouseButton::Middle,
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                        }
+                        measurement::record(|m| m.interactive.is_some()).unwrap_or(false)
+                    })
+                    .unwrap_or(false);
+                if interactive {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    fail("root rows / submitted root frame / handled input");
+                }
+            }
+            measurement::memory("interactive");
+            if scene == "perf-file" || scene == "perf-busy" {
+                let path = if scene == "perf-busy" {
+                    "src/compiler/checker.ts".into()
+                } else {
+                    std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path")
+                };
+                cx.update(|_, cx| {
+                    view.update(cx, |view, cx| {
+                        view.open_document(
+                            std::path::PathBuf::from(
+                                std::env::args_os().nth(1).expect("perf fixture root"),
+                            )
+                            .join(&path),
+                            cx,
+                        )
+                    })
+                })
+                .ok();
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(2))
+                        .await;
+                    let ready = measurement::record(|m| m.files.iter().any(|f| f.text.is_some()))
+                        .unwrap_or(false);
+                    let coloured = scene == "perf-busy"
+                        || path == "perf/huge.js"
+                        || measurement::record(|m| m.files.iter().any(|f| f.coloured.is_some()))
+                            .unwrap_or(false);
+                    if ready && coloured {
+                        break;
+                    }
+                    cx.update(|window, cx| {
+                        require_foreground(window);
+                        window.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Middle,
+                                ..Default::default()
+                            }),
+                            cx,
+                        )
+                    })
+                    .ok();
+                    if Instant::now() >= deadline {
+                        fail("first submitted file text");
+                    }
+                }
+                let horizontal = path == "perf/min.js";
+                if horizontal {
+                    cx.update(|_, cx| view.update(cx, |view, cx| view.reveal_longest_line(cx)))
+                        .ok();
+                }
+                cx.update(|window, cx| {
+                    begin_scroll(
+                        window,
+                        view.clone(),
+                        Some(horizontal),
+                        scene == "perf-busy",
+                        cx,
+                    )
+                })
+                .ok();
+                cx.background_executor()
+                    .timer(Duration::from_millis(10_100))
+                    .await;
+                measurement::memory("file-scrolled");
+                if scene == "perf-busy" {
+                    let pid = cx
+                        .update(|_, cx| view.read(cx).language_server_process_id())
+                        .ok()
+                        .flatten();
+                    if let Some(pid) = pid {
+                        let rss = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let output = std::process::Command::new("/bin/ps")
+                                    .args(["-axo", "pid=,ppid=,rss="])
+                                    .output()
+                                    .expect("server memory process list");
+                                let text = String::from_utf8_lossy(&output.stdout);
+                                let rows: Vec<Vec<u32>> = text
+                                    .lines()
+                                    .map(|line| {
+                                        line.split_whitespace()
+                                            .filter_map(|s| s.parse().ok())
+                                            .collect()
+                                    })
+                                    .collect();
+                                let mut family = std::collections::HashSet::from([pid]);
+                                loop {
+                                    let before = family.len();
+                                    for row in &rows {
+                                        if row.len() == 3 && family.contains(&row[1]) {
+                                            family.insert(row[0]);
+                                        }
+                                    }
+                                    if family.len() == before {
+                                        break;
+                                    }
+                                }
+                                rows.iter()
+                                    .filter(|r| {
+                                        r.len() == 3 && r[0] != pid && family.contains(&r[0])
+                                    })
+                                    .map(|r| r[2] as f64 * 1024. / 1_000_000.)
+                                    .sum::<f64>()
+                            })
+                            .await;
+                        measurement::record(|m| m.server_resident_mb = Some(rss));
+                    }
+                    let progress = cx
+                        .update(|_, cx| view.read(cx).language_server_progress_seen())
+                        .unwrap_or(false);
+                    if !progress {
+                        fail("server work-done progress (see LSP trace)");
+                    }
+                }
+            }
+            if scene == "perf-memory" {
+                let large = std::env::var("TEMPEST_PERF_MEMORY_KIND").as_deref() == Ok("large");
+                if large {
+                    for path in ["tests", "tests/baselines", "tests/baselines/reference"] {
+                        loop {
+                            let ready = cx
+                                .update(|_, cx| {
+                                    view.update(cx, |view, cx| view.expand_tree_path(path, cx))
+                                })
+                                .unwrap_or(false);
+                            if ready {
+                                break;
+                            }
+                            cx.background_executor()
+                                .timer(Duration::from_millis(5))
+                                .await;
+                            if Instant::now() >= deadline {
+                                fail(path);
+                            }
+                        }
+                    }
+                }
+                let paths: &[&str] = if large {
+                    &[
+                        "src/compiler/checker.ts",
+                        "src/compiler/types.ts",
+                        "src/compiler/parser.ts",
+                        "src/compiler/scanner.ts",
+                        "src/compiler/utilities.ts",
+                        "src/compiler/transformer.ts",
+                        "src/compiler/visitorPublic.ts",
+                        "src/compiler/binder.ts",
+                        "src/compiler/commandLineParser.ts",
+                        "src/compiler/emitter.ts",
+                    ]
+                } else {
+                    &["perf/typescript.js", "perf/min.js", "perf/huge.js"]
+                };
+                cx.update(|_, cx| {
+                    view.update(cx, |view, cx| {
+                        let root = std::path::PathBuf::from(
+                            std::env::args_os().nth(1).expect("perf fixture root"),
+                        );
+                        for path in paths {
+                            view.open_document(root.join(path), cx);
+                        }
+                    });
+                })
+                .ok();
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(5))
+                        .await;
+                    if cx
+                        .update(|_, cx| {
+                            view.read(cx).documents_ready()
+                                && view.read(cx).open_document_ids().len() == paths.len()
+                        })
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        fail("all memory-scenario documents loaded");
+                    }
+                }
+                // Draw the adopted buffers and let retired frame closures release snapshots.
+                cx.background_executor()
+                    .timer(Duration::from_millis(200))
+                    .await;
+                measurement::memory(if large {
+                    "source-tabs"
+                } else {
+                    "performance-tabs"
+                });
+                if large {
+                    cx.update(|_, cx| {
+                        view.update(cx, |view, cx| {
+                            for id in view.open_document_ids() {
+                                view.close_document(id, cx);
+                            }
+                        })
+                    })
+                    .ok();
+                    cx.background_executor()
+                        .timer(Duration::from_millis(200))
+                        .await;
+                    let closed = cx
+                        .update(|_, cx| view.read(cx).open_document_ids().is_empty())
+                        .unwrap_or(false);
+                    if !closed {
+                        fail("all source tabs closed");
+                    }
+                    measurement::memory("closed-tabs");
+                }
+            }
+            if scene == "perf-tree" {
+                for path in ["tests", "tests/baselines", "tests/baselines/reference"] {
+                    loop {
+                        let loaded = cx
+                            .update(|_, cx| {
+                                view.update(cx, |view, cx| view.expand_tree_path(path, cx))
+                            })
+                            .unwrap_or(false);
+                        if loaded {
+                            break;
+                        }
+                        cx.update(|window, cx| {
+                            require_foreground(window);
+                            window.dispatch_event(
+                                PlatformInput::MouseDown(MouseDownEvent {
+                                    button: MouseButton::Middle,
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                        })
+                        .ok();
+                        cx.background_executor()
+                            .timer(Duration::from_millis(5))
+                            .await;
+                        if Instant::now() >= deadline {
+                            fail(path);
+                        }
+                    }
+                }
+                // Let the final rows reach submission before the scroll interval starts.
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(2))
+                        .await;
+                    if measurement::record(|m| {
+                        m.listings.last().is_some_and(|l| l.visible.is_some())
+                    })
+                    .unwrap_or(false)
+                    {
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        fail("huge directory rows submission");
+                    }
+                }
+                cx.update(|window, cx| begin_scroll(window, view.clone(), None, false, cx))
+                    .ok();
+                cx.background_executor()
+                    .timer(Duration::from_millis(10_100))
+                    .await;
+                measurement::memory("tree-scrolled");
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(20))
+                .await;
+            cx.update(|_, cx| cx.quit()).ok();
+        })
+        .detach();
+}
+fn begin_scroll(
+    window: &mut Window,
+    view: Entity<Foundation>,
+    editor: Option<bool>,
+    request_definition: bool,
+    cx: &mut App,
+) {
+    let start = Instant::now();
+    let at = measurement::at(start);
+    measurement::record(|m| m.scroll_window = Some((at, at + 10_000.)));
+    scroll_frame(window, view, start, editor, request_definition, cx);
+}
+fn scroll_frame(
+    window: &mut Window,
+    view: Entity<Foundation>,
+    start: Instant,
+    editor: Option<bool>,
+    request_definition: bool,
+    _cx: &mut App,
+) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let elapsed = start.elapsed().as_secs_f32();
+        if elapsed >= 10. {
+            if request_definition {
+                fail("ready connection for pending definition");
+            }
+            return;
+        }
+        let requested = request_definition
+            && view.update(cx, |view, cx| {
+                if !view.language_server_ready() {
+                    return false;
+                }
+                // The pinned checker fixture starts with this import prefix; request
+                // on its first imported identifier, rather than on the keyword.
+                view.select_at("import {\n    ".len(), false, false, cx);
+                view.go_to_definition(cx)
+            });
+        if requested {
+            eprintln!("tempest-perf-definition-requested");
+        }
+        view.update(cx, |view, cx| {
+            if let Some(horizontal) = editor {
+                view.scroll_editor_by_axis(elapsed * 3_000., horizontal, cx)
+            } else {
+                view.scroll_tree(elapsed * 3_000., cx)
+            }
+        });
+        scroll_frame(
+            window,
+            view,
+            start,
+            editor,
+            request_definition && !requested,
+            cx,
+        );
+    });
+}
+fn fail(waiting: &str) -> ! {
+    eprintln!("tempest-perf-failed: timed out waiting for {waiting}");
+    std::process::exit(1)
+}
+
+fn require_foreground(window: &Window) {
+    if !window.is_window_active() {
+        eprintln!("tempest-perf-failed: foreground lost before scripted input");
+        std::process::exit(1);
+    }
+}

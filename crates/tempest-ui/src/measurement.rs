@@ -1,0 +1,595 @@
+//! Opt-in process measurement and the native frame submission journal adapter.
+use crate::state::measurement::{Measurement, distribution};
+use gpui::{
+    App, DispatchPhase, IntoElement, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ScrollEvent,
+    Window, canvas,
+};
+use std::{
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub struct WorkSpan {
+    scope: &'static str,
+    started: Option<(Instant, f64)>,
+}
+impl WorkSpan {
+    pub fn new(scope: &'static str) -> Self {
+        Self {
+            scope,
+            started: with_session(|session| {
+                (session.detailed || scope.starts_with("shell.") || scope.starts_with("startup."))
+                    .then(|| (Instant::now(), thread_cpu_ms()))
+            })
+            .flatten(),
+        }
+    }
+}
+impl Drop for WorkSpan {
+    fn drop(&mut self) {
+        if let Some((start, cpu)) = self.started {
+            let wall_ms = start.elapsed().as_secs_f64() * 1000.;
+            let cpu_ms = thread_cpu_ms() - cpu;
+            record(|m| {
+                m.work_profiles
+                    .push(crate::state::measurement::WorkProfile {
+                        scope: self.scope,
+                        start: at(start),
+                        wall_ms,
+                        cpu_ms,
+                    })
+            });
+        }
+    }
+}
+fn thread_cpu_ms() -> f64 {
+    let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // clock_gettime initializes the complete timespec on success.
+    let result = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, time.as_mut_ptr()) };
+    assert_eq!(result, 0, "thread CPU clock");
+    let time = unsafe { time.assume_init() };
+    time.tv_sec as f64 * 1000. + time.tv_nsec as f64 / 1_000_000.
+}
+
+/// Instruments existing elements without changing their layout or identity.
+pub fn profiled(element: impl IntoElement, scopes: [&'static str; 3]) -> gpui::AnyElement {
+    profiled_with_frame(element, scopes, None)
+}
+pub fn profiled_frame(
+    element: impl IntoElement,
+    scopes: [&'static str; 3],
+    frame_scope: &'static str,
+) -> gpui::AnyElement {
+    profiled_with_frame(element, scopes, Some(frame_scope))
+}
+fn profiled_with_frame(
+    element: impl IntoElement,
+    scopes: [&'static str; 3],
+    frame_scope: Option<&'static str>,
+) -> gpui::AnyElement {
+    use gpui::Element as _;
+    let inner = element.into_any_element();
+    if with_session(|session| session.detailed || frame_scope.is_some()).unwrap_or(false) {
+        Profiled {
+            inner,
+            scopes,
+            frame_scope,
+        }
+        .into_any()
+    } else {
+        inner
+    }
+}
+struct Profiled {
+    inner: gpui::AnyElement,
+    scopes: [&'static str; 3],
+    frame_scope: Option<&'static str>,
+}
+impl gpui::IntoElement for Profiled {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+impl gpui::Element for Profiled {
+    type RequestLayoutState = Option<WorkSpan>;
+    type PrepaintState = ();
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        let frame_span = self.frame_scope.map(WorkSpan::new);
+        let _span = WorkSpan::new(self.scopes[0]);
+        (self.inner.request_layout(window, cx), frame_span)
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        _: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let _span = WorkSpan::new(self.scopes[1]);
+        self.inner.prepaint(window, cx);
+    }
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<gpui::Pixels>,
+        frame_span: &mut Self::RequestLayoutState,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let _span = WorkSpan::new(self.scopes[2]);
+        self.inner.paint(window, cx);
+        drop(frame_span.take());
+    }
+}
+
+struct Session {
+    start: Instant,
+    state: Mutex<Measurement>,
+    detailed: bool,
+}
+static SESSION: OnceLock<Option<Session>> = OnceLock::new();
+#[cfg(test)]
+thread_local! { static TEST_SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) }; }
+fn with_session<R>(f: impl FnOnce(&Session) -> R) -> Option<R> {
+    let mut f = Some(f);
+    #[cfg(test)]
+    if let Some(value) =
+        TEST_SESSION.with(|slot| slot.borrow().as_ref().map(|s| f.take().unwrap()(s)))
+    {
+        return Some(value);
+    }
+    SESSION
+        .get()
+        .and_then(Option::as_ref)
+        .map(|s| f.take().unwrap()(s))
+}
+pub fn init(_entry: Instant) {
+    let enabled = std::env::var("TEMPEST_MEASURE").as_deref() == Ok("1");
+    if enabled {
+        log::set_logger(&DiagnosticLogger).expect("measurement logger");
+        log::set_max_level(log::LevelFilter::Warn);
+    }
+    SESSION.get_or_init(|| {
+        enabled.then(|| {
+            let offset = std::env::var("TEMPEST_PROCESS_START_NS")
+                .ok()
+                .map(|value| {
+                    let launch = value
+                        .parse::<u128>()
+                        .expect("process launch timestamp in nanoseconds");
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap()
+                        .as_nanos();
+                    Duration::from_nanos(
+                        u64::try_from(
+                            now.checked_sub(launch)
+                                .expect("process timestamp is in the future"),
+                        )
+                        .unwrap(),
+                    )
+                })
+                .unwrap_or_default();
+            Session {
+                start: Instant::now().checked_sub(offset).unwrap(),
+                state: Mutex::new(Measurement::default()),
+                detailed: std::env::var("TEMPEST_PROFILE").as_deref() == Ok("1"),
+            }
+        })
+    });
+}
+pub fn enabled() -> bool {
+    with_session(|_| true).unwrap_or(false)
+}
+pub fn at(time: Instant) -> f64 {
+    with_session(|s| time.saturating_duration_since(s.start).as_secs_f64() * 1000.).unwrap_or(0.)
+}
+pub fn now() -> f64 {
+    at(Instant::now())
+}
+pub fn record<R>(f: impl FnOnce(&mut Measurement) -> R) -> Option<R> {
+    with_session(|s| f(&mut s.state.lock().unwrap()))
+}
+pub fn mark(name: &str) {
+    let time = now();
+    record(|m| m.startup_marks.push((name.into(), time)));
+}
+pub fn input() {
+    let time = now();
+    record(|m| m.input(time));
+}
+pub fn root_rows() {
+    let time = now();
+    record(|m| {
+        m.root_rows_drawn.get_or_insert(time);
+    });
+}
+pub fn memory(name: &str) {
+    if !enabled() {
+        return;
+    }
+    let (mb, peak) = resident_mb().expect("Mach resident memory reading");
+    record(|m| {
+        m.memory(name.into(), mb);
+        m.peak_resident_mb = m.peak_resident_mb.max(peak);
+    });
+}
+#[cfg(target_os = "macos")]
+fn resident_mb() -> Result<(f64, f64), String> {
+    unsafe extern "C" {
+        static mach_task_self_: libc::mach_port_t;
+    }
+    let mut info = std::mem::MaybeUninit::<libc::mach_task_basic_info>::zeroed();
+    let mut count = libc::MACH_TASK_BASIC_INFO_COUNT;
+    // The kernel writes exactly this C record; its count is validated before use.
+    let result = unsafe {
+        libc::task_info(
+            mach_task_self_,
+            libc::MACH_TASK_BASIC_INFO,
+            info.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    if result != libc::KERN_SUCCESS || count != libc::MACH_TASK_BASIC_INFO_COUNT {
+        return Err(format!("task_info: {result}, count={count}"));
+    }
+    let info = unsafe { info.assume_init() };
+    Ok((
+        info.resident_size as f64 / 1_000_000.,
+        info.resident_size_max as f64 / 1_000_000.,
+    ))
+}
+#[cfg(not(target_os = "macos"))]
+fn resident_mb() -> Result<(f64, f64), String> {
+    Err("resident memory measurement currently requires macOS".into())
+}
+
+pub fn input_observer() -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        |_, _, window, _| {
+            let at = now();
+            record(|m| m.window_focus.push((at, window.is_window_active())));
+            macro_rules! mouse {
+                ($event:ty) => {
+                    window.on_mouse_event(|_: &$event, phase, _, _| {
+                        if phase == DispatchPhase::Capture {
+                            input();
+                        }
+                    });
+                };
+            }
+            mouse!(MouseDownEvent);
+            mouse!(MouseUpEvent);
+            mouse!(MouseMoveEvent);
+            mouse!(ScrollEvent);
+        },
+    )
+}
+struct SubmissionJournal {
+    collector: gpui::profiler::FrameTimingCollector,
+    drawn: Option<gpui::profiler::FrameTiming>,
+    window_id: gpui::WindowId,
+}
+impl gpui::Global for SubmissionJournal {}
+pub fn collect(cx: &mut App) {
+    if !enabled() {
+        return;
+    }
+    let journal = cx.global_mut::<SubmissionJournal>();
+    for event in journal.collector.collect_unseen() {
+        match event {
+            gpui::profiler::FrameEvent::Draw(frame) if frame.window_id == journal.window_id => {
+                journal.drawn = Some(frame)
+            }
+            gpui::profiler::FrameEvent::Present(frame) if frame.window_id == journal.window_id => {
+                if let Some(draw) = journal.drawn.take() {
+                    record(|m| {
+                        if m.first_frame.is_none()
+                            || frame.present_end.duration_since(draw.draw_start)
+                                > Duration::from_millis(10)
+                        {
+                            let ms = |d: Duration| d.as_secs_f64() * 1000.;
+                            m.frame_profiles.push((
+                                at(draw.draw_start),
+                                ms(draw.draw_duration()),
+                                ms(frame.present_duration()),
+                                ms(draw.phases.request_layout),
+                                ms(draw.phases.prepaint),
+                                ms(draw.phases.paint),
+                            ));
+                        }
+                        m.submitted(
+                            at(draw.draw_start),
+                            at(frame.present_end),
+                            draw.signal_at.map(at),
+                            draw.refresh_interval.map(|d| d.as_secs_f64() * 1000.),
+                        )
+                    });
+                }
+            }
+            _ => (),
+        }
+    }
+}
+pub fn start(window: &mut Window, cx: &mut App) {
+    if !enabled() {
+        return;
+    }
+    gpui::profiler::set_trace_enabled(true);
+    cx.set_global(SubmissionJournal {
+        collector: gpui::profiler::FrameTimingCollector::new(),
+        drawn: None,
+        window_id: window.window_handle().window_id(),
+    });
+    window
+        .spawn(cx, async move |cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(2))
+                    .await;
+                if cx.update(|_, cx| collect(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+}
+struct DiagnosticLogger;
+impl log::Log for DiagnosticLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.level() <= log::Level::Warn
+    }
+    fn log(&self, value: &log::Record<'_>) {
+        if self.enabled(value.metadata()) {
+            let text = value.args().to_string();
+            if [
+                "skipped a frame",
+                "failed to retrieve next drawable",
+                "failed to render:",
+                "draw() called on headless",
+            ]
+            .iter()
+            .any(|error| text.contains(error))
+            {
+                record(|m| m.submission_errors.push(text.clone()));
+            }
+            eprintln!(
+                "tempest-diagnostic {} {}: {text}",
+                value.level(),
+                value.target()
+            );
+        }
+    }
+    fn flush(&self) {}
+}
+pub fn report() {
+    if !enabled() {
+        return;
+    }
+    memory("exit");
+    record(|m| {
+        eprintln!(
+            "tempest-measure block=1 {}",
+            serde_json::to_string(&distribution(&m.keystroke_samples)).unwrap()
+        );
+        eprintln!("tempest-measure block=2 n/a (no frame-presented hook)");
+        eprintln!(
+            "tempest-measure block=3 {}",
+            serde_json::to_string(&distribution(&m.input_samples)).unwrap()
+        );
+        eprintln!(
+            "tempest-measure block=4 first_frame_ms={:?} interactive_ms={:?}",
+            m.first_frame, m.interactive
+        );
+        eprintln!(
+            "tempest-measure block=5 {}",
+            serde_json::to_string(&m.files).unwrap()
+        );
+        eprintln!(
+            "tempest-measure block=6 {} ticks={} missed={}",
+            serde_json::to_string(&distribution(&m.scroll_samples)).unwrap(),
+            m.scroll_ticks,
+            m.scroll_ticks_missed
+        );
+        eprintln!(
+            "tempest-measure block=7 {} peak_mb={:.3}",
+            serde_json::to_string(&m.memory).unwrap(),
+            m.peak_resident_mb
+        );
+        eprintln!(
+            "tempest-measure block=8 requests={} largest={} longest_ms={:.3}",
+            m.listings_requested,
+            m.listings.iter().map(|l| l.entries).max().unwrap_or(0),
+            m.listings
+                .iter()
+                .map(|l| l.background_finished - l.background_started)
+                .fold(0., f64::max)
+        );
+        eprintln!(
+            "tempest-measure listings {}",
+            serde_json::to_string(&m.listings).unwrap()
+        );
+        eprintln!("tempest-measure-json {}", serde_json::to_string(m).unwrap());
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Session, TEST_SESSION, record};
+    use gpui::TestAppContext;
+    use std::{sync::Mutex, time::Instant};
+    struct SessionGuard;
+    impl SessionGuard {
+        fn new() -> Self {
+            TEST_SESSION.with(|s| {
+                *s.borrow_mut() = Some(Session {
+                    start: Instant::now(),
+                    state: Mutex::default(),
+                    detailed: true,
+                })
+            });
+            Self
+        }
+    }
+    impl Drop for SessionGuard {
+        fn drop(&mut self) {
+            TEST_SESSION.with(|s| *s.borrow_mut() = None);
+        }
+    }
+    #[test]
+    fn normal_measurement_keeps_coarse_cpu_spans_without_per_row_tracing() {
+        let _session = SessionGuard::new();
+        TEST_SESSION.with(|slot| slot.borrow_mut().as_mut().unwrap().detailed = false);
+        drop(super::WorkSpan::new("tree.rows.build"));
+        drop(super::WorkSpan::new("tree.label.measure"));
+        record(|m| assert!(m.work_profiles.is_empty()));
+        drop(super::WorkSpan::new("shell.draw"));
+        record(|m| {
+            assert_eq!(m.work_profiles.len(), 1);
+            assert_eq!(m.work_profiles[0].scope, "shell.draw");
+            assert!(m.work_profiles[0].cpu_ms >= 0.);
+        });
+    }
+    #[gpui::test]
+    fn prepared_project_is_adopted_without_a_second_listing(cx: &mut TestAppContext) {
+        use crate::{foundation::Foundation, theme_adapter, tree::ProjectTree};
+        use gpui::AppContext;
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(fixture.path().join("a.ts"), "export {};").unwrap();
+        let _session = SessionGuard::new();
+        cx.update(|app| {
+            gpui_component::init(app);
+            theme_adapter::apply_appearance(gpui::WindowAppearance::Dark, None, app);
+        });
+        let project = cx.update(|app| app.new(|cx| ProjectTree::new(fixture.path().into(), cx)));
+        cx.run_until_parked();
+        project.read_with(cx, |tree, _| assert!(tree.state.root_loaded()));
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.attach_project(fixture.path().into(), project.clone(), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        shell.read_with(cx, |shell, app| {
+            assert_eq!(shell.project.as_ref(), Some(&project));
+            assert!(
+                shell.root_loaded(app),
+                "prepared rows are available on the initial view"
+            );
+        });
+        cx.run_until_parked();
+        record(|m| assert_eq!(m.listings_requested, 1));
+    }
+    #[gpui::test]
+    #[ignore = "headless profiling of the downloaded large fixture"]
+    fn profile_tree_scroll_headless(cx: &mut TestAppContext) {
+        use crate::{foundation::Foundation, theme_adapter};
+        use gpui::{AppContext, VisualTestContext};
+        let _session = SessionGuard::new();
+        cx.update(|app| {
+            let _span = super::WorkSpan::new("startup.components");
+            gpui_component::init(app);
+        });
+        cx.update(|app| {
+            theme_adapter::apply_appearance(gpui::WindowAppearance::Dark, None, app);
+        });
+        let owner = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let out = owner.clone();
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = Foundation::new(window, cx);
+                view.open_project(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../fixtures/large/TypeScript"),
+                    cx,
+                );
+                view
+            });
+            *out.borrow_mut() = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        let owner = owner.borrow().clone().unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        for path in ["tests", "tests/baselines", "tests/baselines/reference"] {
+            visual.update(|_, app| {
+                owner.update(app, |view, cx| {
+                    view.expand_tree_path(path, cx);
+                })
+            });
+            visual.run_until_parked();
+        }
+        for tick in 0..600 {
+            visual.update(|_, app| {
+                owner.update(app, |view, cx| view.scroll_tree(tick as f32 * 50., cx))
+            });
+            visual.run_until_parked();
+        }
+        record(|m| {
+            let mut totals = std::collections::BTreeMap::new();
+            for p in &m.work_profiles {
+                let total = totals.entry(p.scope).or_insert((0, 0., 0.));
+                total.0 += 1;
+                total.1 += p.wall_ms;
+                total.2 += p.cpu_ms;
+            }
+            eprintln!("headless inclusive spans (calls, wall_ms, cpu_ms): {totals:?}");
+            assert_eq!(m.listings.last().unwrap().entries, 46_652);
+        });
+    }
+    #[gpui::test]
+    fn twenty_native_edits_are_staged_and_painted_and_arrow_events_are_observed(
+        cx: &mut TestAppContext,
+    ) {
+        let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"");
+        let _session = SessionGuard::new();
+        v.update(|window, app| {
+            super::start(window, app);
+            owner.update(app, |_, cx| cx.notify());
+        });
+        v.run_until_parked();
+        for _ in 0..20 {
+            v.simulate_keystrokes("a");
+            v.update(|_, app| super::collect(app));
+        }
+        record(|m| {
+            assert_eq!(
+                m.staged_inputs().1,
+                20,
+                "all twenty edits must be painted; headless GPUI has no Present event"
+            )
+        });
+        let before = record(|m| m.staged_inputs().0).unwrap();
+        for _ in 0..20 {
+            v.simulate_keystrokes("left");
+            v.update(|_, app| super::collect(app));
+        }
+        record(|m| {
+            assert_eq!(
+                m.staged_inputs().0 - before,
+                20,
+                "raw keyboard observer must be on the focused dispatch path"
+            );
+            assert_eq!(m.staged_inputs().1, 20, "navigation adds no edit samples");
+        });
+        super::report();
+    }
+}

@@ -1,0 +1,347 @@
+//! Bidirectional JSON-RPC routing over an owned asynchronous transport.
+use crate::framing::{FrameReader, write_frame};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fmt,
+    sync::{Arc, Mutex, Weak},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::{mpsc, oneshot},
+    task::AbortHandle,
+};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResponseError {
+    pub code: i64,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Error {
+    Closed,
+    Transport(String),
+    Protocol(String),
+    Remote(ResponseError),
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for Error {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Sent,
+    Received,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum TraceRecord {
+    Message {
+        direction: Direction,
+        message: Value,
+    },
+    Stderr(String),
+}
+pub type TraceSink = Arc<dyn Fn(TraceRecord) + Send + Sync>;
+type Handler = Arc<dyn Fn(Value) -> Result<Value, ResponseError> + Send + Sync>;
+#[derive(Debug, PartialEq)]
+pub enum Event {
+    Notification { method: String, params: Value },
+    Closed(Error),
+}
+struct Outgoing {
+    message: Value,
+    sent: Option<oneshot::Sender<Result<(), Error>>>,
+}
+#[derive(Default)]
+struct Pending {
+    next_id: u64,
+    closed: Option<Error>,
+    requests: HashMap<u64, oneshot::Sender<Result<Value, Error>>>,
+}
+struct State {
+    pending: Mutex<Pending>,
+    handlers: Mutex<HashMap<String, Handler>>,
+    outgoing: mpsc::UnboundedSender<Outgoing>,
+    events: mpsc::UnboundedSender<Event>,
+    tasks: Mutex<Vec<AbortHandle>>,
+}
+impl State {
+    fn close(&self, error: Error) {
+        let mut pending = self.pending.lock().unwrap();
+        if pending.closed.is_some() {
+            return;
+        }
+        pending.closed = Some(error.clone());
+        for (_, request) in pending.requests.drain() {
+            let _ = request.send(Err(error.clone()));
+        }
+        let _ = self.events.send(Event::Closed(error));
+        for task in self.tasks.lock().unwrap().iter() {
+            task.abort();
+        }
+    }
+    fn enqueue(&self, outgoing: Outgoing) -> Result<(), Error> {
+        if let Some(error) = &self.pending.lock().unwrap().closed {
+            return Err(error.clone());
+        }
+        self.outgoing.send(outgoing).map_err(|_| Error::Closed)
+    }
+    fn dispatch(&self, message: Value) -> Result<(), Error> {
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err(Error::Protocol("expected JSON-RPC 2.0 object".into()));
+        }
+        if let Some(method) = message.get("method") {
+            let method = method
+                .as_str()
+                .ok_or_else(|| Error::Protocol("invalid method".into()))?;
+            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            if let Some(id) = message.get("id") {
+                if !(id.is_null() || id.is_string() || id.is_i64() || id.is_u64()) {
+                    return Err(Error::Protocol("invalid request id".into()));
+                }
+                let handler = self.handlers.lock().unwrap().get(method).cloned();
+                let result = handler.map_or_else(
+                    || {
+                        Err(ResponseError {
+                            code: -32601,
+                            message: "Method not found".into(),
+                            data: None,
+                        })
+                    },
+                    |handler| handler(params),
+                );
+                let response = match result {
+                    Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
+                    Err(error) => json!({"jsonrpc":"2.0", "id":id, "error":error}),
+                };
+                self.enqueue(Outgoing {
+                    message: response,
+                    sent: None,
+                })?;
+            } else {
+                let _ = self.events.send(Event::Notification {
+                    method: method.into(),
+                    params,
+                });
+            }
+        } else {
+            if message.get("id").is_some_and(Value::is_null)
+                && message.get("result").is_none()
+                && let Some(error) = message.get("error")
+            {
+                let _: ResponseError = serde_json::from_value(error.clone())
+                    .map_err(|error| Error::Protocol(error.to_string()))?;
+                // The transport trace already records this uncorrelated error.
+                return Ok(());
+            }
+            let id = message
+                .get("id")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| Error::Protocol("invalid response id".into()))?;
+            let result = match (message.get("result"), message.get("error")) {
+                (Some(result), None) => Ok(result.clone()),
+                (None, Some(error)) => Err(Error::Remote(
+                    serde_json::from_value(error.clone())
+                        .map_err(|e| Error::Protocol(e.to_string()))?,
+                )),
+                _ => {
+                    return Err(Error::Protocol(
+                        "response needs exactly one result or error".into(),
+                    ));
+                }
+            };
+            if let Some(request) = self.pending.lock().unwrap().requests.remove(&id) {
+                let _ = request.send(result);
+            }
+        }
+        Ok(())
+    }
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        for task in self.tasks.get_mut().unwrap().drain(..) {
+            task.abort();
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Router {
+    state: Arc<State>,
+}
+impl Router {
+    pub fn start<R, W>(
+        reader: R,
+        mut writer: W,
+        trace: Option<TraceSink>,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>)
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let (outgoing, mut rx) = mpsc::unbounded_channel::<Outgoing>();
+        let (events, event_rx) = mpsc::unbounded_channel();
+        let state = Arc::new(State {
+            pending: Mutex::default(),
+            handlers: Mutex::default(),
+            outgoing,
+            events,
+            tasks: Mutex::default(),
+        });
+        let weak = Arc::downgrade(&state);
+        let writer_trace = trace.clone();
+        let write = tokio::spawn(async move {
+            while let Some(outgoing) = rx.recv().await {
+                let bytes = serde_json::to_vec(&outgoing.message).expect("JSON value serializes");
+                let result = write_frame(&mut writer, &bytes)
+                    .await
+                    .map_err(|e| Error::Transport(e.to_string()));
+                if result.is_ok() {
+                    record(&writer_trace, Direction::Sent, outgoing.message);
+                }
+                if let Some(sent) = outgoing.sent {
+                    let _ = sent.send(result.clone());
+                }
+                if let Err(error) = result {
+                    if let Some(state) = weak.upgrade() {
+                        state.close(error);
+                    }
+                    break;
+                }
+            }
+        });
+        let weak = Arc::downgrade(&state);
+        let read = tokio::spawn(async move {
+            let mut reader = FrameReader::new(reader);
+            let error = loop {
+                let bytes = match reader.read_frame().await {
+                    Ok(Some(bytes)) => bytes,
+                    Ok(None) => break Error::Closed,
+                    Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                        break Error::Protocol(error.to_string());
+                    }
+                    Err(error) => break Error::Transport(error.to_string()),
+                };
+                let message: Value = match serde_json::from_slice(&bytes) {
+                    Ok(message) => message,
+                    Err(error) => break Error::Protocol(error.to_string()),
+                };
+                record(&trace, Direction::Received, message.clone());
+                let Some(state) = weak.upgrade() else {
+                    return;
+                };
+                if let Err(error) = state.dispatch(message) {
+                    break error;
+                }
+            };
+            if let Some(state) = weak.upgrade() {
+                state.close(error);
+            }
+        });
+        {
+            // Register while holding the same lock as close, including a peer
+            // that exits before these tasks have finished being installed.
+            let pending = state.pending.lock().unwrap();
+            let mut tasks = state.tasks.lock().unwrap();
+            tasks.extend([read.abort_handle(), write.abort_handle()]);
+            if pending.closed.is_some() {
+                for task in tasks.iter() {
+                    task.abort();
+                }
+            }
+        }
+        (Self { state }, event_rx)
+    }
+    /// Handlers run on the transport executor and must return without blocking.
+    pub fn register_request_handler(
+        &self,
+        method: impl Into<String>,
+        handler: impl Fn(Value) -> Result<Value, ResponseError> + Send + Sync + 'static,
+    ) {
+        self.state
+            .handlers
+            .lock()
+            .unwrap()
+            .insert(method.into(), Arc::new(handler));
+    }
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, Error> {
+        let (tx, rx) = oneshot::channel();
+        let id = {
+            let mut pending = self.state.pending.lock().unwrap();
+            if let Some(error) = &pending.closed {
+                return Err(error.clone());
+            }
+            pending.next_id += 1;
+            let id = pending.next_id;
+            pending.requests.insert(id, tx);
+            id
+        };
+        let _guard = RequestGuard {
+            id,
+            state: Arc::downgrade(&self.state),
+        };
+        let mut message = call(method, params);
+        message["id"] = id.into();
+        self.state.enqueue(Outgoing {
+            message,
+            sent: None,
+        })?;
+        rx.await.unwrap_or(Err(Error::Closed))
+    }
+    /// Resolves after the complete frame is written, including for exit at shutdown.
+    pub async fn notify(&self, method: &str, params: Value) -> Result<(), Error> {
+        let (sent, rx) = oneshot::channel();
+        self.state.enqueue(Outgoing {
+            message: call(method, params),
+            sent: Some(sent),
+        })?;
+        rx.await.unwrap_or(Err(Error::Closed))
+    }
+    pub fn close(&self) {
+        self.state.close(Error::Closed);
+    }
+}
+struct RequestGuard {
+    id: u64,
+    state: Weak<State>,
+}
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        if let Some(state) = self.state.upgrade() {
+            let cancelled = state
+                .pending
+                .lock()
+                .unwrap()
+                .requests
+                .remove(&self.id)
+                .is_some();
+            if cancelled {
+                let _ = state.enqueue(Outgoing {
+                    message: call("$/cancelRequest", json!({"id": self.id})),
+                    sent: None,
+                });
+            }
+        }
+    }
+}
+fn call(method: &str, params: Value) -> Value {
+    let mut message = json!({"jsonrpc":"2.0", "method":method});
+    if !params.is_null() {
+        message["params"] = params;
+    }
+    message
+}
+fn record(trace: &Option<TraceSink>, direction: Direction, message: Value) {
+    if let Some(trace) = trace {
+        trace(TraceRecord::Message { direction, message });
+    }
+}
+
+#[cfg(test)]
+mod tests;

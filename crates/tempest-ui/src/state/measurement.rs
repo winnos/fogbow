@@ -1,0 +1,430 @@
+//! Diagnostic state. Times are monotonic milliseconds from process launch.
+use serde::Serialize;
+
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Distribution {
+    pub count: usize,
+    pub p50: f64,
+    pub p95: f64,
+    pub max: f64,
+}
+pub fn distribution(samples: &[f64]) -> Distribution {
+    if samples.is_empty() {
+        return Distribution::default();
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let rank = |percent: usize| sorted[(sorted.len() * percent).div_ceil(100) - 1];
+    Distribution {
+        count: sorted.len(),
+        p50: rank(50),
+        p95: rank(95),
+        max: *sorted.last().unwrap(),
+    }
+}
+#[derive(Debug, Serialize)]
+pub struct Listing {
+    pub path: String,
+    pub requested: f64,
+    pub completed: f64,
+    pub background_started: f64,
+    pub background_finished: f64,
+    pub entries: usize,
+    pub phases_ms: Option<(f64, f64, f64)>,
+    pub visible: Option<f64>,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct MemoryMark {
+    pub name: String,
+    pub resident_mb: f64,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct FileTiming {
+    pub document: u64,
+    pub path: String,
+    pub requested: f64,
+    pub text: Option<f64>,
+    pub coloured: Option<f64>,
+}
+#[derive(Debug)]
+struct PendingKey {
+    start: f64,
+    target: (u64, u64, u64),
+    painted: Vec<f64>,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct Measurement {
+    pub definition_requests: Vec<(f64, Option<f64>)>,
+    pub lsp_progress: Vec<(f64, String, Option<u32>)>,
+    pub lsp_memory_limit_mb: Option<u32>,
+    pub server_resident_mb: Option<f64>,
+    pub work_profiles: Vec<WorkProfile>,
+    pub frame_profiles: Vec<(f64, f64, f64, f64, f64, f64)>,
+    pub startup_marks: Vec<(String, f64)>,
+    pub submission_errors: Vec<String>,
+    pub first_frame: Option<f64>,
+    pub root_rows_drawn: Option<f64>,
+    pub root_frame: Option<f64>,
+    pub interactive: Option<f64>,
+    pub listings_before_interactive: Option<usize>,
+    pub listings: Vec<Listing>,
+    pub listings_requested: usize,
+    pub files: Vec<FileTiming>,
+    pub memory: Vec<MemoryMark>,
+    pub peak_resident_mb: f64,
+    pub refresh_ms: Option<f64>,
+    pub input_samples: Vec<f64>,
+    pub keystroke_samples: Vec<f64>,
+    pub window_focus: Vec<(f64, bool)>,
+    #[serde(skip)]
+    pending_keys: Vec<PendingKey>,
+    pub scroll_samples: Vec<f64>,
+    pub scroll_ticks_missed: usize,
+    pub scroll_ticks: usize,
+    #[serde(skip)]
+    pending_inputs: Vec<f64>,
+    #[serde(skip)]
+    pending_text: Vec<(u64, f64)>,
+    #[serde(skip)]
+    pending_coloured: Vec<(u64, f64)>,
+    pub scroll_window: Option<(f64, f64)>,
+    #[serde(skip)]
+    previous_scroll_signal: Option<f64>,
+}
+
+/// Nested spans are inclusive; CPU time distinguishes work from descheduling.
+#[derive(Debug, Serialize)]
+pub struct WorkProfile {
+    pub scope: &'static str,
+    pub start: f64,
+    pub wall_ms: f64,
+    pub cpu_ms: f64,
+}
+impl Measurement {
+    #[cfg(test)]
+    pub(crate) fn staged_inputs(&self) -> (usize, usize) {
+        (
+            self.pending_inputs.len(),
+            self.pending_keys
+                .iter()
+                .filter(|k| !k.painted.is_empty())
+                .count(),
+        )
+    }
+    pub fn edited(&mut self, start: f64, target: (u64, u64, u64)) {
+        if let Some(key) = self.pending_keys.iter_mut().find(|key| key.start == start) {
+            key.target = target;
+            key.painted.clear();
+        } else {
+            self.pending_keys.push(PendingKey {
+                start,
+                target,
+                painted: Vec::new(),
+            });
+        }
+    }
+    pub fn edit_painted(&mut self, target: (u64, u64, u64), at: f64) {
+        for key in &mut self.pending_keys {
+            if key.target.0 == target.0
+                && (key.target.1, key.target.2) <= (target.1, target.2)
+                && key.start <= at
+            {
+                key.painted.push(at);
+            }
+        }
+    }
+    pub fn text_drawn(&mut self, document: u64, at: f64) {
+        if self
+            .files
+            .iter()
+            .any(|f| f.document == document && f.text.is_none())
+        {
+            self.pending_text.push((document, at));
+        }
+    }
+    pub fn syntax_drawn(&mut self, document: u64, at: f64) {
+        if self
+            .files
+            .iter()
+            .any(|f| f.document == document && f.coloured.is_none())
+        {
+            self.pending_coloured.push((document, at));
+        }
+    }
+    pub fn input(&mut self, at: f64) {
+        if self.interactive.is_none() && self.root_frame.is_some_and(|frame| at >= frame) {
+            self.interactive = Some(at);
+            self.listings_before_interactive = Some(self.listings_requested);
+        }
+        self.pending_inputs.push(at);
+    }
+    pub fn submitted(
+        &mut self,
+        draw_start: f64,
+        submitted: f64,
+        signal: Option<f64>,
+        refresh: Option<f64>,
+    ) {
+        self.pending_keys.retain_mut(|key| {
+            if key
+                .painted
+                .iter()
+                .any(|at| *at >= draw_start && *at <= submitted)
+            {
+                self.keystroke_samples.push(submitted - key.start);
+                false
+            } else {
+                key.painted.retain(|at| *at > submitted);
+                true
+            }
+        });
+        self.first_frame.get_or_insert(submitted);
+        self.refresh_ms = refresh.or(self.refresh_ms);
+        if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {
+            self.root_frame = Some(submitted);
+        }
+        self.pending_inputs.retain(|at| {
+            if *at <= draw_start {
+                self.input_samples.push(submitted - *at);
+                false
+            } else {
+                true
+            }
+        });
+        self.pending_text.retain(|(document, at)| {
+            if *at > submitted {
+                return true;
+            }
+            if *at >= draw_start
+                && let Some(file) = self
+                    .files
+                    .iter_mut()
+                    .find(|f| f.document == *document && f.text.is_none())
+            {
+                file.text = Some(submitted);
+            }
+            false
+        });
+        self.pending_coloured.retain(|(document, at)| {
+            if *at > submitted {
+                return true;
+            }
+            if *at >= draw_start
+                && let Some(file) = self
+                    .files
+                    .iter_mut()
+                    .find(|f| f.document == *document && f.coloured.is_none())
+            {
+                file.coloured = Some(submitted);
+            }
+            false
+        });
+        for listing in &mut self.listings {
+            if listing.visible.is_none() && listing.completed <= draw_start {
+                listing.visible = Some(submitted);
+            }
+        }
+        if self
+            .scroll_window
+            .is_some_and(|(start, end)| draw_start >= start && draw_start <= end)
+        {
+            self.scroll_samples.push(submitted - draw_start);
+            if let (Some(signal), Some(refresh)) = (signal, refresh) {
+                if let Some(previous) = self.previous_scroll_signal {
+                    let ticks = ((signal - previous) / refresh).round().max(1.) as usize;
+                    self.scroll_ticks += ticks;
+                    self.scroll_ticks_missed += ticks - 1;
+                }
+                self.previous_scroll_signal = Some(signal);
+            }
+        }
+    }
+    pub fn memory(&mut self, name: String, resident_mb: f64) {
+        self.peak_resident_mb = self.peak_resident_mb.max(resident_mb);
+        self.memory.push(MemoryMark { name, resident_mb });
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn percentiles_from_known_samples() {
+        let values = distribution(&(1..=100).rev().map(f64::from).collect::<Vec<_>>());
+        assert_eq!(
+            (values.count, values.p50, values.p95, values.max),
+            (100, 50., 95., 100.)
+        );
+        assert_eq!(distribution(&[]).count, 0);
+        assert_eq!(distribution(&[7.]).p95, 7.);
+    }
+    #[test]
+    fn scripted_scroll_frames_feed_only_the_frame_time_block() {
+        let mut m = Measurement {
+            scroll_window: Some((10., 100.)),
+            ..Default::default()
+        };
+        m.submitted(20., 23., Some(19.), Some(10.));
+        m.submitted(40., 45., Some(39.), Some(10.));
+        assert_eq!(m.scroll_samples, [3., 5.]);
+        assert!(m.input_samples.is_empty());
+        assert_eq!((m.scroll_ticks, m.scroll_ticks_missed), (2, 1));
+        m.submitted(110., 111., Some(109.), Some(10.));
+        assert_eq!(m.scroll_samples.len(), 2);
+    }
+    #[test]
+    fn interactive_mark_needs_root_rows_and_a_handled_input() {
+        let mut m = Measurement::default();
+        m.input(1.);
+        m.submitted(2., 3., None, None);
+        m.input(4.);
+        assert!(m.interactive.is_none());
+        m.root_rows_drawn = Some(5.);
+        m.submitted(6., 7., None, None);
+        assert!(m.interactive.is_none());
+        m.listings_requested = 2;
+        m.input(8.);
+        assert_eq!(m.interactive, Some(8.));
+        assert_eq!(m.listings_before_interactive, Some(2));
+        assert_eq!(m.input_samples, [2., 3.]);
+        m.submitted(9., 10., None, None);
+        assert_eq!(m.input_samples, [2., 3., 2.]);
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+    #[test]
+    fn file_timing_needs_its_own_painted_text_and_the_matching_submission() {
+        let mut m = Measurement::default();
+        m.files.push(FileTiming {
+            document: 1,
+            requested: 1.,
+            ..Default::default()
+        });
+        m.files.push(FileTiming {
+            document: 2,
+            requested: 1.,
+            ..Default::default()
+        });
+        m.submitted(2., 3., None, None);
+        assert!(m.files.iter().all(|f| f.text.is_none()));
+        m.text_drawn(2, 5.);
+        m.text_drawn(2, 8.);
+        m.submitted(4., 6., None, None);
+        assert_eq!(m.files[1].text, Some(6.));
+        assert!(m.files[0].text.is_none());
+        m.submitted(7., 9., None, None);
+        assert_eq!(m.files[1].text, Some(6.));
+    }
+    #[test]
+    fn coloured_timing_needs_its_own_syntax_paint_and_submission() {
+        let mut m = Measurement::default();
+        m.files.push(FileTiming {
+            document: 1,
+            requested: 1.,
+            ..Default::default()
+        });
+        m.text_drawn(1, 2.);
+        m.submitted(1., 3., None, None);
+        assert_eq!(m.files[0].text, Some(3.));
+        assert!(m.files[0].coloured.is_none());
+        m.syntax_drawn(2, 4.);
+        m.submitted(3., 5., None, None);
+        assert!(m.files[0].coloured.is_none());
+        m.syntax_drawn(1, 6.);
+        m.submitted(5., 7., None, None);
+        assert_eq!(m.files[0].coloured, Some(7.));
+        m.syntax_drawn(1, 9.);
+        m.submitted(8., 10., None, None);
+        assert_eq!(m.files[0].coloured, Some(7.));
+    }
+}
+
+#[cfg(test)]
+mod keystroke_tests {
+    use super::*;
+    #[test]
+    fn timer_driven_frames_add_no_input_samples() {
+        let mut m = Measurement::default();
+        for at in [1., 501., 1031.] {
+            m.submitted(at, at + 2., None, None);
+        }
+        assert!(m.keystroke_samples.is_empty() && m.input_samples.is_empty());
+        m.input(1100.);
+        m.edited(1100., (1, 1, 0));
+        // A background tab and a prior version cannot submit this edit.
+        m.edit_painted((2, 1, 0), 1102.);
+        m.edit_painted((1, 0, 0), 1102.);
+        m.submitted(1101., 1105., None, None);
+        assert!(m.keystroke_samples.is_empty());
+        m.edit_painted((1, 1, 0), 1107.);
+        m.submitted(1106., 1110., None, None);
+        assert_eq!(m.keystroke_samples, [10.]);
+        let inputs = m.input_samples.clone();
+        m.edit_painted((1, 1, 0), 1502.);
+        m.submitted(1501., 1505., None, None);
+        assert_eq!(m.keystroke_samples, [10.]);
+        assert_eq!(m.input_samples, inputs);
+    }
+    #[test]
+    fn one_key_native_callbacks_keep_the_earliest_start_and_latest_edit() {
+        let mut m = Measurement::default();
+        m.edited(10., (1, 1, 0));
+        m.edited(10., (1, 2, 1));
+        m.edit_painted((1, 1, 0), 12.);
+        m.submitted(11., 13., None, None);
+        assert!(m.keystroke_samples.is_empty());
+        m.edit_painted((1, 2, 1), 15.);
+        m.submitted(14., 18., None, None);
+        assert_eq!(m.keystroke_samples, [8.]);
+    }
+}
+
+#[cfg(test)]
+mod journal_delay_tests {
+    use super::Measurement;
+    #[test]
+    fn first_painted_edit_survives_delayed_submission_collection() {
+        let mut m = Measurement::default();
+        m.edited(10., (1, 1, 0));
+        m.edit_painted((1, 1, 0), 12.);
+        // The journal may be polled after another frame has already painted.
+        m.edit_painted((1, 1, 0), 15.);
+        m.submitted(11., 13., None, None);
+        assert_eq!(
+            m.keystroke_samples,
+            [3.],
+            "the first matching submitted frame ends the edit latency"
+        );
+        let mut coalesced = Measurement::default();
+        coalesced.edited(10., (1, 1, 0));
+        coalesced.edit_painted((1, 1, 0), 12.);
+        coalesced.edit_painted((1, 1, 0), 15.);
+        coalesced.submitted(14., 17., None, None);
+        assert_eq!(
+            coalesced.keystroke_samples,
+            [7.],
+            "a superseded draw is not a submission"
+        );
+    }
+}
+
+#[cfg(test)]
+mod busy_window_tests {
+    use super::*;
+    #[test]
+    fn pending_definition_and_scroll_window_are_both_in_the_measurement_record() {
+        let measurement = Measurement {
+            scroll_window: Some((10., 100.)),
+            definition_requests: vec![(20., None)],
+            ..Default::default()
+        };
+        let record = serde_json::to_value(measurement).unwrap();
+        assert_eq!(record["scroll_window"], serde_json::json!([10., 100.]));
+        assert_eq!(
+            record["definition_requests"],
+            serde_json::json!([[20., null]])
+        );
+    }
+}

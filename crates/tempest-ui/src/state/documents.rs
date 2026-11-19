@@ -1,0 +1,774 @@
+//! Document ownership, canonical identity, and the single transaction boundary.
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tempest_project::{DocumentKey, FileState, OpenedFile, SaveError};
+use tempest_text::{AppliedTransaction, Buffer, EditKind, SelectionSet, Transaction, UndoHistory};
+
+pub type DocumentId = u64;
+pub enum DocumentEdit<'a> {
+    Transaction(&'a Transaction),
+    Undo,
+    Redo,
+}
+impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
+    fn from(tx: &'a Transaction) -> Self {
+        Self::Transaction(tx)
+    }
+}
+type HistoryEdits = std::rc::Rc<
+    std::cell::RefCell<Vec<(DocumentKey, std::ops::Range<usize>, std::ops::Range<usize>)>>,
+>;
+pub struct Document {
+    history_edits: HistoryEdits,
+    pub id: DocumentId,
+    pub path: PathBuf,
+    pub file: Option<FileState>,
+    canonical: Option<DocumentKey>,
+    pub buffer: Option<Buffer>,
+    pub selections: SelectionSet,
+    pub viewport: std::rc::Rc<std::cell::RefCell<super::editor::Viewport>>,
+    pub history: UndoHistory,
+    pub dirty: bool,
+    saved_history_version: u64,
+    pub version: u64,
+    pub read_only_reason: Option<String>,
+    pub error: Option<String>,
+    pub mode: super::file_policy::FileMode,
+    pub valid_utf8: bool,
+    pub syntax: super::syntax::DocumentSyntax,
+    pub diagnostics: super::diagnostics::Diagnostics,
+    pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
+}
+impl Document {
+    pub fn syntax_snapshot(&self) -> Option<Buffer> {
+        self.buffer
+            .as_ref()
+            .filter(|_| self.mode.language_features_enabled())
+            .map(Buffer::snapshot)
+    }
+    pub fn server_snapshot(&self) -> Option<Buffer> {
+        self.buffer
+            .as_ref()
+            .filter(|_| self.mode.language_features_enabled() && self.valid_utf8)
+            .map(Buffer::snapshot)
+    }
+    pub fn key(&self) -> Option<&DocumentKey> {
+        self.canonical.as_ref()
+    }
+    pub fn name(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or(self.path.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    }
+    /// All text changes, including replay and composition commits, enter here.
+    pub fn apply<'a>(
+        &mut self,
+        edit: impl Into<DocumentEdit<'a>>,
+        kind: EditKind,
+        now: Duration,
+    ) -> Result<Vec<AppliedTransaction>, String> {
+        if let Some(reason) = &self.read_only_reason {
+            return Err(reason.clone());
+        }
+        let buffer = self.buffer.as_mut().ok_or("The file is still loading")?;
+        let records = match edit.into() {
+            DocumentEdit::Transaction(tx) => self
+                .history
+                .apply(tx, buffer, &mut self.selections, kind, now)
+                .map(|record| vec![record]),
+            DocumentEdit::Undo => self.history.undo(buffer, &mut self.selections),
+            DocumentEdit::Redo => self.history.redo(buffer, &mut self.selections),
+        }
+        .map_err(|e| e.to_string())?;
+        let changes = records.iter().filter(|r| !r.edits.is_empty()).count();
+        if changes != 0 {
+            self.dirty = self.history.version() != self.saved_history_version;
+            self.version += changes as u64;
+            self.diagnostics.edited(&records);
+            if let Some(key) = self.key() {
+                self.history_edits.borrow_mut().extend(
+                    records
+                        .iter()
+                        .flat_map(|record| record.edits.iter())
+                        .map(|edit| (key.clone(), edit.old_range.clone(), edit.new_range.clone())),
+                );
+            }
+            if let Some(pending) = &mut self.lsp_edits {
+                pending.extend(records.iter().filter(|r| !r.edits.is_empty()).cloned());
+            }
+            if self.mode.language_features_enabled()
+                && tempest_syntax::language_for_path(&self.path).is_some()
+            {
+                self.syntax.edited(&records);
+            }
+        }
+        Ok(records)
+    }
+}
+#[derive(Clone)]
+pub struct OpenRequest {
+    pub id: DocumentId,
+    pub path: PathBuf,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub enum CloseDecision {
+    Closed,
+    Ask(DocumentId),
+}
+pub enum QuitDecision {
+    Ready,
+    Ask(usize),
+}
+pub struct SaveBatch {
+    pub pending: std::collections::VecDeque<DocumentId>,
+    pub purpose: SavePurpose,
+}
+pub enum SavePurpose {
+    KeepOpen,
+    Quit,
+    Close(Vec<DocumentId>),
+}
+pub enum CloseGroupDecision {
+    Close(Vec<DocumentId>),
+    Ask {
+        targets: Vec<DocumentId>,
+        dirty_count: usize,
+    },
+}
+#[derive(Default)]
+pub struct Documents {
+    pub(crate) history_edits: HistoryEdits,
+    pub tabs: Vec<Document>,
+    pub active: Option<DocumentId>,
+    next: DocumentId,
+}
+impl Documents {
+    /// No filesystem operation happens here; canonicalisation belongs to the reader.
+    pub fn request_open(
+        &mut self,
+        path: PathBuf,
+        read_only_reason: Option<String>,
+    ) -> Option<OpenRequest> {
+        if let Some(doc) = self
+            .tabs
+            .iter_mut()
+            .find(|d| d.path == path || d.key().is_some_and(|key| key.path() == path))
+        {
+            self.active = Some(doc.id);
+            if doc.buffer.is_none() && doc.error.take().is_some() {
+                return Some(OpenRequest { id: doc.id, path });
+            }
+            return None;
+        }
+        self.next += 1;
+        let id = self.next;
+        self.tabs.push(Document {
+            history_edits: self.history_edits.clone(),
+            id,
+            path: path.clone(),
+            file: None,
+            canonical: None,
+            buffer: None,
+            selections: SelectionSet::default(),
+            viewport: Default::default(),
+            history: UndoHistory::new(Duration::from_millis(500)),
+            dirty: false,
+            saved_history_version: 0,
+            version: 0,
+            read_only_reason,
+            error: None,
+            mode: Default::default(),
+            valid_utf8: false,
+            syntax: Default::default(),
+            diagnostics: Default::default(),
+            lsp_edits: None,
+        });
+        self.active = Some(id);
+        Some(OpenRequest { id, path })
+    }
+    pub fn complete_open(&mut self, id: DocumentId, result: Result<OpenedFile, String>) {
+        let Some(index) = self.tabs.iter().position(|d| d.id == id) else {
+            return;
+        };
+        if self.tabs[index].buffer.is_some() {
+            return;
+        }
+        match result {
+            Ok(opened) => {
+                if let Some(existing) = self
+                    .tabs
+                    .iter()
+                    .find(|d| d.id != id && d.key() == Some(opened.disk.key()))
+                    .map(|d| d.id)
+                {
+                    self.tabs.remove(index);
+                    if self.active == Some(id) {
+                        self.active = Some(existing);
+                    }
+                    return;
+                }
+                let doc = &mut self.tabs[index];
+                doc.path = opened.disk.key().path().to_owned();
+                if doc.read_only_reason.is_none() {
+                    doc.read_only_reason = opened.disk.read_only_reason().map(str::to_owned);
+                }
+                doc.canonical = Some(opened.disk.key().clone());
+                doc.valid_utf8 = opened.disk.read_only_reason().is_none();
+                doc.file = Some(opened.disk);
+                doc.mode = super::file_policy::FILE_THRESHOLDS.mode(opened.size_bytes);
+                doc.buffer = Some(opened.buffer);
+            }
+            Err(error) => self.tabs[index].error = Some(error),
+        }
+    }
+    pub fn get(&self, id: DocumentId) -> Option<&Document> {
+        self.tabs.iter().find(|d| d.id == id)
+    }
+    pub fn get_mut(&mut self, id: DocumentId) -> Option<&mut Document> {
+        self.tabs.iter_mut().find(|d| d.id == id)
+    }
+    pub fn active(&self) -> Option<&Document> {
+        self.get(self.active?)
+    }
+    pub fn switch(&mut self, id: DocumentId) {
+        if self.get(id).is_some() {
+            self.active = Some(id);
+        }
+    }
+    pub fn dirty_ids(&self) -> Vec<DocumentId> {
+        self.tabs
+            .iter()
+            .filter(|doc| doc.dirty)
+            .map(|doc| doc.id)
+            .collect()
+    }
+    pub fn request_quit(&self) -> QuitDecision {
+        let count = self.tabs.iter().filter(|doc| doc.dirty).count();
+        if count == 0 {
+            QuitDecision::Ready
+        } else {
+            QuitDecision::Ask(count)
+        }
+    }
+    pub fn close_targets(&self, keep: Option<DocumentId>) -> Vec<DocumentId> {
+        self.tabs
+            .iter()
+            .filter(|doc| Some(doc.id) != keep)
+            .map(|doc| doc.id)
+            .collect()
+    }
+    pub fn request_close_group(&self, targets: Vec<DocumentId>) -> CloseGroupDecision {
+        let dirty_count = targets
+            .iter()
+            .filter(|id| self.get(**id).is_some_and(|doc| doc.dirty))
+            .count();
+        if dirty_count == 0 {
+            CloseGroupDecision::Close(targets)
+        } else {
+            CloseGroupDecision::Ask {
+                targets,
+                dirty_count,
+            }
+        }
+    }
+    pub fn request_close(&mut self, id: DocumentId) -> CloseDecision {
+        if self.get(id).is_some_and(|d| d.dirty) {
+            CloseDecision::Ask(id)
+        } else {
+            self.close(id);
+            CloseDecision::Closed
+        }
+    }
+    pub fn close(&mut self, id: DocumentId) {
+        if let Some(index) = self.tabs.iter().position(|d| d.id == id) {
+            self.tabs.remove(index);
+            if self.active == Some(id) {
+                self.active = self
+                    .tabs
+                    .get(index.min(self.tabs.len().saturating_sub(1)))
+                    .map(|d| d.id);
+            }
+        }
+    }
+    pub fn description(&self, id: DocumentId, root: &Path) -> Option<String> {
+        let doc = self.get(id)?;
+        if self
+            .tabs
+            .iter()
+            .filter(|d| d.path.file_name() == doc.path.file_name())
+            .count()
+            < 2
+        {
+            return None;
+        }
+        Some(
+            doc.path
+                .parent()?
+                .strip_prefix(root)
+                .unwrap_or(doc.path.parent()?)
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+    /// The disk reader supplies text; apply it through the same edit boundary as typing.
+    pub fn complete_reload(
+        &mut self,
+        id: DocumentId,
+        version: u64,
+        opened: OpenedFile,
+    ) -> Result<(), String> {
+        let doc = self.get_mut(id).ok_or("The document was closed")?;
+        if doc.version != version {
+            return Err("The document changed while reloading".into());
+        }
+        if let Some(reason) = opened.disk.read_only_reason() {
+            return Err(reason.to_owned());
+        }
+        let buffer = doc.buffer.as_ref().ok_or("The file is still loading")?;
+        let tx = Transaction::new(
+            vec![tempest_text::Change::new(
+                0..buffer.len_bytes(),
+                opened.buffer.to_string(),
+            )],
+            doc.selections.clone(),
+            SelectionSet::caret(0),
+        );
+        doc.history.break_group();
+        doc.apply(&tx, EditKind::Isolated, Duration::ZERO)?;
+        doc.buffer
+            .as_mut()
+            .unwrap()
+            .set_line_ending(opened.buffer.line_ending());
+        doc.file = Some(opened.disk);
+        doc.saved_history_version = doc.history.version();
+        doc.dirty = false;
+        *doc.viewport.borrow_mut() = Default::default();
+        Ok(())
+    }
+    pub fn complete_save(
+        &mut self,
+        id: DocumentId,
+        history_version: u64,
+        result: Result<FileState, (FileState, SaveError)>,
+    ) -> Result<bool, SaveError> {
+        let Some(doc) = self.get_mut(id) else {
+            return Ok(false);
+        };
+        match result {
+            Ok(disk) => {
+                doc.file = Some(disk);
+                doc.saved_history_version = history_version;
+                doc.dirty = doc.history.version() != history_version;
+                Ok(!doc.dirty)
+            }
+            Err((disk, error)) => {
+                doc.file = Some(disk);
+                Err(error)
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempest_text::{Change, SelectionSet};
+    fn open(docs: &mut Documents, path: &Path) -> DocumentId {
+        let req = docs.request_open(path.into(), None).unwrap();
+        docs.complete_open(
+            req.id,
+            tempest_project::open_file(path).map_err(|e| e.to_string()),
+        );
+        req.id
+    }
+    fn edit(doc: &mut Document) -> Result<Vec<AppliedTransaction>, String> {
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..0, "x")],
+                SelectionSet::caret(0),
+                SelectionSet::caret(1),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+    }
+    #[test]
+    fn group_close_targets_and_decision_count_only_the_requested_dirty_documents() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut docs = Documents::default();
+        for name in ["a.ts", "b.ts", "c.ts"] {
+            let path = temp.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            open(&mut docs, &path);
+        }
+        edit(docs.get_mut(1).unwrap()).unwrap();
+        edit(docs.get_mut(3).unwrap()).unwrap();
+        assert_eq!(docs.active, Some(3));
+        let targets = docs.close_targets(Some(1));
+        assert_eq!(targets, [2, 3]);
+        match docs.request_close_group(targets) {
+            CloseGroupDecision::Ask {
+                targets,
+                dirty_count,
+            } => {
+                assert_eq!(targets, [2, 3]);
+                assert_eq!(dirty_count, 1);
+            }
+            _ => panic!("dirty group must ask before closing anything"),
+        }
+        assert_eq!(docs.tabs.len(), 3);
+        assert_eq!(docs.active, Some(3));
+        assert_eq!(docs.close_targets(None), [1, 2, 3]);
+        assert!(
+            matches!(docs.request_close_group(vec![2]), CloseGroupDecision::Close(ids) if ids == [2])
+        );
+    }
+    #[test]
+    fn stale_or_read_only_reload_cannot_replace_document_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "original").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        edit(docs.get_mut(id).unwrap()).unwrap();
+        std::fs::write(&path, "disk").unwrap();
+        assert!(
+            docs.complete_reload(id, 0, tempest_project::open_file(&path).unwrap())
+                .is_err()
+        );
+        assert_eq!(
+            docs.get(id).unwrap().buffer.as_ref().unwrap().to_string(),
+            "xoriginal"
+        );
+        let doc = docs.get_mut(id).unwrap();
+        doc.read_only_reason = Some("Read-only target".into());
+        assert!(
+            docs.complete_reload(id, 1, tempest_project::open_file(&path).unwrap())
+                .is_err()
+        );
+        let doc = docs.get(id).unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "xoriginal");
+        assert!(doc.dirty);
+        assert_eq!(doc.version, 1);
+    }
+    #[test]
+    fn tree_opened_tab_stays_editable_after_a_jump_to_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("node_modules/pkg/index.d.ts");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "declare const n: number;").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let canonical = docs.get(id).unwrap().path.clone();
+        assert!(
+            docs.request_open(canonical, Some("Definition in node_modules".into()))
+                .is_none()
+        );
+        assert!(docs.get(id).unwrap().read_only_reason.is_none());
+        assert!(edit(docs.get_mut(id).unwrap()).is_ok());
+    }
+    #[test]
+    fn canonical_duplicate_preserves_the_existing_tabs_access_policy() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        let alias = temp.path().join("alias.ts");
+        std::fs::write(&path, "n").unwrap();
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let request = docs
+            .request_open(alias.clone(), Some("Definition target".into()))
+            .unwrap();
+        docs.complete_open(
+            request.id,
+            tempest_project::open_file(alias).map_err(|e| e.to_string()),
+        );
+        assert_eq!(docs.active, Some(id));
+        assert_eq!(docs.tabs.len(), 1);
+        assert!(docs.get(id).unwrap().read_only_reason.is_none());
+    }
+    #[test]
+    fn undo_to_saved_history_clears_dirty_and_redo_restores_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "original").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let doc = docs.get_mut(id).unwrap();
+        edit(doc).unwrap();
+        assert!(doc.dirty);
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "original");
+        assert!(!doc.dirty);
+        doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert!(doc.dirty);
+    }
+    #[test]
+    fn saved_history_survives_async_edits_redo_and_a_new_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "original").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let doc = docs.get_mut(id).unwrap();
+        edit(doc).unwrap();
+        let saved = doc.history.version();
+        doc.history.break_group();
+        let mut disk = doc.file.take().unwrap();
+        disk.save(doc.buffer.as_ref().unwrap(), false).unwrap();
+        doc.selections = SelectionSet::caret(0);
+        edit(doc).unwrap();
+        assert!(!docs.complete_save(id, saved, Ok(disk)).unwrap());
+        let doc = docs.get_mut(id).unwrap();
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert!(!doc.dirty);
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "xoriginal");
+        doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert!(doc.dirty);
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert!(doc.dirty);
+        edit(doc).unwrap();
+        assert!(
+            doc.dirty,
+            "a new branch must not reuse the saved history identity"
+        );
+        assert!(!doc.history.can_redo());
+    }
+    #[test]
+    fn large_file_flag_refuses_parse_and_attach_requests() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("large.js");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(super::super::file_policy::FILE_THRESHOLDS.large_file_bytes + 1)
+            .unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let doc = docs.get_mut(id).unwrap();
+        assert!(doc.syntax_snapshot().is_none());
+        assert!(doc.server_snapshot().is_none());
+        assert!(
+            doc.read_only_reason.is_none(),
+            "large files remain editable"
+        );
+        let len = doc.buffer.as_ref().unwrap().len_bytes();
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..len, "small now")],
+                SelectionSet::caret(0),
+                SelectionSet::caret(9),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "small now");
+        assert!(doc.dirty);
+        assert!(
+            !doc.mode.language_features_enabled(),
+            "mode is an open-time decision"
+        );
+        assert!(doc.syntax_snapshot().is_none());
+        assert!(doc.server_snapshot().is_none());
+        doc.file
+            .as_mut()
+            .unwrap()
+            .save(doc.buffer.as_ref().unwrap(), false)
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "small now");
+        let path = temp.path().join("normal.ts");
+        std::fs::write(&path, "const a = 1;").unwrap();
+        let normal = open(&mut docs, &path);
+        assert!(docs.get(normal).unwrap().syntax_snapshot().is_some());
+        assert!(docs.get(normal).unwrap().server_snapshot().is_some());
+        let disk = docs.get_mut(normal).unwrap().file.take();
+        assert!(
+            docs.get(normal).unwrap().server_snapshot().is_some(),
+            "a pending save can own the disk state"
+        );
+        docs.get_mut(normal).unwrap().file = disk;
+        let readonly_path = temp.path().join("readonly.ts");
+        std::fs::write(&readonly_path, "const n = 1;").unwrap();
+        let readonly = docs
+            .request_open(
+                readonly_path.clone(),
+                Some("Read-only definition target".into()),
+            )
+            .unwrap()
+            .id;
+        docs.complete_open(
+            readonly,
+            tempest_project::open_file(readonly_path).map_err(|error| error.to_string()),
+        );
+        assert!(docs.get(readonly).unwrap().read_only_reason.is_some());
+        assert!(
+            docs.get(readonly).unwrap().server_snapshot().is_some(),
+            "valid read-only documents can use language services"
+        );
+        let invalid = temp.path().join("invalid.ts");
+        std::fs::write(&invalid, [255]).unwrap();
+        let invalid = open(&mut docs, &invalid);
+        assert!(docs.get(invalid).unwrap().server_snapshot().is_none());
+    }
+    #[test]
+    fn opening_same_canonical_path_twice_returns_same_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "a").unwrap();
+        let alias = temp.path().join("alias.ts");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let second = open(&mut docs, &alias);
+        assert_ne!(id, second);
+        assert_eq!(docs.tabs.len(), 1);
+        assert_eq!(docs.active, Some(id));
+    }
+    #[test]
+    fn apply_transaction_is_rejected_on_read_only_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("bad.ts");
+        std::fs::write(&path, [255]).unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let doc = docs.get_mut(id).unwrap();
+        let before = doc.buffer.as_ref().unwrap().serialize();
+        assert!(edit(doc).is_err());
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), before);
+        assert!(!doc.dirty);
+    }
+    #[test]
+    fn closing_dirty_document_requires_a_decision() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "a").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        edit(docs.get_mut(id).unwrap()).unwrap();
+        assert_eq!(docs.request_close(id), CloseDecision::Ask(id));
+        assert!(docs.get(id).is_some());
+        docs.close(id);
+        assert!(docs.tabs.is_empty());
+    }
+    #[test]
+    fn failed_or_conflicting_save_keeps_document_open_and_dirty() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "a").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        edit(docs.get_mut(id).unwrap()).unwrap();
+        let doc = docs.get_mut(id).unwrap();
+        let mut disk = doc.file.take().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let error = disk.save(doc.buffer.as_ref().unwrap(), false).unwrap_err();
+        let version = doc.version;
+        assert!(docs.complete_save(id, version, Err((disk, error))).is_err());
+        assert!(docs.get(id).unwrap().dirty);
+        assert_eq!(docs.active, Some(id));
+        let doc = docs.get_mut(id).unwrap();
+        let mut disk = doc.file.take().unwrap();
+        let version = doc.version;
+        std::fs::create_dir(&path).unwrap();
+        let error = disk.save(doc.buffer.as_ref().unwrap(), true).unwrap_err();
+        assert!(matches!(error, SaveError::Io(_)));
+        assert!(docs.complete_save(id, version, Err((disk, error))).is_err());
+        assert!(docs.get(id).unwrap().dirty);
+    }
+    #[test]
+    fn tab_description_appears_only_for_same_named_open_files() {
+        let mut docs = Documents::default();
+        let root = Path::new("/repo");
+        let first = docs.request_open(root.join("one/a.ts"), None).unwrap().id;
+        assert!(docs.description(first, root).is_none());
+        docs.request_open(root.join("two/a.ts"), None);
+        assert_eq!(docs.description(first, root).as_deref(), Some("one"));
+    }
+    #[test]
+    fn open_request_returns_before_the_file_is_read() {
+        let mut docs = Documents::default();
+        let path = PathBuf::from("/a path that cannot exist/file.ts");
+        let req = docs.request_open(path.clone(), None).unwrap();
+        assert_eq!(req.path, path);
+        assert!(docs.get(req.id).unwrap().buffer.is_none());
+        assert_eq!(docs.active, Some(req.id));
+        docs.close(req.id);
+        docs.complete_open(req.id, Err("late failure".into()));
+        assert!(docs.tabs.is_empty());
+    }
+    #[test]
+    fn document_apply_returns_replay_records_and_guards_read_only_history() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "original").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let doc = docs.get_mut(id).unwrap();
+        edit(doc).unwrap();
+        let records = doc
+            .apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].edits[0].deleted_text, "x");
+        assert_eq!(doc.version, 2);
+        doc.read_only_reason = Some("Definition target".into());
+        assert!(
+            doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+                .is_err()
+        );
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "original");
+        assert_eq!(doc.version, 2);
+        doc.read_only_reason = None;
+        doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "xoriginal");
+        doc.read_only_reason = Some("Definition target".into());
+        assert!(
+            doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+                .is_err()
+        );
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "xoriginal");
+        assert_eq!(doc.version, 3);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    #[test]
+    fn reopening_a_failed_tab_retries_the_read_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("later.ts");
+        let mut docs = Documents::default();
+        let first = docs.request_open(path.clone(), None).unwrap();
+        docs.complete_open(first.id, Err("file unavailable".into()));
+        std::fs::write(&path, "now available").unwrap();
+        let retry = docs
+            .request_open(path.clone(), None)
+            .expect("retry must request a new read");
+        assert_eq!(retry.id, first.id);
+        assert!(docs.active().unwrap().error.is_none());
+        assert!(
+            docs.request_open(path.clone(), None).is_none(),
+            "coalesce pending reads"
+        );
+        docs.complete_open(retry.id, Ok(tempest_project::open_file(&path).unwrap()));
+        assert_eq!(docs.tabs.len(), 1);
+        assert_eq!(
+            docs.active().unwrap().buffer.as_ref().unwrap().to_string(),
+            "now available"
+        );
+        assert!(docs.active().unwrap().error.is_none());
+    }
+}

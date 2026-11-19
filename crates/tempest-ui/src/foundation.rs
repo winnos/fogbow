@@ -1,0 +1,1197 @@
+use crate::tooltip::TooltipHost;
+use crate::tree::{OpenFileRequest, ProjectTree, TreeScene};
+use crate::{
+    actions, specimen,
+    state::{
+        actions::{ActionContext, ActionId},
+        focus::{FocusRegion, FocusState},
+        stripe::{BUTTONS, Button, Group, ProjectPanel},
+        tooltip::Content,
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+};
+use gpui::{prelude::*, *};
+use std::path::PathBuf;
+use std::time::Duration;
+
+pub struct Foundation {
+    focus: FocusState,
+    pub(crate) input: crate::input::EditorInput,
+    pub(crate) focus_handle: FocusHandle,
+    specimen: bool,
+    font_sample_recorded: bool,
+    pub(crate) dialog: Option<crate::state::dialog::Dialog>,
+    pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
+    pub(crate) diagnostic_targets: Vec<crate::state::diagnostics::Target>,
+    pub(crate) diagnostic_card_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
+    pub(crate) definition_scene: crate::navigation::DefinitionScene,
+    pub(crate) definition_pending: usize,
+    pub(crate) history: crate::state::navigation::History,
+    pub(crate) history_pending: bool,
+    pub(crate) save_batch: Option<crate::state::documents::SaveBatch>,
+    pub(crate) close_targets: Option<Vec<crate::state::documents::DocumentId>>,
+    pub(crate) quit_started: bool,
+    pub(crate) navigation: crate::state::navigation::Navigation,
+    pub(crate) lsp_environment: crate::state::lsp::Environment,
+    pub(crate) lsp_shutdown_started: bool,
+    pub(crate) lsp_session: Option<crate::state::lsp::Session>,
+    pub(crate) lsp_status: crate::state::lsp::Status,
+    pub(crate) lsp_attached: std::collections::HashMap<
+        crate::state::documents::DocumentId,
+        tempest_project::DocumentKey,
+    >,
+    pub(crate) lsp_versions: std::collections::HashMap<
+        (
+            tempest_lsp::lifecycle::ServerId,
+            tempest_project::DocumentKey,
+        ),
+        (u64, i32),
+    >,
+    pub(crate) folder_trust: Option<crate::state::trust::FolderTrust>,
+    pub(crate) documents: crate::state::documents::Documents,
+    pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
+    pub(crate) tab_scroll: ScrollHandle,
+    pub(crate) project_root: Option<PathBuf>,
+    pub(crate) tooltips: TooltipHost,
+    pub(crate) project: Option<Entity<ProjectTree>>,
+    pub(crate) menu: Option<crate::menu::Session>,
+    pub(crate) menu_target: Option<crate::tree::ContextMenuRequest>,
+    pub(crate) tab_bounds: std::rc::Rc<
+        std::cell::RefCell<
+            std::collections::HashMap<
+                crate::state::documents::DocumentId,
+                crate::state::tooltip::Rect,
+            >,
+        >,
+    >,
+    pub(crate) tab_menu_target: Option<crate::state::documents::DocumentId>,
+    pub(crate) menu_generation: usize,
+    pub(crate) project_menu_target: bool,
+    pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
+    panel: ProjectPanel,
+    pub(crate) document_scene: Option<bool>,
+    pub(crate) document_scene_ready: bool,
+}
+
+impl Foundation {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        let mut shell = Self {
+            focus: FocusState::default(),
+            input: Default::default(),
+            focus_handle,
+            specimen: false,
+            font_sample_recorded: false,
+            document_scene: None,
+            document_scene_ready: false,
+            dialog: None,
+            folder_trust: None,
+            lsp_environment: Default::default(),
+            navigation: Default::default(),
+            history: Default::default(),
+            history_pending: false,
+            save_batch: None,
+            close_targets: None,
+            quit_started: false,
+            definition_pending: 0,
+            definition_scene: Default::default(),
+            diagnostic_hover: Default::default(),
+            diagnostic_targets: Vec::new(),
+            diagnostic_card_bounds: Default::default(),
+            lsp_session: None,
+            lsp_shutdown_started: false,
+            lsp_status: Default::default(),
+            lsp_attached: Default::default(),
+            lsp_versions: Default::default(),
+            documents: Default::default(),
+            hovered_tab: None,
+            tab_scroll: ScrollHandle::new(),
+            project_root: None,
+            project: None,
+            menu: None,
+            menu_target: None,
+            tab_menu_target: None,
+            tab_bounds: Default::default(),
+            menu_generation: 0,
+            project_menu_target: false,
+            project_widget_bounds: Default::default(),
+            panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
+            tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
+        };
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = weak.update(cx, |this, cx| this.request_quit(cx));
+            false
+        });
+        cx.on_app_quit(|this, _| {
+            let session = this.take_language_server_for_shutdown();
+            async move {
+                if let Some(session) = session {
+                    session.shutdown().await;
+                }
+            }
+        })
+        .detach();
+        shell.show_shell(cx);
+        shell
+    }
+
+    pub fn show_shell(&mut self, cx: &mut Context<Self>) {
+        self.specimen = false;
+        cx.notify();
+    }
+
+    pub fn show_specimen(&mut self, cx: &mut Context<Self>) {
+        self.specimen = true;
+        cx.notify();
+    }
+
+    fn focus_region(&mut self, region: FocusRegion, window: &mut Window, cx: &mut Context<Self>) {
+        self.break_edit_run();
+        self.focus.set(region);
+        if let Some(project) = &self.project {
+            project.update(cx, |tree, cx| {
+                tree.set_focused(region == FocusRegion::Tree, cx)
+            });
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub fn open_project(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let project = cx.new(|cx| ProjectTree::new(root.clone(), cx));
+        self.attach_project(root, project, cx);
+    }
+
+    pub fn attach_project(
+        &mut self,
+        root: PathBuf,
+        project: Entity<ProjectTree>,
+        cx: &mut Context<Self>,
+    ) {
+        self.project_root = Some(root);
+        cx.subscribe(&project, |this, _, request: &OpenFileRequest, cx| {
+            this.open_document(request.0.clone(), cx);
+        })
+        .detach();
+        cx.subscribe(
+            &project,
+            |this, _, request: &crate::tree::ContextMenuRequest, cx| {
+                this.open_tree_menu(request.clone(), cx);
+            },
+        )
+        .detach();
+        self.project = Some(project);
+        cx.notify();
+    }
+
+    pub fn arrange_tree(&mut self, scene: TreeScene, cx: &mut Context<Self>) {
+        if let Some(project) = &self.project {
+            project.update(cx, |tree, cx| tree.arrange(scene, cx));
+        }
+    }
+
+    pub fn root_loaded(&self, cx: &App) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|tree| tree.read(cx).state.root_loaded())
+    }
+    pub fn expand_tree_path(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|tree| tree.update(cx, |tree, cx| tree.expand_path(path, cx)))
+    }
+    pub fn scroll_tree(&mut self, offset: f32, cx: &mut Context<Self>) {
+        if let Some(tree) = &self.project {
+            tree.update(cx, |tree, cx| tree.scroll_to_offset(offset, cx));
+        }
+    }
+    pub fn tree_scene_ready(&self, cx: &App) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|tree| tree.read(cx).scene_ready())
+            && (self.document_scene.is_none() || self.document_scene_ready)
+    }
+
+    pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_region(FocusRegion::Editor, window, cx);
+        self.reset_caret(cx);
+    }
+
+    pub(crate) fn editor_focused(&self) -> bool {
+        self.focus.owns(FocusRegion::Editor)
+            && !self.quit_started
+            && self.dialog.is_none()
+            && self.menu.is_none()
+    }
+    pub fn tooltip_visible(&self) -> bool {
+        self.tooltips.visible()
+    }
+
+    pub(crate) fn hover_tooltip(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
+        if self.tooltips.hover(id) {
+            let delay = self.tooltips.delay_ms();
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(delay))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.tooltips.tick();
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub fn hover_tooltip_when_laid_out(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+                match this.update(cx, |this, cx| {
+                    if this.tooltips.has_target(id) {
+                        this.hover_tooltip(Some(id), cx);
+                        true
+                    } else {
+                        false
+                    }
+                }) {
+                    Ok(true) | Err(_) => break,
+                    Ok(false) => (),
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn request_about(&mut self, cx: &mut Context<Self>) {
+        if self.trust_dialog_visible() {
+            return;
+        }
+        self.clear_menu(cx);
+        self.tooltips.hide_on_input();
+        self.dialog = Some(crate::state::dialog::Dialog::notice(
+            ActionId::About.spec().title.into(),
+            format!("Tempest {}", env!("CARGO_PKG_VERSION")),
+        ));
+        cx.notify();
+    }
+
+    pub fn dismiss_about(&mut self, cx: &mut Context<Self>) {
+        self.dialog = None;
+        cx.notify();
+    }
+
+    pub fn toggle_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel.toggle(&mut self.focus);
+        if let Some(project) = &self.project {
+            project.update(cx, |tree, cx| {
+                tree.set_focused(self.focus.owns(FocusRegion::Tree), cx)
+            });
+        }
+        window.focus(&self.focus_handle, cx);
+        self.tooltips.hide_on_input();
+        cx.notify();
+    }
+
+    fn stripe_button(&mut self, button: &Button, a: &ThemeAdapter) -> AnyElement {
+        let live = button.action == ActionId::Project;
+        let open = live && self.panel.visible;
+        let mut element = div()
+            .id(button.target)
+            .debug_selector({
+                let target = button.target;
+                move || target.to_string()
+            })
+            .size(length(a.scales.metric.stripe_button_size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(length(a.scales.radius.sm))
+            .when(open, |el| el.bg(color(a.theme.color.fill_active)))
+            .child(
+                svg()
+                    .path(button.icon)
+                    .size(length(a.scales.metric.icon_md))
+                    .text_color(color(if open {
+                        a.theme.color.text_primary
+                    } else if live {
+                        a.theme.color.text_secondary
+                    } else {
+                        a.theme.color.text_disabled
+                    })),
+            );
+        if live {
+            element = element
+                .cursor_pointer()
+                .when(!open, |el| {
+                    el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
+                })
+                .active(|style| style.bg(color(a.theme.color.fill_active)))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(actions::Project), cx));
+        }
+        self.tooltips
+            .anchor(button.target, Content::Action(button.action), element, a)
+            .into_any_element()
+    }
+
+    fn stripe(&mut self, a: &ThemeAdapter) -> Stateful<Div> {
+        let group = |this: &mut Self, group| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(length(a.scales.space.step_1))
+                .children(
+                    BUTTONS
+                        .iter()
+                        .filter(|b| b.group == group)
+                        .map(|b| this.stripe_button(b, a))
+                        .collect::<Vec<_>>(),
+                )
+        };
+        div()
+            .id("stripe")
+            .flex_shrink_0()
+            .w(length(a.scales.metric.stripe_width))
+            .border_r(length(a.scales.border.hairline))
+            .border_color(color(a.theme.color.border_subtle))
+            .py(length(a.scales.space.step_1_5))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_between()
+            .child(group(self, Group::Top))
+            .child(group(self, Group::Bottom))
+    }
+
+    pub(crate) fn action_context(&self) -> ActionContext {
+        ActionContext {
+            dialog_open: self.dialog.is_some() || self.save_batch.is_some() || self.quit_started,
+            has_active_tab: self.documents.active.is_some(),
+            read_only: self
+                .documents
+                .active()
+                .is_some_and(|d| d.read_only_reason.is_some()),
+            has_selection: self
+                .visible_snapshot()
+                .is_some_and(|(_, s)| !s.selections[0].is_empty()),
+            can_undo: self
+                .documents
+                .active()
+                .is_some_and(|d| d.history.can_undo())
+                || self.composition().is_some(),
+            can_redo: self
+                .documents
+                .active()
+                .is_some_and(|d| d.history.can_redo()),
+            can_go_back: !self.history_pending
+                && self
+                    .history
+                    .target(crate::state::navigation::Direction::Back)
+                    .is_some(),
+            can_go_forward: !self.history_pending
+                && self
+                    .history
+                    .target(crate::state::navigation::Direction::Forward)
+                    .is_some(),
+            server_ready: self.language_server_ready()
+                && self.documents.active().is_some_and(|doc| {
+                    self.lsp_attached.contains_key(&doc.id) && doc.server_snapshot().is_some()
+                }),
+            large_file: self
+                .documents
+                .active()
+                .is_some_and(|doc| !doc.mode.language_features_enabled()),
+            tab_count: self.documents.tabs.len(),
+            dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
+            ..Default::default()
+        }
+    }
+    pub(crate) fn caret_position(&self) -> Option<String> {
+        let (buffer, selections) = self.visible_snapshot()?;
+        let (line, column) = buffer.line_col(selections.selections[0].head);
+        Some(format!("{line}:{column}"))
+    }
+}
+
+pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) -> Stateful<Div> {
+    let icon = match id {
+        ActionId::Back => "icons/arrow-left.svg",
+        ActionId::Forward => "icons/arrow-right.svg",
+        _ => unreachable!("only navigation actions have navigation buttons"),
+    };
+    let tint = if enabled {
+        adapter.theme.color.text_secondary
+    } else {
+        adapter.theme.color.text_disabled
+    };
+    div()
+        .id(id.spec().title)
+        .group(id.spec().title)
+        .debug_selector(move || id.spec().title.to_owned())
+        .w(length(adapter.scales.metric.toolbar_button_width))
+        .h(length(adapter.scales.metric.toolbar_button_height))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(length(adapter.scales.radius.sm))
+        .text_color(color(tint))
+        .when(enabled, |el| {
+            el.hover(|style| style.bg(color(adapter.theme.color.fill_hover)))
+                .active(|style| style.bg(color(adapter.theme.color.fill_active)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| window.dispatch_action(actions::action(id), cx))
+        })
+        .child(
+            svg()
+                .path(icon)
+                .size(length(adapter.scales.metric.icon_sm))
+                .text_color(color(tint))
+                .when(enabled, |icon| {
+                    icon.group_hover(id.spec().title, |style| {
+                        style.text_color(color(adapter.theme.color.text_primary))
+                    })
+                }),
+        )
+}
+
+impl Render for Foundation {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_navigation_history();
+        self.sync_language_server(cx);
+        self.validate_diagnostic_hover();
+        let _span = crate::measurement::WorkSpan::new("shell.build");
+        let a = cx.global::<ThemeAdapter>();
+        if self.specimen {
+            if !self.font_sample_recorded {
+                specimen::record_font_runs(a, window, cx);
+                self.font_sample_recorded = true;
+            }
+            return specimen::render(a).into_any_element();
+        }
+        let context = self.action_context();
+        self.tooltips.begin_frame();
+        let element = div()
+            .id("app-shell")
+            .relative()
+            .track_focus(&self.focus_handle)
+            .key_context("Tempest")
+            .when(ActionId::Quit.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| this.request_quit(cx)))
+            })
+            .when(ActionId::CloseWindow.spec().enabled(&context, true), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &actions::CloseWindow, _, cx| this.request_quit(cx)),
+                )
+            })
+            .when(ActionId::SaveAll.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| this.save_all(cx)))
+            })
+            .when(ActionId::Save.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Save, _, cx| {
+                    if let Some(id) = this.documents.active {
+                        this.save_document(id, cx);
+                    }
+                }))
+            })
+            .when(ActionId::CloseTab.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::CloseTab, _, cx| {
+                    this.close_tab_action(cx);
+                }))
+            })
+            .when(ActionId::CloseOthers.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::CloseOthers, _, cx| {
+                    this.close_group_action(true, cx)
+                }))
+            })
+            .when(ActionId::CloseAll.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::CloseAll, _, cx| {
+                    this.close_group_action(false, cx)
+                }))
+            })
+            .when(ActionId::Back.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Back, window, cx| {
+                    this.navigate_history(crate::state::navigation::Direction::Back, window, cx)
+                }))
+            })
+            .when(ActionId::Forward.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Forward, window, cx| {
+                    this.navigate_history(crate::state::navigation::Direction::Forward, window, cx)
+                }))
+            })
+            .when(
+                ActionId::GoToDefinition.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::GoToDefinition, _, cx| {
+                        this.go_to_definition(cx);
+                    }))
+                },
+            )
+            .when(ActionId::Project.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Project, window, cx| {
+                    this.toggle_project(window, cx)
+                }))
+            })
+            .when(ActionId::About.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::About, _, cx| this.request_about(cx)))
+            })
+            .when(ActionId::Undo.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Undo, window, cx| {
+                    this.editor_action(ActionId::Undo, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                }))
+            })
+            .when(ActionId::Redo.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Redo, window, cx| {
+                    this.editor_action(ActionId::Redo, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                }))
+            })
+            .when(ActionId::Cut.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Cut, window, cx| {
+                    this.editor_action(ActionId::Cut, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                }))
+            })
+            .when(ActionId::Copy.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Copy, window, cx| {
+                    this.editor_action(ActionId::Copy, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                }))
+            })
+            .when(ActionId::Paste.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Paste, window, cx| {
+                    this.editor_action(ActionId::Paste, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                }))
+            })
+            .when(ActionId::SelectAll.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::SelectAll, window, cx| {
+                    this.editor_action(ActionId::SelectAll, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                }))
+            })
+            .when(self.menu_target.is_some() && self.dialog.is_none(), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Open, _, cx| {
+                    this.run_menu_action(ActionId::Open, cx)
+                }))
+                .on_action(cx.listener(|this, _: &actions::Expand, _, cx| {
+                    this.run_menu_action(ActionId::Expand, cx)
+                }))
+                .on_action(cx.listener(|this, _: &actions::Collapse, _, cx| {
+                    this.run_menu_action(ActionId::Collapse, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &actions::CopyRelativePath, _, cx| {
+                        this.run_menu_action(ActionId::CopyRelativePath, cx)
+                    },
+                ))
+            })
+            .when(
+                (self.menu_target.is_some()
+                    || self.project_menu_target
+                    || self.tab_menu_target.is_some())
+                    && self.dialog.is_none(),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::CopyPath, _, cx| {
+                        this.run_menu_action(ActionId::CopyPath, cx)
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &actions::RevealInFinder, _, cx| {
+                            this.run_menu_action(ActionId::RevealInFinder, cx)
+                        },
+                    ))
+                },
+            )
+            .when(self.project_root.is_some() && self.dialog.is_none(), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &actions::ProjectMenu, _, cx| {
+                        this.toggle_project_menu(cx)
+                    }),
+                )
+            })
+            .when(crate::measurement::enabled(), |el| {
+                el.capture_key_down(cx.listener(|this, _, _, _| {
+                    let start = crate::measurement::now();
+                    this.input.key_started = Some(start);
+                    crate::measurement::record(|m| m.input(start));
+                }))
+                .capture_key_up(cx.listener(|this, _, _, _| {
+                    // Release ends the input event; it starts no editor work.
+                    this.input.key_started = None;
+                }))
+            })
+            .on_hover(cx.listener(|this, hovered, window, cx| {
+                if !hovered {
+                    // An occluding child can stop hovering the parent while
+                    // the pointer is still inside the diagnostic card.
+                    let position = window.mouse_position();
+                    if this.diagnostic_hover.visible().is_some()
+                        && this
+                            .diagnostic_card_bounds
+                            .get()
+                            .contains(position.x.into(), position.y.into())
+                    {
+                        this.hover_diagnostic_at(position.x.into(), position.y.into(), cx);
+                    } else {
+                        this.hover_diagnostic_at(f32::NEG_INFINITY, f32::NEG_INFINITY, cx);
+                    }
+                    this.hover_tooltip(None, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.tooltips.hide_on_input();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.dialog.is_some() {
+                    return;
+                }
+                if event.pressed_button.is_some() {
+                    this.tooltips.hide_on_input();
+                    cx.notify();
+                    return;
+                }
+                this.hover_diagnostic_at(event.position.x.into(), event.position.y.into(), cx);
+                let id = this
+                    .tooltips
+                    .target_at(event.position.x.into(), event.position.y.into());
+                this.hover_tooltip(id.as_deref(), cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.tooltips.hide_on_input();
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.tooltips.hide_on_input();
+                    cx.notify();
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.tooltips.hide_on_input();
+                this.diagnostic_hover.hide();
+                cx.notify();
+                if this.menu.is_some() {
+                    let effect = this.menu.as_mut().unwrap().state.key(&event.keystroke.key);
+                    this.menu_effect(effect, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                if let Some(dialog) = &mut this.dialog {
+                    if let Some(choice) = dialog.key(
+                        &event.keystroke.key,
+                        event.keystroke.modifiers.platform,
+                        event.keystroke.modifiers.shift,
+                    ) {
+                        this.respond_dialog(choice, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                this.editor_key(event, cx);
+                window.notify_text_input_changed(&this.focus_handle);
+            }))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(color(a.theme.color.surface_chrome))
+            .text_color(color(a.theme.color.text_primary))
+            .font_family(a.ui_family())
+            .text_size(length(a.scales.typography.ui_md.size))
+            .line_height(length(a.scales.typography.ui_md.line))
+            .when(crate::measurement::enabled(), |el| {
+                el.child(crate::measurement::input_observer())
+            })
+            .when(crate::ime::logging(), |el| {
+                el.capture_key_down(|event, _, _| crate::ime::key_down(event))
+                    .capture_key_up(|event, _, _| crate::ime::key_up(event))
+            })
+            .child(self.toolbar(a, window))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h(length(a.scales.space.step_0))
+                    .child(self.stripe(a))
+                    .when(self.panel.visible, |el| {
+                        el.child(
+                            div()
+                                .id("project-region")
+                                .debug_selector(|| "project-region".into())
+                                .flex_shrink_0()
+                                .w(length(self.panel.width))
+                                .min_w(length(a.scales.metric.tree_width_min))
+                                .border_r(length(a.scales.border.hairline))
+                                .border_color(color(a.theme.color.border_subtle))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, window, cx| {
+                                        this.focus_region(FocusRegion::Tree, window, cx)
+                                    }),
+                                )
+                                .children(self.project.clone()),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("editor-column")
+                            .debug_selector(|| "editor-column".into())
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(length(a.scales.space.step_0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.focus_region(FocusRegion::Editor, window, cx)
+                                }),
+                            )
+                            .child(self.tabstrip(a, cx))
+                            .child(
+                                div()
+                                    .id("editor-region")
+                                    .flex_1()
+                                    .min_h(length(a.scales.space.step_0))
+                                    .overflow_hidden()
+                                    .bg(color(a.theme.color.surface_editor))
+                                    .children(self.editor(
+                                        self.focus.owns(FocusRegion::Editor)
+                                            && self.dialog.is_none()
+                                            && self.menu.is_none(),
+                                        cx,
+                                    )),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("statusbar")
+                    .debug_selector(|| "statusbar".into())
+                    .flex_shrink_0()
+                    .h(length(a.scales.metric.statusbar_height))
+                    .border_t(length(a.scales.border.hairline))
+                    .border_color(color(a.theme.color.border_subtle))
+                    .px(length(a.scales.space.step_3))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(length(a.scales.space.step_4))
+                    .text_size(length(a.scales.typography.ui_xs.size))
+                    .line_height(length(a.scales.typography.ui_xs.line))
+                    .text_color(color(a.theme.color.text_secondary))
+                    .child(self.server_status(a))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(length(a.scales.space.step_4))
+                            .children(
+                                self.documents
+                                    .active()
+                                    .and_then(|doc| doc.mode.status_text())
+                                    .map(|text| {
+                                        div()
+                                            .debug_selector(|| "large-file-status".into())
+                                            .child(text)
+                                    }),
+                            )
+                            .children(self.caret_position().map(|text| {
+                                div()
+                                    .debug_selector(|| "caret-position".into())
+                                    .font_features(crate::theme_adapter::tabular_figures())
+                                    .child(text)
+                            })),
+                    ),
+            )
+            .children(self.render_diagnostic_hover(a, cx))
+            .children(self.render_menu(a, cx))
+            .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))
+            .when_some(self.dialog.as_ref(), |el, dialog| {
+                let weak = cx.entity().downgrade();
+                el.child(crate::dialog::render(dialog, a, move |choice, _, cx| {
+                    weak.update(cx, |this, cx| this.respond_dialog(choice, cx))
+                        .ok();
+                }))
+            })
+            .into_any_element();
+        crate::measurement::profiled_frame(
+            element,
+            ["shell.layout", "shell.prepaint", "shell.paint"],
+            "shell.draw",
+        )
+    }
+}
+
+#[cfg(test)]
+mod stripe_tests {
+    use super::Foundation;
+    use crate::state::theme::Appearance;
+    use crate::{
+        actions,
+        state::{actions::ActionId, focus::FocusRegion, stripe::BUTTONS},
+        theme_adapter::ThemeAdapter,
+    };
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn project_shortcut_hides_and_restores_the_retained_tree(cx: &mut TestAppContext) {
+        let fixture = tempfile::Builder::new()
+            .prefix("Dự án thử ")
+            .tempdir()
+            .unwrap();
+        std::fs::create_dir(fixture.path().join("src")).unwrap();
+        std::fs::write(fixture.path().join("src/a.ts"), "export const a = 1;\n").unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            app.bind_keys(actions::key_bindings(app));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(fixture.path().to_owned(), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        shell.update(cx, |shell, cx| {
+            assert!(!shell.expand_tree_path("src", cx));
+        });
+        cx.run_until_parked();
+        let tree = shell.read_with(cx, |shell, _| shell.project.clone().unwrap());
+        tree.read_with(cx, |tree, _| assert!(tree.state.is_expanded(&[0])));
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let before = visual.debug_bounds("project-region").unwrap();
+        visual.simulate_keystrokes("cmd-1");
+        visual.run_until_parked();
+        shell.read_with(&visual, |shell, _| {
+            assert!(!shell.panel.visible);
+            assert!(shell.focus.owns(FocusRegion::Editor));
+            assert_eq!(shell.project.as_ref(), Some(&tree));
+        });
+        assert!(visual.debug_bounds("project-region").is_none());
+        let editor = visual.debug_bounds("editor-column").unwrap();
+        let adapter = ThemeAdapter::new(Appearance::Dark);
+        assert_eq!(f32::from(editor.left()), adapter.scales.metric.stripe_width);
+        visual.simulate_keystrokes("cmd-1");
+        visual.run_until_parked();
+        assert_eq!(visual.debug_bounds("project-region").unwrap(), before);
+        tree.read_with(&visual, |tree, _| {
+            assert!(tree.state.is_expanded(&[0]));
+            assert!(tree.state.is_loaded(&[0]));
+            assert_eq!(tree.state.len(), 2);
+        });
+        let button = visual.debug_bounds("stripe-project").unwrap();
+        visual.simulate_mouse_down(button.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(button.center(), MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        assert!(!shell.read_with(&visual, |shell, _| shell.panel.visible));
+    }
+
+    #[gpui::test]
+    fn future_stripe_button_ignores_click_and_key(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            app.bind_keys(actions::key_bindings(app));
+        });
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let terminal = visual.debug_bounds("stripe-terminal").unwrap();
+        visual.simulate_mouse_down(terminal.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(terminal.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_keystrokes("alt-f12");
+        visual.run_until_parked();
+        assert!(shell.read_with(&visual, |shell, _| shell.panel.visible));
+        visual.update(|window, app| {
+            for button in BUTTONS.iter().filter(|b| b.action != ActionId::Project) {
+                assert!(!window.is_action_available(actions::action(button.action).as_ref(), app));
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod document_tests {
+    use super::Foundation;
+    use crate::{actions, state::theme::Appearance, theme_adapter::ThemeAdapter};
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    use tempest_text::{Change, EditKind, SelectionSet, Transaction};
+    fn initialize(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            app.bind_keys(actions::key_bindings(app));
+        });
+    }
+    #[gpui::test]
+    fn arranged_documents_keep_the_first_tab_active_and_its_indicator_inside(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join("src/session")).unwrap();
+        for path in ["src/session/store.ts", "src/view.tsx", "bad-utf8.ts"] {
+            std::fs::write(
+                temp.path().join(path),
+                if path == "bad-utf8.ts" {
+                    vec![255]
+                } else {
+                    b"a".to_vec()
+                },
+            )
+            .unwrap();
+        }
+        initialize(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(temp.path().into(), cx);
+            shell.arrange_documents(false, cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        shell.read_with(cx, |shell, _| {
+            assert!(shell.document_scene_ready);
+            assert_eq!(shell.documents.active, Some(1));
+            assert!(shell.documents.tabs[0].dirty);
+            assert!(shell.documents.tabs[2].read_only_reason.is_some());
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let tab = visual.debug_bounds("document-tab-1").unwrap();
+        let indicator = visual.debug_bounds("tab-indicator-1").unwrap();
+        assert!(indicator.left() >= tab.left() && indicator.right() <= tab.right());
+        assert_eq!(indicator.top(), tab.top());
+    }
+    #[gpui::test]
+    fn file_open_returns_while_a_real_fifo_read_is_blocked(cx: &mut TestAppContext) {
+        use std::{
+            ffi::CString,
+            os::unix::ffi::OsStrExt,
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+                mpsc,
+            },
+            time::Duration,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("delayed.ts");
+        let native = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // The FIFO is a real filesystem read that cannot finish until its writer starts.
+        assert_eq!(unsafe { libc::mkfifo(native.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = mpsc::channel();
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let timeout = timed_out.clone();
+        let writer_path = path.clone();
+        let writer = std::thread::spawn(move || {
+            if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                timeout.store(true, Ordering::SeqCst);
+            }
+            std::fs::write(writer_path, b"a").unwrap();
+        });
+        initialize(cx);
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let shell = window.root(cx).unwrap();
+        shell.update(cx, |shell, cx| shell.open_document(path, cx));
+        tx.send(()).ok();
+        assert!(
+            !timed_out.load(Ordering::SeqCst),
+            "the UI waited for the file reader"
+        );
+        cx.run_until_parked();
+        writer.join().unwrap();
+        shell.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell
+                    .documents
+                    .active()
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .serialize(),
+                "a"
+            )
+        });
+    }
+    #[gpui::test]
+    fn clicking_a_file_opens_a_tab_and_cmd_w_closes_it(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("a.ts"), "a").unwrap();
+        initialize(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(temp.path().into(), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let row = visual.debug_bounds("tree-row-0").unwrap();
+        visual.simulate_mouse_down(row.center(), MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        shell.read_with(&visual, |shell, _| {
+            assert_eq!(shell.documents.tabs.len(), 1);
+            assert!(shell.documents.active().unwrap().buffer.is_some());
+        });
+        visual.simulate_keystrokes("cmd-w");
+        visual.run_until_parked();
+        assert!(shell.read_with(&visual, |shell, _| shell.documents.tabs.is_empty()));
+    }
+    #[gpui::test]
+    fn switching_tab_scrolls_it_into_view(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        for index in 0..30 {
+            std::fs::write(temp.path().join(format!("module-{index:02}.ts")), "a").unwrap();
+        }
+        initialize(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            for index in 0..30 {
+                shell.open_document(temp.path().join(format!("module-{index:02}.ts")), cx);
+            }
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        for index in [0, 29, 0] {
+            let id = shell.read_with(&visual, |shell, _| shell.documents.tabs[index].id);
+            visual.update(|window, cx| {
+                shell.update(cx, |shell, cx| shell.switch_document(id, window, cx))
+            });
+            visual.run_until_parked();
+            let bounds = visual
+                .debug_bounds(if index == 29 {
+                    "document-tab-30"
+                } else {
+                    "document-tab-1"
+                })
+                .unwrap();
+            let viewport = visual.update(|window, _| window.viewport_size());
+            let a = ThemeAdapter::new(Appearance::Dark);
+            assert!(
+                f32::from(bounds.left())
+                    >= a.scales.metric.stripe_width + a.scales.metric.tree_width_default - 1.
+            );
+            assert!(bounds.right() <= viewport.width);
+        }
+    }
+    #[gpui::test]
+    fn dirty_dialog_keys_save_cancel_and_discard(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        initialize(cx);
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let shell = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        for (name, key) in [
+            ("cancel.ts", "escape"),
+            ("discard.ts", "cmd-d"),
+            ("save.ts", "enter"),
+        ] {
+            let path = temp.path().join(name);
+            std::fs::write(&path, "a").unwrap();
+            visual.update(|_, cx| {
+                shell.update(cx, |shell, cx| shell.open_document(path.clone(), cx))
+            });
+            visual.run_until_parked();
+            let id = shell.read_with(&visual, |shell, _| shell.documents.active.unwrap());
+            visual.update(|_, cx| {
+                shell.update(cx, |shell, cx| {
+                    let doc = shell.documents.get_mut(id).unwrap();
+                    doc.apply(
+                        &Transaction::new(
+                            vec![Change::new(0..0, "x")],
+                            SelectionSet::caret(0),
+                            SelectionSet::caret(1),
+                        ),
+                        EditKind::Isolated,
+                        std::time::Duration::ZERO,
+                    )
+                    .unwrap();
+                    shell.close_document(id, cx);
+                })
+            });
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("modal-panel").is_some());
+            visual.simulate_keystrokes(key);
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("modal-panel").is_none());
+            if name == "cancel.ts" {
+                assert!(
+                    shell.read_with(&visual, |shell, _| shell.documents.get(id).unwrap().dirty)
+                );
+            } else {
+                assert!(shell.read_with(&visual, |shell, _| shell.documents.get(id).is_none()));
+            }
+            assert_eq!(
+                std::fs::read_to_string(path).unwrap(),
+                if name == "save.ts" { "xa" } else { "a" }
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod large_file_tests {
+    use super::Foundation;
+    use crate::{
+        state::{file_policy::FILE_THRESHOLDS, theme::Appearance},
+        theme_adapter::ThemeAdapter,
+    };
+    use gpui::{TestAppContext, VisualTestContext};
+    #[gpui::test]
+    fn large_file_notice_fits_the_right_group_and_follows_the_active_tab(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let large = temp.path().join("large.js");
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(FILE_THRESHOLDS.large_file_bytes + 1)
+            .unwrap();
+        let normal = temp.path().join("normal.js");
+        std::fs::write(&normal, "const a = 1;").unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_document(large.clone(), cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let bar = visual.debug_bounds("statusbar").unwrap();
+        let notice = visual
+            .debug_bounds("large-file-status")
+            .expect("actual painted status notice");
+        let padding = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_3);
+        let position = visual.debug_bounds("caret-position").unwrap();
+        let gap = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_4);
+        assert!((f32::from(position.right()) - f32::from(bar.right()) + padding).abs() < 0.1);
+        assert!((f32::from(position.left() - notice.right()) - gap).abs() < 0.1);
+        assert!(notice.left() >= bar.left());
+        assert!((f32::from(notice.center().y - bar.center().y)).abs() <= 0.5);
+        owner.update(&mut visual, |view, cx| view.open_document(normal, cx));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("large-file-status").is_none());
+        owner.update(&mut visual, |view, cx| view.open_document(large, cx));
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("large-file-status").is_some());
+    }
+}

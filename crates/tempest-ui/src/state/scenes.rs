@@ -1,0 +1,278 @@
+//! Only scenes whose real application entry points exist are registered here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    ShowSpecimen,
+    ShowShell,
+    LargeFile,
+    HoverBack,
+    MainTree,
+    StressTree,
+    LongNameTree,
+    FocusEditor,
+    ToggleProject,
+    MainDocuments,
+    DirtyClose,
+    SaveConflict,
+    Quit,
+    TreeMenu,
+    EditorMenu,
+    TabMenu,
+    ProjectMenu,
+    HoverRun,
+    SyntaxTsx,
+    NotFoundDocument,
+}
+#[derive(Debug)]
+pub struct Scene {
+    pub name: &'static str,
+    pub tree_required: bool,
+    pub tooltip_required: bool,
+    pub steps: &'static [Step],
+}
+pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "status-not-found",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::NotFoundDocument, Step::FocusEditor],
+    },
+    Scene {
+        name: "perf-busy",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "dialog-trust",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+        ],
+    },
+    Scene {
+        name: "syntax-tsx",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::SyntaxTsx, Step::FocusEditor],
+    },
+    Scene {
+        name: "large-file",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::LargeFile, Step::FocusEditor],
+    },
+    Scene {
+        name: "perf-memory",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "perf-file",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "menu-project",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::ProjectMenu,
+        ],
+    },
+    Scene {
+        name: "tooltip-disabled",
+        tree_required: true,
+        tooltip_required: true,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::HoverRun,
+        ],
+    },
+    Scene {
+        name: "menu-context-tab",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::TabMenu,
+        ],
+    },
+    Scene {
+        name: "menu-context-editor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::EditorMenu,
+        ],
+    },
+    Scene {
+        name: "menu-context-tree",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::TreeMenu,
+        ],
+    },
+    Scene {
+        name: "dialog-quit",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Quit,
+        ],
+    },
+    Scene {
+        name: "dialog-conflict",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::SaveConflict,
+        ],
+    },
+    Scene {
+        name: "dialog-dirty-close",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::DirtyClose,
+            Step::FocusEditor,
+        ],
+    },
+    Scene {
+        name: "project-hidden",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::ToggleProject,
+        ],
+    },
+    Scene {
+        name: "perf-open",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "perf-tree",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "specimen",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowSpecimen],
+    },
+    Scene {
+        name: "shell",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
+        name: "tooltip-live",
+        tree_required: false,
+        tooltip_required: true,
+        steps: &[Step::ShowShell, Step::HoverBack],
+    },
+    Scene {
+        name: "main",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+        ],
+    },
+    Scene {
+        name: "tree-stress",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::StressTree],
+    },
+    Scene {
+        name: "tree-long-name",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::LongNameTree],
+    },
+];
+
+pub fn find(name: &str) -> Result<&'static Scene, String> {
+    SCENES
+        .iter()
+        .find(|scene| scene.name == name)
+        .ok_or_else(|| {
+            format!(
+                "unknown scene {name:?}; available scenes: {}",
+                names().join(", ")
+            )
+        })
+}
+pub fn names() -> Vec<&'static str> {
+    SCENES.iter().map(|scene| scene.name).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unknown_scene_name_is_rejected_with_the_list() {
+        let error = find("unknown").unwrap_err();
+        assert!(error.contains("unknown scene"));
+        for name in names() {
+            assert!(error.contains(name));
+        }
+    }
+    #[test]
+    fn every_registered_scene_has_steps() {
+        assert!(!SCENES.is_empty());
+        let mut names = std::collections::BTreeSet::new();
+        for scene in SCENES {
+            assert!(!scene.steps.is_empty(), "{}", scene.name);
+            assert!(names.insert(scene.name));
+        }
+    }
+}

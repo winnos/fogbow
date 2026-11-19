@@ -1,0 +1,501 @@
+//! The toolbar shares the existing titlebar row and the common menu/tooltip hosts.
+use crate::{
+    actions,
+    foundation::{Foundation, navigation_button},
+    state::{
+        actions::ActionId,
+        toolbar::{FUTURE, Title, title_budget},
+        tooltip::{Content, Rect},
+    },
+    theme_adapter::{ThemeAdapter, color, length, weight},
+};
+use gpui::{prelude::*, *};
+impl Foundation {
+    pub(crate) fn toolbar(&self, a: &ThemeAdapter, window: &Window) -> AnyElement {
+        let s = &a.scales;
+        let measure = |text: &str, strong: bool| -> f32 {
+            let style = if strong {
+                &s.typography.ui_md_strong
+            } else {
+                &s.typography.ui_md
+            };
+            window
+                .text_system()
+                .shape_line(
+                    text.to_owned().into(),
+                    length(style.size),
+                    &[TextRun {
+                        len: text.len(),
+                        font: a.font(false, style, false),
+                        color: color(a.theme.color.text_primary),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                )
+                .width
+                .into()
+        };
+        let folder = self
+            .project_root
+            .as_ref()
+            .map(|root| {
+                root.file_name()
+                    .unwrap_or(root.as_os_str())
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .unwrap_or_default();
+        let natural_project_width = (measure(&folder, true)
+            + s.metric.menu_chevron_size
+            + s.space.step_1_5
+            + s.space.step_2 * 2.)
+            .min(s.metric.toolbar_widget_max_width);
+        let left_origin = s.space.step_8 * 2. + s.space.step_2 + s.border.hairline;
+        let left_fixed =
+            left_origin + s.metric.toolbar_button_width * 2. + s.space.step_0_5 + s.space.step_2;
+        let config_width = measure("No configurations", false)
+            + s.metric.menu_chevron_size
+            + s.space.step_1_5
+            + s.space.step_2 * 2.;
+        let right_width = config_width
+            + s.space.step_1
+            + s.metric.toolbar_button_width * 3.
+            + s.space.step_0_5
+            + s.space.step_2
+            + s.space.step_3;
+        let width: f32 = window.viewport_size().width.into();
+        let project_width =
+            natural_project_width.min((width - left_fixed - right_width - s.space.step_6).max(0.));
+        let left_end = left_fixed + project_width;
+        let budget = title_budget(width, left_end, right_width, s.space.step_6);
+        let title = Title::for_path(
+            self.project_root
+                .as_deref()
+                .unwrap_or(std::path::Path::new("")),
+            self.documents.active().map(|doc| doc.path.as_path()),
+        )
+        .fit(budget, measure);
+        let title_width = measure(&title.directory, false) + measure(&title.name, true);
+        let project_bounds = self.project_widget_bounds.clone();
+        let project = div()
+            .id("toolbar-project")
+            .debug_selector(|| "toolbar-project".into())
+            .relative()
+            .w(length(project_width))
+            .h(length(s.metric.toolbar_widget_height))
+            .flex_shrink_0()
+            .px(length(s.space.step_2))
+            .rounded(length(s.radius.sm))
+            .flex()
+            .items_center()
+            .gap(length(s.space.step_1_5))
+            .when(self.project_menu_target, |el| {
+                el.bg(color(a.theme.color.fill_active))
+            })
+            .when(!self.project_menu_target, |el| {
+                el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(actions::ProjectMenu), cx))
+            .child(
+                div()
+                    .min_w(length(s.space.step_0))
+                    .text_ellipsis()
+                    .font_weight(weight(&s.typography.ui_md_strong))
+                    .child(folder),
+            )
+            .child(
+                svg()
+                    .path("icons/chevron-down.svg")
+                    .size(length(s.metric.menu_chevron_size))
+                    .flex_shrink_0()
+                    .text_color(color(a.theme.color.text_muted)),
+            )
+            .child(
+                canvas(
+                    move |b, _, _| {
+                        project_bounds.set(Rect {
+                            x: b.origin.x.into(),
+                            y: b.origin.y.into(),
+                            width: b.size.width.into(),
+                            height: b.size.height.into(),
+                        })
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top(length(s.space.step_0))
+                .left(length(s.space.step_0))
+                .size_full(),
+            );
+        let mut left = div()
+            .absolute()
+            .left(length(left_origin))
+            .top(length(s.space.step_1))
+            .h(length(s.metric.toolbar_widget_height))
+            .flex()
+            .items_center()
+            .gap(length(s.space.step_0_5))
+            .child(self.tooltips.anchor(
+                "back",
+                Content::Action(ActionId::Back),
+                navigation_button(
+                    ActionId::Back,
+                    ActionId::Back.spec().enabled(&self.action_context(), true),
+                    a,
+                ),
+                a,
+            ))
+            .child(
+                self.tooltips.anchor(
+                    "forward",
+                    Content::Action(ActionId::Forward),
+                    navigation_button(
+                        ActionId::Forward,
+                        ActionId::Forward
+                            .spec()
+                            .enabled(&self.action_context(), true),
+                        a,
+                    ),
+                    a,
+                ),
+            );
+        if self.project_root.is_some() {
+            left = left
+                .child(div().w(length(s.space.step_1)).flex_shrink_0())
+                .child(project);
+        }
+        let mut right = div()
+            .absolute()
+            .right(length(s.space.step_3))
+            .top(length(s.space.step_1))
+            .h(length(s.metric.toolbar_widget_height))
+            .flex()
+            .items_center();
+        for (index, control) in FUTURE.iter().enumerate() {
+            let gap = match index {
+                1 => s.space.step_1,
+                2 => s.space.step_0_5,
+                3 => s.space.step_2,
+                _ => s.space.step_0,
+            };
+            right = right.child(div().w(length(gap)).flex_shrink_0());
+            let mut button = div()
+                .id(control.target)
+                .debug_selector({
+                    let target = control.target;
+                    move || target.into()
+                })
+                .h(length(s.metric.toolbar_widget_height))
+                .flex_shrink_0()
+                .rounded(length(s.radius.sm))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(color(a.theme.color.text_disabled));
+            button = if let Some(icon) = control.icon {
+                button.w(length(s.metric.toolbar_button_width)).child(
+                    svg()
+                        .path(icon)
+                        .size(length(s.metric.icon_sm))
+                        .text_color(color(a.theme.color.text_disabled)),
+                )
+            } else {
+                button
+                    .w(length(config_width))
+                    .px(length(s.space.step_2))
+                    .gap(length(s.space.step_1_5))
+                    .child("No configurations")
+                    .child(
+                        svg()
+                            .path("icons/chevron-down.svg")
+                            .size(length(s.metric.menu_chevron_size))
+                            .text_color(color(a.theme.color.text_disabled)),
+                    )
+            };
+            right = right.child(self.tooltips.anchor(
+                control.target,
+                Content::ToolbarAction(control.action),
+                button,
+                a,
+            ));
+        }
+        div()
+            .id("titlebar")
+            .debug_selector(|| "titlebar".into())
+            .relative()
+            .flex_shrink_0()
+            .h(length(s.metric.titlebar_height))
+            .border_b(length(s.border.hairline))
+            .border_color(color(a.theme.color.border_subtle))
+            .child(left)
+            .child(right)
+            .when(title_width > 0., |el| {
+                el.child(
+                    div()
+                        .id("toolbar-title")
+                        .debug_selector(|| "toolbar-title".into())
+                        .absolute()
+                        .left(length((width - title_width) / 2.))
+                        .top(length(s.space.step_1))
+                        .h(length(s.metric.toolbar_widget_height))
+                        .w(length(title_width))
+                        .flex()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_color(color(a.theme.color.text_muted))
+                                .child(title.directory),
+                        )
+                        .child(
+                            div()
+                                .font_weight(weight(&s.typography.ui_md_strong))
+                                .text_color(color(a.theme.color.text_primary))
+                                .child(title.name),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+    pub fn arrange_project_menu(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(10))
+                    .await;
+                let done = this.update(cx, |this, cx| {
+                    if !this.document_scene_ready || this.project_widget_bounds.get().width <= 0. {
+                        return false;
+                    }
+                    this.toggle_project_menu(cx);
+                    if let Some(menu) = &mut this.menu {
+                        menu.state.key("down");
+                    }
+                    cx.notify();
+                    true
+                });
+                if !matches!(done, Ok(false)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        actions,
+        foundation::Foundation,
+        state::{actions::ActionId, theme::Appearance, toolbar::FUTURE},
+        theme_adapter::ThemeAdapter,
+    };
+    use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+    fn init(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            app.bind_keys(actions::key_bindings(app));
+        });
+    }
+    #[gpui::test]
+    fn a_single_pointer_move_reveals_a_tooltip_after_a_frame(cx: &mut TestAppContext) {
+        use gpui::{AppContext, point};
+        init(cx);
+        let mut owner = None;
+        let window = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| {
+                let mut view = Foundation::new(window, cx);
+                view.tooltips = crate::tooltip::TooltipHost::new(0.);
+                view
+            });
+            owner = Some(view.clone());
+            gpui_component::Root::new(view, window, cx)
+        });
+        let owner = owner.unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        for _ in 0..4 {
+            for target in [
+                "toolbar-run",
+                "toolbar-debug",
+                "toolbar-settings",
+                "stripe-run",
+                "stripe-problems",
+            ] {
+                let idle = visual.update(|window, _| {
+                    let size = window.viewport_size();
+                    point(size.width / 2., size.height / 2.)
+                });
+                visual.simulate_mouse_move(idle, None, Modifiers::default());
+                visual.run_until_parked();
+                let bounds = visual.debug_bounds(target).unwrap();
+                visual.simulate_mouse_move(bounds.center(), None, Modifiers::default());
+                visual.run_until_parked();
+                assert!(
+                    visual.debug_bounds("tooltip-panel").is_some(),
+                    "one move onto {target}"
+                );
+                owner.update(&mut visual, |_, cx| cx.notify());
+                visual.run_until_parked();
+                assert!(
+                    visual.debug_bounds("tooltip-panel").is_some(),
+                    "redraw keeps {target} hovered"
+                );
+            }
+        }
+    }
+    #[gpui::test]
+    fn toolbar_tooltips_use_toolbar_labels_without_tool_window_shortcuts(cx: &mut TestAppContext) {
+        init(cx);
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        for (target, expected) in [
+            ("toolbar-run", ["Run", "Coming in milestone 4"]),
+            ("toolbar-debug", ["Debug", "Coming in milestone 5"]),
+            (
+                "toolbar-settings",
+                ["Settings (⌘,)", "Coming in milestone 2"],
+            ),
+        ] {
+            shell.read_with(cx, |shell, _| {
+                let content = shell.tooltips.content_for(target).unwrap();
+                assert_eq!(content.lines(), expected);
+            });
+        }
+        assert_eq!(ActionId::Run.spec().tooltip_lines()[0], "Run (⌘4)");
+        assert_eq!(ActionId::Debug.spec().tooltip_lines()[0], "Debug (⌘5)");
+    }
+    #[gpui::test]
+    fn project_widget_opens_the_shared_menu_and_copy_path_uses_the_project_root(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::Builder::new()
+            .prefix("Dự án thử ")
+            .tempdir()
+            .unwrap();
+        init(cx);
+        let root = temp.path().canonicalize().unwrap();
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(root.clone(), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let widget = visual.debug_bounds("toolbar-project").unwrap();
+        visual.simulate_mouse_down(widget.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(widget.center(), MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("menu-panel-0").is_some());
+        shell.read_with(&visual, |shell, _| {
+            assert!(shell.project_menu_target);
+            assert!(shell.menu_target.is_none());
+        });
+        visual.simulate_keystrokes("down down enter");
+        visual.run_until_parked();
+        visual.update(|_, cx| {
+            assert_eq!(
+                cx.read_from_clipboard().unwrap().text().unwrap(),
+                root.to_string_lossy()
+            )
+        });
+        shell.read_with(&visual, |shell, _| assert!(!shell.project_menu_target));
+        visual.simulate_mouse_down(widget.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(widget.center(), MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+        visual.update(|window, cx| window.dispatch_action(Box::new(actions::About), cx));
+        visual.run_until_parked();
+        shell.read_with(&visual, |shell, _| {
+            assert!(shell.dialog.is_some());
+            assert!(
+                shell.menu.is_none(),
+                "a modal must close the project popup before taking keyboard input"
+            );
+        });
+        visual.simulate_keystrokes("escape");
+        visual.run_until_parked();
+        shell.read_with(&visual, |shell, _| assert!(shell.dialog.is_none()));
+    }
+    #[gpui::test]
+    fn future_toolbar_buttons_are_inert_and_the_title_is_centred_on_the_window(
+        cx: &mut TestAppContext,
+    ) {
+        let temp = tempfile::Builder::new()
+            .prefix("Dự án thử có tên thư mục rất dài ")
+            .tempdir()
+            .unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("src/session")).unwrap();
+        std::fs::write(root.join("src/session/store.ts"), "a").unwrap();
+        init(cx);
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(root.clone(), cx);
+            shell.open_document(root.join("src/session/store.ts"), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let title = visual.debug_bounds("toolbar-title").unwrap();
+        let viewport = visual.update(|w, _| w.viewport_size());
+        assert!((f32::from(title.center().x) - f32::from(viewport.width) / 2.).abs() < 1.);
+        let project = visual.debug_bounds("toolbar-project").unwrap();
+        let config = visual.debug_bounds("toolbar-configurations").unwrap();
+        assert!(f32::from(title.left() - project.right()) >= 24.);
+        assert!(f32::from(config.left() - title.right()) >= 24.);
+        for control in FUTURE {
+            let bounds = visual.debug_bounds(control.target).unwrap();
+            assert!((f32::from(bounds.center().y) - f32::from(project.center().y)).abs() < 1.);
+            visual.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
+            visual.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                assert!(!window.is_action_available(actions::action(control.action).as_ref(), cx))
+            });
+            shell.read_with(&visual, |shell, _| {
+                assert!(shell.menu.is_none());
+                assert!(shell.dialog.is_none());
+                assert_eq!(shell.documents.tabs.len(), 1);
+            });
+        }
+        visual.update(|window, cx| {
+            assert!(window.is_action_available(actions::action(ActionId::ProjectMenu).as_ref(), cx))
+        });
+        visual.simulate_window_resize(
+            window.into(),
+            gpui::size(
+                crate::theme_adapter::length(800.),
+                crate::theme_adapter::length(600.),
+            ),
+        );
+        visual.run_until_parked();
+        let title = visual.debug_bounds("toolbar-title").unwrap();
+        let project = visual.debug_bounds("toolbar-project").unwrap();
+        let config = visual.debug_bounds("toolbar-configurations").unwrap();
+        assert!((f32::from(title.center().x) - 400.).abs() < 1.);
+        assert!(f32::from(title.left() - project.right()) >= 24.);
+        assert!(f32::from(config.left() - title.right()) >= 24.);
+        visual.simulate_window_resize(
+            window.into(),
+            gpui::size(
+                crate::theme_adapter::length(600.),
+                crate::theme_adapter::length(600.),
+            ),
+        );
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("toolbar-title").is_none());
+        let project = visual.debug_bounds("toolbar-project").unwrap();
+        let config = visual.debug_bounds("toolbar-configurations").unwrap();
+        assert!(
+            project.right() < config.left(),
+            "a long project name must shrink before it reaches the right widgets"
+        );
+    }
+}

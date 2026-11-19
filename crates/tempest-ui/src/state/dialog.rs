@@ -1,0 +1,288 @@
+//! Modal content and keyboard decisions shared by every dialog surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Ok,
+    Save,
+    DontSave,
+    Cancel,
+    Trust,
+    DontTrust,
+    Reload,
+    Overwrite,
+    SaveAll,
+}
+#[derive(Debug, Clone)]
+pub struct Button {
+    pub choice: Choice,
+    pub title: &'static str,
+    pub primary: bool,
+}
+#[derive(Debug, Clone)]
+pub struct Dialog {
+    pub busy: bool,
+    pub close_after_save: bool,
+    pub glyph: &'static str,
+    pub title: String,
+    pub path: Option<String>,
+    pub body: String,
+    pub buttons: Vec<Button>,
+    pub focused: usize,
+    pub document: Option<super::documents::DocumentId>,
+}
+impl Dialog {
+    pub fn trust(path: String) -> Self {
+        Self {
+            busy: false,
+            close_after_save: false,
+            glyph: "icons/shield-check.svg",
+            title: "Trust this folder?".into(),
+            path: Some(path),
+            body: "If you trust it, Tempest may run the TypeScript language server and the TypeScript version installed inside this folder (node_modules) to show errors and jump to definitions. Only trust folders whose code you would run yourself.\n\nIf you don't trust it, Tempest uses only the language server installed on your system, with that server's own TypeScript, and does not load the copy in this folder.".into(),
+            buttons: vec![
+                Button { choice: Choice::DontTrust, title: "Don't Trust", primary: false },
+                Button { choice: Choice::Trust, title: "Trust", primary: true },
+            ],
+            focused: 0,
+            document: None,
+        }
+    }
+    pub fn is_trust(&self) -> bool {
+        self.buttons
+            .first()
+            .is_some_and(|b| b.choice == Choice::DontTrust)
+    }
+    pub fn notice(title: String, body: String) -> Self {
+        Self {
+            busy: false,
+            close_after_save: false,
+            glyph: "icons/info.svg",
+            title,
+            path: None,
+            body,
+            buttons: vec![Button {
+                choice: Choice::Ok,
+                title: "OK",
+                primary: true,
+            }],
+            focused: 0,
+            document: None,
+        }
+    }
+    pub fn dirty(id: super::documents::DocumentId, name: &str, path: String) -> Self {
+        Self {
+            busy: false,
+            close_after_save: false,
+            glyph: "icons/save.svg",
+            title: format!("Save changes to \"{name}\"?"),
+            path: Some(path),
+            body: "Your changes will be lost if you don't save them.".into(),
+            buttons: vec![
+                Button {
+                    choice: Choice::DontSave,
+                    title: "Don't Save",
+                    primary: false,
+                },
+                Button {
+                    choice: Choice::Cancel,
+                    title: "Cancel",
+                    primary: false,
+                },
+                Button {
+                    choice: Choice::Save,
+                    title: "Save",
+                    primary: true,
+                },
+            ],
+            focused: 2,
+            document: Some(id),
+        }
+    }
+    pub fn unsaved(count: usize) -> Self {
+        Self {
+            busy: false,
+            close_after_save: false,
+            glyph: "icons/save.svg",
+            title: format!(
+                "You have {count} unsaved file{}",
+                if count == 1 { "" } else { "s" }
+            ),
+            path: None,
+            body: "Your changes will be lost if you don't save them.".into(),
+            buttons: vec![
+                Button {
+                    choice: Choice::DontSave,
+                    title: "Don't Save",
+                    primary: false,
+                },
+                Button {
+                    choice: Choice::Cancel,
+                    title: "Cancel",
+                    primary: false,
+                },
+                Button {
+                    choice: Choice::SaveAll,
+                    title: "Save All",
+                    primary: true,
+                },
+            ],
+            focused: 2,
+            document: None,
+        }
+    }
+    pub fn is_unsaved(&self) -> bool {
+        self.buttons
+            .last()
+            .is_some_and(|b| b.choice == Choice::SaveAll)
+    }
+    pub fn conflict(
+        id: super::documents::DocumentId,
+        name: &str,
+        path: String,
+        close: bool,
+    ) -> Self {
+        Self {
+            busy: false,
+            close_after_save: close,
+            glyph: "icons/shield-exclamation-point.svg",
+            title: format!("\"{name}\" changed on disk"),
+            path: Some(path),
+            body: "Reload the disk version, or overwrite it with your changes.".into(),
+            buttons: vec![
+                Button {
+                    choice: Choice::Reload,
+                    title: "Reload",
+                    primary: false,
+                },
+                Button {
+                    choice: Choice::Overwrite,
+                    title: "Overwrite",
+                    primary: true,
+                },
+            ],
+            focused: 1,
+            document: Some(id),
+        }
+    }
+    pub fn is_conflict(&self) -> bool {
+        self.buttons
+            .first()
+            .is_some_and(|b| b.choice == Choice::Reload)
+    }
+    pub fn key(&mut self, key: &str, command: bool, shift: bool) -> Option<Choice> {
+        if self.busy {
+            return None;
+        }
+        match key {
+            "escape" => Some(if self.is_trust() {
+                Choice::DontTrust
+            } else if self.document.is_some() || self.is_unsaved() {
+                Choice::Cancel
+            } else {
+                Choice::Ok
+            }),
+            "enter" => Some(if self.is_unsaved() {
+                Choice::SaveAll
+            } else if self.is_conflict() {
+                Choice::Overwrite
+            } else if self.is_trust() {
+                self.buttons[self.focused].choice
+            } else if self.document.is_some() {
+                Choice::Save
+            } else {
+                Choice::Ok
+            }),
+            "space" => Some(self.buttons[self.focused].choice),
+            "d" if command
+                && (self.document.is_some() || self.is_unsaved())
+                && !self.is_conflict() =>
+            {
+                Some(Choice::DontSave)
+            }
+            "tab" => {
+                self.focused = (self.focused
+                    + self.buttons.len()
+                    + if shift { self.buttons.len() - 1 } else { 1 })
+                    % self.buttons.len();
+                None
+            }
+            _ => None,
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unsaved_title_uses_singular_for_one_file() {
+        assert_eq!(Dialog::unsaved(1).title, "You have 1 unsaved file");
+        assert_eq!(Dialog::unsaved(2).title, "You have 2 unsaved files");
+    }
+    #[test]
+    fn quit_dialog_return_escape_and_cmd_d() {
+        let mut dialog = Dialog::unsaved(2);
+        assert_eq!(dialog.buttons[dialog.focused].choice, Choice::SaveAll);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::SaveAll));
+        assert_eq!(dialog.key("escape", false, false), Some(Choice::Cancel));
+        assert_eq!(dialog.key("d", true, false), Some(Choice::DontSave));
+        dialog.key("tab", false, false);
+        assert_eq!(dialog.key("space", false, false), Some(Choice::DontSave));
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::SaveAll));
+        dialog.busy = true;
+        assert_eq!(dialog.key("d", true, false), None);
+    }
+    #[test]
+    fn conflict_keys_cannot_discard_or_bypass_a_busy_operation() {
+        let mut dialog = Dialog::conflict(7, "a.ts", "src/a.ts".into(), true);
+        assert_eq!(dialog.key("d", true, false), None);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::Overwrite));
+        dialog.key("tab", false, false);
+        assert_eq!(dialog.key("space", false, false), Some(Choice::Reload));
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::Overwrite));
+        assert_eq!(dialog.key("escape", false, false), Some(Choice::Cancel));
+        dialog.busy = true;
+        assert_eq!(dialog.key("enter", false, false), None);
+        assert_eq!(dialog.key("escape", false, false), None);
+    }
+    #[test]
+    fn trust_dialog_initial_focus_is_dont_trust() {
+        let dialog = Dialog::trust("/Dự án thử".into());
+        assert_eq!(dialog.buttons[dialog.focused].choice, Choice::DontTrust);
+        assert_eq!(
+            dialog
+                .buttons
+                .iter()
+                .filter(|button| button.primary)
+                .count(),
+            1
+        );
+        assert_eq!(dialog.glyph, "icons/shield-check.svg");
+    }
+    #[test]
+    fn return_on_trust_dialog_activates_only_the_focused_button() {
+        let mut dialog = Dialog::trust("/project".into());
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::DontTrust));
+        dialog.key("tab", false, false);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::Trust));
+        dialog.key("tab", false, true);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::DontTrust));
+    }
+    #[test]
+    fn escape_on_trust_dialog_answers_dont_trust() {
+        let mut dialog = Dialog::trust("/project".into());
+        dialog.key("tab", false, false);
+        assert_eq!(dialog.key("escape", false, false), Some(Choice::DontTrust));
+    }
+    #[test]
+    fn dirty_close_dialog_focus_return_escape_and_cmd_d() {
+        let mut dialog = Dialog::dirty(7, "a.ts", "src/a.ts".into());
+        assert_eq!(dialog.focused, 2);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::Save));
+        assert_eq!(dialog.key("escape", false, false), Some(Choice::Cancel));
+        assert_eq!(dialog.key("d", true, false), Some(Choice::DontSave));
+        dialog.key("tab", false, false);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::Save));
+        assert_eq!(dialog.key("space", false, false), Some(Choice::DontSave));
+        dialog.busy = true;
+        assert_eq!(dialog.key("escape", false, false), None);
+    }
+}

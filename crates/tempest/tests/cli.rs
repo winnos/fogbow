@@ -1,0 +1,28 @@
+use std::process::Command;
+
+#[test]
+fn no_folder_argument_prints_usage_and_exits_nonzero() {
+    let output = Command::new(env!("CARGO_BIN_EXE_tempest"))
+        .env_remove("TEMPEST_SCENE")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .starts_with("Usage: tempest <folder>")
+    );
+}
+
+#[test]
+fn scene_inventory_is_available_without_a_folder() {
+    let output = Command::new(env!("CARGO_BIN_EXE_tempest"))
+        .arg("--list-scenes")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "status-not-found\nperf-busy\ndialog-trust\nsyntax-tsx\nlarge-file\nperf-memory\nperf-file\nmenu-project\ntooltip-disabled\nmenu-context-tab\nmenu-context-editor\nmenu-context-tree\ndialog-quit\ndialog-conflict\ndialog-dirty-close\nproject-hidden\nperf-open\nperf-tree\nspecimen\nshell\ntooltip-live\nmain\ntree-stress\ntree-long-name\n"
+    );
+}

@@ -1,0 +1,16 @@
+[package]
+name = "tempest-syntax"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tempest-text = { path = "../tempest-text" }
+tree-sitter.workspace = true
+tree-sitter-typescript.workspace = true
+tree-sitter-javascript.workspace = true
+tree-sitter-json.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

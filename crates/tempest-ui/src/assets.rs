@@ -1,0 +1,122 @@
+use gpui::{AssetSource, Result, SharedString};
+use std::borrow::Cow;
+
+pub struct FontAsset {
+    pub name: &'static str,
+    pub bytes: &'static [u8],
+    pub sha256: &'static str,
+}
+
+pub const FONTS: &[FontAsset] = &[
+    FontAsset {
+        name: "IBMPlexMono-Regular.ttf",
+        bytes: include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
+        sha256: "fe11304a5fe956d5744e9b6a246cc83d90425245e75a62230044966ca96a7f50",
+    },
+    FontAsset {
+        name: "IBMPlexMono-Italic.ttf",
+        bytes: include_bytes!("../assets/fonts/IBMPlexMono-Italic.ttf"),
+        sha256: "8ebe04c8c6cc82f0be19896ddc61d9935cdd0f027b0173c1945b8d247d7dfc2a",
+    },
+    FontAsset {
+        name: "IBMPlexMono-SemiBold.ttf",
+        bytes: include_bytes!("../assets/fonts/IBMPlexMono-SemiBold.ttf"),
+        sha256: "c9417148ce13f8fa7d2d5c9180bbc141f72aa0d814ffeb280f6904dc2b1bbd7a",
+    },
+];
+
+macro_rules! icons {
+    ($($name:literal),+ $(,)?) => {
+        pub const ICON_NAMES: &[&str] = &[$($name),+];
+        pub const ICONS: &[(&str, &[u8])] = &[$((concat!("icons/", $name, ".svg"), include_bytes!(concat!("../assets/icons/", $name, ".svg")))),+];
+    };
+}
+icons!(
+    "arrow-left",
+    "arrow-right",
+    "bug",
+    "chevron-down",
+    "chevron-right",
+    "circle-check",
+    "circle-exclamation-point",
+    "circle-x",
+    "circle",
+    "ellipsis",
+    "file-braces",
+    "file-code",
+    "file-text",
+    "file",
+    "folder-open",
+    "folder-tree",
+    "folder",
+    "git-branch",
+    "info",
+    "lightbulb",
+    "list-tree",
+    "loader-circle",
+    "lock",
+    "panel-left",
+    "play",
+    "refresh-cw",
+    "save",
+    "server-off",
+    "server",
+    "settings",
+    "shield-check",
+    "shield-exclamation-point",
+    "square-terminal",
+    "triangle-exclamation-point",
+    "x",
+);
+
+pub struct Assets;
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        Ok(ICONS
+            .iter()
+            .find(|(name, _)| *name == path)
+            .map(|(_, bytes)| Cow::Borrowed(*bytes)))
+    }
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        Ok(ICONS
+            .iter()
+            .filter(|(name, _)| name.starts_with(path))
+            .map(|(name, _)| (*name).into())
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn every_icon_name_in_the_registry_has_an_embedded_svg() {
+        assert_eq!(ICON_NAMES.len(), 35);
+        for name in ICON_NAMES {
+            let path = format!("icons/{name}.svg");
+            let data = Assets.load(&path).unwrap().unwrap();
+            let svg = std::str::from_utf8(&data).unwrap();
+            assert!(
+                svg.contains("<svg") && svg.contains("stroke-width=\"1.5\""),
+                "{path}"
+            );
+        }
+        assert!(Assets.load("icons/unknown.svg").unwrap().is_none());
+    }
+    #[test]
+    fn bundled_font_files_match_recorded_sha256() {
+        let manifest = include_str!("../assets/README.md");
+        for font in FONTS {
+            let hash = format!("{:x}", Sha256::digest(font.bytes));
+            assert_eq!(hash, font.sha256, "{}", font.name);
+            assert!(
+                manifest
+                    .lines()
+                    .any(|line| line.contains(font.name) && line.contains(&hash))
+            );
+            assert_eq!(&font.bytes[..4], &[0, 1, 0, 0], "complete TTF");
+        }
+    }
+}

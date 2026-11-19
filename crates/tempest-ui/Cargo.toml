@@ -1,0 +1,26 @@
+[package]
+name = "tempest-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tempest-lsp = { path = "../tempest-lsp" }
+tokio.workspace = true
+futures = "=0.3.34"
+tempest-text = { path = "../tempest-text" }
+libc = "=0.2.191"
+log = "=0.4.35"
+tempest-project = { path = "../tempest-project" }
+tempest-syntax = { path = "../tempest-syntax" }
+unicode-segmentation.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+sha2 = "=0.10.9"
+gpui = { workspace = true, features = ["test-support"] }

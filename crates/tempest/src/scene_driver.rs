@@ -1,0 +1,204 @@
+use gpui::{
+    App, AsyncWindowContext, Window,
+    profiler::{self, FrameEvent, FrameTimingCollector},
+};
+use std::{
+    process::Command,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+pub fn start(
+    window: &mut Window,
+    view: gpui::Entity<tempest_ui::foundation::Foundation>,
+    scene: &'static tempest_ui::state::scenes::Scene,
+    cx: &mut App,
+) {
+    profiler::set_trace_enabled(true);
+    let collector = FrameTimingCollector::new();
+    let window_id = window.window_handle().window_id();
+    let scale = window.scale_factor();
+    let executor = cx.background_executor().clone();
+    window.spawn(cx, async move |cx: &mut AsyncWindowContext| {
+        let started = Instant::now();
+        let mut collector = collector;
+        let mut submitted = None;
+        let mut steps_arranged = false;
+        let mut diagnostic_hover_arranged = false;
+        let mut definition_arranged = false;
+        let mut overlays_arranged = false;
+        let mut window_number = None;
+        let (tx, rx) = mpsc::channel();
+        executor.spawn(async move {
+            let result = Command::new("/usr/bin/swift").arg("-e")
+                .arg(include_str!("../../../scripts/window-id.swift"))
+                .arg(std::process::id().to_string()).output()
+                .map_err(|error| error.to_string()).and_then(|output| {
+                    if !output.status.success() { return Err(format!("{}: {}", output.status, String::from_utf8_lossy(&output.stderr))); }
+                    String::from_utf8_lossy(&output.stdout).trim().parse::<u32>().map_err(|error| error.to_string())
+                });
+            let _ = tx.send(result);
+        }).detach();
+        loop {
+            executor.timer(Duration::from_millis(10)).await;
+            for event in collector.collect_unseen() {
+                if let FrameEvent::Present(frame) = event
+                    && frame.window_id == window_id {
+                    submitted = Some(frame.present_end);
+                }
+            }
+            if window_number.is_none() {
+                match rx.try_recv() {
+                    Ok(Ok(id)) => window_number = Some(id),
+                    Ok(Err(error)) => { eprintln!("tempest-scene-failed: window id: {error}"); std::process::exit(1); }
+                    Err(mpsc::TryRecvError::Disconnected) => { eprintln!("tempest-scene-failed: window-id worker ended"); std::process::exit(1); }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            if !steps_arranged {
+                steps_arranged = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if scene.name != "dialog-trust" && view.trust_dialog_visible() {
+                        view.answer_folder_trust(features_main(scene), cx);
+                    }
+                    if scene.name == "dialog-trust" && !view.trust_dialog_visible() || scene.name != "dialog-trust" && view.server_trust().is_none() {
+                        return false;
+                    }
+                    arrange(scene, false, view, window, cx);
+                    true
+                })).unwrap_or(false);
+            }
+            if features_main(scene) && steps_arranged && !definition_arranged {
+                definition_arranged = cx.update(|window,cx|view.update(cx,|view,cx|view.arrange_main_definition(window,cx))).unwrap_or(false);
+            }
+            if features_main(scene) && definition_arranged && !overlays_arranged {
+                overlays_arranged = cx.update(|window,cx|view.update(cx,|view,cx| {arrange(scene,true,view,window,cx);(scene.name != "menu-context-editor" || view.editor_menu_visible()) && (scene.name != "menu-context-tab" || view.tab_menu_visible())})).unwrap_or(false);
+            }
+            if scene.name == "main" && definition_arranged && !diagnostic_hover_arranged {
+                diagnostic_hover_arranged = cx.update(|_,cx|view.update(cx,|view,cx|view.arrange_diagnostic_hover(cx))).unwrap_or(false);
+            }
+            // The callback on_next_frame runs before drawing. Read the submission
+            // journal instead, then wait for the scene's initial redraws to settle.
+            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            if let (Some(last), Some(id)) = (submitted, window_number)
+                && arranged && last.elapsed() >= Duration::from_millis(100) {
+                eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(30) {
+                let state = cx.update(|_, cx| {
+                    let view=view.read(cx);
+                    format!("steps={steps_arranged} definition={definition_arranged} hover-arranged={diagnostic_hover_arranged} documents={} tree={} syntax={} server={} codes={:?} hover={} tabs={:?}",view.documents_ready(),view.tree_scene_ready(cx),view.active_syntax_ready(),view.language_server_settled(),view.active_diagnostic_codes(),view.diagnostic_hover_visible(),view.open_document_ids())
+                });
+                eprintln!("tempest-scene-failed: 30s timeout; waiting for submitted frame / idle redraws / window id: submitted={} window={window_number:?}; state={state:?}", submitted.is_some());
+                std::process::exit(1);
+            }
+            if cx.update(|_,_| ()).is_err() { break; }
+        }
+    }).detach();
+}
+
+fn arrange(
+    scene: &tempest_ui::state::scenes::Scene,
+    overlays: bool,
+    view: &mut tempest_ui::foundation::Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<tempest_ui::foundation::Foundation>,
+) {
+    use tempest_ui::state::scenes::Step;
+    let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
+    for step in scene.steps {
+        if features_main(scene) && base_step(step) == overlays {
+            continue;
+        }
+        match step {
+            Step::NotFoundDocument => view.open_document(root.join("a.ts"), cx),
+            Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
+            Step::LargeFile => view.open_document(root.join("perf/huge.js"), cx),
+            Step::ProjectMenu => view.arrange_project_menu(cx),
+            Step::HoverRun => view.hover_tooltip_when_laid_out("toolbar-run", cx),
+            Step::TreeMenu => view.arrange_tree_menu(cx),
+            Step::EditorMenu => view.arrange_editor_menu(window, cx),
+            Step::TabMenu => view.arrange_tab_menu(cx),
+            Step::MainDocuments => view.arrange_documents(false, cx),
+            Step::Quit => view.arrange_quit(cx),
+            Step::SaveConflict => view.arrange_save_conflict(cx),
+            Step::DirtyClose => {
+                if let Some(id) = view.open_document_ids().first().copied() {
+                    view.close_document(id, cx);
+                }
+            }
+            Step::ToggleProject => view.toggle_project(window, cx),
+            Step::ShowShell => view.show_shell(cx),
+            Step::MainTree => view.arrange_tree(tempest_ui::tree::TreeScene::Main, cx),
+            Step::StressTree => view.arrange_tree(tempest_ui::tree::TreeScene::Stress, cx),
+            Step::LongNameTree => view.arrange_tree(tempest_ui::tree::TreeScene::LongName, cx),
+            Step::FocusEditor => view.focus_editor(window, cx),
+            Step::HoverBack => view.hover_tooltip_when_laid_out("back", cx),
+            Step::ShowSpecimen => view.show_specimen(cx),
+        }
+    }
+}
+
+fn features_main(scene: &tempest_ui::state::scenes::Scene) -> bool {
+    scene.name != "dialog-trust"
+        && scene
+            .steps
+            .contains(&tempest_ui::state::scenes::Step::MainDocuments)
+}
+fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
+    use tempest_ui::state::scenes::Step;
+    matches!(
+        step,
+        Step::ShowShell | Step::MainTree | Step::MainDocuments | Step::FocusEditor
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_main_derived_scene_uses_real_definition_tabs_except_the_unanswered_trust_dialog() {
+        for name in [
+            "main",
+            "dialog-quit",
+            "dialog-conflict",
+            "dialog-dirty-close",
+            "project-hidden",
+            "menu-context-tree",
+            "menu-context-editor",
+            "menu-context-tab",
+            "menu-project",
+            "tooltip-disabled",
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            assert!(features_main(scene), "{name} still uses the spine-only tab");
+        }
+        for name in ["dialog-trust", "shell", "status-not-found"] {
+            assert!(!features_main(
+                tempest_ui::state::scenes::find(name).unwrap()
+            ));
+        }
+    }
+    #[test]
+    fn main_scene_overlays_are_deferred_until_the_real_definition_has_completed() {
+        use tempest_ui::state::scenes::Step;
+        for step in [
+            Step::Quit,
+            Step::SaveConflict,
+            Step::DirtyClose,
+            Step::TreeMenu,
+            Step::EditorMenu,
+            Step::TabMenu,
+            Step::ProjectMenu,
+            Step::HoverRun,
+            Step::ToggleProject,
+        ] {
+            assert!(
+                !base_step(&step),
+                "{step:?} blocks the definition action too early"
+            );
+        }
+        for step in [Step::MainDocuments, Step::MainTree, Step::FocusEditor] {
+            assert!(base_step(&step));
+        }
+    }
+}
