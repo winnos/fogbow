@@ -72,6 +72,9 @@ pub fn render(
                 .top(relative(s.metric.dialog_top_fraction))
                 .w(length(s.metric.dialog_width))
                 .p(length(s.space.step_5))
+                .when(dialog.is_trust(), |el| {
+                    el.px(length(s.space.step_5 - a.theme.shadow.dialog.ring.width))
+                })
                 .pb(length(s.space.step_4))
                 .bg(color(c.surface_overlay))
                 .rounded(length(s.radius.lg))
@@ -88,6 +91,7 @@ pub fn render(
                         .gap(length(s.space.step_2))
                         .child(
                             svg()
+                                .debug_selector(|| "dialog-glyph".into())
                                 .path(dialog.glyph)
                                 .size(length(s.metric.icon_lg))
                                 .flex_shrink_0()
@@ -107,28 +111,50 @@ pub fn render(
                 .when_some(dialog.path.clone(), |el, path| {
                     el.child(
                         div()
-                            .pl(length(s.metric.icon_lg + s.space.step_2))
+                            .debug_selector(|| "dialog-path".into())
+                            .when(!dialog.is_trust(), |el| {
+                                el.pl(length(s.metric.icon_lg + s.space.step_2))
+                            })
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_middle()
                             .font_family(a.code_family())
                             .text_size(length(s.typography.code_sm.size))
                             .line_height(length(s.typography.code_sm.line))
                             .text_color(color(c.text_muted))
-                            .child(path),
+                            .child(
+                                div().debug_selector(|| "dialog-path-text".into()).child(
+                                    display_path(
+                                        &path,
+                                        std::env::var_os("HOME")
+                                            .as_deref()
+                                            .map(std::path::Path::new),
+                                    ),
+                                ),
+                            ),
                     )
                 })
                 .when(!dialog.body.is_empty(), |el| {
                     el.child(
                         div()
-                            .pl(length(s.metric.icon_lg + s.space.step_2))
+                            .debug_selector(|| "dialog-body".into())
+                            .when(!dialog.is_trust(), |el| {
+                                el.pl(length(s.metric.icon_lg + s.space.step_2))
+                            })
                             .flex()
                             .flex_col()
                             .gap(length(s.space.step_2))
                             .text_color(color(c.text_secondary))
-                            .children(
-                                dialog
-                                    .body
-                                    .split("\n\n")
-                                    .map(|paragraph| div().child(paragraph.to_owned())),
-                            ),
+                            .children(dialog.body.split("\n\n").enumerate().map(
+                                |(index, paragraph)| {
+                                    div()
+                                        .debug_selector(move || format!("dialog-paragraph-{index}"))
+                                        .child(
+                                            StyledText::new(paragraph.to_owned())
+                                                .with_runs(body_runs(paragraph, a)),
+                                        )
+                                },
+                            )),
                     )
                 })
                 .child(
@@ -141,4 +167,97 @@ pub fn render(
                 ),
         )
         .into_any_element()
+}
+
+fn display_path(path: &str, home: Option<&std::path::Path>) -> String {
+    home.and_then(|home| std::path::Path::new(path).strip_prefix(home).ok())
+        .map(|relative| {
+            if relative.as_os_str().is_empty() {
+                "~".into()
+            } else {
+                format!("~/{}", relative.display())
+            }
+        })
+        .unwrap_or_else(|| path.into())
+}
+fn body_runs(text: &str, a: &ThemeAdapter) -> Vec<TextRun> {
+    let normal = |len, code| TextRun {
+        len,
+        font: a.font(code, &a.scales.typography.ui_md, false),
+        color: color(a.theme.color.text_secondary),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    if let Some(start) = text.find("node_modules") {
+        vec![
+            normal(start, false),
+            normal("node_modules".len(), true),
+            normal(text.len() - start - "node_modules".len(), false),
+        ]
+    } else {
+        vec![normal(text.len(), false)]
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{body_runs, display_path};
+    use crate::{
+        input::tests::setup,
+        state::{dialog::Dialog, theme::Appearance},
+        theme_adapter::{ThemeAdapter, length},
+    };
+    use gpui::TestAppContext;
+    #[test]
+    fn home_path_is_abbreviated_only_at_a_component_boundary() {
+        let home = std::path::Path::new("/Users/test");
+        assert_eq!(
+            display_path("/Users/test/projects/ts-sample", Some(home)),
+            "~/projects/ts-sample"
+        );
+        assert_eq!(
+            display_path("/Users/test-other/a", Some(home)),
+            "/Users/test-other/a"
+        );
+    }
+    #[test]
+    fn node_modules_uses_code_font_in_trust_body() {
+        let a = ThemeAdapter::new(Appearance::Dark);
+        let text = "folder (node_modules) to show errors";
+        let runs = body_runs(text, &a);
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs[1].len, "node_modules".len());
+        assert_eq!(runs[1].font.family, a.code_family());
+    }
+    #[gpui::test]
+    fn trust_body_aligns_with_glyph_and_long_path_stays_on_one_line(cx: &mut TestAppContext) {
+        let (_temp, owner, mut v) = setup(cx, b"x");
+        owner.update(&mut v, |view, cx| {
+            view.dialog = Some(Dialog::trust(format!(
+                "/Users/test/{}/ts-sample",
+                "long-directory/".repeat(20)
+            )));
+            cx.notify();
+        });
+        v.run_until_parked();
+        let panel = v.debug_bounds("modal-panel").unwrap();
+        let body = v.debug_bounds("dialog-body").unwrap();
+        let paragraph = v.debug_bounds("dialog-paragraph-0").unwrap();
+        let glyph = v.debug_bounds("dialog-glyph").unwrap();
+        assert_eq!(glyph.origin.x - panel.origin.x, length(20.));
+        assert_eq!(paragraph.origin.x, glyph.origin.x);
+        let path_text = v.debug_bounds("dialog-path-text").unwrap();
+        assert_eq!(path_text.origin.x, glyph.origin.x);
+        let path = v.debug_bounds("dialog-path").unwrap();
+        assert_eq!(path.size.height, length(18.));
+        assert!(body.right() <= panel.right());
+        owner.read_with(&v, |view, cx| {
+            let element = super::render(
+                view.dialog.as_ref().unwrap(),
+                cx.global::<ThemeAdapter>(),
+                |_, _, _| {},
+            );
+            drop(element);
+        });
+    }
 }
