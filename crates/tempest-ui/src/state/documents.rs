@@ -241,12 +241,47 @@ impl Documents {
                 .into_owned(),
         )
     }
+    /// The disk reader supplies text; apply it through the same edit boundary as typing.
+    pub fn complete_reload(
+        &mut self,
+        id: DocumentId,
+        version: u64,
+        opened: OpenedFile,
+    ) -> Result<(), String> {
+        let doc = self.get_mut(id).ok_or("The document was closed")?;
+        if doc.version != version {
+            return Err("The document changed while reloading".into());
+        }
+        if let Some(reason) = opened.disk.read_only_reason() {
+            return Err(reason.to_owned());
+        }
+        let buffer = doc.buffer.as_ref().ok_or("The file is still loading")?;
+        let tx = Transaction::new(
+            vec![tempest_text::Change::new(
+                0..buffer.len_bytes(),
+                opened.buffer.to_string(),
+            )],
+            doc.selections.clone(),
+            SelectionSet::caret(0),
+        );
+        doc.history.break_group();
+        doc.apply(&tx, EditKind::Isolated, Duration::ZERO)?;
+        doc.buffer
+            .as_mut()
+            .unwrap()
+            .set_line_ending(opened.buffer.line_ending());
+        doc.file = Some(opened.disk);
+        doc.saved_history_version = doc.history.version();
+        doc.dirty = false;
+        *doc.viewport.borrow_mut() = Default::default();
+        Ok(())
+    }
     pub fn complete_save(
         &mut self,
         id: DocumentId,
         history_version: u64,
         result: Result<FileState, (FileState, SaveError)>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, SaveError> {
         let Some(doc) = self.get_mut(id) else {
             return Ok(false);
         };
@@ -259,7 +294,7 @@ impl Documents {
             }
             Err((disk, error)) => {
                 doc.file = Some(disk);
-                Err(error.to_string())
+                Err(error)
             }
         }
     }
@@ -286,6 +321,34 @@ mod tests {
             EditKind::Isolated,
             Duration::ZERO,
         )
+    }
+    #[test]
+    fn stale_or_read_only_reload_cannot_replace_document_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "original").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        edit(docs.get_mut(id).unwrap()).unwrap();
+        std::fs::write(&path, "disk").unwrap();
+        assert!(
+            docs.complete_reload(id, 0, tempest_project::open_file(&path).unwrap())
+                .is_err()
+        );
+        assert_eq!(
+            docs.get(id).unwrap().buffer.as_ref().unwrap().to_string(),
+            "xoriginal"
+        );
+        let doc = docs.get_mut(id).unwrap();
+        doc.read_only_reason = Some("Read-only target".into());
+        assert!(
+            docs.complete_reload(id, 1, tempest_project::open_file(&path).unwrap())
+                .is_err()
+        );
+        let doc = docs.get(id).unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "xoriginal");
+        assert!(doc.dirty);
+        assert_eq!(doc.version, 1);
     }
     #[test]
     fn tree_opened_tab_stays_editable_after_a_jump_to_it() {

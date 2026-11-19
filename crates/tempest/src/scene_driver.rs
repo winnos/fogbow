@@ -78,7 +78,7 @@ pub fn start(
             }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
-            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
@@ -116,6 +116,7 @@ fn arrange(
             Step::HoverRun => view.hover_tooltip_when_laid_out("toolbar-run", cx),
             Step::TreeMenu => view.arrange_tree_menu(cx),
             Step::MainDocuments => view.arrange_documents(false, cx),
+            Step::SaveConflict => view.arrange_save_conflict(cx),
             Step::DirtyClose => {if let Some(id)=view.open_document_ids().first().copied() {view.close_document(id,cx);}},
             Step::ToggleProject => view.toggle_project(window, cx),
             Step::ShowShell => view.show_shell(cx),
@@ -141,7 +142,7 @@ mod tests {
     use super::*;
     #[test]
     fn every_main_derived_scene_uses_real_definition_tabs_except_the_unanswered_trust_dialog() {
-        for name in ["main","dialog-dirty-close","project-hidden","menu-context-tree","menu-project","tooltip-disabled"] {
+        for name in ["main","dialog-conflict","dialog-dirty-close","project-hidden","menu-context-tree","menu-project","tooltip-disabled"] {
             let scene=tempest_ui::state::scenes::find(name).unwrap();
             assert!(features_main(scene),"{name} still uses the spine-only tab");
         }
@@ -150,7 +151,7 @@ mod tests {
     #[test]
     fn main_scene_overlays_are_deferred_until_the_real_definition_has_completed() {
         use tempest_ui::state::scenes::Step;
-        for step in [Step::DirtyClose,Step::TreeMenu,Step::ProjectMenu,Step::HoverRun,Step::ToggleProject] {assert!(!base_step(&step),"{step:?} blocks the definition action too early");}
+        for step in [Step::SaveConflict,Step::DirtyClose,Step::TreeMenu,Step::ProjectMenu,Step::HoverRun,Step::ToggleProject] {assert!(!base_step(&step),"{step:?} blocks the definition action too early");}
         for step in [Step::MainDocuments,Step::MainTree,Step::FocusEditor] {assert!(base_step(&step));}
     }
 }

@@ -12,6 +12,7 @@ pub enum Step {
     ToggleProject,
     MainDocuments,
     DirtyClose,
+    SaveConflict,
     TreeMenu,
     ProjectMenu,
     HoverRun,
@@ -107,6 +108,18 @@ pub const SCENES: &[Scene] = &[
             Step::MainDocuments,
             Step::FocusEditor,
             Step::TreeMenu,
+        ],
+    },
+    Scene {
+        name: "dialog-conflict",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::SaveConflict,
         ],
     },
     Scene {

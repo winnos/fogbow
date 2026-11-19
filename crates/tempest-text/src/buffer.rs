@@ -74,6 +74,11 @@ impl Buffer {
         self.line_ending
     }
 
+    /// Reload can adopt the disk format after applying its text transaction.
+    pub fn set_line_ending(&mut self, line_ending: LineEnding) {
+        self.line_ending = line_ending;
+    }
+
     pub fn snapshot(&self) -> Self {
         self.clone()
     }

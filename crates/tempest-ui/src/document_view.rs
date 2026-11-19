@@ -105,6 +105,7 @@ impl Foundation {
             self.answer_folder_trust(choice == Choice::Trust, cx);
             return;
         }
+        let close = self.dialog.as_ref().is_some_and(|d| d.close_after_save);
         let id = self.dialog.as_ref().and_then(|d| d.document);
         match (id, choice) {
             (Some(id), Choice::DontSave) => {
@@ -113,25 +114,34 @@ impl Foundation {
                 self.dialog = None;
             }
             (Some(id), Choice::Save) => {
-                self.save_document_for_close(id, cx);
+                self.start_save(id, true, false, cx);
             }
+            (Some(id), Choice::Overwrite) => self.start_save(id, close, true, cx),
+            (Some(id), Choice::Reload) => self.reload_document(id, cx),
             _ => self.dialog = None,
         }
         self.ensure_active_tab_visible();
         self.reset_caret(cx);
         cx.notify();
     }
-    fn save_document_for_close(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+    pub fn save_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        if self.dialog.is_some() {
+            return;
+        }
+        self.break_edit_run();
+        self.start_save(id, false, false, cx);
+    }
+    fn start_save(&mut self, id: DocumentId, close: bool, force: bool, cx: &mut Context<Self>) {
         let Some(doc) = self.documents.get_mut(id) else {
             return;
         };
         if doc.read_only_reason.is_some() {
             return;
         }
-        let Some(mut disk) = doc.file.take() else {
+        let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
             return;
         };
-        let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
+        let Some(mut disk) = doc.file.take() else {
             return;
         };
         let version = doc.history.version();
@@ -140,7 +150,7 @@ impl Foundation {
             dialog.busy = true;
         }
         let task = cx.background_executor().spawn(async move {
-            match disk.save(&buffer, false) {
+            match disk.save(&buffer, force) {
                 Ok(_) => Ok(disk),
                 Err(error) => Err((disk, error)),
             }
@@ -151,19 +161,122 @@ impl Foundation {
                 match this.documents.complete_save(id, version, result) {
                     Ok(true) => {
                         this.language_server_saved(id, cx);
-                        this.documents.close(id);
+                        if close {
+                            this.documents.close(id);
+                        }
                         this.dialog = None;
                     }
                     Ok(false) => {
                         this.language_server_saved(id, cx);
                         this.dialog = None;
                     }
+                    Err(tempest_project::SaveError::Conflict) => {
+                        if let Some(doc) = this.documents.get(id) {
+                            this.dialog = Some(Dialog::conflict(
+                                id,
+                                &doc.name(),
+                                this.document_path(id),
+                                close,
+                            ));
+                            this.tooltips.hide_on_input();
+                            this.diagnostic_hover.hide();
+                        }
+                    }
                     Err(error) => {
-                        this.dialog = Some(Dialog::notice("Could not save file".into(), error))
+                        this.dialog = Some(Dialog::notice(
+                            "Could not save file".into(),
+                            error.to_string(),
+                        ))
                     }
                 };
                 this.ensure_active_tab_visible();
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn document_path(&self, id: DocumentId) -> String {
+        let doc = self.documents.get(id).expect("open document");
+        doc.path
+            .strip_prefix(self.project_root.as_ref().unwrap_or(&doc.path))
+            .unwrap_or(&doc.path)
+            .to_string_lossy()
+            .into_owned()
+    }
+    fn reload_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.get_mut(id) else {
+            return;
+        };
+        let Some(disk) = doc.file.take() else {
+            return;
+        };
+        let version = doc.version;
+        if let Some(dialog) = &mut self.dialog {
+            dialog.busy = true;
+        }
+        let task = cx.background_executor().spawn(async move {
+            let result = tempest_project::open_file_with_limit(
+                disk.key().path(),
+                crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
+            );
+            (disk, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (disk, result) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(doc) = this.documents.get_mut(id) else {
+                    return;
+                };
+                doc.file = Some(disk);
+                let result = result
+                    .map_err(|e| e.to_string())
+                    .and_then(|opened| this.documents.complete_reload(id, version, opened));
+                this.dialog = result
+                    .err()
+                    .map(|e| Dialog::notice("Could not reload file".into(), e));
+                this.request_syntax(id, Vec::new(), cx);
+                this.sync_language_server(cx);
+                this.reset_caret(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    pub fn save_conflict_visible(&self) -> bool {
+        self.dialog
+            .as_ref()
+            .is_some_and(|d| d.is_conflict() && !d.busy)
+    }
+    pub fn arrange_save_conflict(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.documents.active() else {
+            return;
+        };
+        let id = doc.id;
+        let path = doc.path.clone();
+        let task = cx.background_executor().spawn(async move {
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(path)?
+                .write_all(b"\n// External change\n")
+        });
+        cx.spawn(async move |this, cx| {
+            let result: std::io::Result<()> = task.await;
+            let _ = this.update(cx, |this, cx| {
+                result.expect("scene external change");
+                let doc = this.documents.get_mut(id).expect("scene document");
+                let end = doc.buffer.as_ref().unwrap().len_bytes();
+                doc.apply(
+                    &tempest_text::Transaction::new(
+                        vec![tempest_text::Change::new(end..end, " ")],
+                        doc.selections.clone(),
+                        doc.selections.clone(),
+                    ),
+                    tempest_text::EditKind::Isolated,
+                    std::time::Duration::ZERO,
+                )
+                .expect("scene edit");
+                this.save_document(id, cx);
             });
         })
         .detach();

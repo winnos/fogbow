@@ -7,6 +7,8 @@ pub enum Choice {
     Cancel,
     Trust,
     DontTrust,
+    Reload,
+    Overwrite,
 }
 #[derive(Debug, Clone)]
 pub struct Button {
@@ -17,6 +19,7 @@ pub struct Button {
 #[derive(Debug, Clone)]
 pub struct Dialog {
     pub busy: bool,
+    pub close_after_save: bool,
     pub glyph: &'static str,
     pub title: String,
     pub path: Option<String>,
@@ -29,6 +32,7 @@ impl Dialog {
     pub fn trust(path: String) -> Self {
         Self {
             busy: false,
+            close_after_save: false,
             glyph: "icons/shield-check.svg",
             title: "Trust this folder?".into(),
             path: Some(path),
@@ -49,6 +53,7 @@ impl Dialog {
     pub fn notice(title: String, body: String) -> Self {
         Self {
             busy: false,
+            close_after_save: false,
             glyph: "icons/info.svg",
             title,
             path: None,
@@ -65,6 +70,7 @@ impl Dialog {
     pub fn dirty(id: super::documents::DocumentId, name: &str, path: String) -> Self {
         Self {
             busy: false,
+            close_after_save: false,
             glyph: "icons/save.svg",
             title: format!("Save changes to \"{name}\"?"),
             path: Some(path),
@@ -90,6 +96,40 @@ impl Dialog {
             document: Some(id),
         }
     }
+    pub fn conflict(
+        id: super::documents::DocumentId,
+        name: &str,
+        path: String,
+        close: bool,
+    ) -> Self {
+        Self {
+            busy: false,
+            close_after_save: close,
+            glyph: "icons/shield-exclamation-point.svg",
+            title: format!("\"{name}\" changed on disk"),
+            path: Some(path),
+            body: "Reload the disk version, or overwrite it with your changes.".into(),
+            buttons: vec![
+                Button {
+                    choice: Choice::Reload,
+                    title: "Reload",
+                    primary: false,
+                },
+                Button {
+                    choice: Choice::Overwrite,
+                    title: "Overwrite",
+                    primary: true,
+                },
+            ],
+            focused: 1,
+            document: Some(id),
+        }
+    }
+    pub fn is_conflict(&self) -> bool {
+        self.buttons
+            .first()
+            .is_some_and(|b| b.choice == Choice::Reload)
+    }
     pub fn key(&mut self, key: &str, command: bool, shift: bool) -> Option<Choice> {
         if self.busy {
             return None;
@@ -102,7 +142,9 @@ impl Dialog {
             } else {
                 Choice::Ok
             }),
-            "enter" => Some(if self.is_trust() {
+            "enter" => Some(if self.is_conflict() {
+                Choice::Overwrite
+            } else if self.is_trust() {
                 self.buttons[self.focused].choice
             } else if self.document.is_some() {
                 Choice::Save
@@ -110,7 +152,9 @@ impl Dialog {
                 Choice::Ok
             }),
             "space" => Some(self.buttons[self.focused].choice),
-            "d" if command && self.document.is_some() => Some(Choice::DontSave),
+            "d" if command && self.document.is_some() && !self.is_conflict() => {
+                Some(Choice::DontSave)
+            }
             "tab" => {
                 self.focused = (self.focused
                     + self.buttons.len()
@@ -125,6 +169,19 @@ impl Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn conflict_keys_cannot_discard_or_bypass_a_busy_operation() {
+        let mut dialog = Dialog::conflict(7, "a.ts", "src/a.ts".into(), true);
+        assert_eq!(dialog.key("d", true, false), None);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::Overwrite));
+        dialog.key("tab", false, false);
+        assert_eq!(dialog.key("space", false, false), Some(Choice::Reload));
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::Overwrite));
+        assert_eq!(dialog.key("escape", false, false), Some(Choice::Cancel));
+        dialog.busy = true;
+        assert_eq!(dialog.key("enter", false, false), None);
+        assert_eq!(dialog.key("escape", false, false), None);
+    }
     #[test]
     fn trust_dialog_initial_focus_is_dont_trust() {
         let dialog = Dialog::trust("/Dự án thử".into());

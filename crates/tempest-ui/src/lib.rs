@@ -31,3 +31,6 @@ mod lsp;
 mod diagnostics;
 mod navigation;
 mod history;
+
+#[cfg(test)]
+mod save_tests;

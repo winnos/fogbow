@@ -444,6 +444,13 @@ impl Render for Foundation {
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|_, _: &actions::Quit, _, cx| cx.quit()))
             })
+            .when(ActionId::Save.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Save, _, cx| {
+                    if let Some(id) = this.documents.active {
+                        this.save_document(id, cx);
+                    }
+                }))
+            })
             .when(ActionId::CloseTab.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseTab, _, cx| {
                     if let Some(id) = this.documents.active {

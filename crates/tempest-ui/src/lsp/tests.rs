@@ -283,3 +283,76 @@ fn document_input_save_and_close_reach_the_background_session(cx: &mut TestAppCo
     assert_eq!(std::fs::read_to_string(path).unwrap(), "hiconst n = 1;\n");
     owner.read_with(&v, |view, _| assert!(view.documents.tabs.is_empty()));
 }
+
+#[gpui::test]
+fn reload_conflict_resyncs_the_server_and_save_sends_did_save(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    let path = fixture.root.join("a.ts");
+    std::fs::write(&path, "const old = 1;\n").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(path.clone(), cx);
+        view.respond_dialog(Choice::Trust, cx);
+    });
+    wait(&mut v, || {
+        fixture
+            .messages()
+            .iter()
+            .any(|m| m["method"] == "textDocument/didOpen")
+    });
+    v.run_until_parked();
+    v.simulate_input("x");
+    v.run_until_parked();
+    std::fs::write(&path, "const disk = 'tiếng';\n").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    assert!(owner.read_with(&v, |view, _| {
+        view.dialog.as_ref().is_some_and(|d| d.is_conflict())
+    }));
+    v.simulate_keystrokes("tab space");
+    v.run_until_parked();
+    wait(&mut v, || {
+        fixture
+            .messages()
+            .iter()
+            .filter(|m| m["method"] == "textDocument/didChange")
+            .count()
+            >= 2
+    });
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    wait(&mut v, || {
+        fixture
+            .messages()
+            .iter()
+            .any(|m| m["method"] == "textDocument/didSave")
+    });
+    shutdown(&owner, &mut v);
+    let messages = fixture.messages();
+    let change = messages
+        .iter()
+        .rposition(|m| m["method"] == "textDocument/didChange")
+        .unwrap();
+    let save = messages
+        .iter()
+        .position(|m| m["method"] == "textDocument/didSave")
+        .unwrap();
+    assert!(change < save);
+    assert_eq!(
+        messages[change]["params"]["contentChanges"][0]["text"],
+        "const disk = 'tiếng';\n"
+    );
+    let versions: Vec<_> = messages
+        .iter()
+        .filter(|m| m["method"] == "textDocument/didChange")
+        .map(|m| m["params"]["textDocument"]["version"].as_i64().unwrap())
+        .collect();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[1], versions[0] + 1);
+}

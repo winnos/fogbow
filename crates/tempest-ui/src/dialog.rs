@@ -91,7 +91,11 @@ pub fn render(
                                 .path(dialog.glyph)
                                 .size(length(s.metric.icon_lg))
                                 .flex_shrink_0()
-                                .text_color(color(c.accent_fg)),
+                                .text_color(color(if dialog.is_conflict() {
+                                    c.diag_warning
+                                } else {
+                                    c.accent_fg
+                                })),
                         )
                         .child(
                             div()
