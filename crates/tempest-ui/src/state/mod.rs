@@ -31,5 +31,6 @@ pub mod input;
 pub mod line_input;
 pub mod lsp;
 pub mod navigation;
+pub mod popup;
 pub mod syntax;
 pub mod trust;
