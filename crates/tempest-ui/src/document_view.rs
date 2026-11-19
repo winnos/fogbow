@@ -78,6 +78,7 @@ impl Foundation {
         self.documents.tabs.iter().map(|doc| doc.id).collect()
     }
     pub fn close_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        self.navigation.invalidate();
         self.commit_composition();
         if self.dialog.is_some() {
             return;

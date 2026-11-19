@@ -124,8 +124,15 @@ impl Foundation {
         });
         self.tooltips.hide_on_input();
         cx.spawn(async move |this, cx| {
-            match incoming.await {
-                Ok(Ok(Some(target))) => {
+            let outcome =
+                match futures::future::select(Box::pin(incoming), Box::pin(request.cancelled()))
+                    .await
+                {
+                    futures::future::Either::Left((result, _)) => Some(result),
+                    futures::future::Either::Right(_) => None,
+                };
+            match outcome {
+                Some(Ok(Ok(Some(target)))) => {
                     let needs_read = this
                         .update(cx, |this, cx| {
                             if !this.definition_current(&request) {
@@ -174,7 +181,7 @@ impl Foundation {
                         });
                     }
                 }
-                Ok(Err(error)) => eprintln!("tempest-definition-failed: {error}"),
+                Some(Ok(Err(error))) => eprintln!("tempest-definition-failed: {error}"),
                 _ => (),
             }
             let _ = this.update(cx, |this, cx| {

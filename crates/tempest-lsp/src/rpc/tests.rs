@@ -205,6 +205,7 @@ fn cancelled_requests_release_pending_entries_and_ignore_late_responses() {
         request.abort();
         assert!(request.await.unwrap_err().is_cancelled());
         assert!(router.state.pending.lock().unwrap().requests.is_empty());
+        assert_eq!(server.receive().await.unwrap().unwrap(), json!({"jsonrpc":"2.0", "method":"$/cancelRequest", "params":{"id":sent["id"]}}));
         server
             .send(json!({"jsonrpc":"2.0", "id":sent["id"], "result":null}))
             .await

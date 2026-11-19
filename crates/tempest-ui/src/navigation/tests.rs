@@ -417,3 +417,38 @@ fn editor_menu_definition_uses_the_clicked_position_and_shared_action(cx: &mut T
     });
     shutdown(&owner, &mut v);
 }
+
+#[gpui::test]
+fn invalidation_releases_a_never_replying_definition(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = setup(cx);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_definition(cx)));
+    requested(&fixture, &mut v, 1);
+    owner.update(&mut v, |view, cx| view.select_at(4, false, false, cx));
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !fixture
+        .messages()
+        .iter()
+        .any(|m| m["method"] == "$/cancelRequest")
+    {
+        v.run_until_parked();
+        assert!(
+            Instant::now() < deadline,
+            "RPC cancellation did not reach server"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn closing_origin_releases_a_never_replying_definition(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = setup(cx);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_definition(cx)));
+    requested(&fixture, &mut v, 1);
+    owner.update(&mut v, |view, cx| {
+        view.close_document(view.documents.active.unwrap(), cx)
+    });
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    shutdown(&owner, &mut v);
+}

@@ -242,7 +242,7 @@ async fn run(
                         byte,
                         version,
                         generation,
-                        reply,
+                        mut reply,
                     } => {
                         if let Some(connection) = documents.connection().cloned()
                             && connection.generation == generation
@@ -251,7 +251,7 @@ async fn run(
                         {
                             let position = connection.encoding.position(buffer, byte);
                             tokio::spawn(async move {
-                                let result = async {
+                                let request = async {
                                     let uri = tempest_lsp::sync::key_to_uri(&key)?;
                                     let encoding = connection.encoding;
                                     let targets =
@@ -268,8 +268,24 @@ async fn run(
                                             })
                                         })
                                         .transpose()
-                                }
-                                .await;
+                                };
+                                let result = match select(
+                                    Box::pin(tokio::time::timeout(
+                                        std::time::Duration::from_secs(10),
+                                        request,
+                                    )),
+                                    Box::pin(reply.closed()),
+                                )
+                                .await
+                                {
+                                    Either::Left((Ok(result), _)) => result,
+                                    Either::Left((Err(_), _)) => {
+                                        Err(tempest_lsp::rpc::Error::Protocol(
+                                            "Definition request timed out".into(),
+                                        ))
+                                    }
+                                    Either::Right(_) => return,
+                                };
                                 let _ = reply.send(result);
                             });
                         } else {

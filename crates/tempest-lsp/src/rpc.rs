@@ -305,7 +305,19 @@ struct RequestGuard {
 impl Drop for RequestGuard {
     fn drop(&mut self) {
         if let Some(state) = self.state.upgrade() {
-            state.pending.lock().unwrap().requests.remove(&self.id);
+            let cancelled = state
+                .pending
+                .lock()
+                .unwrap()
+                .requests
+                .remove(&self.id)
+                .is_some();
+            if cancelled {
+                let _ = state.enqueue(Outgoing {
+                    message: call("$/cancelRequest", json!({"id": self.id})),
+                    sent: None,
+                });
+            }
         }
     }
 }

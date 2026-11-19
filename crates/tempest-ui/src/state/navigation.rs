@@ -5,16 +5,25 @@ use tempest_text::SelectionSet;
 
 #[derive(Clone)]
 pub struct Request {
+    cancelled: tokio::sync::watch::Receiver<()>,
     epoch: u64,
     origin: Option<(DocumentId, u64, SelectionSet)>,
     pub generation: u64,
 }
+impl Request {
+    pub async fn cancelled(&self) {
+        let mut receiver = self.cancelled.clone();
+        let _ = receiver.changed().await;
+    }
+}
 #[derive(Default)]
 pub struct Navigation {
+    cancel: Option<tokio::sync::watch::Sender<()>>,
     epoch: u64,
 }
 impl Navigation {
     pub fn invalidate(&mut self) {
+        self.cancel.take();
         self.epoch = self.epoch.wrapping_add(1);
     }
     pub fn request(&mut self, docs: &Documents, generation: u64) -> Option<Request> {
@@ -23,7 +32,10 @@ impl Navigation {
     }
     pub fn checkpoint(&mut self, docs: &Documents, generation: u64) -> Request {
         self.invalidate();
+        let (cancel, cancelled) = tokio::sync::watch::channel(());
+        self.cancel = Some(cancel);
         Request {
+            cancelled,
             epoch: self.epoch,
             generation,
             origin: docs
