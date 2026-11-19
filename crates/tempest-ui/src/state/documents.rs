@@ -159,6 +159,9 @@ impl Documents {
             .find(|d| d.path == path || d.key().is_some_and(|key| key.path() == path))
         {
             self.active = Some(doc.id);
+            if doc.buffer.is_none() && doc.error.take().is_some() {
+                return Some(OpenRequest { id: doc.id, path });
+            }
             return None;
         }
         self.next += 1;
@@ -737,5 +740,35 @@ mod tests {
         );
         assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "xoriginal");
         assert_eq!(doc.version, 3);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    #[test]
+    fn reopening_a_failed_tab_retries_the_read_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("later.ts");
+        let mut docs = Documents::default();
+        let first = docs.request_open(path.clone(), None).unwrap();
+        docs.complete_open(first.id, Err("file unavailable".into()));
+        std::fs::write(&path, "now available").unwrap();
+        let retry = docs
+            .request_open(path.clone(), None)
+            .expect("retry must request a new read");
+        assert_eq!(retry.id, first.id);
+        assert!(docs.active().unwrap().error.is_none());
+        assert!(
+            docs.request_open(path.clone(), None).is_none(),
+            "coalesce pending reads"
+        );
+        docs.complete_open(retry.id, Ok(tempest_project::open_file(&path).unwrap()));
+        assert_eq!(docs.tabs.len(), 1);
+        assert_eq!(
+            docs.active().unwrap().buffer.as_ref().unwrap().to_string(),
+            "now available"
+        );
+        assert!(docs.active().unwrap().error.is_none());
     }
 }
