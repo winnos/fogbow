@@ -536,3 +536,26 @@ fn two_servers_on_one_document_both_get_sync_and_diagnostics_stay_tagged_by_serv
         }
     });
 }
+#[test]
+fn handshake_rejects_an_unsupported_position_encoding() {
+    run(async {
+        let (client, mut peer) = FakeServer::pair();
+        let (reader, writer) = tokio::io::split(client);
+        let (router, _) = Router::start(reader, writer, None);
+        let handshake = tokio::spawn(async move {
+            handshake(&router, &options(Path::new("/test")), &found()).await
+        });
+        let init = peer.receive().await.unwrap().unwrap();
+        peer.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"capabilities":{"positionEncoding":"utf-32"}}}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            handshake.await.unwrap(),
+            Err(rpc::Error::Protocol(message)) if message.contains("utf-32")
+        ));
+        assert!(
+            !matches!(peer.receive().await, Ok(Some(message)) if message["method"] == "initialized"),
+            "initialized must not follow a rejected handshake"
+        );
+    });
+}
