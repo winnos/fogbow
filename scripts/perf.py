@@ -137,6 +137,10 @@ def readings(large, sample, tree, files=(), memory=(), busy=None):
             raise RuntimeError('busy-server scenario requires work-done progress')
         if busy.get('lsp_memory_limit_mb') is None:
             raise RuntimeError('busy-server scenario requires a server memory limit')
+        window = busy.get('scroll_window')
+        if not window or not any(start < window[1] and (end is None or end > window[0])
+                                 for start, end in busy.get('definition_requests', [])):
+            raise RuntimeError('busy-server scenario requires a pending definition during scroll')
         values['tsserver_memory_default'] = busy['lsp_memory_limit_mb']
     scrolls = [value for value in [tree, *(v for _, v in files), busy] if value]
     if scrolls:

@@ -92,8 +92,16 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     cx.update(|_, cx| view.update(cx, |view, cx| view.reveal_longest_line(cx)))
                         .ok();
                 }
-                cx.update(|window, cx| begin_scroll(window, view.clone(), Some(horizontal), cx))
-                    .ok();
+                cx.update(|window, cx| {
+                    begin_scroll(
+                        window,
+                        view.clone(),
+                        Some(horizontal),
+                        scene == "perf-busy",
+                        cx,
+                    )
+                })
+                .ok();
                 cx.background_executor()
                     .timer(Duration::from_millis(10_100))
                     .await;
@@ -292,7 +300,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         fail("huge directory rows submission");
                     }
                 }
-                cx.update(|window, cx| begin_scroll(window, view.clone(), None, cx))
+                cx.update(|window, cx| begin_scroll(window, view.clone(), None, false, cx))
                     .ok();
                 cx.background_executor()
                     .timer(Duration::from_millis(10_100))
@@ -306,24 +314,47 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
         })
         .detach();
 }
-fn begin_scroll(window: &mut Window, view: Entity<Foundation>, editor: Option<bool>, cx: &mut App) {
+fn begin_scroll(
+    window: &mut Window,
+    view: Entity<Foundation>,
+    editor: Option<bool>,
+    request_definition: bool,
+    cx: &mut App,
+) {
     let start = Instant::now();
     let at = measurement::at(start);
     measurement::record(|m| m.scroll_window = Some((at, at + 10_000.)));
-    scroll_frame(window, view, start, editor, cx);
+    scroll_frame(window, view, start, editor, request_definition, cx);
 }
 fn scroll_frame(
     window: &mut Window,
     view: Entity<Foundation>,
     start: Instant,
     editor: Option<bool>,
+    request_definition: bool,
     _cx: &mut App,
 ) {
     window.on_next_frame(move |window, cx| {
         require_foreground(window);
         let elapsed = start.elapsed().as_secs_f32();
         if elapsed >= 10. {
+            if request_definition {
+                fail("ready connection for pending definition");
+            }
             return;
+        }
+        let requested = request_definition
+            && view.update(cx, |view, cx| {
+                if !view.language_server_ready() {
+                    return false;
+                }
+                // The pinned checker fixture starts with this import prefix; request
+                // on its first imported identifier, rather than on the keyword.
+                view.select_at("import {\n    ".len(), false, false, cx);
+                view.go_to_definition(cx)
+            });
+        if requested {
+            eprintln!("tempest-perf-definition-requested");
         }
         view.update(cx, |view, cx| {
             if let Some(horizontal) = editor {
@@ -332,7 +363,14 @@ fn scroll_frame(
                 view.scroll_tree(elapsed * 3_000., cx)
             }
         });
-        scroll_frame(window, view, start, editor, cx);
+        scroll_frame(
+            window,
+            view,
+            start,
+            editor,
+            request_definition && !requested,
+            cx,
+        );
     });
 }
 fn fail(waiting: &str) -> ! {

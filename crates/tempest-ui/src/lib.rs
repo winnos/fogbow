@@ -29,3 +29,4 @@ mod syntax;
 mod trust;
 mod lsp;
 mod diagnostics;
+mod navigation;

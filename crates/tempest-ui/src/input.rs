@@ -61,6 +61,7 @@ impl Foundation {
         self.input.epoch.elapsed()
     }
     pub(crate) fn break_edit_run(&mut self) {
+        self.navigation.invalidate();
         self.commit_composition();
         if let Some(doc) = self
             .documents
@@ -73,6 +74,7 @@ impl Foundation {
         self.input.drag = None;
     }
     pub(crate) fn reset_caret(&mut self, cx: &mut Context<Self>) {
+        self.navigation.invalidate();
         self.input.blink.reset(self.input.epoch.elapsed());
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
         let pause = Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.);
@@ -134,13 +136,7 @@ impl Foundation {
         self.input.goal = None;
         self.reset_caret(cx);
     }
-    pub(crate) fn select_at(
-        &mut self,
-        byte: usize,
-        extend: bool,
-        word: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn select_at(&mut self, byte: usize, extend: bool, word: bool, cx: &mut Context<Self>) {
         if let Some(doc) = self
             .documents
             .active

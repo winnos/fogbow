@@ -24,6 +24,9 @@ pub struct Foundation {
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
     pub(crate) diagnostic_targets: Vec<crate::state::diagnostics::Target>,
     pub(crate) diagnostic_card_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
+    pub(crate) definition_scene: crate::navigation::DefinitionScene,
+    pub(crate) definition_pending: usize,
+    pub(crate) navigation: crate::state::navigation::Navigation,
     pub(crate) lsp_environment: crate::state::lsp::Environment,
     pub(crate) lsp_shutdown_started: bool,
     pub(crate) lsp_session: Option<crate::state::lsp::Session>,
@@ -71,6 +74,9 @@ impl Foundation {
             dialog: None,
             folder_trust: None,
             lsp_environment: Default::default(),
+            navigation: Default::default(),
+            definition_pending: 0,
+            definition_scene: Default::default(),
             diagnostic_hover: Default::default(),
             diagnostic_targets: Vec::new(),
             diagnostic_card_bounds: Default::default(),
@@ -345,6 +351,14 @@ impl Foundation {
                 .documents
                 .active()
                 .is_some_and(|d| d.history.can_redo()),
+            server_ready: self.language_server_ready()
+                && self.documents.active().is_some_and(|doc| {
+                    self.lsp_attached.contains_key(&doc.id) && doc.server_snapshot().is_some()
+                }),
+            large_file: self
+                .documents
+                .active()
+                .is_some_and(|doc| !doc.mode.language_features_enabled()),
             tab_count: self.documents.tabs.len(),
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             ..Default::default()
@@ -405,6 +419,14 @@ impl Render for Foundation {
                     }
                 }))
             })
+            .when(
+                ActionId::GoToDefinition.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::GoToDefinition, _, cx| {
+                        this.go_to_definition(cx);
+                    }))
+                },
+            )
             .when(ActionId::Project.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Project, window, cx| {
                     this.toggle_project(window, cx)

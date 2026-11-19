@@ -29,8 +29,20 @@ pub enum Command {
         records: Vec<AppliedTransaction>,
         version: u64,
     },
+    Definition {
+        key: DocumentKey,
+        byte: usize,
+        version: u64,
+        generation: u64,
+        reply: oneshot::Sender<Result<Option<DefinitionTarget>, tempest_lsp::rpc::Error>>,
+    },
     Save(DocumentKey),
     Close(DocumentKey),
+}
+pub struct DefinitionTarget {
+    pub key: DocumentKey,
+    pub position: tempest_lsp::sync::Position,
+    pub encoding: Encoding,
 }
 pub enum Event {
     State {
@@ -223,6 +235,46 @@ async fn run(
                         versions.insert(key.clone(), version);
                         acknowledge(&documents, &key, version);
                         result
+                    }
+                    Command::Definition {
+                        key,
+                        byte,
+                        version,
+                        generation,
+                        reply,
+                    } => {
+                        if let Some(connection) = documents.connection().cloned()
+                            && connection.generation == generation
+                            && versions.get(&key) == Some(&version)
+                            && let Some(buffer) = documents.buffer(&key)
+                        {
+                            let position = connection.encoding.position(buffer, byte);
+                            tokio::spawn(async move {
+                                let result = async {
+                                    let uri = tempest_lsp::sync::key_to_uri(&key)?;
+                                    let encoding = connection.encoding;
+                                    let targets =
+                                        tempest_lsp::definition::request(connection, uri, position)
+                                            .await?;
+                                    targets
+                                        .into_iter()
+                                        .next()
+                                        .map(|target| {
+                                            Ok(DefinitionTarget {
+                                                key: uri_to_key(&target.uri)?,
+                                                position: target.range.start,
+                                                encoding,
+                                            })
+                                        })
+                                        .transpose()
+                                }
+                                .await;
+                                let _ = reply.send(result);
+                            });
+                        } else {
+                            let _ = reply.send(Ok(None));
+                        }
+                        Ok(())
                     }
                     Command::Save(key) => documents.save(&key).await,
                     Command::Close(key) => {

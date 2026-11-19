@@ -953,7 +953,11 @@ impl Element for EditorElement {
                 }
                 this.focus_editor(window, cx);
                 this.select_at(byte, event.modifiers.shift, event.click_count == 2, cx);
-                this.input.drag = Some(document);
+                if event.modifiers.platform {
+                    this.go_to_definition(cx);
+                } else {
+                    this.input.drag = Some(document);
+                }
                 cx.notify();
             });
             cx.stop_propagation();

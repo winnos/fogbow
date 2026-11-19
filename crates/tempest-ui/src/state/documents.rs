@@ -125,9 +125,6 @@ impl Documents {
             .iter_mut()
             .find(|d| d.path == path || d.key().is_some_and(|key| key.path() == path))
         {
-            if read_only_reason.is_some() {
-                doc.read_only_reason = read_only_reason;
-            }
             self.active = Some(doc.id);
             return None;
         }
@@ -160,6 +157,9 @@ impl Documents {
         let Some(index) = self.tabs.iter().position(|d| d.id == id) else {
             return;
         };
+        if self.tabs[index].buffer.is_some() {
+            return;
+        }
         match result {
             Ok(opened) => {
                 if let Some(existing) = self
@@ -168,11 +168,7 @@ impl Documents {
                     .find(|d| d.id != id && d.key() == Some(opened.disk.key()))
                     .map(|d| d.id)
                 {
-                    let reason = self.tabs[index].read_only_reason.clone();
                     self.tabs.remove(index);
-                    if reason.is_some() {
-                        self.get_mut(existing).unwrap().read_only_reason = reason;
-                    }
                     if self.active == Some(id) {
                         self.active = Some(existing);
                     }
@@ -292,6 +288,42 @@ mod tests {
         )
     }
     #[test]
+    fn tree_opened_tab_stays_editable_after_a_jump_to_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("node_modules/pkg/index.d.ts");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "declare const n: number;").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let canonical = docs.get(id).unwrap().path.clone();
+        assert!(
+            docs.request_open(canonical, Some("Definition in node_modules".into()))
+                .is_none()
+        );
+        assert!(docs.get(id).unwrap().read_only_reason.is_none());
+        assert!(edit(docs.get_mut(id).unwrap()).is_ok());
+    }
+    #[test]
+    fn canonical_duplicate_preserves_the_existing_tabs_access_policy() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        let alias = temp.path().join("alias.ts");
+        std::fs::write(&path, "n").unwrap();
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        let request = docs
+            .request_open(alias.clone(), Some("Definition target".into()))
+            .unwrap();
+        docs.complete_open(
+            request.id,
+            tempest_project::open_file(alias).map_err(|e| e.to_string()),
+        );
+        assert_eq!(docs.active, Some(id));
+        assert_eq!(docs.tabs.len(), 1);
+        assert!(docs.get(id).unwrap().read_only_reason.is_none());
+    }
+    #[test]
     fn undo_to_saved_history_clears_dirty_and_redo_restores_it() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("a.ts");
@@ -398,9 +430,22 @@ mod tests {
             "a pending save can own the disk state"
         );
         docs.get_mut(normal).unwrap().file = disk;
-        docs.request_open(path, Some("Read-only definition target".into()));
+        let readonly_path = temp.path().join("readonly.ts");
+        std::fs::write(&readonly_path, "const n = 1;").unwrap();
+        let readonly = docs
+            .request_open(
+                readonly_path.clone(),
+                Some("Read-only definition target".into()),
+            )
+            .unwrap()
+            .id;
+        docs.complete_open(
+            readonly,
+            tempest_project::open_file(readonly_path).map_err(|error| error.to_string()),
+        );
+        assert!(docs.get(readonly).unwrap().read_only_reason.is_some());
         assert!(
-            docs.get(normal).unwrap().server_snapshot().is_some(),
+            docs.get(readonly).unwrap().server_snapshot().is_some(),
             "valid read-only documents can use language services"
         );
         let invalid = temp.path().join("invalid.ts");

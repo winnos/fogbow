@@ -25,6 +25,8 @@ pub fn start(
         let mut submitted = None;
         let mut steps_arranged = false;
         let mut diagnostic_hover_arranged = false;
+        let mut definition_arranged = false;
+        let mut overlays_arranged = false;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -56,28 +58,38 @@ pub fn start(
             if !steps_arranged {
                 steps_arranged = cx.update(|window, cx| view.update(cx, |view, cx| {
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
-                        view.answer_folder_trust(scene.name == "main", cx);
+                        view.answer_folder_trust(features_main(scene), cx);
                     }
                     if scene.name == "dialog-trust" && !view.trust_dialog_visible() || scene.name != "dialog-trust" && view.server_trust().is_none() {
                         return false;
                     }
-                    arrange(scene, view, window, cx);
+                    arrange(scene, false, view, window, cx);
                     true
                 })).unwrap_or(false);
             }
-            if scene.name == "main" && steps_arranged && !diagnostic_hover_arranged {
+            if features_main(scene) && steps_arranged && !definition_arranged {
+                definition_arranged = cx.update(|window,cx|view.update(cx,|view,cx|view.arrange_main_definition(window,cx))).unwrap_or(false);
+            }
+            if features_main(scene) && definition_arranged && !overlays_arranged {
+                overlays_arranged = cx.update(|window,cx|view.update(cx,|view,cx| {arrange(scene,true,view,window,cx);true})).unwrap_or(false);
+            }
+            if scene.name == "main" && definition_arranged && !diagnostic_hover_arranged {
                 diagnostic_hover_arranged = cx.update(|_,cx|view.update(cx,|view,cx|view.arrange_diagnostic_hover(cx))).unwrap_or(false);
             }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
-            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (scene.name != "main" || (view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"] && view.read(cx).diagnostic_hover_visible())) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
                 break;
             }
             if started.elapsed() >= Duration::from_secs(30) {
-                eprintln!("tempest-scene-failed: 30s timeout; waiting for submitted frame / idle redraws / window id: submitted={} window={window_number:?}", submitted.is_some());
+                let state = cx.update(|_, cx| {
+                    let view=view.read(cx);
+                    format!("steps={steps_arranged} definition={definition_arranged} hover-arranged={diagnostic_hover_arranged} documents={} tree={} syntax={} server={} codes={:?} hover={} tabs={:?}",view.documents_ready(),view.tree_scene_ready(cx),view.active_syntax_ready(),view.language_server_settled(),view.active_diagnostic_codes(),view.diagnostic_hover_visible(),view.open_document_ids())
+                });
+                eprintln!("tempest-scene-failed: 30s timeout; waiting for submitted frame / idle redraws / window id: submitted={} window={window_number:?}; state={state:?}", submitted.is_some());
                 std::process::exit(1);
             }
             if cx.update(|_,_| ()).is_err() { break; }
@@ -87,6 +99,7 @@ pub fn start(
 
 fn arrange(
     scene: &tempest_ui::state::scenes::Scene,
+    overlays: bool,
     view: &mut tempest_ui::foundation::Foundation,
     window: &mut Window,
     cx: &mut gpui::Context<tempest_ui::foundation::Foundation>,
@@ -94,6 +107,7 @@ fn arrange(
     use tempest_ui::state::scenes::Step;
     let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
     for step in scene.steps {
+        if features_main(scene) && base_step(step)==overlays {continue;}
         match step {
             Step::NotFoundDocument => view.open_document(root.join("a.ts"), cx),
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
@@ -102,7 +116,7 @@ fn arrange(
             Step::HoverRun => view.hover_tooltip_when_laid_out("toolbar-run", cx),
             Step::TreeMenu => view.arrange_tree_menu(cx),
             Step::MainDocuments => view.arrange_documents(false, cx),
-            Step::DirtyClose => view.arrange_documents(true, cx),
+            Step::DirtyClose => {if let Some(id)=view.open_document_ids().first().copied() {view.close_document(id,cx);}},
             Step::ToggleProject => view.toggle_project(window, cx),
             Step::ShowShell => view.show_shell(cx),
             Step::MainTree => view.arrange_tree(tempest_ui::tree::TreeScene::Main, cx),
@@ -112,5 +126,31 @@ fn arrange(
             Step::HoverBack => view.hover_tooltip_when_laid_out("back", cx),
             Step::ShowSpecimen => view.show_specimen(cx),
         }
+    }
+}
+
+fn features_main(scene:&tempest_ui::state::scenes::Scene)->bool {
+    scene.name!="dialog-trust" && scene.steps.contains(&tempest_ui::state::scenes::Step::MainDocuments)
+}
+fn base_step(step:&tempest_ui::state::scenes::Step)->bool {
+    use tempest_ui::state::scenes::Step;
+    matches!(step,Step::ShowShell|Step::MainTree|Step::MainDocuments|Step::FocusEditor)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_main_derived_scene_uses_real_definition_tabs_except_the_unanswered_trust_dialog() {
+        for name in ["main","dialog-dirty-close","project-hidden","menu-context-tree","menu-project","tooltip-disabled"] {
+            let scene=tempest_ui::state::scenes::find(name).unwrap();
+            assert!(features_main(scene),"{name} still uses the spine-only tab");
+        }
+        for name in ["dialog-trust","shell","status-not-found"] { assert!(!features_main(tempest_ui::state::scenes::find(name).unwrap())); }
+    }
+    #[test]
+    fn main_scene_overlays_are_deferred_until_the_real_definition_has_completed() {
+        use tempest_ui::state::scenes::Step;
+        for step in [Step::DirtyClose,Step::TreeMenu,Step::ProjectMenu,Step::HoverRun,Step::ToggleProject] {assert!(!base_step(&step),"{step:?} blocks the definition action too early");}
+        for step in [Step::MainDocuments,Step::MainTree,Step::FocusEditor] {assert!(base_step(&step));}
     }
 }

@@ -55,7 +55,8 @@ class ComparatorTests(unittest.TestCase):
     def test_busy_server_requires_progress_and_contributes_to_worst_scroll(self):
         busy = {'lsp_progress': [[12, 'Loading project', None]], 'lsp_memory_limit_mb': 4096,
                 'scroll_samples': [9, 17], 'scroll_ticks': 100, 'scroll_ticks_missed': 4,
-                'input_samples': [20], 'server_resident_mb': 214}
+                'input_samples': [20], 'server_resident_mb': 214,
+                'scroll_window': [10, 100], 'definition_requests': [[15, None]]}
         values = perf.readings(None, None, None, busy=busy)
         self.assertEqual(values['scroll_frame_p95'], 17)
         self.assertEqual(values['scroll_frame_max'], 17)
@@ -63,6 +64,13 @@ class ComparatorTests(unittest.TestCase):
         self.assertEqual(values['tsserver_memory_default'], 4096)
         with self.assertRaisesRegex(RuntimeError, 'work-done progress'):
             perf.readings(None, None, None, busy={**busy, 'lsp_progress': []})
+
+    def test_busy_server_requires_a_definition_pending_during_scroll(self):
+        busy = {'lsp_progress': [[12, 'Loading project', None]], 'lsp_memory_limit_mb': 4096,
+                'scroll_window': [10, 100]}
+        for intervals in [[], [[0, 9]], [[101, None]], [[0, 10]]]:
+            with self.assertRaisesRegex(RuntimeError, 'pending definition during scroll'):
+                perf.readings(None, None, None, busy={**busy, 'definition_requests': intervals})
 
     def test_memory_marks_require_all_real_scenario_points(self):
         source = {'memory': [{'name': 'interactive', 'resident_mb': 110},

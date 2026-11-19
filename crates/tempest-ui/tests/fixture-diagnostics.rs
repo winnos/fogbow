@@ -115,3 +115,136 @@ fn real_server_reports_exactly_the_two_designed_fixture_diagnostics() {
             );
         });
 }
+
+#[test]
+fn real_server_definitions_reach_source_and_read_only_package_declarations() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+    assert!(
+        source
+            .join("node_modules/.bin/typescript-language-server")
+            .is_file(),
+        "Run fixtures/ts-sample/prepare.sh (project-local install) first"
+    );
+    let temp = tempfile::Builder::new()
+        .prefix("Dự án thử ")
+        .tempdir()
+        .unwrap();
+    let root = temp.path().join("ts-sample");
+    copy_fixture(&source, &root);
+    std::os::unix::fs::symlink(
+        source.join("node_modules").canonicalize().unwrap(),
+        root.join("node_modules"),
+    )
+    .unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (session, mut rx) = Session::start(
+                root.clone(),
+                true,
+                Environment {
+                    log: Some(
+                        source.join("../../target/features-evidence/u13-real-server-trace.jsonl"),
+                    ),
+                    ..Default::default()
+                },
+            );
+            let mut origins = Vec::new();
+            for (name, symbol) in [("b.ts", "greet("), ("uses-pkg.ts", "createSourceFile(")] {
+                let opened = tempest_project::open_file(root.join(name)).unwrap();
+                let key = opened.disk.key().clone();
+                let byte = opened.buffer.to_string().find(symbol).unwrap();
+                session.send(Command::Open {
+                    key: key.clone(),
+                    language: "typescript".into(),
+                    buffer: opened.buffer,
+                    version: 0,
+                });
+                origins.push((key, byte));
+            }
+            let generation = tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    match rx.recv().await.unwrap() {
+                        Event::State {
+                            connection: Some(connection),
+                            ..
+                        } => break connection.generation,
+                        Event::Error(error) => panic!("{error}"),
+                        _ => (),
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            // Handshake Ready precedes TypeScript's semantic project load. The
+            // automatic syntax server may answer an import with its local alias.
+            // Real diagnostics are the observable project-loaded barrier.
+            tokio::time::timeout(Duration::from_secs(15), async {
+                let mut seen = std::collections::HashSet::new();
+                while seen.len() < origins.len() {
+                    match rx.recv().await.unwrap() {
+                        Event::Diagnostics { key, .. }
+                            if origins.iter().any(|(origin, _)| origin == &key) =>
+                        {
+                            seen.insert(key);
+                        }
+                        Event::Error(error) => panic!("{error}"),
+                        _ => (),
+                    }
+                }
+            })
+            .await
+            .expect("semantic diagnostics did not arrive");
+            let mut targets = Vec::new();
+            for (key, byte) in origins {
+                let (reply, incoming) = tokio::sync::oneshot::channel();
+                session.send(Command::Definition {
+                    key,
+                    byte,
+                    version: 0,
+                    generation,
+                    reply,
+                });
+                targets.push(
+                    tokio::time::timeout(Duration::from_secs(15), incoming)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap()
+                        .expect("real server returned no definition"),
+                );
+            }
+            session.shutdown().await;
+            assert_eq!(
+                targets[0].key,
+                tempest_project::DocumentKey::new(root.join("a.ts")).unwrap()
+            );
+            let opened = tempest_project::open_file(targets[0].key.path()).unwrap();
+            let byte = targets[0]
+                .encoding
+                .byte(&opened.buffer, targets[0].position);
+            assert!(opened.buffer.to_string()[byte..].starts_with("greet("));
+            assert!(
+                targets[1]
+                    .key
+                    .path()
+                    .components()
+                    .any(|part| part.as_os_str() == "node_modules")
+            );
+            assert!(targets[1].key.path().to_string_lossy().ends_with(".d.ts"));
+            let mut docs = tempest_ui::state::documents::Documents::default();
+            let request = docs.request_navigation(&targets[1].key).unwrap();
+            docs.complete_open(
+                request.id,
+                Ok(tempest_project::open_file(targets[1].key.path()).unwrap()),
+            );
+            assert!(docs.active().unwrap().read_only_reason.is_some());
+            let opened = tempest_project::open_file(targets[1].key.path()).unwrap();
+            let byte = targets[1]
+                .encoding
+                .byte(&opened.buffer, targets[1].position);
+            assert!(opened.buffer.to_string()[byte..].starts_with("createSourceFile("));
+        });
+}

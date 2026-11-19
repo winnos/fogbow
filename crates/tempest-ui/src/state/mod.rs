@@ -30,3 +30,4 @@ pub mod syntax;
 pub mod trust;
 pub mod lsp;
 pub mod diagnostics;
+pub mod navigation;
