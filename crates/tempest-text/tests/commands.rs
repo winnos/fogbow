@@ -360,3 +360,14 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn caret_moves_and_deletes_over_spacing_mark_clusters() {
+    // Extended clusters keep a Devanagari spacing vowel sign with its consonant.
+    let text = "कि";
+    let buffer = Buffer::new(text);
+    assert_eq!(moved(&buffer, 0, Movement::Right), text.len());
+    assert_eq!(moved(&buffer, text.len(), Movement::Left), 0);
+    let (after, _) = edited(text, Selection::caret(text.len()), EditCommand::Backspace);
+    assert_eq!(after, "");
+}
