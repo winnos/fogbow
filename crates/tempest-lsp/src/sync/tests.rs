@@ -340,3 +340,30 @@ fn uri_with_query_or_fragment_is_rejected_even_for_an_existing_file() {
         assert!(uri_to_key(&uri).is_err(), "{uri}");
     }
 }
+#[test]
+fn opening_an_attached_document_again_keeps_its_version_and_sends_nothing() {
+    run(async {
+        let (_dir, key) = document();
+        let (conn, mut peer) = connection(Encoding::Utf16, 1);
+        let mut docs = Documents::new(ServerId(9));
+        docs.ready(conn).await.unwrap();
+        let version = docs
+            .open(key.clone(), "typescript", Buffer::new("kept"))
+            .await
+            .unwrap();
+        receive(&mut peer, "textDocument/didOpen").await;
+        assert_eq!(
+            docs.open(key.clone(), "typescript", Buffer::new("replacement"))
+                .await
+                .unwrap(),
+            version
+        );
+        assert_eq!(docs.buffer(&key).unwrap().to_string(), "kept");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), peer.receive())
+                .await
+                .is_err(),
+            "a second open must not send another didOpen"
+        );
+    });
+}
