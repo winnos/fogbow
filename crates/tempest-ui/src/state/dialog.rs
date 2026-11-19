@@ -102,7 +102,10 @@ impl Dialog {
             busy: false,
             close_after_save: false,
             glyph: "icons/save.svg",
-            title: format!("You have {count} unsaved files"),
+            title: format!(
+                "You have {count} unsaved file{}",
+                if count == 1 { "" } else { "s" }
+            ),
             path: None,
             body: "Your changes will be lost if you don't save them.".into(),
             buttons: vec![
@@ -209,6 +212,11 @@ impl Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unsaved_title_uses_singular_for_one_file() {
+        assert_eq!(Dialog::unsaved(1).title, "You have 1 unsaved file");
+        assert_eq!(Dialog::unsaved(2).title, "You have 2 unsaved files");
+    }
     #[test]
     fn quit_dialog_return_escape_and_cmd_d() {
         let mut dialog = Dialog::unsaved(2);

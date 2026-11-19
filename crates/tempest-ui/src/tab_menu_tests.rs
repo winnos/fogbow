@@ -171,7 +171,7 @@ fn the_dialog_counts_and_saves_only_the_dirty_tabs_that_would_close(cx: &mut Tes
     owner.read_with(&v, |view, _| {
         assert_eq!(
             view.dialog.as_ref().unwrap().title,
-            "You have 1 unsaved files"
+            "You have 1 unsaved file"
         )
     });
     v.simulate_keystrokes("enter");
@@ -291,7 +291,7 @@ fn native_group_actions_use_the_active_tab_and_clean_groups_need_no_dialog(
     owner.read_with(&v, |view, _| {
         assert_eq!(
             view.dialog.as_ref().unwrap().title,
-            "You have 1 unsaved files"
+            "You have 1 unsaved file"
         )
     });
     v.simulate_keystrokes("escape");
