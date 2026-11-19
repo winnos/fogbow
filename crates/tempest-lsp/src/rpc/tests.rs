@@ -232,3 +232,20 @@ fn explicit_close_and_invalid_response_fail_pending_requests() {
         }
     });
 }
+#[test]
+fn failing_request_handler_replies_with_its_error() {
+    run(async {
+        let (router, _, server) = connection(None);
+        router.register_request_handler("workspace/configuration", |_| {
+            Err(ResponseError {
+                code: -32803,
+                message: "refused".into(),
+                data: Some(json!({"why":"untrusted"})),
+            })
+        });
+        server.run(vec![
+            Step::Send(json!({"jsonrpc":"2.0", "id":4, "method":"workspace/configuration"})),
+            Step::Expect(json!({"jsonrpc":"2.0", "id":4, "error":{"code":-32803, "message":"refused", "data":{"why":"untrusted"}}})),
+        ]).await.unwrap();
+    });
+}
