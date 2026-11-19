@@ -430,6 +430,10 @@ impl Foundation {
     pub(crate) fn action_context(&self) -> ActionContext {
         let mut context = ActionContext {
             popup_open: self.popup.is_some(),
+            tab_switcher_open: self
+                .popup
+                .as_ref()
+                .is_some_and(|popup| popup.tabs.is_some()),
             dialog_open: self.dialog.is_some() || self.save_batch.is_some() || self.quit_started,
             has_active_tab: self.documents.active.is_some(),
             read_only: self
@@ -565,6 +569,27 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(
+                ActionId::NextRecentTab.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::NextRecentTab, window, cx| {
+                        this.open_tab_switcher(true, window, cx)
+                    }))
+                },
+            )
+            .when(
+                ActionId::PreviousRecentTab.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::PreviousRecentTab, window, cx| {
+                            this.open_tab_switcher(false, window, cx)
+                        }),
+                    )
+                },
+            )
+            .on_modifiers_changed(cx.listener(|this, event, window, cx| {
+                this.popup_modifiers_changed(event, window, cx)
+            }))
             .when(ActionId::RecentFiles.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::RecentFiles, window, cx| {
                     this.open_recent_files(window, cx)
@@ -809,6 +834,13 @@ impl Render for Foundation {
                 }
                 if this.popup.is_some() && this.popup_key(event, window, cx) {
                     cx.stop_propagation();
+                    return;
+                }
+                if this
+                    .popup
+                    .as_ref()
+                    .is_some_and(|popup| popup.tabs.is_some())
+                {
                     return;
                 }
                 if this.line_input.is_some() {

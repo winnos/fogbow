@@ -497,7 +497,10 @@ fn caret_position_reads_42_7_after_entering_42_7(cx: &mut TestAppContext) {
                 .metric
                 .go_to_line_width
         );
-        assert!(view.popup.as_ref().unwrap().state.input_only);
+        assert_eq!(
+            view.popup.as_ref().unwrap().state.mode,
+            crate::state::popup::Mode::InputOnly
+        );
         assert_eq!(view.documents.active().unwrap().version, 0);
     });
     v.simulate_keystrokes("enter");
@@ -622,4 +625,205 @@ fn recent_filters_on_marked_text_before_commit(cx: &mut TestAppContext) {
     owner.read_with(&v, |view, _| {
         assert!(view.line_input.as_ref().unwrap().composition().is_some())
     });
+}
+
+fn switcher_setup(
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    let (temp, owner, mut v) = recent_setup(cx);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(temp.path().join("src/components/view.tsx"), cx);
+        view.documents.get_mut(1).unwrap().read_only_reason = Some("Definition target".into());
+    });
+    v.run_until_parked();
+    (temp, owner, v)
+}
+fn hold_control(v: &mut VisualTestContext) {
+    v.simulate_modifiers_change(gpui::Modifiers {
+        control: true,
+        ..Default::default()
+    });
+}
+fn selected_tab(owner: &Entity<Foundation>, v: &VisualTestContext) -> String {
+    owner.read_with(v, |view, _| {
+        let popup = view.popup.as_ref().unwrap();
+        let row = popup.state.selected.unwrap();
+        let id = popup.tabs.as_ref().unwrap().ids[popup.state.filtered[row].index];
+        view.documents.get(id).unwrap().name()
+    })
+}
+#[gpui::test]
+fn ctrl_tab_then_release_activates_the_previous_tab(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = switcher_setup(cx);
+    hold_control(&mut v);
+    v.simulate_keystrokes("ctrl-tab");
+    assert_eq!(
+        names(&owner, &v),
+        ["src/components/view.tsx", "src/store.ts", "a.ts"]
+    );
+    assert_eq!(selected_tab(&owner, &v), "store.ts");
+    assert!(v.debug_bounds("picker-input").is_none());
+    assert!(v.debug_bounds("picker-tab-lock").is_some());
+    let panel = v.debug_bounds("picker-panel").unwrap();
+    let first_row = v.debug_bounds("picker-row-0").unwrap();
+    owner.read_with(&v, |view, app| {
+        assert!(view.line_input.is_none());
+        assert_eq!(
+            first_row.origin.y,
+            panel.origin.y
+                + crate::theme_adapter::length(
+                    app.global::<crate::theme_adapter::ThemeAdapter>()
+                        .scales
+                        .metric
+                        .menu_inset
+                )
+        );
+        assert_eq!(view.documents.active().unwrap().name(), "view.tsx");
+        assert_eq!(
+            f32::from(panel.size.width),
+            app.global::<crate::theme_adapter::ThemeAdapter>()
+                .scales
+                .metric
+                .switcher_width
+        );
+    });
+    v.simulate_modifiers_change(gpui::Modifiers::none());
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none() && view.editor_focused());
+        assert_eq!(view.documents.active().unwrap().name(), "store.ts");
+    });
+    hold_control(&mut v);
+    v.simulate_keystrokes("ctrl-tab");
+    assert_eq!(selected_tab(&owner, &v), "view.tsx");
+    v.simulate_modifiers_change(gpui::Modifiers::none());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().name(), "view.tsx")
+    });
+}
+#[gpui::test]
+fn repeated_tab_moves_down_and_shift_tab_moves_up(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = switcher_setup(cx);
+    hold_control(&mut v);
+    v.simulate_keystrokes("ctrl-tab");
+    for (key, name) in [
+        ("ctrl-tab", "a.ts"),
+        ("ctrl-shift-tab", "store.ts"),
+        ("ctrl-shift-tab", "view.tsx"),
+        ("ctrl-shift-tab", "a.ts"),
+    ] {
+        v.simulate_keystrokes(key);
+        assert_eq!(selected_tab(&owner, &v), name, "{key}");
+    }
+    v.simulate_modifiers_change(gpui::Modifiers {
+        control: true,
+        shift: true,
+        ..Default::default()
+    });
+    hold_control(&mut v);
+    owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
+    v.simulate_modifiers_change(gpui::Modifiers::none());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().name(), "a.ts")
+    });
+}
+#[gpui::test]
+fn escape_keeps_the_current_tab(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = switcher_setup(cx);
+    hold_control(&mut v);
+    v.simulate_keystrokes("ctrl-tab");
+    v.update(|_, app| app.write_to_clipboard(gpui::ClipboardItem::new_string("blocked".into())));
+    v.simulate_keystrokes("cmd-w cmd-s cmd-q cmd-v cmd-a x backspace right");
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_some() && view.line_input.is_none() && !view.quit_started);
+        assert_eq!(view.documents.tabs.len(), 3);
+        for doc in &view.documents.tabs {
+            assert_eq!(doc.version, 0);
+        }
+        for spec in ACTIONS {
+            let live = matches!(
+                spec.id,
+                ActionId::GoToFile
+                    | ActionId::CommandPalette
+                    | ActionId::NextRecentTab
+                    | ActionId::PreviousRecentTab
+            );
+            assert_eq!(
+                spec.enabled(&view.action_context(), true),
+                live,
+                "{:?}",
+                spec.id
+            );
+        }
+    });
+    v.simulate_keystrokes("escape");
+    v.simulate_modifiers_change(gpui::Modifiers::none());
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none() && view.editor_focused());
+        assert_eq!(view.documents.active().unwrap().name(), "view.tsx");
+    });
+}
+#[gpui::test]
+fn reverse_switcher_opens_on_the_last_tab_and_enter_accepts(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = switcher_setup(cx);
+    v.simulate_modifiers_change(gpui::Modifiers {
+        control: true,
+        shift: true,
+        ..Default::default()
+    });
+    v.simulate_keystrokes("ctrl-shift-tab");
+    assert_eq!(selected_tab(&owner, &v), "a.ts");
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.documents.active().unwrap().name(), "a.ts");
+    });
+}
+
+#[gpui::test]
+fn switcher_action_titles_and_shortcuts_match_the_palette(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    for (id, title, display, key) in [
+        (ActionId::NextRecentTab, "Next Recent Tab", "⌃⇥", "ctrl-tab"),
+        (
+            ActionId::PreviousRecentTab,
+            "Previous Recent Tab",
+            "⌃⇧⇥",
+            "ctrl-shift-tab",
+        ),
+    ] {
+        assert_eq!(id.spec().title, title);
+        let shortcut = id.spec().shortcut.unwrap();
+        assert_eq!(shortcut.text(), display);
+        assert_eq!(shortcut.keystroke(), key);
+    }
+    palette(&mut v);
+    v.simulate_input("recent tab");
+    let listed = names(&owner, &v);
+    assert_eq!(listed.len(), 2);
+    assert!(listed.contains(&"Next Recent Tab".into()));
+    assert!(listed.contains(&"Previous Recent Tab".into()));
+    assert!(v.debug_bounds("picker-shortcut-⌃⇥").is_some());
+    assert!(v.debug_bounds("picker-shortcut-⌃⇧⇥").is_some());
+}
+
+#[gpui::test]
+fn switcher_arrows_reveal_selection_in_an_overflowing_list(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = setup(cx, b"original");
+    for i in 0..15 {
+        let path = temp.path().join(format!("tab-{i}.ts"));
+        std::fs::write(&path, "export {};").unwrap();
+        owner.update(&mut v, |view, cx| view.open_document(path, cx));
+        v.run_until_parked();
+    }
+    hold_control(&mut v);
+    v.simulate_keystrokes("ctrl-tab");
+    v.simulate_keystrokes(&vec!["down"; 12].join(" "));
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.popup.as_ref().unwrap().state.selected, Some(13))
+    });
+    let panel = v.debug_bounds("picker-panel").unwrap();
+    let row = v.debug_bounds("picker-row-13").unwrap();
+    assert!(row.origin.y >= panel.origin.y && row.bottom() <= panel.bottom());
+    v.simulate_keystrokes("escape");
+    v.simulate_modifiers_change(gpui::Modifiers::none());
 }

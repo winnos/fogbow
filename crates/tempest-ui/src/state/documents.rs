@@ -23,7 +23,7 @@ type HistoryEdits = std::rc::Rc<
 pub struct Document {
     history_edits: HistoryEdits,
     pub id: DocumentId,
-    last_activation: u64,
+    pub(crate) last_activation: u64,
     pub path: PathBuf,
     pub file: Option<FileState>,
     canonical: Option<DocumentKey>,

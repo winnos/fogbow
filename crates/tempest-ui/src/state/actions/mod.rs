@@ -22,7 +22,11 @@ impl Shortcut {
                 text.push_str(glyph);
             }
         }
-        text.push_str(&self.key.to_uppercase());
+        text.push_str(&if self.key == "tab" {
+            "⇥".into()
+        } else {
+            self.key.to_uppercase()
+        });
         text
     }
 
@@ -51,6 +55,7 @@ const fn key(key: &'static str, modifiers: u8) -> Option<Shortcut> {
 pub struct ActionContext {
     pub dialog_open: bool,
     pub popup_open: bool,
+    pub tab_switcher_open: bool,
     pub has_active_tab: bool,
     pub read_only: bool,
     pub large_file: bool,
@@ -87,17 +92,22 @@ impl ActionSpec {
     pub fn enabled(&self, context: &ActionContext, handler_present: bool) -> bool {
         !context.dialog_open
             && (!context.popup_open
-                || matches!(
-                    self.id,
-                    ActionId::Undo
-                        | ActionId::Redo
-                        | ActionId::Cut
-                        | ActionId::Copy
-                        | ActionId::Paste
-                        | ActionId::SelectAll
-                        | ActionId::GoToFile
-                        | ActionId::CommandPalette
-                ))
+                || matches!(self.id, ActionId::GoToFile | ActionId::CommandPalette)
+                || (!context.tab_switcher_open
+                    && matches!(
+                        self.id,
+                        ActionId::Undo
+                            | ActionId::Redo
+                            | ActionId::Cut
+                            | ActionId::Copy
+                            | ActionId::Paste
+                            | ActionId::SelectAll
+                    ))
+                || (context.tab_switcher_open
+                    && matches!(
+                        self.id,
+                        ActionId::NextRecentTab | ActionId::PreviousRecentTab
+                    )))
             && handler_present
             && self.enabled_rule.is_some_and(|rule| rule(context))
     }

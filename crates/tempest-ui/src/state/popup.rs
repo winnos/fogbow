@@ -21,9 +21,15 @@ pub enum Effect {
     Accept(usize),
     Close,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Filter,
+    InputOnly,
+    ListOnly,
+}
 #[derive(Clone)]
 pub struct Popup {
-    pub input_only: bool,
+    pub mode: Mode,
     pub items: Arc<[Item]>,
     pub filtered: Arc<[RankedMatch]>,
     /// Row in the filtered view, never a disabled item.
@@ -36,7 +42,7 @@ pub struct Popup {
 impl Popup {
     pub fn new(items: Vec<Item>, max_visible: usize) -> Self {
         let mut popup = Self {
-            input_only: false,
+            mode: Mode::Filter,
             items: items.into(),
             filtered: Arc::from([]),
             selected: None,
@@ -50,7 +56,12 @@ impl Popup {
     }
     pub fn input_only() -> Self {
         let mut popup = Self::new(Vec::new(), 1);
-        popup.input_only = true;
+        popup.mode = Mode::InputOnly;
+        popup
+    }
+    pub fn list_only(items: Vec<Item>, max_visible: usize) -> Self {
+        let mut popup = Self::new(items, max_visible);
+        popup.mode = Mode::ListOnly;
         popup
     }
     pub fn indexing(max_visible: usize) -> Self {

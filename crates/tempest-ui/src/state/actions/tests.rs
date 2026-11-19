@@ -122,6 +122,8 @@ fn enabled_rule_table() {
         GoToFile,
         RecentFiles,
         GoToLine,
+        NextRecentTab,
+        PreviousRecentTab,
         Back,
         Forward,
         GoToDefinition,
@@ -276,9 +278,13 @@ fn enabled_rule_table() {
                 tab_count: 0,
                 ..ready()
             },
-            live.difference(&[CloseOthers, CloseAll].into_iter().collect())
-                .copied()
-                .collect(),
+            live.difference(
+                &[CloseOthers, CloseAll, NextRecentTab, PreviousRecentTab]
+                    .into_iter()
+                    .collect(),
+            )
+            .copied()
+            .collect(),
         ),
         (
             ActionContext {
@@ -413,6 +419,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         GoToFile,
         GoToLine,
         RecentFiles,
+        NextRecentTab,
+        PreviousRecentTab,
         NextProblem,
         KeyboardShortcuts,
         ProjectMenu,

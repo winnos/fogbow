@@ -39,6 +39,8 @@ macro_rules! action_table {
             GoToFile, "Go to File…", None, key("p", CMD), 2, Some(always), true;
             GoToLine, "Go to Line…", None, key("g", CTRL), 2, Some(active), true;
             RecentFiles, "Recent Files", None, key("r", CTRL), 2, Some(always), true;
+            NextRecentTab, "Next Recent Tab", None, key("tab", CTRL), 2, Some(tabs), true;
+            PreviousRecentTab, "Previous Recent Tab", None, key("tab", CTRL | SHIFT), 2, Some(tabs), true;
             NextProblem, "Next Problem", None, None, 2, None, true;
             KeyboardShortcuts, "Keyboard Shortcuts", None, None, 2, None, true;
             ProjectMenu, "Project menu", None, None, 1, Some(always), false;

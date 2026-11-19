@@ -4,7 +4,7 @@ use crate::{
     state::{
         actions::ActionId,
         focus::FocusRegion,
-        popup::{Effect, Files, LineColumn, ListState, Popup},
+        popup::{Effect, Files, Item, LineColumn, ListState, Mode, Popup},
     },
     theme_adapter::{ThemeAdapter, color, length, no_fill, shadow},
 };
@@ -16,8 +16,13 @@ pub(crate) struct Session {
     pub state: Popup,
     pub actions: Vec<ActionId>,
     pub files: Option<FileSession>,
+    pub tabs: Option<TabSession>,
     scroll: UniformListScrollHandle,
     query_scroll: Cell<f32>,
+}
+pub(crate) struct TabSession {
+    pub ids: Vec<crate::state::documents::DocumentId>,
+    control_held: bool,
 }
 pub(crate) struct FileSession {
     pub recent: bool,
@@ -39,15 +44,104 @@ impl Foundation {
             &context,
             cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
         );
-        self.begin_popup(window, cx);
+        self.begin_popup(true, window, cx);
         self.popup = Some(Session {
             state,
             actions,
+            tabs: None,
             files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
         });
         cx.notify();
+    }
+    pub(crate) fn open_tab_switcher(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(popup) = &mut self.popup
+            && popup.tabs.is_some()
+        {
+            popup.state.key(if forward { "down" } else { "up" });
+            if let Some(row) = popup.state.selected {
+                popup.scroll.scroll_to_item(row, ScrollStrategy::Top);
+            }
+            cx.notify();
+            return;
+        }
+        if self.documents.tabs.is_empty() {
+            return;
+        }
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+        let mut documents: Vec<_> = self.documents.tabs.iter().collect();
+        documents.sort_by_key(|doc| {
+            (
+                Some(doc.id) != self.documents.active,
+                std::cmp::Reverse(doc.last_activation),
+            )
+        });
+        let root = self
+            .project_root
+            .as_deref()
+            .unwrap_or(std::path::Path::new(""));
+        let items = documents
+            .iter()
+            .map(|doc| Item {
+                text: doc
+                    .path
+                    .strip_prefix(root)
+                    .unwrap_or(&doc.path)
+                    .to_string_lossy()
+                    .into_owned(),
+                enabled: true,
+            })
+            .collect();
+        let ids = documents.iter().map(|doc| doc.id).collect();
+        let mut state = Popup::list_only(
+            items,
+            cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
+        );
+        state.key(if forward { "down" } else { "up" });
+        let scroll = UniformListScrollHandle::new();
+        if let Some(row) = state.selected {
+            scroll.scroll_to_item(row, ScrollStrategy::Top);
+        }
+        self.begin_popup(false, window, cx);
+        self.popup = Some(Session {
+            state,
+            actions: Vec::new(),
+            files: None,
+            tabs: Some(TabSession {
+                ids,
+                control_held: window.modifiers().control,
+            }),
+            scroll,
+            query_scroll: Cell::default(),
+        });
+        cx.notify();
+    }
+    pub(crate) fn popup_modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
+        let Some(tabs) = &mut popup.tabs else {
+            return;
+        };
+        let released = tabs.control_held && !event.modifiers.control;
+        tabs.control_held = event.modifiers.control;
+        if released {
+            let effect = popup.state.key("enter");
+            self.popup_effect(effect, window, cx);
+        }
     }
     pub(crate) fn open_recent_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.popup.is_some() {
@@ -67,10 +161,11 @@ impl Foundation {
             .collect();
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         let index = Arc::new(Files::new(root.clone(), paths, max));
-        self.begin_popup(window, cx);
+        self.begin_popup(true, window, cx);
         self.popup = Some(Session {
             state: index.initial.clone(),
             actions: Vec::new(),
+            tabs: None,
             files: Some(FileSession {
                 recent: true,
                 root,
@@ -88,10 +183,11 @@ impl Foundation {
         if self.popup.is_some() {
             self.close_popup(window, cx);
         }
-        self.begin_popup(window, cx);
+        self.begin_popup(true, window, cx);
         self.popup = Some(Session {
             state: Popup::input_only(),
             actions: Vec::new(),
+            tabs: None,
             files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
@@ -127,11 +223,13 @@ impl Foundation {
         self.close_popup(window, cx);
         self.place_navigation(id, byte, cx);
     }
-    fn begin_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn begin_popup(&mut self, with_input: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_menu(cx);
         self.diagnostic_hover.hide();
         self.tooltips.hide_on_input();
-        self.open_line_input(window, cx);
+        if with_input {
+            self.open_line_input(window, cx);
+        }
         self.focus_region(FocusRegion::Query, window, cx);
         self.popup_generation += 1;
     }
@@ -148,7 +246,7 @@ impl Foundation {
         if self.popup.is_some() {
             self.close_popup(window, cx);
         }
-        self.begin_popup(window, cx);
+        self.begin_popup(true, window, cx);
         let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
         let index = self
             .quick_open_index
@@ -161,6 +259,7 @@ impl Foundation {
         self.popup = Some(Session {
             state,
             actions: Vec::new(),
+            tabs: None,
             files: Some(FileSession {
                 recent: false,
                 root: root.clone(),
@@ -295,6 +394,15 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = event.keystroke.key.as_str();
+        if self
+            .popup
+            .as_ref()
+            .is_some_and(|popup| popup.tabs.is_some())
+            && key == "tab"
+            && event.keystroke.modifiers.control
+        {
+            return false;
+        }
         if !matches!(
             key,
             "up" | "down" | "pageup" | "pagedown" | "enter" | "escape" | "tab"
@@ -312,7 +420,7 @@ impl Foundation {
             return true;
         }
         self.sync_popup(cx);
-        if self.popup.as_ref().unwrap().state.input_only {
+        if self.popup.as_ref().unwrap().state.mode == Mode::InputOnly {
             match key {
                 "enter" => self.accept_line(window, cx),
                 "escape" => self.close_popup(window, cx),
@@ -326,10 +434,21 @@ impl Foundation {
     }
     fn popup_effect(&mut self, effect: Effect, window: &mut Window, cx: &mut Context<Self>) {
         match effect {
+            Effect::Move => {
+                if let Some(popup) = &mut self.popup
+                    && let Some(row) = popup.state.selected
+                {
+                    popup.scroll.scroll_to_item(row, ScrollStrategy::Top);
+                }
+            }
             Effect::Close => self.close_popup(window, cx),
             Effect::Accept(index) => {
                 let popup = self.popup.as_ref().unwrap();
-                if let Some(files) = &popup.files {
+                if let Some(tabs) = &popup.tabs {
+                    let id = tabs.ids[index];
+                    self.close_popup(window, cx);
+                    self.switch_document(id, window, cx);
+                } else if let Some(files) = &popup.files {
                     // A pending match must never accept the previous query's row.
                     if self
                         .line_input
@@ -362,6 +481,15 @@ impl Foundation {
         let selected = popup.state.selected == Some(row);
         let c = &a.theme.color;
         let s = &a.scales;
+        let tab = popup
+            .tabs
+            .as_ref()
+            .and_then(|tabs| self.documents.get(tabs.ids[matched.index]));
+        let path = popup
+            .files
+            .as_ref()
+            .map(|files| files.root.join(&item.text))
+            .or_else(|| tab.map(|doc| doc.path.clone()));
         let shortcut = popup
             .actions
             .get(matched.index)
@@ -384,12 +512,13 @@ impl Foundation {
             } else {
                 c.text_disabled
             }))
-            .child(if let Some(files) = &popup.files {
+            .child(if let Some(path) = path {
                 file_label(
                     &item.text,
-                    &files.root.join(&item.text),
+                    &path,
                     &matched.matched.positions,
                     selected,
+                    tab.is_some_and(|doc| doc.read_only_reason.is_some()),
                     a,
                 )
             } else {
@@ -440,9 +569,12 @@ impl Foundation {
         let popup = self.popup.as_ref()?;
         let s = &a.scales;
         let c = &a.theme.color;
-        let input_only = popup.state.input_only;
+        let input_only = popup.state.mode == Mode::InputOnly;
+        let list_only = popup.state.mode == Mode::ListOnly;
         let width = if input_only {
             s.metric.go_to_line_width
+        } else if list_only {
+            s.metric.switcher_width
         } else {
             s.metric.picker_width
         };
@@ -465,7 +597,7 @@ impl Foundation {
             .border_color(color(a.theme.shadow.popover.ring.color))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .child(
+            .children((!list_only).then(|| {
                 div()
                     .id("picker-input")
                     .debug_selector(|| "picker-input".into())
@@ -476,14 +608,21 @@ impl Foundation {
                     .border_b(length(s.border.hairline))
                     .border_color(color(c.border_default))
                     .overflow_hidden()
-                    .child(self.line_input_element(cx)),
-            )
+                    .child(self.line_input_element(cx))
+            }))
             .child(
                 div()
                     .px(length(
                         s.metric.menu_inset - a.theme.shadow.popover.ring.width,
                     ))
-                    .pt(length(s.metric.menu_inset))
+                    .pt(length(
+                        s.metric.menu_inset
+                            - if list_only {
+                                a.theme.shadow.popover.ring.width
+                            } else {
+                                s.space.step_0
+                            },
+                    ))
                     .pb(length(
                         s.metric.menu_inset - a.theme.shadow.popover.ring.width,
                     ))
@@ -628,6 +767,7 @@ fn file_label(
     path: &std::path::Path,
     positions: &[std::ops::Range<usize>],
     selected: bool,
+    read_only: bool,
     a: &ThemeAdapter,
 ) -> AnyElement {
     use crate::state::tree::{FileTint, file_glyph};
@@ -692,7 +832,15 @@ fn file_label(
                             c.text_muted
                         }))
                         .child(highlight(directory, &local(0, directory.len()), true, a)),
-                ),
+                )
+                .children(read_only.then(|| {
+                    svg()
+                        .path("icons/lock.svg")
+                        .debug_selector(|| "picker-tab-lock".into())
+                        .flex_shrink_0()
+                        .size(length(s.metric.tab_lock))
+                        .text_color(color(c.text_muted))
+                })),
         )
         .into_any_element()
 }
@@ -745,7 +893,7 @@ pub(crate) fn paint_query(
     let value = buffer.serialize();
     let empty = value.is_empty();
     let text = if empty {
-        if popup.state.input_only {
+        if popup.state.mode == Mode::InputOnly {
             "Line or line:column"
         } else if popup.files.as_ref().is_some_and(|files| files.recent) {
             "Filter recent files"
