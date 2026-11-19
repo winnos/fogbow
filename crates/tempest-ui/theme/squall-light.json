@@ -43,7 +43,9 @@
     "file.default": "#5D6578",
     "folder": "#5D6578",
     "scrollbar.thumb": "#CDD3DD",
-    "scrollbar.thumb-hover": "#B5BDCA"
+    "scrollbar.thumb-hover": "#B5BDCA",
+    "picker.match": "#1A5CB0",
+    "picker.match-disabled": "#7D8699"
   },
   "syntax": {
     "keyword": {

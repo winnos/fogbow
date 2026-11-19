@@ -167,6 +167,14 @@
     "icon.lg": 20,
     "button.min-width": 88,
     "dialog.top-fraction": 0.22,
-    "scrollbar.inset": 2
+    "scrollbar.inset": 2,
+    "picker.width": 600,
+    "picker.input.height": 36,
+    "picker.input.padding-x": 12,
+    "picker.row.height": 28,
+    "picker.max-rows": 12,
+    "picker.top-fraction": 0.12,
+    "switcher.width": 420,
+    "go-to-line.width": 360
   }
 }

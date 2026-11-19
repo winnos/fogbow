@@ -144,6 +144,29 @@ impl Theme {
             color("surface.overlay"),
             1.5,
         );
+        for background in ["surface.raised", "fill.selected"] {
+            add(
+                "picker.match",
+                color("picker.match"),
+                background,
+                color(background),
+                4.5,
+            );
+        }
+        add(
+            "picker.match-disabled",
+            color("picker.match-disabled"),
+            "surface.raised",
+            color("surface.raised"),
+            3.,
+        );
+        add(
+            "text.primary",
+            color("text.primary"),
+            "surface.raised",
+            color("surface.raised"),
+            3.,
+        );
         for (name, foreground) in self.syntax.entries() {
             for background in ["surface.editor", "editor.current-line", "editor.selection"] {
                 add(name, foreground, background, color(background), 4.5);
