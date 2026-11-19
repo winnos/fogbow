@@ -181,3 +181,26 @@ fn conversions_cross_rope_chunk_boundaries() {
     assert_eq!(buffer.byte_to_utf16_offset(byte), row * 7 + 4);
     assert_eq!(buffer.utf16_offset_to_byte(row * 7 + 4), byte);
 }
+
+#[test]
+fn line_col_counts_characters_not_bytes() {
+    let buffer = Buffer::new("á😀e\u{301}\t\r\n中");
+    for (byte, expected) in [
+        (0, (1, 1)),
+        (2, (1, 2)),
+        (6, (1, 3)),
+        (7, (1, 4)),
+        (9, (1, 5)),
+        (10, (1, 6)),
+        (11, (2, 1)),
+        (14, (2, 2)),
+        (1, (1, 1)),
+        (3, (1, 2)),
+        (usize::MAX, (2, 2)),
+    ] {
+        assert_eq!(buffer.line_col(byte), expected, "byte {byte}");
+    }
+    assert_eq!(Buffer::new("").line_col(0), (1, 1));
+    let long = Buffer::new(&"😀".repeat(100_000));
+    assert_eq!(long.line_col(400_000), (1, 100_001));
+}

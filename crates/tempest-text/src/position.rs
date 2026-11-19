@@ -18,6 +18,15 @@ pub struct Utf16Point {
 /// offsets inside a surrogate pair, clamp to that character's start. Columns
 /// past a line clamp before its LF; rows past the document clamp to EOF.
 impl Buffer {
+    /// One-based line and Unicode scalar column for the status bar. Rope indexes
+    /// avoid scanning a long line just to count the prefix's characters.
+    pub fn line_col(&self, byte: usize) -> (usize, usize) {
+        let byte = self.clamp_byte(byte);
+        let row = self.byte_to_line(byte);
+        let column = self.rope.byte_to_char(byte) - self.rope.line_to_char(row);
+        (row + 1, column + 1)
+    }
+
     pub fn byte_to_utf8_position(&self, byte: usize) -> BytePoint {
         let byte = self.clamp_byte(byte);
         let row = self.byte_to_line(byte);

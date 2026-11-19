@@ -412,6 +412,11 @@ impl Foundation {
             ..Default::default()
         }
     }
+    pub(crate) fn caret_position(&self) -> Option<String> {
+        let (buffer, selections) = self.visible_snapshot()?;
+        let (line, column) = buffer.line_col(selections.selections[0].head);
+        Some(format!("{line}:{column}"))
+    }
 }
 
 pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) -> Stateful<Div> {
@@ -787,15 +792,27 @@ impl Render for Foundation {
                     .line_height(length(a.scales.typography.ui_xs.line))
                     .text_color(color(a.theme.color.text_secondary))
                     .child(self.server_status(a))
-                    .children(
-                        self.documents
-                            .active()
-                            .and_then(|doc| doc.mode.status_text())
-                            .map(|text| {
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(length(a.scales.space.step_4))
+                            .children(
+                                self.documents
+                                    .active()
+                                    .and_then(|doc| doc.mode.status_text())
+                                    .map(|text| {
+                                        div()
+                                            .debug_selector(|| "large-file-status".into())
+                                            .child(text)
+                                    }),
+                            )
+                            .children(self.caret_position().map(|text| {
                                 div()
-                                    .debug_selector(|| "large-file-status".into())
+                                    .debug_selector(|| "caret-position".into())
+                                    .font_features(crate::theme_adapter::tabular_figures())
                                     .child(text)
-                            }),
+                            })),
                     ),
             )
             .children(self.render_diagnostic_hover(a, cx))
@@ -1163,7 +1180,10 @@ mod large_file_tests {
             .debug_bounds("large-file-status")
             .expect("actual painted status notice");
         let padding = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_3);
-        assert!((f32::from(notice.right()) - f32::from(bar.right()) + padding).abs() < 0.1);
+        let position = visual.debug_bounds("caret-position").unwrap();
+        let gap = visual.update(|_, app| app.global::<ThemeAdapter>().scales.space.step_4);
+        assert!((f32::from(position.right()) - f32::from(bar.right()) + padding).abs() < 0.1);
+        assert!((f32::from(position.left() - notice.right()) - gap).abs() < 0.1);
         assert!(notice.left() >= bar.left());
         assert!((f32::from(notice.center().y - bar.center().y)).abs() <= 0.5);
         owner.update(&mut visual, |view, cx| view.open_document(normal, cx));

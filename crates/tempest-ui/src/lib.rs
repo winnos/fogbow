@@ -41,3 +41,5 @@ mod quitting;
 mod tab_menu_tests;
 
 mod tab_closing;
+#[cfg(test)]
+mod status_tests;
