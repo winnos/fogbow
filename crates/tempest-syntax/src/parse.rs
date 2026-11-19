@@ -47,7 +47,15 @@ impl SyntaxState {
     }
 
     pub fn reparse(&mut self, buffer: &Buffer) {
-        self.tree = parse_buffer(&mut self.parser, buffer, Some(&self.tree));
+        // Error recovery can choose a different structure when reusing subtrees.
+        // Keep the canonical fresh-parse result while code is syntactically broken.
+        let old_tree = (!self.tree.root_node().has_error()).then_some(&self.tree);
+        let tree = parse_buffer(&mut self.parser, buffer, old_tree);
+        self.tree = if old_tree.is_some() && tree.root_node().has_error() {
+            parse_buffer(&mut self.parser, buffer, None)
+        } else {
+            tree
+        };
     }
 }
 

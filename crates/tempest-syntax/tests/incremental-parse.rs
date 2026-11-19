@@ -105,3 +105,34 @@ fn incremental_reparse_consumes_all_sequential_multiline_edits() {
     let full = SyntaxState::new(language, &buffer).unwrap();
     assert_same_tree(state.tree().root_node(), full.tree().root_node());
 }
+
+#[test]
+fn closing_a_comment_in_malformed_code_matches_a_fresh_parse() {
+    let language = language_for_path("a.ts").unwrap();
+    for source in [
+        "g='x\nt/*'/x\n//",
+        "g='😀\nt/*'/😀\n//",
+        "g='😀\r\nt/*'/😀\r\n//",
+    ] {
+        let mut buffer = Buffer::new(source);
+        let mut state = SyntaxState::new(language, &buffer).unwrap();
+        let mut selections = SelectionSet::caret(0);
+        let start = buffer.to_string().rfind("//").unwrap();
+        let mut record = Transaction::new(
+            vec![Change::new(start..start, "*/")],
+            selections.clone(),
+            selections.clone(),
+        )
+        .apply(&mut buffer, &mut selections)
+        .unwrap();
+        for step in 0..3 {
+            if step > 0 {
+                record = record.invert().apply(&mut buffer, &mut selections).unwrap();
+            }
+            state.apply(&record);
+            state.reparse(&buffer);
+            let full = SyntaxState::new(language, &buffer).unwrap();
+            assert_same_tree(state.tree().root_node(), full.tree().root_node());
+        }
+    }
+}
