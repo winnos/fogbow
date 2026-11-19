@@ -403,3 +403,78 @@ fn quit_save_all_drains_saved_notifications_before_shutdown_and_exit(cx: &mut Te
         assert!(!view.documents.active().unwrap().dirty);
     });
 }
+
+#[gpui::test]
+fn stopped_server_removes_its_diagnostics(cx: &mut TestAppContext) {
+    use tempest_lsp::lifecycle::State;
+    let fixture = Fixture::new(false);
+    let script = fixture
+        .root
+        .join("node_modules/.bin/typescript-language-server");
+    let source = std::fs::read_to_string(&script)
+        .unwrap()
+        .replace("if not os.path.exists(marker):", "if True:");
+    std::fs::write(script, source).unwrap();
+    let path = fixture.root.join("a.ts");
+    std::fs::write(&path, "const n=1;").unwrap();
+    let key = tempest_project::DocumentKey::new(&path).unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(path, cx);
+        view.respond_dialog(Choice::Trust, cx);
+    });
+    for generation in 1..=2 {
+        wait_owner(&owner, &mut v, |view| {
+            view.lsp_status
+                .connection
+                .as_ref()
+                .is_some_and(|c| c.generation == generation)
+                && !view
+                    .documents
+                    .active()
+                    .unwrap()
+                    .diagnostics
+                    .entries
+                    .is_empty()
+        });
+        owner.update(&mut v, |view, _| {
+            view.lsp_session
+                .as_ref()
+                .unwrap()
+                .send(crate::state::lsp::Command::Save(key.clone()))
+        });
+    }
+    wait_owner(&owner, &mut v, |view| {
+        matches!(view.lsp_status.state, Some(State::Stopped(_)))
+    });
+    owner.read_with(&v, |view, _| {
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .diagnostics
+                .entries
+                .is_empty()
+        )
+    });
+    shutdown(&owner, &mut v);
+}
+
+fn wait_owner(
+    owner: &Entity<Foundation>,
+    v: &mut VisualTestContext,
+    ready: impl Fn(&Foundation) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        v.run_until_parked();
+        if owner.read_with(v, |view, _| ready(view)) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "session did not reach expected state"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

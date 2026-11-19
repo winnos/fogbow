@@ -71,6 +71,18 @@ impl Foundation {
                                     buffer,
                                     encoding,
                                 } => this.receive_diagnostics(key, batch, local, buffer, encoding),
+                                Event::State { server, state, .. }
+                                    if !matches!(
+                                        state,
+                                        tempest_lsp::lifecycle::State::Ready { .. }
+                                    ) =>
+                                {
+                                    for doc in &mut this.documents.tabs {
+                                        std::sync::Arc::make_mut(&mut doc.diagnostics.entries)
+                                            .retain(|d| d.server != server);
+                                    }
+                                    this.validate_diagnostic_hover();
+                                }
                                 Event::Error(error) => eprintln!("tempest-lsp-failed: {error}"),
                                 Event::Progress(progress) if !progress.done => {
                                     crate::measurement::record(|m| {
