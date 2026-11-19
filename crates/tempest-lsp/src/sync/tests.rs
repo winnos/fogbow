@@ -330,3 +330,13 @@ fn applied_edit_replay_preserves_exact_bytes_without_renormalising() {
         buffer.to_string()
     );
 }
+#[test]
+fn uri_with_query_or_fragment_is_rejected_even_for_an_existing_file() {
+    let (_dir, key) = document();
+    let uri = key_to_uri(&key).unwrap();
+    assert_eq!(uri_to_key(&uri).unwrap(), key);
+    for suffix in ["?q", "#a"] {
+        let uri = format!("{uri}{suffix}");
+        assert!(uri_to_key(&uri).is_err(), "{uri}");
+    }
+}
