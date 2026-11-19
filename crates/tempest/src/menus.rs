@@ -47,6 +47,12 @@ fn rows(model: &[Row]) -> Vec<MenuItem> {
             !matches!(row, Row::Separator) && !matches!(row, Row::System(item) if item.automatic())
         })
         .map_or(0, |index| index + 1);
+    // AppKit does not add a separator before its Full Screen item.
+    let end = if matches!(model.last(), Some(Row::System(SystemItem::FullScreen))) {
+        end + usize::from(matches!(model.get(end), Some(Row::Separator)))
+    } else {
+        end
+    };
     model[..end]
         .iter()
         .filter(|row| !matches!(row, Row::System(item) if item.automatic()))
@@ -98,11 +104,18 @@ fn rows(model: &[Row]) -> Vec<MenuItem> {
 mod tests {
     use super::*;
     #[test]
+    fn view_keeps_separator_before_automatic_full_screen() {
+        assert!(matches!(
+            rows(MENUS[3].rows).last(),
+            Some(MenuItem::Separator)
+        ));
+    }
+    #[test]
     fn automatic_system_menu_groups_supply_their_own_separator() {
         for menu in MENUS {
             let native = rows(menu.rows);
             assert!(
-                !matches!(native.last(), Some(MenuItem::Separator)),
+                menu.title == "View" || !matches!(native.last(), Some(MenuItem::Separator)),
                 "{} must not leave a separator before AppKit's automatic items",
                 menu.title
             );
@@ -120,7 +133,9 @@ mod tests {
                 .iter()
                 .filter(|row| !matches!(row, Row::System(item) if item.automatic()))
                 .collect();
-            while matches!(model.last(), Some(Row::Separator)) {
+            while !matches!(native.last(), Some(MenuItem::Separator))
+                && matches!(model.last(), Some(Row::Separator))
+            {
                 model.pop();
             }
             assert_eq!(model.len(), native.len());
