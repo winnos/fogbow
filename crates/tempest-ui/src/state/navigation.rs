@@ -94,7 +94,9 @@ impl History {
     }
     pub fn moved(&mut self, direction: Direction, current: Option<Location>) {
         if let Some(index) = self.index(direction) {
-            if let Some(current) = current {
+            if let Some(current) = current
+                && self.locations[self.cursor].key == current.key
+            {
                 self.locations[self.cursor] = current;
             }
             self.cursor = index;

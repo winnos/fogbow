@@ -230,3 +230,23 @@ fn stale_history_completion_cannot_yank_the_view_or_consume_a_stack_entry(cx: &m
         assert_eq!(view.history.target(Direction::Back), Some(&target));
     });
 }
+
+#[gpui::test]
+fn forward_preserves_closed_active_target_after_close_then_back(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx);
+    let target = owner.read_with(&v, |view, _| Location::active(&view.documents).unwrap());
+    v.simulate_keystrokes("cmd-w");
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-[");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.history.target(Direction::Forward), Some(&target))
+    });
+    v.simulate_keystrokes("cmd-]");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(Location::active(&view.documents), Some(target));
+        assert!(view.documents.active().unwrap().read_only_reason.is_some());
+        assert_eq!(view.documents.tabs.len(), 2);
+    });
+}
