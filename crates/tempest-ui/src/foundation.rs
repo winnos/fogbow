@@ -17,6 +17,7 @@ use std::time::Duration;
 pub struct Foundation {
     focus: FocusState,
     pub(crate) input: crate::input::EditorInput,
+    pub(crate) line_input: Option<crate::state::line_input::LineInput>,
     pub(crate) focus_handle: FocusHandle,
     specimen: bool,
     font_sample_recorded: bool,
@@ -80,6 +81,7 @@ impl Foundation {
         let mut shell = Self {
             focus: FocusState::default(),
             input: Default::default(),
+            line_input: None,
             focus_handle,
             specimen: false,
             font_sample_recorded: false,
@@ -219,8 +221,42 @@ impl Foundation {
         self.reset_caret(cx);
     }
 
+    pub(crate) fn open_line_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.break_edit_run();
+        self.line_input = Some(Default::default());
+        self.input.line_bounds = None;
+        window.focus(&self.focus_handle, cx);
+        self.reset_caret(cx);
+    }
+    pub(crate) fn close_line_input(&mut self, cx: &mut Context<Self>) {
+        self.line_input = None;
+        self.input.line_bounds = None;
+        self.clear_composition();
+        self.reset_caret(cx);
+    }
+    pub(crate) fn line_input_element(&self, cx: &Context<Self>) -> impl IntoElement {
+        let owner = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let focus = owner.read(cx).focus_handle.clone();
+                owner.update(cx, |this, _| this.input.line_bounds = Some(bounds));
+                window.handle_input(&focus, ElementInputHandler::new(bounds, owner.clone()), cx);
+                let at = crate::measurement::now();
+                let view = owner.read(cx);
+                if let Some(input) = &view.line_input {
+                    crate::measurement::record(|m| {
+                        m.edit_painted((0, input.revision, view.input.composition_generation), at)
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
     pub(crate) fn editor_focused(&self) -> bool {
-        self.focus.owns(FocusRegion::Editor)
+        self.line_input.is_none()
+            && self.focus.owns(FocusRegion::Editor)
             && !self.quit_started
             && self.dialog.is_none()
             && self.menu.is_none()
@@ -370,7 +406,7 @@ impl Foundation {
     }
 
     pub(crate) fn action_context(&self) -> ActionContext {
-        ActionContext {
+        let mut context = ActionContext {
             dialog_open: self.dialog.is_some() || self.save_batch.is_some() || self.quit_started,
             has_active_tab: self.documents.active.is_some(),
             read_only: self
@@ -410,7 +446,15 @@ impl Foundation {
             tab_count: self.documents.tabs.len(),
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             ..Default::default()
+        };
+        if let Some(input) = &self.line_input {
+            context.has_active_tab = true;
+            context.read_only = false;
+            context.has_selection = !input.visible_snapshot().1.selections[0].is_empty();
+            context.can_undo = input.history.can_undo() || input.composition().is_some();
+            context.can_redo = input.history.can_redo();
         }
+        context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
         let (buffer, selections) = self.visible_snapshot()?;
@@ -701,6 +745,13 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
+                if this.line_input.is_some() {
+                    if this.line_input_key(event, cx) {
+                        cx.stop_propagation();
+                    }
+                    window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
                 this.editor_key(event, cx);
                 window.notify_text_input_changed(&this.focus_handle);
             }))
@@ -770,7 +821,8 @@ impl Render for Foundation {
                                     .children(self.editor(
                                         self.focus.owns(FocusRegion::Editor)
                                             && self.dialog.is_none()
-                                            && self.menu.is_none(),
+                                            && self.menu.is_none()
+                                            && self.line_input.is_none(),
                                         cx,
                                     )),
                             ),
@@ -816,6 +868,9 @@ impl Render for Foundation {
                             })),
                     ),
             )
+            .when(self.line_input.is_some(), |el| {
+                el.child(self.line_input_element(cx))
+            })
             .children(self.render_diagnostic_hover(a, cx))
             .children(self.render_menu(a, cx))
             .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))

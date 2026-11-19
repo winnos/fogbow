@@ -25,6 +25,7 @@ pub(crate) struct EditorInput {
     pub composition: Option<crate::state::input::Composition>,
     pub composition_generation: u64,
     pub bounds: Option<(DocumentId, Bounds<Pixels>)>,
+    pub line_bounds: Option<Bounds<Pixels>>,
 }
 impl Default for EditorInput {
     fn default() -> Self {
@@ -38,6 +39,7 @@ impl Default for EditorInput {
             composition: None,
             composition_generation: 0,
             bounds: None,
+            line_bounds: None,
         }
     }
 }
@@ -48,7 +50,14 @@ impl Foundation {
             .unwrap_or_else(crate::measurement::now)
     }
     pub(crate) fn record_edit(&self, start: f64) {
-        if let Some(doc) = self.documents.active() {
+        if let Some(input) = &self.line_input {
+            crate::measurement::record(|m| {
+                m.edited(
+                    start,
+                    (0, input.revision, self.input.composition_generation),
+                )
+            });
+        } else if let Some(doc) = self.documents.active() {
             crate::measurement::record(|m| {
                 m.edited(
                     start,
@@ -84,7 +93,7 @@ impl Foundation {
             loop {
                 if this
                     .update(cx, |this, cx| {
-                        if !this.editor_focused() {
+                        if this.line_input.is_none() && !this.editor_focused() {
                             return false;
                         }
                         cx.notify();
@@ -118,7 +127,9 @@ impl Foundation {
         let start = self.input_started();
         let now = self.input.epoch.elapsed();
         let mut changed = false;
-        if let Some(doc) = self
+        if let Some(input) = &mut self.line_input {
+            changed = input.edit(command, kind, now);
+        } else if let Some(doc) = self
             .documents
             .active
             .and_then(|id| self.documents.get_mut(id))
@@ -184,6 +195,10 @@ impl Foundation {
             return;
         }
         self.tooltips.hide_on_input();
+        if self.line_input.is_some() {
+            self.line_input_action(id, cx);
+            return;
+        }
         if self.composition().is_some() {
             if id == ActionId::Undo {
                 self.clear_composition();
@@ -254,6 +269,86 @@ impl Foundation {
         self.input.goal = None;
         self.reset_caret(cx);
     }
+
+    pub(crate) fn line_input_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let key = &event.keystroke;
+        if matches!(
+            key.key.as_str(),
+            "up" | "down" | "pageup" | "pagedown" | "enter" | "escape" | "tab"
+        ) {
+            return true;
+        }
+        if !matches!(
+            key.key.as_str(),
+            "backspace" | "delete" | "left" | "right" | "home" | "end"
+        ) {
+            return false;
+        }
+        self.commit_composition();
+        if !key.modifiers.control {
+            if let Some(movement) = key_movement(key) {
+                self.line_input
+                    .as_mut()
+                    .unwrap()
+                    .move_caret(movement, key.modifiers.shift);
+                self.reset_caret(cx);
+            } else if let Some(command) = key_command(key) {
+                self.edit(command, EditKind::Typing, cx);
+            }
+        }
+        true
+    }
+    fn line_input_action(&mut self, id: ActionId, cx: &mut Context<Self>) {
+        let start = self.input_started();
+        if self.line_input.as_ref().unwrap().composition().is_some() {
+            if id == ActionId::Undo {
+                self.clear_composition();
+                self.record_edit(start);
+                self.reset_caret(cx);
+                return;
+            }
+            self.commit_composition();
+        }
+        match id {
+            ActionId::Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let text = crate::state::line_input::pasted_text(&text);
+                    self.edit(EditCommand::Insert(&text), EditKind::Isolated, cx);
+                }
+            }
+            ActionId::Copy | ActionId::Cut => {
+                let input = self.line_input.as_ref().unwrap();
+                let text = input
+                    .buffer
+                    .slice(input.selections.selections[0].range())
+                    .unwrap()
+                    .to_string();
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                if id == ActionId::Cut {
+                    self.edit(EditCommand::Insert(""), EditKind::Isolated, cx);
+                }
+            }
+            ActionId::Undo | ActionId::Redo => {
+                if self
+                    .line_input
+                    .as_mut()
+                    .unwrap()
+                    .replay(id == ActionId::Redo)
+                {
+                    self.record_edit(start);
+                }
+            }
+            ActionId::SelectAll => {
+                let input = self.line_input.as_mut().unwrap();
+                input.selections = SelectionSet {
+                    selections: vec![select_all(&input.buffer)],
+                };
+                input.history.break_group();
+            }
+            _ => return,
+        }
+        self.reset_caret(cx);
+    }
     pub(crate) fn editor_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         if !self.editor_focused() {
             return;
@@ -267,19 +362,7 @@ impl Foundation {
         self.commit_composition();
         let k = &event.keystroke;
         let m = k.modifiers;
-        let movement = match (k.key.as_str(), m.platform, m.alt) {
-            ("left", true, _) | ("home", false, false) => Some(Movement::LineStart),
-            ("right", true, _) | ("end", false, false) => Some(Movement::LineEnd),
-            ("up", true, _) => Some(Movement::DocumentStart),
-            ("down", true, _) => Some(Movement::DocumentEnd),
-            ("left", false, true) => Some(Movement::WordLeft),
-            ("right", false, true) => Some(Movement::WordRight),
-            ("left", false, false) => Some(Movement::Left),
-            ("right", false, false) => Some(Movement::Right),
-            ("up", false, false) => Some(Movement::Up),
-            ("down", false, false) => Some(Movement::Down),
-            _ => None,
-        };
+        let movement = key_movement(k);
         if let Some(movement) = movement.filter(|_| !m.control) {
             if let Some(doc) = self
                 .documents
@@ -308,15 +391,7 @@ impl Foundation {
         if m.control {
             return;
         }
-        let command = match (k.key.as_str(), m.platform, m.alt) {
-            ("backspace", true, _) => Some(EditCommand::DeleteToLineStart),
-            ("backspace", false, true) => Some(EditCommand::DeleteWordLeft),
-            ("backspace", false, false) => Some(EditCommand::Backspace),
-            ("delete", false, false) => Some(EditCommand::Delete),
-            ("enter", false, false) => Some(EditCommand::Newline),
-            ("tab", false, false) => Some(EditCommand::Insert("\t")),
-            _ => None,
-        };
+        let command = key_command(k);
         if let Some(command) = command {
             self.edit(command, EditKind::Typing, cx);
             cx.stop_propagation();
@@ -326,3 +401,33 @@ impl Foundation {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+fn key_movement(k: &Keystroke) -> Option<Movement> {
+    let m = k.modifiers;
+    match (k.key.as_str(), m.platform, m.alt) {
+        ("left", true, _) | ("home", false, false) => Some(Movement::LineStart),
+        ("right", true, _) | ("end", false, false) => Some(Movement::LineEnd),
+        ("up", true, _) => Some(Movement::DocumentStart),
+        ("down", true, _) => Some(Movement::DocumentEnd),
+        ("left", false, true) => Some(Movement::WordLeft),
+        ("right", false, true) => Some(Movement::WordRight),
+        ("left", false, false) => Some(Movement::Left),
+        ("right", false, false) => Some(Movement::Right),
+        ("up", false, false) => Some(Movement::Up),
+        ("down", false, false) => Some(Movement::Down),
+        _ => None,
+    }
+}
+
+fn key_command(k: &Keystroke) -> Option<EditCommand<'static>> {
+    let m = k.modifiers;
+    match (k.key.as_str(), m.platform, m.alt) {
+        ("backspace", true, _) => Some(EditCommand::DeleteToLineStart),
+        ("backspace", false, true) => Some(EditCommand::DeleteWordLeft),
+        ("backspace", false, false) => Some(EditCommand::Backspace),
+        ("delete", false, false) => Some(EditCommand::Delete),
+        ("enter", false, false) => Some(EditCommand::Newline),
+        ("tab", false, false) => Some(EditCommand::Insert("\t")),
+        _ => None,
+    }
+}

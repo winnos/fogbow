@@ -27,6 +27,7 @@ pub mod file_policy;
 
 pub mod diagnostics;
 pub mod input;
+pub mod line_input;
 pub mod lsp;
 pub mod navigation;
 pub mod syntax;

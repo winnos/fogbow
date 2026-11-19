@@ -39,16 +39,26 @@ mod tests {
 /// snapshot; document history, syntax and servers never receive those edits.
 #[derive(Clone)]
 pub struct Composition {
-    pub document: super::documents::DocumentId,
+    pub identity: InputIdentity,
     pub version: u64,
     pub before: tempest_text::SelectionSet,
     pub range: std::ops::Range<usize>,
     pub text: String,
     pub selected: std::ops::Range<usize>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputIdentity {
+    Document(super::documents::DocumentId),
+    LineInput,
+}
 impl Composition {
-    pub fn matches(&self, doc: &super::documents::Document) -> bool {
-        self.document == doc.id && self.version == doc.version && self.before == doc.selections
+    pub fn matches(
+        &self,
+        identity: InputIdentity,
+        version: u64,
+        selections: &tempest_text::SelectionSet,
+    ) -> bool {
+        self.identity == identity && self.version == version && &self.before == selections
     }
     pub fn preview(
         &self,
@@ -75,22 +85,23 @@ impl Composition {
         )
     }
     pub fn replace(
-        doc: &super::documents::Document,
+        buffer: &tempest_text::Buffer,
+        selections: &tempest_text::SelectionSet,
+        identity: (InputIdentity, u64),
         previous: Option<&Self>,
         range_utf16: Option<std::ops::Range<usize>>,
         text: &str,
         selected_utf16: Option<std::ops::Range<usize>>,
     ) -> Self {
-        let buffer = doc.buffer.as_ref().expect("loaded document");
         let (visible, _) = previous
             .map(|p| p.preview(buffer))
-            .unwrap_or_else(|| (buffer.snapshot(), doc.selections.clone()));
+            .unwrap_or_else(|| (buffer.snapshot(), selections.clone()));
         let replaced = range_utf16
             .map(|r| visible.utf16_offset_to_byte(r.start)..visible.utf16_offset_to_byte(r.end))
             .unwrap_or_else(|| {
                 previous
                     .map(|p| p.range.start..p.range.start + p.text.len())
-                    .unwrap_or_else(|| doc.selections.selections[0].range())
+                    .unwrap_or_else(|| selections.selections[0].range())
             });
         let replaced = replaced.start.min(replaced.end)..replaced.end.max(replaced.start);
         let (range, prefix, suffix) = if let Some(old) = previous {
@@ -115,9 +126,9 @@ impl Composition {
             .unwrap_or(text.len()..text.len());
         let selected = prefix.len() + selected.start..prefix.len() + selected.end;
         Self {
-            document: doc.id,
-            version: doc.version,
-            before: doc.selections.clone(),
+            identity: identity.0,
+            version: identity.1,
+            before: selections.clone(),
             range,
             text: format!("{prefix}{text}{suffix}"),
             selected,
