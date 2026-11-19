@@ -47,7 +47,17 @@ pub(super) fn paint_row(
             let left = geometry.origin.x + length(part.x_for_byte(start - row.start));
             let right = geometry.origin.x + length(part.x_for_byte(end - row.start));
             let right = right.max(left + length(s.metric.squiggle_thickness));
-            let y = geometry.origin.y + baseline + length(s.metric.squiggle_offset);
+            // The renderer gives waves a three-stroke envelope. Keep that
+            // envelope inside the row, including the last fully visible row.
+            let height = s.metric.squiggle_thickness
+                * if d.severity.decoration_style() == Underline::Wavy {
+                    3.
+                } else {
+                    1.
+                };
+            let y = geometry.origin.y
+                + (baseline + length(s.metric.squiggle_offset))
+                    .min(length(s.typography.code_md.line - height));
             let width = right - left;
             let ink = color(d.severity.color(&a.theme.color));
             match d.severity.decoration_style() {

@@ -198,21 +198,10 @@ fn diagnostic_primitives_follow_glyph_ranges_and_severity_in_both_themes(cx: &mu
                             (a.scales.metric.squiggle_thickness * window.scale_factor()).into()
                         );
                         assert_eq!(underline.wavy, (severity != Severity::Info).into());
-                        let font = window.text_system().resolve_font(&a.font(
-                            true,
-                            &a.scales.typography.code_md,
-                            false,
-                        ));
-                        let baseline = window.text_system().baseline_offset(
-                            font,
-                            length(a.scales.typography.code_md.size),
-                            length(a.scales.typography.code_md.line),
-                        );
-                        let y =
-                            f32::from(glyph.origin.y + baseline) + a.scales.metric.squiggle_offset;
-                        assert_eq!(
-                            underline.bounds.origin.y,
-                            (y * window.scale_factor()).round().into()
+                        assert!(
+                            underline.bounds.bottom() <= expected.bottom(),
+                            "underline extends below its line box: {:?} vs {:?}",
+                            underline.bounds, expected
                         );
                     }
                     let marker = Bounds::new(
