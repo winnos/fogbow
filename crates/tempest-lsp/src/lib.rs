@@ -1,3 +1,4 @@
+pub mod discovery;
 pub mod framing;
 pub mod rpc;
 #[cfg(any(test, feature = "test-support"))]
