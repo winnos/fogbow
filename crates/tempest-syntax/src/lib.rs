@@ -6,6 +6,8 @@ use tree_sitter::Language;
 
 mod parse;
 pub use parse::SyntaxState;
+mod highlight;
+pub use highlight::{Highlighter, Span, Token, shift_spans};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServerDefinition {
