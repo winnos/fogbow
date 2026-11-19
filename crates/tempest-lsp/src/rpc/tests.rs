@@ -1,0 +1,234 @@
+use super::*;
+use crate::test_support::{FakeServer, Step};
+use std::{future::Future, time::Duration};
+
+fn run(future: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), future)
+                .await
+                .expect("router test timed out");
+        });
+}
+fn connection(trace: Option<TraceSink>) -> (Router, mpsc::UnboundedReceiver<Event>, FakeServer) {
+    let (client, server) = FakeServer::pair();
+    let (reader, writer) = tokio::io::split(client);
+    let (router, events) = Router::start(reader, writer, trace);
+    (router, events, server)
+}
+#[test]
+fn responses_correlate_by_id_out_of_order() {
+    run(async {
+        let (router, _, mut server) = connection(None);
+        let first = {
+            let router = router.clone();
+            tokio::spawn(async move { router.request("first", json!({"n":1})).await })
+        };
+        assert_eq!(
+            server.receive().await.unwrap().unwrap(),
+            json!({"jsonrpc":"2.0", "id":1, "method":"first", "params":{"n":1}})
+        );
+        let second = {
+            let router = router.clone();
+            tokio::spawn(async move { router.request("second", Value::Null).await })
+        };
+        assert_eq!(
+            server.receive().await.unwrap().unwrap(),
+            json!({"jsonrpc":"2.0", "id":2, "method":"second"})
+        );
+        server
+            .send(json!({"jsonrpc":"2.0", "id":2, "result":"two"}))
+            .await
+            .unwrap();
+        assert_eq!(second.await.unwrap().unwrap(), json!("two"));
+        assert!(!first.is_finished());
+        server
+            .send(json!({"jsonrpc":"2.0", "id":1, "result":"one"}))
+            .await
+            .unwrap();
+        assert_eq!(first.await.unwrap().unwrap(), json!("one"));
+    });
+}
+#[test]
+fn incoming_server_request_reaches_registered_handler() {
+    run(async {
+        let (router, _, server) = connection(None);
+        router.register_request_handler("server/echo", |params| Ok(json!({"echo":params})));
+        server.run(vec![
+            Step::Send(json!({"jsonrpc":"2.0", "id":"server-7", "method":"server/echo", "params":["tiếng"]})),
+            Step::Expect(json!({"jsonrpc":"2.0", "id":"server-7", "result":{"echo":["tiếng"]}})),
+        ]).await.unwrap();
+    });
+}
+#[test]
+fn unhandled_server_request_gets_method_not_found() {
+    run(async {
+        let (_router, _, server) = connection(None);
+        server.run(vec![
+            Step::Send(json!({"jsonrpc":"2.0", "id":-3, "method":"workspace/unknown"})),
+            Step::Expect(json!({"jsonrpc":"2.0", "id":-3, "error":{"code":-32601, "message":"Method not found"}})),
+        ]).await.unwrap();
+    });
+}
+#[test]
+fn pending_requests_fail_when_transport_closes() {
+    run(async {
+        let (router, mut events, mut server) = connection(None);
+        let request = {
+            let router = router.clone();
+            tokio::spawn(async move { router.request("never-replies", Value::Null).await })
+        };
+        assert!(server.receive().await.unwrap().is_some());
+        drop(server);
+        assert_eq!(request.await.unwrap(), Err(Error::Closed));
+        assert_eq!(events.recv().await, Some(Event::Closed(Error::Closed)));
+        assert_eq!(
+            router.request("later", Value::Null).await,
+            Err(Error::Closed)
+        );
+        assert_eq!(
+            router.notify("later", Value::Null).await,
+            Err(Error::Closed)
+        );
+        assert!(router.state.pending.lock().unwrap().requests.is_empty());
+    });
+}
+#[test]
+fn notification_dispatched_without_reply() {
+    run(async {
+        let (router, mut events, mut server) = connection(None);
+        server
+            .send(json!({"jsonrpc":"2.0", "method":"server/notice", "params":{"count":7}}))
+            .await
+            .unwrap();
+        assert_eq!(
+            events.recv().await,
+            Some(Event::Notification {
+                method: "server/notice".into(),
+                params: json!({"count":7})
+            })
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), server.receive())
+                .await
+                .is_err(),
+            "notifications must not get responses"
+        );
+        router.notify("client/notice", json!([1])).await.unwrap();
+        assert_eq!(
+            server.receive().await.unwrap(),
+            Some(json!({"jsonrpc":"2.0", "method":"client/notice", "params":[1]}))
+        );
+    });
+}
+#[test]
+fn trace_sink_receives_messages_in_both_directions() {
+    run(async {
+        let records = Arc::new(Mutex::new(Vec::new()));
+        let trace: TraceSink = {
+            let records = records.clone();
+            Arc::new(move |record| records.lock().unwrap().push(record))
+        };
+        let (router, _, mut server) = connection(Some(trace));
+        let request = {
+            let router = router.clone();
+            tokio::spawn(async move { router.request("echo", json!({"value":"tiếng"})).await })
+        };
+        let sent = server.receive().await.unwrap().unwrap();
+        let received = json!({"jsonrpc":"2.0", "id":sent["id"], "result":null});
+        server.send(received.clone()).await.unwrap();
+        assert_eq!(request.await.unwrap().unwrap(), Value::Null);
+        assert_eq!(
+            *records.lock().unwrap(),
+            vec![
+                TraceRecord::Message {
+                    direction: Direction::Sent,
+                    message: sent
+                },
+                TraceRecord::Message {
+                    direction: Direction::Received,
+                    message: received
+                },
+            ]
+        );
+    });
+}
+#[test]
+fn remote_errors_keep_code_message_and_data() {
+    run(async {
+        let (router, _, mut server) = connection(None);
+        let request = {
+            let router = router.clone();
+            tokio::spawn(async move { router.request("fails", Value::Null).await })
+        };
+        let sent = server.receive().await.unwrap().unwrap();
+        let error = ResponseError {
+            code: -32001,
+            message: "busy".into(),
+            data: Some(json!({"retry":true})),
+        };
+        server
+            .send(json!({"jsonrpc":"2.0", "id":sent["id"], "error":error}))
+            .await
+            .unwrap();
+        assert_eq!(request.await.unwrap(), Err(Error::Remote(error)));
+    });
+}
+#[test]
+fn cancelled_requests_release_pending_entries_and_ignore_late_responses() {
+    run(async {
+        let (router, _, mut server) = connection(None);
+        let request = {
+            let router = router.clone();
+            tokio::spawn(async move { router.request("cancelled", Value::Null).await })
+        };
+        let sent = server.receive().await.unwrap().unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert!(router.state.pending.lock().unwrap().requests.is_empty());
+        server
+            .send(json!({"jsonrpc":"2.0", "id":sent["id"], "result":null}))
+            .await
+            .unwrap();
+        router.notify("still-alive", Value::Null).await.unwrap();
+        assert_eq!(
+            server.receive().await.unwrap().unwrap()["method"],
+            "still-alive"
+        );
+    });
+}
+#[test]
+fn dropping_router_closes_the_owned_transport() {
+    run(async {
+        let (router, _, mut server) = connection(None);
+        let weak = Arc::downgrade(&router.state);
+        drop(router);
+        assert!(weak.upgrade().is_none());
+        assert!(server.receive().await.unwrap().is_none());
+    });
+}
+#[test]
+fn explicit_close_and_invalid_response_fail_pending_requests() {
+    run(async {
+        for invalid in [false, true] {
+            let (router, mut events, mut server) = connection(None);
+            let request = {
+                let router = router.clone();
+                tokio::spawn(async move { router.request("pending", Value::Null).await })
+            };
+            let sent = server.receive().await.unwrap().unwrap();
+            if invalid {
+                server.send(json!({"jsonrpc":"2.0", "id":sent["id"], "result":1, "error":{"code":-1,"message":"bad"}})).await.unwrap();
+                assert!(matches!(request.await.unwrap(), Err(Error::Protocol(_))));
+            } else {
+                router.close();
+                assert_eq!(request.await.unwrap(), Err(Error::Closed));
+            }
+            assert!(matches!(events.recv().await, Some(Event::Closed(_))));
+            assert!(server.receive().await.unwrap().is_none());
+        }
+    });
+}
