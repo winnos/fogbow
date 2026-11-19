@@ -304,3 +304,16 @@ fn deleting_whitespace_after_a_word_closes_group_in_both_directions() {
         assert_eq!(editor.buffer.to_string(), "");
     }
 }
+
+#[test]
+fn word_delete_after_typing_is_its_own_undo_group() {
+    // The editor sends Option-Backspace and Cmd-Backspace as Typing edits.
+    let mut editor = Editor::new("");
+    editor.type_text("tiếng");
+    editor.change(0..editor.buffer.len_bytes(), "", EditKind::Typing);
+    assert_eq!(editor.buffer.to_string(), "");
+    editor.undo();
+    assert_eq!(editor.buffer.to_string(), "tiếng");
+    editor.undo();
+    assert_eq!(editor.buffer.to_string(), "");
+}
