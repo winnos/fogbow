@@ -1,0 +1,382 @@
+use super::*;
+use crate::test_support::FakeServer;
+use std::{future::Future, path::Path};
+
+fn run(future: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(10), future)
+                .await
+                .expect("server test timed out");
+        });
+}
+fn options(root: &Path) -> Options {
+    let mut options = Options::new(root.into(), "file:///test".into());
+    options.memory_limit_mb = 4096;
+    options
+}
+fn found() -> Found {
+    Found {
+        command: "unused".into(),
+        forced_tsserver_path: None,
+    }
+}
+async fn handshake_with(capabilities: Value) -> Encoding {
+    let (client, mut peer) = FakeServer::pair();
+    let (reader, writer) = tokio::io::split(client);
+    let (router, _) = Router::start(reader, writer, None);
+    let task = tokio::spawn(async move {
+        let init = peer.receive().await.unwrap().unwrap();
+        assert_eq!(init["method"], "initialize");
+        peer.send(json!({"jsonrpc":"2.0","id":init["id"],"result":{"capabilities":capabilities}}))
+            .await
+            .unwrap();
+        assert_eq!(
+            peer.receive().await.unwrap().unwrap()["method"],
+            "initialized"
+        );
+        peer
+    });
+    let encoding = handshake(&router, &options(Path::new("/test")), &found())
+        .await
+        .unwrap();
+    task.await.unwrap();
+    encoding
+}
+#[test]
+fn handshake_uses_utf16_when_server_silent() {
+    run(async {
+        assert_eq!(handshake_with(json!({})).await, Encoding::Utf16);
+    });
+}
+#[test]
+fn handshake_uses_utf8_when_server_picks_it() {
+    run(async {
+        assert_eq!(
+            handshake_with(json!({"positionEncoding":"utf-8"})).await,
+            Encoding::Utf8
+        );
+    });
+}
+#[test]
+fn initialize_advertises_only_the_minimal_capabilities() {
+    assert_eq!(
+        initialize_params(&options(Path::new("/test")), &found())["capabilities"],
+        json!({
+            "general":{"positionEncodings":["utf-8","utf-16"]},
+            "textDocument":{
+                "synchronization":{"didSave":true},
+                "publishDiagnostics":{"versionSupport":true},
+                "definition":{"linkSupport":true}
+            },
+            "window":{"workDoneProgress":true}
+        })
+    );
+}
+#[test]
+fn initialize_carries_forced_tsserver_path_when_given() {
+    let mut server = found();
+    server.forced_tsserver_path = Some("/external/TypeScript/lib/tsserver.js".into());
+    assert_eq!(
+        initialize_params(&options(Path::new("/test")), &server)["initializationOptions"],
+        json!({"maxTsServerMemory":4096,"tsserver":{"path":"/external/TypeScript/lib/tsserver.js"}})
+    );
+    assert!(
+        initialize_params(&options(Path::new("/test")), &found())["initializationOptions"]
+            .get("tsserver")
+            .is_none()
+    );
+}
+#[test]
+fn initialize_carries_the_tsserver_memory_limit() {
+    let mut options = options(Path::new("/test"));
+    assert_eq!(
+        initialize_params(&options, &found())["initializationOptions"]["maxTsServerMemory"],
+        4096
+    );
+    options.memory_limit_mb = 768;
+    assert_eq!(
+        initialize_params(&options, &found())["initializationOptions"]["maxTsServerMemory"],
+        768
+    );
+}
+#[test]
+fn memory_limit_override_must_be_a_positive_number_or_the_default_is_used() {
+    for input in [
+        None,
+        Some(""),
+        Some("0"),
+        Some("-1"),
+        Some("no"),
+        Some("1.5"),
+        Some("4294967296"),
+    ] {
+        assert_eq!(memory_limit(input), 4096, "{input:?}");
+    }
+    assert_eq!(memory_limit(Some("768")), 768);
+}
+
+// A real subprocess with framed stdio; no Node installation is needed for these tests.
+fn process_peer(root: &Path, encoding: &str, flood: bool) -> Found {
+    use std::os::unix::fs::PermissionsExt;
+    let path = root.join("server");
+    std::fs::write(
+        root.join("config.json"),
+        json!({"encoding":encoding,"flood":flood}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(&path, r#"#!/usr/bin/env python3
+import sys, json, os, time
+config = json.load(open('config.json'))
+open('pid', 'w').write(str(os.getpid()))
+def send(message):
+    body = json.dumps(message).encode()
+    sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(body)).encode() + body)
+    sys.stdout.buffer.flush()
+while True:
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            time.sleep(30)
+            sys.exit(0)
+        if line == b'\r\n': break
+        if line.lower().startswith(b'content-length:'): length = int(line.split(b':')[1])
+    message = json.loads(sys.stdin.buffer.read(length))
+    with open('received.jsonl', 'a') as log: log.write(json.dumps(message) + '\n')
+    method = message['method']
+    if method == 'initialize':
+        if config['flood']:
+            sys.stderr.buffer.write(b'x' * (2 * 1024 * 1024))
+            sys.stderr.buffer.flush()
+        if config['encoding'] == 'never': continue
+        caps = {} if config['encoding'] == 'silent' else {'positionEncoding':config['encoding']}
+        send({'jsonrpc':'2.0','id':message['id'],'result':{'capabilities':caps}})
+    elif method == 'initialized':
+        send({'jsonrpc':'2.0','method':'$/typescriptVersion','params':{'version':'5.9.3','source':'user-setting'}})
+    elif method == 'test/crash': sys.exit(7)
+    elif method == 'shutdown': send({'jsonrpc':'2.0','id':message['id'],'result':None})
+    elif method == 'exit':
+        open('exited', 'w').write('yes')
+        sys.exit(0)
+"#).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Found {
+        command: path,
+        forced_tsserver_path: None,
+    }
+}
+async fn ready(events: &mut mpsc::UnboundedReceiver<Event>, id: ServerId, generation: u64) {
+    assert_eq!(
+        events.recv().await.unwrap(),
+        Event::State {
+            server: id,
+            state: State::Starting
+        }
+    );
+    assert_eq!(
+        events.recv().await.unwrap(),
+        Event::State {
+            server: id,
+            state: State::Ready {
+                encoding: Encoding::Utf16,
+                generation
+            }
+        }
+    );
+}
+#[test]
+fn state_goes_starting_then_ready() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let (mut server, mut events) = Server::start(
+            Discovery::Found(process_peer(root.path(), "silent", false)),
+            options(root.path()),
+        );
+        ready(&mut events, server.id(), 1).await;
+        assert_eq!(server.connection().unwrap().encoding, Encoding::Utf16);
+        assert_eq!(
+            events.recv().await.unwrap(),
+            Event::TypeScriptVersion {
+                server: server.id(),
+                params: json!({"version":"5.9.3","source":"user-setting"})
+            }
+        );
+        server.shutdown().await;
+    });
+}
+#[test]
+fn crash_restarts_once_then_stays_stopped() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let (mut server, mut events) = Server::start(
+            Discovery::Found(process_peer(root.path(), "silent", false)),
+            options(root.path()),
+        );
+        for generation in 1..=2 {
+            ready(&mut events, server.id(), generation).await;
+            assert!(matches!(
+                events.recv().await.unwrap(),
+                Event::TypeScriptVersion { .. }
+            ));
+            server
+                .connection()
+                .unwrap()
+                .router
+                .notify("test/crash", json!({}))
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            events.recv().await.unwrap(),
+            Event::State {
+                state: State::Stopped(_),
+                ..
+            }
+        ));
+        assert!(
+            events.recv().await.is_none(),
+            "a third server must not start"
+        );
+        assert!(server.connection().is_none());
+        server.shutdown().await;
+    });
+}
+#[test]
+fn shutdown_sends_shutdown_then_exit() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let (mut server, mut events) = Server::start(
+            Discovery::Found(process_peer(root.path(), "silent", false)),
+            options(root.path()),
+        );
+        ready(&mut events, server.id(), 1).await;
+        server.shutdown().await;
+        let messages: Vec<Value> = std::fs::read_to_string(root.path().join("received.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            messages
+                .iter()
+                .map(|m| m["method"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["initialize", "initialized", "shutdown", "exit"]
+        );
+        assert!(root.path().join("exited").exists());
+        assert!(server.connection().is_none());
+    });
+}
+#[test]
+fn stderr_flood_does_not_block_the_server() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let bytes = Arc::new(AtomicU64::new(0));
+        let mut opts = options(root.path());
+        let seen = bytes.clone();
+        opts.trace = Some(Arc::new(move |record| {
+            if let TraceRecord::Stderr(text) = record {
+                seen.fetch_add(text.len() as u64, Ordering::Relaxed);
+            }
+        }));
+        let (mut server, mut events) = Server::start(
+            Discovery::Found(process_peer(root.path(), "silent", true)),
+            opts,
+        );
+        ready(&mut events, server.id(), 1).await;
+        assert_eq!(bytes.load(Ordering::Relaxed), 2 * 1024 * 1024);
+        server.shutdown().await;
+    });
+}
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+#[test]
+fn dropping_the_handle_kills_the_child() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let (server, mut events) = Server::start(
+            Discovery::Found(process_peer(root.path(), "silent", false)),
+            options(root.path()),
+        );
+        ready(&mut events, server.id(), 1).await;
+        let connection = server.connection().unwrap();
+        let pid = connection.process_id;
+        assert!(alive(pid));
+        drop(server);
+        for _ in 0..100 {
+            if !alive(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let survived = alive(pid);
+        if survived {
+            let _ = std::process::Command::new("kill")
+                .args(["-9", &pid.to_string()])
+                .status();
+        }
+        assert!(!survived, "child survives handle drop");
+        assert!(
+            connection
+                .router
+                .request("anything", Value::Null)
+                .await
+                .is_err()
+        );
+    });
+}
+#[test]
+fn not_found_and_shutdown_before_ready_do_not_restart() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let (mut server, mut events) =
+            Server::start(Discovery::NotFound("missing".into()), options(root.path()));
+        assert_eq!(
+            events.recv().await.unwrap(),
+            Event::State {
+                server: server.id(),
+                state: State::NotFound("missing".into())
+            }
+        );
+        server.shutdown().await;
+        let (mut server, mut events) = Server::start(
+            Discovery::Found(process_peer(root.path(), "never", false)),
+            options(root.path()),
+        );
+        assert!(matches!(
+            events.recv().await.unwrap(),
+            Event::State {
+                state: State::Starting,
+                ..
+            }
+        ));
+        while !root.path().join("pid").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let pid: u32 = std::fs::read_to_string(root.path().join("pid"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        server.shutdown().await;
+        assert!(!alive(pid));
+        assert!(matches!(
+            events.recv().await.unwrap(),
+            Event::State {
+                state: State::Stopped(_),
+                ..
+            }
+        ));
+        assert!(events.recv().await.is_none());
+    });
+}

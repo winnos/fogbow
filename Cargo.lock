@@ -6306,6 +6306,7 @@ dependencies = [
 name = "tempest-lsp"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "serde",
  "serde_json",
  "tempfile",
@@ -6528,6 +6529,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "windows-sys 0.61.2",
 ]
