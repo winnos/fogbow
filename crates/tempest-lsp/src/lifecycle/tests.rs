@@ -161,6 +161,11 @@ while True:
     elif method == 'test/progress':
         send({'jsonrpc':'2.0','id':'create','method':'window/workDoneProgress/create','params':{'token':'load'}})
         send({'jsonrpc':'2.0','method':'$/progress','params':{'token':'load','value':{'kind':'begin','title':'Loading project','percentage':10}}})
+    elif method in ['textDocument/didOpen', 'textDocument/didChange']:
+        document = message['params']['textDocument']
+        send({'jsonrpc':'2.0','method':'textDocument/publishDiagnostics','params':{'uri':document['uri'],'version':document['version'],'diagnostics':[{'range':{'start':{'line':0,'character':0},'end':{'line':0,'character':1}},'severity':1,'message':'Scripted diagnostic'}]}})
+    elif method == 'textDocument/didClose':
+        send({'jsonrpc':'2.0','method':'textDocument/publishDiagnostics','params':{'uri':message['params']['textDocument']['uri'],'diagnostics':[]}})
     elif method == 'shutdown': send({'jsonrpc':'2.0','id':message['id'],'result':None})
     elif method == 'exit':
         open('exited', 'w').write('yes')
@@ -421,5 +426,113 @@ fn server_stop_closes_open_progress() {
         assert_eq!(events.recv().await.unwrap(), Event::Progress(progress));
         ready(&mut events, server.id(), 2).await;
         server.shutdown().await;
+    });
+}
+
+#[test]
+fn two_servers_on_one_document_both_get_sync_and_diagnostics_stay_tagged_by_server() {
+    use crate::sync::{Documents, key_to_uri};
+    use tempest_project::DocumentKey;
+    use tempest_text::{Buffer, Change, SelectionSet, Transaction};
+    run(async {
+        let project = tempfile::tempdir().unwrap();
+        let path = project.path().join("tiếng shared.ts");
+        let mut buffer = Buffer::new("a😀\n");
+        std::fs::write(&path, buffer.to_string()).unwrap();
+        let key = DocumentKey::new(path).unwrap();
+        let uri = key_to_uri(&key).unwrap();
+        let roots = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let mut servers = Vec::new();
+        let mut receivers = Vec::new();
+        let mut documents = Vec::new();
+        for root in &roots {
+            let (server, mut events) = Server::start(
+                Discovery::Found(process_peer(root.path(), "silent", false)),
+                options(root.path()),
+            );
+            ready(&mut events, server.id(), 1).await;
+            assert!(matches!(
+                events.recv().await.unwrap(),
+                Event::TypeScriptVersion { .. }
+            ));
+            let mut docs = Documents::new(server.id());
+            docs.ready(server.connection().unwrap()).await.unwrap();
+            docs.open(key.clone(), "typescript", buffer.clone())
+                .await
+                .unwrap();
+            let Event::Diagnostics(batch) = events.recv().await.unwrap() else {
+                panic!("expected open diagnostics");
+            };
+            assert_eq!(batch.server, server.id());
+            assert_eq!(batch.uri, uri);
+            assert_eq!(batch.version, docs.version(&key));
+            assert_eq!(batch.diagnostics.len(), 1);
+            servers.push(server);
+            receivers.push(events);
+            documents.push(docs);
+        }
+        assert_ne!(servers[0].id(), servers[1].id());
+        let record = Transaction::new(
+            vec![Change::new(1..5, "tiếng")],
+            SelectionSet::caret(0),
+            SelectionSet::caret(0),
+        )
+        .apply(&mut buffer, &mut SelectionSet::caret(0))
+        .unwrap();
+        for index in 0..2 {
+            let version = documents[index].change(&key, &record).await.unwrap();
+            let Event::Diagnostics(batch) = receivers[index].recv().await.unwrap() else {
+                panic!("expected change diagnostics");
+            };
+            assert_eq!(batch.server, servers[index].id());
+            assert_eq!(batch.uri, uri);
+            assert_eq!(batch.version, Some(version));
+            assert_eq!(
+                documents[index].buffer(&key).unwrap().to_string(),
+                buffer.to_string()
+            );
+            documents[index].save(&key).await.unwrap();
+            documents[index].close(&key).await.unwrap();
+            let Event::Diagnostics(batch) = receivers[index].recv().await.unwrap() else {
+                panic!("expected close diagnostics");
+            };
+            assert_eq!(batch.server, servers[index].id());
+            assert!(batch.diagnostics.is_empty());
+            servers[index].shutdown().await;
+            let messages: Vec<Value> =
+                std::fs::read_to_string(roots[index].path().join("received.jsonl"))
+                    .unwrap()
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+            let sync: Vec<_> = messages
+                .iter()
+                .filter(|message| {
+                    message["method"]
+                        .as_str()
+                        .is_some_and(|method| method.starts_with("textDocument/"))
+                })
+                .collect();
+            assert_eq!(
+                sync.iter()
+                    .map(|message| message["method"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                [
+                    "textDocument/didOpen",
+                    "textDocument/didChange",
+                    "textDocument/didSave",
+                    "textDocument/didClose"
+                ]
+            );
+            assert!(
+                sync.iter()
+                    .all(|message| message["params"]["textDocument"]["uri"] == uri)
+            );
+            assert_eq!(sync[0]["params"]["textDocument"]["text"], "a😀\n");
+            assert_eq!(
+                sync[1]["params"]["contentChanges"],
+                json!([{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"text":"tiếng"}])
+            );
+        }
     });
 }
