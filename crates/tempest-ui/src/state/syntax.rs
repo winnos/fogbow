@@ -4,6 +4,8 @@ use tempest_syntax::{Highlighter, LanguageConfig, Span, SyntaxState, shift_spans
 use tempest_text::{AppliedTransaction, Buffer};
 
 struct Worker {
+    #[cfg(test)]
+    lifetime: Arc<()>,
     state: SyntaxState,
     highlighter: Highlighter,
 }
@@ -36,6 +38,11 @@ pub struct SyntaxResult {
 }
 
 impl DocumentSyntax {
+    #[cfg(test)]
+    pub(crate) fn worker_lifetime(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.worker.as_ref().expect("completed parser").lifetime)
+    }
+
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
         for record in records.iter().filter(|record| !record.edits.is_empty()) {
             shift_spans(Arc::make_mut(&mut self.spans), record);
@@ -108,6 +115,8 @@ impl SyntaxJob {
                 worker
             }
             None => Worker {
+                #[cfg(test)]
+                lifetime: Arc::new(()),
                 state: SyntaxState::new(self.language, &self.buffer).map_err(|e| e.to_string())?,
                 highlighter: Highlighter::new(self.language).map_err(|e| e.to_string())?,
             },

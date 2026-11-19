@@ -133,6 +133,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn closing_tabs_drops_syntax_workers_caches_and_inflight_results(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "const text = 'tiếng';").unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+        });
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let owner = window.root(cx).unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        for inflight in [false, true] {
+            owner.update(&mut visual, |view, cx| view.open_document(path.clone(), cx));
+            visual.run_until_parked();
+            let (worker, spans, viewport) = owner.update(&mut visual, |view, cx| {
+                let doc = view.documents.active().unwrap();
+                assert!(view.active_syntax_ready());
+                assert!(!doc.syntax.spans.is_empty());
+                let id = doc.id;
+                let probes = (
+                    doc.syntax.worker_lifetime(),
+                    std::sync::Arc::downgrade(&doc.syntax.spans),
+                    std::rc::Rc::downgrade(&doc.viewport),
+                );
+                if inflight {
+                    // Move the existing parser into an outstanding viewport query.
+                    view.request_syntax(id, vec![0..1], cx);
+                    assert_eq!(probes.0.strong_count(), 1);
+                }
+                view.close_document(id, cx);
+                assert!(view.documents.tabs.is_empty());
+                probes
+            });
+            visual.run_until_parked();
+            assert_eq!(
+                worker.strong_count(),
+                0,
+                "closed tab's parser/tree/query survive (inflight={inflight})"
+            );
+            assert_eq!(
+                spans.strong_count(),
+                0,
+                "closed tab's highlight cache survives"
+            );
+            assert_eq!(viewport.strong_count(), 0, "closed tab's viewport survives");
+        }
+    }
+
+    #[gpui::test]
     fn large_file_document_requests_no_parse(cx: &mut TestAppContext) {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("large.ts");
