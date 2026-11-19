@@ -249,3 +249,31 @@ fn failing_request_handler_replies_with_its_error() {
         ]).await.unwrap();
     });
 }
+#[test]
+fn non_jsonrpc2_messages_and_invalid_request_ids_close_the_connection() {
+    run(async {
+        for message in [
+            json!({"method":"server/notice"}),
+            json!({"jsonrpc":"1.0", "method":"server/notice"}),
+            json!({"jsonrpc":"2.0", "id":{"nested":1}, "method":"workspace/unknown"}),
+            json!({"jsonrpc":"2.0", "id":1.5, "method":"workspace/unknown"}),
+        ] {
+            let (router, mut events, mut server) = connection(None);
+            let request = {
+                let router = router.clone();
+                tokio::spawn(async move { router.request("pending", Value::Null).await })
+            };
+            server.receive().await.unwrap().unwrap();
+            server.send(message.clone()).await.unwrap();
+            assert!(
+                matches!(events.recv().await, Some(Event::Closed(Error::Protocol(_)))),
+                "{message}"
+            );
+            assert!(
+                matches!(request.await.unwrap(), Err(Error::Protocol(_))),
+                "{message}"
+            );
+            assert!(server.receive().await.unwrap().is_none(), "{message}");
+        }
+    });
+}
