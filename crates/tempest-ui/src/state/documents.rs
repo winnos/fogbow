@@ -23,6 +23,7 @@ type HistoryEdits = std::rc::Rc<
 pub struct Document {
     history_edits: HistoryEdits,
     pub id: DocumentId,
+    last_activation: u64,
     pub path: PathBuf,
     pub file: Option<FileState>,
     canonical: Option<DocumentKey>,
@@ -145,6 +146,8 @@ pub struct Documents {
     pub tabs: Vec<Document>,
     pub active: Option<DocumentId>,
     next: DocumentId,
+    activation: u64,
+    pub recent: super::recent::Recent,
 }
 impl Documents {
     /// No filesystem operation happens here; canonicalisation belongs to the reader.
@@ -158,17 +161,17 @@ impl Documents {
             .iter_mut()
             .find(|d| d.path == path || d.key().is_some_and(|key| key.path() == path))
         {
-            self.active = Some(doc.id);
-            if doc.buffer.is_none() && doc.error.take().is_some() {
-                return Some(OpenRequest { id: doc.id, path });
-            }
-            return None;
+            let id = doc.id;
+            let retry = doc.buffer.is_none() && doc.error.take().is_some();
+            self.switch(id);
+            return retry.then_some(OpenRequest { id, path });
         }
         self.next += 1;
         let id = self.next;
         self.tabs.push(Document {
             history_edits: self.history_edits.clone(),
             id,
+            last_activation: 0,
             path: path.clone(),
             file: None,
             canonical: None,
@@ -187,7 +190,7 @@ impl Documents {
             diagnostics: Default::default(),
             lsp_edits: None,
         });
-        self.active = Some(id);
+        self.switch(id);
         Some(OpenRequest { id, path })
     }
     pub fn complete_open(&mut self, id: DocumentId, result: Result<OpenedFile, String>) {
@@ -205,7 +208,12 @@ impl Documents {
                     .find(|d| d.id != id && d.key() == Some(opened.disk.key()))
                     .map(|d| d.id)
                 {
+                    let activation = self.tabs[index].last_activation;
                     self.tabs.remove(index);
+                    let doc = self.get_mut(existing).unwrap();
+                    doc.last_activation = doc.last_activation.max(activation);
+                    let activation = doc.last_activation;
+                    self.recent.record(opened.disk.key().clone(), activation);
                     if self.active == Some(id) {
                         self.active = Some(existing);
                     }
@@ -221,6 +229,8 @@ impl Documents {
                 doc.file = Some(opened.disk);
                 doc.mode = super::file_policy::FILE_THRESHOLDS.mode(opened.size_bytes);
                 doc.buffer = Some(opened.buffer);
+                self.recent
+                    .record(doc.canonical.as_ref().unwrap().clone(), doc.last_activation);
             }
             Err(error) => self.tabs[index].error = Some(error),
         }
@@ -236,6 +246,14 @@ impl Documents {
     }
     pub fn switch(&mut self, id: DocumentId) {
         if self.get(id).is_some() {
+            self.activation += 1;
+            let activation = self.activation;
+            let doc = self.get_mut(id).unwrap();
+            doc.last_activation = activation;
+            let key = doc.key().cloned();
+            if let Some(key) = key {
+                self.recent.record(key, activation);
+            }
             self.active = Some(id);
         }
     }
@@ -291,6 +309,9 @@ impl Documents {
                     .tabs
                     .get(index.min(self.tabs.len().saturating_sub(1)))
                     .map(|d| d.id);
+                if let Some(active) = self.active {
+                    self.switch(active);
+                }
             }
         }
     }

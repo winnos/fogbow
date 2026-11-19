@@ -20,6 +20,7 @@ pub(crate) struct Session {
     query_scroll: Cell<f32>,
 }
 pub(crate) struct FileSession {
+    pub recent: bool,
     pub root: PathBuf,
     pub index: Option<Arc<Files>>,
     pub shown_index: Option<Arc<Files>>,
@@ -43,6 +44,41 @@ impl Foundation {
             state,
             actions,
             files: None,
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+        });
+        cx.notify();
+    }
+    pub(crate) fn open_recent_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+        let root = self.project_root.clone().unwrap_or_default();
+        let paths = self
+            .documents
+            .recent
+            .keys()
+            .map(|key| {
+                key.path()
+                    .strip_prefix(&root)
+                    .unwrap_or(key.path())
+                    .to_owned()
+            })
+            .collect();
+        let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+        let index = Arc::new(Files::new(root.clone(), paths, max));
+        self.begin_popup(window, cx);
+        self.popup = Some(Session {
+            state: index.initial.clone(),
+            actions: Vec::new(),
+            files: Some(FileSession {
+                recent: true,
+                root,
+                requested_query: Some(String::new()),
+                shown_index: Some(index.clone()),
+                index: Some(index),
+                request: 0,
+            }),
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
         });
@@ -126,6 +162,7 @@ impl Foundation {
             state,
             actions: Vec::new(),
             files: Some(FileSession {
+                recent: false,
                 root: root.clone(),
                 requested_query: index.as_ref().map(|_| String::new()),
                 shown_index: index.clone(),
@@ -710,6 +747,8 @@ pub(crate) fn paint_query(
     let text = if empty {
         if popup.state.input_only {
             "Line or line:column"
+        } else if popup.files.as_ref().is_some_and(|files| files.recent) {
+            "Filter recent files"
         } else if popup.files.is_some() {
             "Type a file name"
         } else {

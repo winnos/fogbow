@@ -41,6 +41,7 @@ fn shell_exposes_quit_and_keeps_unbuilt_actions_disabled(cx: &mut TestAppContext
                         | ActionId::Project
                         | ActionId::CommandPalette
                         | ActionId::GoToFile
+                        | ActionId::RecentFiles
                 ),
                 "{:?}",
                 spec.id

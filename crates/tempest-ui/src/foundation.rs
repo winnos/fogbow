@@ -565,6 +565,11 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(ActionId::RecentFiles.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::RecentFiles, window, cx| {
+                    this.open_recent_files(window, cx)
+                }))
+            })
             .when(ActionId::GoToLine.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::GoToLine, window, cx| {
                     this.open_go_to_line(window, cx)

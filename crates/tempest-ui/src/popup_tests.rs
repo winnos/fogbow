@@ -549,3 +549,77 @@ fn non_numeric_input_moves_nothing(cx: &mut TestAppContext) {
         assert!(!view.action_context().can_go_back);
     });
 }
+
+fn recent_setup(
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    let (temp, owner, mut v) = quick_setup(cx);
+    owner.update(&mut v, |view, _| {
+        view.project_root = Some(temp.path().canonicalize().unwrap());
+    });
+    for path in ["src/components/view.tsx", "src/store.ts"] {
+        owner.update(&mut v, |view, cx| {
+            view.open_document(temp.path().join(path), cx)
+        });
+        v.run_until_parked();
+    }
+    owner.update(&mut v, |view, cx| {
+        let closed = view
+            .documents
+            .tabs
+            .iter()
+            .find(|doc| doc.name() == "view.tsx")
+            .unwrap()
+            .id;
+        view.close_document(closed, cx);
+    });
+    v.run_until_parked();
+    (temp, owner, v)
+}
+#[gpui::test]
+fn enter_reopens_a_closed_recent_file(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = recent_setup(cx);
+    v.simulate_keystrokes("ctrl-r");
+    assert_eq!(
+        names(&owner, &v),
+        ["src/store.ts", "src/components/view.tsx", "a.ts"]
+    );
+    v.simulate_input("view");
+    assert_eq!(names(&owner, &v), ["src/components/view.tsx"]);
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.documents.active().unwrap().name(), "view.tsx");
+        assert_eq!(view.documents.tabs.len(), 3);
+        assert!(!ActionId::OpenRecent.spec().is_built());
+    });
+}
+#[gpui::test]
+fn typing_into_recent_files_filters(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = recent_setup(cx);
+    v.simulate_keystrokes("ctrl-r v i e w");
+    assert_eq!(query(&owner, &v), "view");
+    assert_eq!(names(&owner, &v), ["src/components/view.tsx"]);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().version, 0);
+    });
+}
+#[gpui::test]
+fn recent_filters_on_marked_text_before_commit(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = recent_setup(cx);
+    v.simulate_keystrokes("ctrl-r");
+    v.simulate_input("vi");
+    assert_eq!(query(&owner, &v), "vi");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "ê", None, window, cx)
+        })
+    });
+    v.run_until_parked();
+    assert_eq!(query(&owner, &v), "viê");
+    assert_eq!(names(&owner, &v), ["src/components/view.tsx"]);
+    owner.read_with(&v, |view, _| {
+        assert!(view.line_input.as_ref().unwrap().composition().is_some())
+    });
+}
