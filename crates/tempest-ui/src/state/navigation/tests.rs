@@ -82,3 +82,65 @@ fn definition_freshness_tracks_origin_generation_and_intervening_input() {
     docs.get_mut(req.id).unwrap().version += 1;
     assert!(!nav.current(&newer, &docs, Some(1)));
 }
+
+fn location(key: &DocumentKey, byte: usize) -> Location {
+    Location {
+        key: key.clone(),
+        byte,
+    }
+}
+#[test]
+fn back_returns_to_origin_then_forward_returns_to_target() {
+    let (_temp, _docs, key) = fixture();
+    let mut history = History::default();
+    history.jumped(location(&key, 4), location(&key, 10));
+    assert_eq!(history.target(Direction::Back), Some(&location(&key, 4)));
+    history.moved(Direction::Back, Some(location(&key, 12)));
+    assert_eq!(
+        history.target(Direction::Forward),
+        Some(&location(&key, 12))
+    );
+    history.moved(Direction::Forward, Some(location(&key, 5)));
+    assert_eq!(history.target(Direction::Back), Some(&location(&key, 5)));
+}
+#[test]
+fn new_jump_truncates_forward_history() {
+    let (_temp, _docs, key) = fixture();
+    let mut history = History::default();
+    history.jumped(location(&key, 0), location(&key, 10));
+    history.jumped(location(&key, 11), location(&key, 20));
+    history.moved(Direction::Back, None);
+    history.jumped(location(&key, 12), location(&key, 30));
+    assert!(history.target(Direction::Forward).is_none());
+    history.moved(Direction::Back, None);
+    assert_eq!(
+        history.target(Direction::Forward),
+        Some(&location(&key, 30))
+    );
+    history.moved(Direction::Forward, None);
+    assert_eq!(history.target(Direction::Back), Some(&location(&key, 12)));
+}
+#[test]
+fn back_on_empty_stack_is_noop() {
+    let mut history = History::default();
+    history.moved(Direction::Back, None);
+    history.moved(Direction::Forward, None);
+    assert!(history.target(Direction::Back).is_none());
+    assert!(history.target(Direction::Forward).is_none());
+}
+#[test]
+fn can_go_back_and_forward_follow_the_stack() {
+    let (_temp, _docs, key) = fixture();
+    let mut history = History::default();
+    assert!(history.target(Direction::Back).is_none());
+    assert!(history.target(Direction::Forward).is_none());
+    history.jumped(location(&key, 0), location(&key, 10));
+    assert!(history.target(Direction::Back).is_some());
+    assert!(history.target(Direction::Forward).is_none());
+    history.moved(Direction::Back, None);
+    assert!(history.target(Direction::Back).is_none());
+    assert!(history.target(Direction::Forward).is_some());
+    history.moved(Direction::Forward, None);
+    assert!(history.target(Direction::Back).is_some());
+    assert!(history.target(Direction::Forward).is_none());
+}

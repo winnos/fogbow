@@ -87,7 +87,6 @@ pub struct Measurement {
     pending_text: Vec<(u64, f64)>,
     #[serde(skip)]
     pending_coloured: Vec<(u64, f64)>,
-    #[serde(skip)]
     pub scroll_window: Option<(f64, f64)>,
     #[serde(skip)]
     previous_scroll_signal: Option<f64>,
@@ -407,6 +406,25 @@ mod journal_delay_tests {
             coalesced.keystroke_samples,
             [7.],
             "a superseded draw is not a submission"
+        );
+    }
+}
+
+#[cfg(test)]
+mod busy_window_tests {
+    use super::*;
+    #[test]
+    fn pending_definition_and_scroll_window_are_both_in_the_measurement_record() {
+        let measurement = Measurement {
+            scroll_window: Some((10., 100.)),
+            definition_requests: vec![(20., None)],
+            ..Default::default()
+        };
+        let record = serde_json::to_value(measurement).unwrap();
+        assert_eq!(record["scroll_window"], serde_json::json!([10., 100.]));
+        assert_eq!(
+            record["definition_requests"],
+            serde_json::json!([[20., null]])
         );
     }
 }

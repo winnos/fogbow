@@ -141,15 +141,27 @@ impl Foundation {
             .child(self.tooltips.anchor(
                 "back",
                 Content::Action(ActionId::Back),
-                navigation_button(ActionId::Back, a),
+                navigation_button(
+                    ActionId::Back,
+                    ActionId::Back.spec().enabled(&self.action_context(), true),
+                    a,
+                ),
                 a,
             ))
-            .child(self.tooltips.anchor(
-                "forward",
-                Content::Action(ActionId::Forward),
-                navigation_button(ActionId::Forward, a),
-                a,
-            ));
+            .child(
+                self.tooltips.anchor(
+                    "forward",
+                    Content::Action(ActionId::Forward),
+                    navigation_button(
+                        ActionId::Forward,
+                        ActionId::Forward
+                            .spec()
+                            .enabled(&self.action_context(), true),
+                        a,
+                    ),
+                    a,
+                ),
+            );
         if self.project_root.is_some() {
             left = left
                 .child(div().w(length(s.space.step_1)).flex_shrink_0())

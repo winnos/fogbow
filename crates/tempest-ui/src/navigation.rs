@@ -212,38 +212,35 @@ impl Foundation {
         if !self.definition_current(request) {
             return;
         }
-        // A tree open may still own the canonical target's loading slot; keep
-        // the access policy chosen by its creator when completing that read.
-        if opened.is_none()
-            && !self
-                .documents
-                .tabs
-                .iter()
-                .any(|doc| doc.key() == Some(&target.key))
-        {
-            return;
-        }
-        self.documents.request_navigation(&target.key);
-        if let Some(opened) = opened
-            && let Some(id) = self.documents.active
-        {
-            self.documents.complete_open(id, Ok(opened));
-        }
-        let Some(doc) = self
-            .documents
-            .active
-            .and_then(|id| self.documents.get_mut(id))
-        else {
+        let origin = crate::state::navigation::Location::active(&self.documents);
+        let Some(id) = self.documents.activate_navigation(&target.key, opened) else {
             return;
         };
-        let Some(buffer) = &doc.buffer else {
-            return;
-        };
+        let buffer = self.documents.get(id).unwrap().buffer.as_ref().unwrap();
         let byte = target.encoding.byte(buffer, target.position);
+        if let Some(origin) = origin {
+            self.history.jumped(
+                origin,
+                crate::state::navigation::Location {
+                    key: target.key.clone(),
+                    byte,
+                },
+            );
+        }
+        self.place_navigation(id, byte, cx);
+    }
+    pub(crate) fn place_navigation(
+        &mut self,
+        id: crate::state::documents::DocumentId,
+        byte: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.documents.get_mut(id).unwrap();
+        let buffer = doc.buffer.as_ref().unwrap();
+        let byte = buffer.utf8_position_to_byte(buffer.byte_to_utf8_position(byte));
         doc.selections = tempest_text::SelectionSet::caret(byte);
         doc.history.break_group();
         doc.viewport.borrow_mut().reveal_caret = true;
-        let id = doc.id;
         self.ensure_active_tab_visible();
         self.reset_caret(cx);
         self.request_syntax(id, Vec::new(), cx);

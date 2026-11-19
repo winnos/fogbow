@@ -26,6 +26,8 @@ pub struct Foundation {
     pub(crate) diagnostic_card_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) definition_scene: crate::navigation::DefinitionScene,
     pub(crate) definition_pending: usize,
+    pub(crate) history: crate::state::navigation::History,
+    pub(crate) history_pending: bool,
     pub(crate) navigation: crate::state::navigation::Navigation,
     pub(crate) lsp_environment: crate::state::lsp::Environment,
     pub(crate) lsp_shutdown_started: bool,
@@ -75,6 +77,8 @@ impl Foundation {
             folder_trust: None,
             lsp_environment: Default::default(),
             navigation: Default::default(),
+            history: Default::default(),
+            history_pending: false,
             definition_pending: 0,
             definition_scene: Default::default(),
             diagnostic_hover: Default::default(),
@@ -351,6 +355,16 @@ impl Foundation {
                 .documents
                 .active()
                 .is_some_and(|d| d.history.can_redo()),
+            can_go_back: !self.history_pending
+                && self
+                    .history
+                    .target(crate::state::navigation::Direction::Back)
+                    .is_some(),
+            can_go_forward: !self.history_pending
+                && self
+                    .history
+                    .target(crate::state::navigation::Direction::Forward)
+                    .is_some(),
             server_ready: self.language_server_ready()
                 && self.documents.active().is_some_and(|doc| {
                     self.lsp_attached.contains_key(&doc.id) && doc.server_snapshot().is_some()
@@ -366,26 +380,44 @@ impl Foundation {
     }
 }
 
-pub fn navigation_button(id: ActionId, adapter: &ThemeAdapter) -> Stateful<Div> {
+pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) -> Stateful<Div> {
     let icon = match id {
         ActionId::Back => "icons/arrow-left.svg",
         ActionId::Forward => "icons/arrow-right.svg",
         _ => unreachable!("only navigation actions have navigation buttons"),
     };
+    let tint = if enabled {
+        adapter.theme.color.text_secondary
+    } else {
+        adapter.theme.color.text_disabled
+    };
     div()
         .id(id.spec().title)
+        .group(id.spec().title)
+        .debug_selector(move || id.spec().title.to_owned())
         .w(length(adapter.scales.metric.toolbar_button_width))
         .h(length(adapter.scales.metric.toolbar_button_height))
         .flex()
         .items_center()
         .justify_center()
         .rounded(length(adapter.scales.radius.sm))
-        .text_color(color(adapter.theme.color.text_disabled))
+        .text_color(color(tint))
+        .when(enabled, |el| {
+            el.hover(|style| style.bg(color(adapter.theme.color.fill_hover)))
+                .active(|style| style.bg(color(adapter.theme.color.fill_active)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, window, cx| window.dispatch_action(actions::action(id), cx))
+        })
         .child(
             svg()
                 .path(icon)
                 .size(length(adapter.scales.metric.icon_sm))
-                .text_color(color(adapter.theme.color.text_disabled)),
+                .text_color(color(tint))
+                .when(enabled, |icon| {
+                    icon.group_hover(id.spec().title, |style| {
+                        style.text_color(color(adapter.theme.color.text_primary))
+                    })
+                }),
         )
 }
 
@@ -417,6 +449,16 @@ impl Render for Foundation {
                     if let Some(id) = this.documents.active {
                         this.close_document(id, cx);
                     }
+                }))
+            })
+            .when(ActionId::Back.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Back, window, cx| {
+                    this.navigate_history(crate::state::navigation::Direction::Back, window, cx)
+                }))
+            })
+            .when(ActionId::Forward.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Forward, window, cx| {
+                    this.navigate_history(crate::state::navigation::Direction::Forward, window, cx)
                 }))
             })
             .when(

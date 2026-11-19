@@ -150,6 +150,20 @@ fn f12_uses_the_first_real_reply_converts_positions_and_reveals_a_locked_target(
     owner.read_with(&v, |view, _| {
         let doc = view.documents.active().unwrap();
         assert_ne!(doc.id, origin);
+        let back = view
+            .history
+            .target(crate::state::navigation::Direction::Back)
+            .expect("definition did not record its origin");
+        assert_eq!(
+            back.key,
+            view.documents.get(origin).unwrap().key().unwrap().clone()
+        );
+        assert_eq!(back.byte, 5);
+        assert!(
+            view.history
+                .target(crate::state::navigation::Direction::Forward)
+                .is_none()
+        );
         assert_eq!(doc.name(), "index.d.ts");
         assert!(doc.read_only_reason.is_some());
         let buffer = doc.buffer.as_ref().unwrap();

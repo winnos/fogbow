@@ -30,3 +30,4 @@ mod trust;
 mod lsp;
 mod diagnostics;
 mod navigation;
+mod history;
