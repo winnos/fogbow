@@ -131,6 +131,15 @@ impl State {
                 });
             }
         } else {
+            if message.get("id").is_some_and(Value::is_null)
+                && message.get("result").is_none()
+                && let Some(error) = message.get("error")
+            {
+                let _: ResponseError = serde_json::from_value(error.clone())
+                    .map_err(|error| Error::Protocol(error.to_string()))?;
+                // The transport trace already records this uncorrelated error.
+                return Ok(());
+            }
             let id = message
                 .get("id")
                 .and_then(Value::as_u64)

@@ -205,7 +205,10 @@ fn cancelled_requests_release_pending_entries_and_ignore_late_responses() {
         request.abort();
         assert!(request.await.unwrap_err().is_cancelled());
         assert!(router.state.pending.lock().unwrap().requests.is_empty());
-        assert_eq!(server.receive().await.unwrap().unwrap(), json!({"jsonrpc":"2.0", "method":"$/cancelRequest", "params":{"id":sent["id"]}}));
+        assert_eq!(
+            server.receive().await.unwrap().unwrap(),
+            json!({"jsonrpc":"2.0", "method":"$/cancelRequest", "params":{"id":sent["id"]}})
+        );
         server
             .send(json!({"jsonrpc":"2.0", "id":sent["id"], "result":null}))
             .await
@@ -292,5 +295,24 @@ fn non_jsonrpc2_messages_and_invalid_request_ids_close_the_connection() {
             );
             assert!(server.receive().await.unwrap().is_none(), "{message}");
         }
+    });
+}
+
+#[test]
+fn null_id_error_does_not_close_the_connection_or_consume_a_request() {
+    run(async {
+        let (router, mut events, mut server) = connection(None);
+        let request = {
+            let router = router.clone();
+            tokio::spawn(async move { router.request("definition", Value::Null).await })
+        };
+        let sent = server.receive().await.unwrap().unwrap();
+        server.send(json!({"jsonrpc":"2.0", "id":null, "error":{"code":-32700,"message":"Parse error"}})).await.unwrap();
+        server
+            .send(json!({"jsonrpc":"2.0", "id":sent["id"], "result":"still connected"}))
+            .await
+            .unwrap();
+        assert_eq!(request.await.unwrap().unwrap(), json!("still connected"));
+        assert!(events.try_recv().is_err());
     });
 }
