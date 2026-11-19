@@ -462,6 +462,7 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_navigation_history();
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
         let _span = crate::measurement::WorkSpan::new("shell.build");

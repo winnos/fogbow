@@ -17,7 +17,11 @@ impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
         Self::Transaction(tx)
     }
 }
+type HistoryEdits = std::rc::Rc<
+    std::cell::RefCell<Vec<(DocumentKey, std::ops::Range<usize>, std::ops::Range<usize>)>>,
+>;
 pub struct Document {
+    history_edits: HistoryEdits,
     pub id: DocumentId,
     pub path: PathBuf,
     pub file: Option<FileState>,
@@ -85,6 +89,14 @@ impl Document {
             self.dirty = self.history.version() != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
+            if let Some(key) = self.key() {
+                self.history_edits.borrow_mut().extend(
+                    records
+                        .iter()
+                        .flat_map(|record| record.edits.iter())
+                        .map(|edit| (key.clone(), edit.old_range.clone(), edit.new_range.clone())),
+                );
+            }
             if let Some(pending) = &mut self.lsp_edits {
                 pending.extend(records.iter().filter(|r| !r.edits.is_empty()).cloned());
             }
@@ -129,6 +141,7 @@ pub enum CloseGroupDecision {
 }
 #[derive(Default)]
 pub struct Documents {
+    pub(crate) history_edits: HistoryEdits,
     pub tabs: Vec<Document>,
     pub active: Option<DocumentId>,
     next: DocumentId,
@@ -151,6 +164,7 @@ impl Documents {
         self.next += 1;
         let id = self.next;
         self.tabs.push(Document {
+            history_edits: self.history_edits.clone(),
             id,
             path: path.clone(),
             file: None,

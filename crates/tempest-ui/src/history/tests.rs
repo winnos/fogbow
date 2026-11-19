@@ -250,3 +250,32 @@ fn forward_preserves_closed_active_target_after_close_then_back(cx: &mut TestApp
         assert_eq!(view.documents.tabs.len(), 2);
     });
 }
+
+#[gpui::test]
+fn history_locations_follow_edits_before_the_saved_origin(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx);
+    owner.update(&mut v, |view, cx| {
+        let origin = view.history.target(Direction::Back).unwrap().key.clone();
+        let id = view
+            .documents
+            .tabs
+            .iter()
+            .find(|doc| doc.key() == Some(&origin))
+            .unwrap()
+            .id;
+        view.documents.switch(id);
+        view.select_at(0, false, false, cx);
+        view.edit(
+            tempest_text::EditCommand::Insert("prefix\n"),
+            tempest_text::EditKind::Isolated,
+            cx,
+        );
+    });
+    v.simulate_keystrokes("cmd-[");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections[0].head,
+            11
+        )
+    });
+}

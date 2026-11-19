@@ -9,6 +9,12 @@ use crate::{
 use gpui::{Context, Window};
 
 impl Foundation {
+    pub(crate) fn sync_navigation_history(&mut self) {
+        for (key, old, new) in self.documents.history_edits.borrow_mut().drain(..) {
+            self.history.edited(&key, &old, &new);
+        }
+    }
+
     pub fn navigate_history(
         &mut self,
         direction: Direction,
@@ -22,6 +28,7 @@ impl Foundation {
         if !action.spec().enabled(&self.action_context(), true) || self.menu.is_some() {
             return;
         }
+        self.sync_navigation_history();
         let target = self.history.target(direction).unwrap().clone();
         self.focus_editor(window, cx);
         self.break_edit_run();

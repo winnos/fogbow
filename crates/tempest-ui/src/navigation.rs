@@ -219,6 +219,7 @@ impl Foundation {
         if !self.definition_current(request) {
             return;
         }
+        self.sync_navigation_history();
         let origin = crate::state::navigation::Location::active(&self.documents);
         let Some(id) = self.documents.activate_navigation(&target.key, opened) else {
             return;

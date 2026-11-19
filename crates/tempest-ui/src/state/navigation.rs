@@ -82,6 +82,27 @@ pub struct History {
     cursor: usize,
 }
 impl History {
+    pub fn edited(
+        &mut self,
+        key: &DocumentKey,
+        old: &std::ops::Range<usize>,
+        new: &std::ops::Range<usize>,
+    ) {
+        for location in self
+            .locations
+            .iter_mut()
+            .filter(|location| &location.key == key)
+        {
+            location.byte = if location.byte < old.start {
+                location.byte
+            } else if location.byte >= old.end {
+                new.end + (location.byte - old.end)
+            } else {
+                new.start
+            };
+        }
+    }
+
     pub fn jumped(&mut self, origin: Location, target: Location) {
         if self.locations.is_empty() {
             self.locations.push(origin);

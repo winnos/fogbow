@@ -144,3 +144,30 @@ fn can_go_back_and_forward_follow_the_stack() {
     assert!(history.target(Direction::Back).is_some());
     assert!(history.target(Direction::Forward).is_none());
 }
+
+#[test]
+fn history_anchor_shifts_handle_insert_delete_replace_and_other_documents() {
+    let (_temp, _docs, key) = fixture();
+    let other_path = _temp.path().join("other.ts");
+    std::fs::write(&other_path, "other").unwrap();
+    let other = DocumentKey::new(other_path).unwrap();
+    let mut history = History::default();
+    history.jumped(
+        Location {
+            key: key.clone(),
+            byte: 10,
+        },
+        Location {
+            key: other,
+            byte: 10,
+        },
+    );
+    history.edited(&key, &(0..0), &(0..7));
+    assert_eq!(history.target(Direction::Back).unwrap().byte, 17);
+    history.edited(&key, &(0..7), &(0..0));
+    assert_eq!(history.target(Direction::Back).unwrap().byte, 10);
+    history.edited(&key, &(8..12), &(8..9));
+    assert_eq!(history.target(Direction::Back).unwrap().byte, 8);
+    history.moved(Direction::Back, None);
+    assert_eq!(history.target(Direction::Forward).unwrap().byte, 10);
+}
