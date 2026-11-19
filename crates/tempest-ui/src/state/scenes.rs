@@ -16,6 +16,7 @@ pub enum Step {
     Quit,
     TreeMenu,
     EditorMenu,
+    TabMenu,
     ProjectMenu,
     HoverRun,
     SyntaxTsx,
@@ -98,6 +99,18 @@ pub const SCENES: &[Scene] = &[
             Step::MainDocuments,
             Step::FocusEditor,
             Step::HoverRun,
+        ],
+    },
+    Scene {
+        name: "menu-context-tab",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::TabMenu,
         ],
     },
     Scene {

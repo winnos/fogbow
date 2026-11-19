@@ -13,12 +13,14 @@ impl Foundation {
     pub(crate) fn tabstrip(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         let s = &a.scales;
         let c = &a.theme.color;
+        self.tab_bounds.borrow_mut().clear();
         let tabs =
             self.documents
                 .tabs
                 .iter()
                 .map(|doc| {
                     let id = doc.id;
+                    let tab_bounds = self.tab_bounds.clone();
                     let active = self.documents.active == Some(id);
                     let hovered = self.hovered_tab == Some(id);
                     let (icon, tint) = file_glyph(&doc.path);
@@ -91,9 +93,39 @@ impl Foundation {
                             this.hovered_tab = if *hovered { Some(id) } else { None };
                             cx.notify();
                         }))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.switch_document(id, window, cx)
+                        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            if !event.modifiers().control {
+                                this.switch_document(id, window, cx)
+                            }
                         }))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                this.request_tab_menu(id, event.position, cx);
+                                cx.stop_propagation();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                if event.modifiers.control {
+                                    this.request_tab_menu(id, event.position, cx);
+                                    cx.stop_propagation();
+                                }
+                            }),
+                        )
+                        .child(
+                            canvas(move |bounds, _, _| {
+                                tab_bounds.borrow_mut().insert(id, crate::state::tooltip::Rect {
+                                    x: bounds.origin.x.into(), y: bounds.origin.y.into(),
+                                    width: bounds.size.width.into(), height: bounds.size.height.into(),
+                                });
+                            }, |_, _, _, _| {})
+                            .absolute()
+                            .top(length(s.space.step_0))
+                            .left(length(s.space.step_0))
+                            .size_full(),
+                        )
                         .child(
                             svg()
                                 .path(icon)

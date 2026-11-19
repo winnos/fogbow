@@ -28,6 +28,63 @@ pub(crate) struct Session {
     bounds: RowBounds,
 }
 impl Foundation {
+    pub fn request_tab_menu(
+        &mut self,
+        id: crate::state::documents::DocumentId,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.action_context().dialog_open || self.documents.get(id).is_none() {
+            return;
+        }
+        self.break_edit_run();
+        self.clear_menu(cx);
+        self.diagnostic_hover.hide();
+        self.tab_menu_target = Some(id);
+        self.menu_generation += 1;
+        self.menu = Some(Session {
+            state: MenuState::new(crate::state::menu::tab_rows(&self.action_context())),
+            anchor: Rect {
+                x: pointer.x.into(),
+                y: pointer.y.into(),
+                ..Rect::default()
+            },
+            protected: None,
+            widget: false,
+            started: Instant::now(),
+            closing: false,
+            bounds: Rc::default(),
+        });
+        cx.notify();
+    }
+    pub fn arrange_tab_menu(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .documents
+            .tabs
+            .iter()
+            .find(|doc| doc.name() == "view.tsx")
+            .map(|doc| doc.id)
+        else {
+            return;
+        };
+        let bounds = self.tab_bounds.borrow().get(&id).copied();
+        if let Some(bounds) = bounds {
+            self.request_tab_menu(
+                id,
+                point(
+                    length(bounds.x + bounds.width / 2.),
+                    length(bounds.y + bounds.height / 2.),
+                ),
+                cx,
+            );
+            if let Some(menu) = &mut self.menu {
+                menu.state.key("down");
+            }
+        }
+    }
+    pub fn tab_menu_visible(&self) -> bool {
+        self.tab_menu_target.is_some() && self.menu.as_ref().is_some_and(|menu| !menu.closing)
+    }
     /// Both the editor's pointer handler and SH1 use this context-menu request.
     pub fn request_editor_menu(
         &mut self,
@@ -130,6 +187,7 @@ impl Foundation {
     pub(crate) fn clear_menu(&mut self, cx: &mut Context<Self>) {
         self.menu = None;
         self.menu_target = None;
+        self.tab_menu_target = None;
         self.project_menu_target = false;
         self.tooltips.hide_on_input();
         if let Some(tree) = &self.project {
@@ -169,6 +227,8 @@ impl Foundation {
         let target = self.menu_target.clone();
         let path = if self.project_menu_target {
             self.project_root.clone()
+        } else if let Some(id) = self.tab_menu_target {
+            self.documents.get(id).map(|doc| doc.path.clone())
         } else {
             target.as_ref().map(|t| t.path.clone())
         };

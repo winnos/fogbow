@@ -29,6 +29,7 @@ pub struct Foundation {
     pub(crate) history: crate::state::navigation::History,
     pub(crate) history_pending: bool,
     pub(crate) save_batch: Option<crate::state::documents::SaveBatch>,
+    pub(crate) close_targets: Option<Vec<crate::state::documents::DocumentId>>,
     pub(crate) quit_started: bool,
     pub(crate) navigation: crate::state::navigation::Navigation,
     pub(crate) lsp_environment: crate::state::lsp::Environment,
@@ -55,6 +56,15 @@ pub struct Foundation {
     pub(crate) project: Option<Entity<ProjectTree>>,
     pub(crate) menu: Option<crate::menu::Session>,
     pub(crate) menu_target: Option<crate::tree::ContextMenuRequest>,
+    pub(crate) tab_bounds: std::rc::Rc<
+        std::cell::RefCell<
+            std::collections::HashMap<
+                crate::state::documents::DocumentId,
+                crate::state::tooltip::Rect,
+            >,
+        >,
+    >,
+    pub(crate) tab_menu_target: Option<crate::state::documents::DocumentId>,
     pub(crate) menu_generation: usize,
     pub(crate) project_menu_target: bool,
     pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
@@ -82,6 +92,7 @@ impl Foundation {
             history: Default::default(),
             history_pending: false,
             save_batch: None,
+            close_targets: None,
             quit_started: false,
             definition_pending: 0,
             definition_scene: Default::default(),
@@ -100,6 +111,8 @@ impl Foundation {
             project: None,
             menu: None,
             menu_target: None,
+            tab_menu_target: None,
+            tab_bounds: Default::default(),
             menu_generation: 0,
             project_menu_target: false,
             project_widget_bounds: Default::default(),
@@ -482,9 +495,17 @@ impl Render for Foundation {
             })
             .when(ActionId::CloseTab.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::CloseTab, _, cx| {
-                    if let Some(id) = this.documents.active {
-                        this.close_document(id, cx);
-                    }
+                    this.close_tab_action(cx);
+                }))
+            })
+            .when(ActionId::CloseOthers.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::CloseOthers, _, cx| {
+                    this.close_group_action(true, cx)
+                }))
+            })
+            .when(ActionId::CloseAll.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::CloseAll, _, cx| {
+                    this.close_group_action(false, cx)
                 }))
             })
             .when(ActionId::Back.spec().enabled(&context, true), |el| {
@@ -566,7 +587,10 @@ impl Render for Foundation {
                 ))
             })
             .when(
-                (self.menu_target.is_some() || self.project_menu_target) && self.dialog.is_none(),
+                (self.menu_target.is_some()
+                    || self.project_menu_target
+                    || self.tab_menu_target.is_some())
+                    && self.dialog.is_none(),
                 |el| {
                     el.on_action(cx.listener(|this, _: &actions::CopyPath, _, cx| {
                         this.run_menu_action(ActionId::CopyPath, cx)

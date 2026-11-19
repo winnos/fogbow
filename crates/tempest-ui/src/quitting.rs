@@ -3,7 +3,7 @@ use crate::{
     foundation::Foundation,
     state::{
         dialog::{Choice, Dialog},
-        documents::{QuitDecision, SaveBatch},
+        documents::{QuitDecision, SaveBatch, SavePurpose},
     },
 };
 use gpui::Context;
@@ -28,12 +28,16 @@ impl Foundation {
             return;
         }
         self.break_edit_run();
-        self.begin_save_batch(false, cx);
+        self.begin_save_batch(SavePurpose::KeepOpen, cx);
     }
-    fn begin_save_batch(&mut self, quit: bool, cx: &mut Context<Self>) {
+    fn begin_save_batch(&mut self, purpose: SavePurpose, cx: &mut Context<Self>) {
+        let targets = match &purpose {
+            SavePurpose::Close(targets) => targets.clone(),
+            _ => self.documents.dirty_ids(),
+        };
         self.save_batch = Some(SaveBatch {
-            pending: self.documents.dirty_ids().into(),
-            quit,
+            pending: targets.into(),
+            purpose,
         });
         if let Some(dialog) = &mut self.dialog {
             dialog.busy = true;
@@ -59,12 +63,16 @@ impl Foundation {
             } else {
                 let batch = self.save_batch.take().unwrap();
                 self.dialog = None;
-                if batch.quit {
-                    if matches!(self.documents.request_quit(), QuitDecision::Ready) {
-                        self.finish_quit(cx);
-                    } else {
-                        self.request_quit(cx);
+                match batch.purpose {
+                    SavePurpose::Quit => {
+                        if matches!(self.documents.request_quit(), QuitDecision::Ready) {
+                            self.finish_quit(cx);
+                        } else {
+                            self.request_quit(cx);
+                        }
                     }
+                    SavePurpose::Close(targets) => self.request_close_targets(targets, cx),
+                    SavePurpose::KeepOpen => (),
                 }
             }
             cx.notify();
@@ -72,11 +80,18 @@ impl Foundation {
         }
     }
     pub(crate) fn respond_unsaved(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        let purpose = self
+            .close_targets
+            .take()
+            .map_or(SavePurpose::Quit, SavePurpose::Close);
         match choice {
-            Choice::SaveAll => self.begin_save_batch(true, cx),
+            Choice::SaveAll => self.begin_save_batch(purpose, cx),
             Choice::DontSave => {
                 self.dialog = None;
-                self.finish_quit(cx);
+                match purpose {
+                    SavePurpose::Close(targets) => self.finish_close_targets(targets, cx),
+                    _ => self.finish_quit(cx),
+                }
             }
             _ => self.dialog = None,
         }

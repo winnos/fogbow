@@ -113,7 +113,19 @@ pub enum QuitDecision {
 }
 pub struct SaveBatch {
     pub pending: std::collections::VecDeque<DocumentId>,
-    pub quit: bool,
+    pub purpose: SavePurpose,
+}
+pub enum SavePurpose {
+    KeepOpen,
+    Quit,
+    Close(Vec<DocumentId>),
+}
+pub enum CloseGroupDecision {
+    Close(Vec<DocumentId>),
+    Ask {
+        targets: Vec<DocumentId>,
+        dirty_count: usize,
+    },
 }
 #[derive(Default)]
 pub struct Documents {
@@ -223,6 +235,27 @@ impl Documents {
             QuitDecision::Ready
         } else {
             QuitDecision::Ask(count)
+        }
+    }
+    pub fn close_targets(&self, keep: Option<DocumentId>) -> Vec<DocumentId> {
+        self.tabs
+            .iter()
+            .filter(|doc| Some(doc.id) != keep)
+            .map(|doc| doc.id)
+            .collect()
+    }
+    pub fn request_close_group(&self, targets: Vec<DocumentId>) -> CloseGroupDecision {
+        let dirty_count = targets
+            .iter()
+            .filter(|id| self.get(**id).is_some_and(|doc| doc.dirty))
+            .count();
+        if dirty_count == 0 {
+            CloseGroupDecision::Close(targets)
+        } else {
+            CloseGroupDecision::Ask {
+                targets,
+                dirty_count,
+            }
         }
     }
     pub fn request_close(&mut self, id: DocumentId) -> CloseDecision {
@@ -344,6 +377,37 @@ mod tests {
             EditKind::Isolated,
             Duration::ZERO,
         )
+    }
+    #[test]
+    fn group_close_targets_and_decision_count_only_the_requested_dirty_documents() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut docs = Documents::default();
+        for name in ["a.ts", "b.ts", "c.ts"] {
+            let path = temp.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            open(&mut docs, &path);
+        }
+        edit(docs.get_mut(1).unwrap()).unwrap();
+        edit(docs.get_mut(3).unwrap()).unwrap();
+        assert_eq!(docs.active, Some(3));
+        let targets = docs.close_targets(Some(1));
+        assert_eq!(targets, [2, 3]);
+        match docs.request_close_group(targets) {
+            CloseGroupDecision::Ask {
+                targets,
+                dirty_count,
+            } => {
+                assert_eq!(targets, [2, 3]);
+                assert_eq!(dirty_count, 1);
+            }
+            _ => panic!("dirty group must ask before closing anything"),
+        }
+        assert_eq!(docs.tabs.len(), 3);
+        assert_eq!(docs.active, Some(3));
+        assert_eq!(docs.close_targets(None), [1, 2, 3]);
+        assert!(
+            matches!(docs.request_close_group(vec![2]), CloseGroupDecision::Close(ids) if ids == [2])
+        );
     }
     #[test]
     fn stale_or_read_only_reload_cannot_replace_document_text() {

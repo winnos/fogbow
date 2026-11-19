@@ -70,6 +70,16 @@ pub fn editor_rows(context: &ActionContext) -> Vec<Row> {
         Row::action(Paste, context, true),
     ]
 }
+pub fn tab_rows(context: &ActionContext) -> Vec<Row> {
+    use ActionId::*;
+    vec![
+        Row::action(CloseTab, context, true),
+        Row::action(CloseOthers, context, true),
+        Row::action(CloseAll, context, true),
+        Row::separator(),
+        Row::action(CopyPath, context, true),
+    ]
+}
 
 pub fn editor_context_selection(
     selection: tempest_text::Selection,

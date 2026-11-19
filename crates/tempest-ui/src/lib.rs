@@ -37,3 +37,7 @@ mod save_tests;
 #[cfg(test)]
 mod quit_tests;
 mod quitting;
+#[cfg(test)]
+mod tab_menu_tests;
+
+mod tab_closing;
