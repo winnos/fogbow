@@ -8,3 +8,5 @@ mod file;
 pub use file::{
     DocumentKey, FileState, OpenError, OpenedFile, SaveError, open_file, open_file_with_limit,
 };
+mod trust;
+pub use trust::TrustStore;
