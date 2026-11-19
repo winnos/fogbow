@@ -15,6 +15,7 @@ pub enum Step {
     SaveConflict,
     Quit,
     TreeMenu,
+    EditorMenu,
     ProjectMenu,
     HoverRun,
     SyntaxTsx,
@@ -97,6 +98,18 @@ pub const SCENES: &[Scene] = &[
             Step::MainDocuments,
             Step::FocusEditor,
             Step::HoverRun,
+        ],
+    },
+    Scene {
+        name: "menu-context-editor",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::EditorMenu,
         ],
     },
     Scene {

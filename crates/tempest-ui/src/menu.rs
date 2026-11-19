@@ -28,6 +28,76 @@ pub(crate) struct Session {
     bounds: RowBounds,
 }
 impl Foundation {
+    /// Both the editor's pointer handler and SH1 use this context-menu request.
+    pub fn request_editor_menu(
+        &mut self,
+        byte: usize,
+        pointer: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.action_context().dialog_open {
+            return;
+        }
+        self.break_edit_run();
+        let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        else {
+            return;
+        };
+        let Some(buffer) = &doc.buffer else {
+            return;
+        };
+        if byte > buffer.len_bytes() || !buffer.is_char_boundary(byte) {
+            return;
+        }
+        doc.selections.selections[0] =
+            crate::state::menu::editor_context_selection(doc.selections.selections[0], byte);
+        self.reset_caret(cx);
+        self.diagnostic_hover.hide();
+        self.clear_menu(cx);
+        self.menu_generation += 1;
+        self.menu = Some(Session {
+            state: MenuState::new(crate::state::menu::editor_rows(&self.action_context())),
+            anchor: Rect {
+                x: pointer.x.into(),
+                y: pointer.y.into(),
+                ..Rect::default()
+            },
+            protected: None,
+            widget: false,
+            started: Instant::now(),
+            closing: false,
+            bounds: Rc::default(),
+        });
+        cx.notify();
+    }
+    pub fn arrange_editor_menu(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if let Some(doc) = self.documents.active()
+            && let Some((id, bounds)) = self.input.bounds
+            && id == doc.id
+            && let Some(buffer) = &doc.buffer
+        {
+            let byte = doc.selections.selections[0].range().start;
+            let offset = buffer.byte_to_utf16_offset(byte);
+            if let Some(rect) = self.input_range_bounds(offset..offset, bounds, window, cx) {
+                self.request_editor_menu(byte, rect.center(), cx);
+                if let Some(menu) = &mut self.menu {
+                    menu.state.key("down");
+                }
+            }
+        }
+    }
+    pub fn editor_menu_visible(&self) -> bool {
+        self.menu.as_ref().is_some_and(|menu| {
+            !menu.closing
+                && menu.state.levels[0]
+                    .rows
+                    .first()
+                    .is_some_and(|row| row.action == Some(ActionId::GoToDefinition))
+        })
+    }
     pub(crate) fn open_tree_menu(
         &mut self,
         request: crate::tree::ContextMenuRequest,
@@ -742,3 +812,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "editor_menu_tests.rs"]
+mod editor_tests;

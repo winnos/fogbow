@@ -930,7 +930,7 @@ impl Element for EditorElement {
         let top = layout.top;
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
-                || event.button != MouseButton::Left
+                || !matches!(event.button, MouseButton::Left | MouseButton::Right)
                 || !hitbox.is_hovered(window)
             {
                 return;
@@ -952,6 +952,10 @@ impl Element for EditorElement {
                     return;
                 }
                 this.focus_editor(window, cx);
+                if event.button == MouseButton::Right || event.modifiers.control {
+                    this.request_editor_menu(byte, event.position, cx);
+                    return;
+                }
                 this.select_at(byte, event.modifiers.shift, event.click_count == 2, cx);
                 if event.modifiers.platform {
                     this.go_to_definition(cx);

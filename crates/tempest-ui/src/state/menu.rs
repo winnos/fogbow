@@ -60,6 +60,30 @@ pub fn tree_rows(folder: bool, expanded: bool) -> Vec<Row> {
 pub fn relative_path(root: &Path, path: &Path) -> Option<PathBuf> {
     path.strip_prefix(root).ok().map(Path::to_owned)
 }
+pub fn editor_rows(context: &ActionContext) -> Vec<Row> {
+    use ActionId::*;
+    vec![
+        Row::action(GoToDefinition, context, true),
+        Row::separator(),
+        Row::action(Cut, context, true),
+        Row::action(Copy, context, true),
+        Row::action(Paste, context, true),
+    ]
+}
+
+pub fn editor_context_selection(
+    selection: tempest_text::Selection,
+    byte: usize,
+) -> tempest_text::Selection {
+    if selection.range().contains(&byte) {
+        selection
+    } else {
+        tempest_text::Selection {
+            anchor: byte,
+            head: byte,
+        }
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Level {
     pub rows: Vec<Row>,
@@ -221,6 +245,91 @@ pub fn place(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn editor_menu_rows_and_their_enabled_state() {
+        let ready = ActionContext {
+            has_active_tab: true,
+            has_selection: true,
+            server_ready: true,
+            ..Default::default()
+        };
+        for (context, enabled) in [
+            (ready, [true, false, true, true, true]),
+            (
+                ActionContext {
+                    read_only: true,
+                    ..ready
+                },
+                [true, false, false, true, false],
+            ),
+            (
+                ActionContext {
+                    has_selection: false,
+                    ..ready
+                },
+                [true, false, false, false, true],
+            ),
+            (
+                ActionContext {
+                    server_ready: false,
+                    ..ready
+                },
+                [false, false, true, true, true],
+            ),
+            (
+                ActionContext {
+                    large_file: true,
+                    ..ready
+                },
+                [false, false, true, true, true],
+            ),
+        ] {
+            let rows = editor_rows(&context);
+            assert_eq!(
+                rows.iter().map(|row| row.action).collect::<Vec<_>>(),
+                [
+                    Some(ActionId::GoToDefinition),
+                    None,
+                    Some(ActionId::Cut),
+                    Some(ActionId::Copy),
+                    Some(ActionId::Paste)
+                ]
+            );
+            assert_eq!(
+                rows.iter().map(|row| row.enabled).collect::<Vec<_>>(),
+                enabled
+            );
+            assert!(
+                rows.iter()
+                    .all(|row| row.action.is_none_or(|id| id.spec().milestone == 1))
+            );
+            let mut menu = MenuState::new(rows);
+            for i in 0..enabled.len() {
+                menu.hover(0, Some(i), 0);
+                assert_eq!(menu.levels[0].highlighted, enabled[i].then_some(i));
+            }
+        }
+    }
+    #[test]
+    fn context_click_preserves_direction_only_inside_the_selection() {
+        use tempest_text::Selection;
+        for selection in [
+            Selection { anchor: 2, head: 5 },
+            Selection { anchor: 5, head: 2 },
+        ] {
+            for byte in 0..8 {
+                let expected = if (2..5).contains(&byte) {
+                    selection
+                } else {
+                    Selection {
+                        anchor: byte,
+                        head: byte,
+                    }
+                };
+                assert_eq!(editor_context_selection(selection, byte), expected);
+            }
+        }
+    }
     #[test]
     fn menu_keys_skip_disabled_rows() {
         let mut m = MenuState::new(tree_rows(false, false));
