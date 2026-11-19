@@ -201,7 +201,8 @@ fn diagnostic_primitives_follow_glyph_ranges_and_severity_in_both_themes(cx: &mu
                         assert!(
                             underline.bounds.bottom() <= expected.bottom(),
                             "underline extends below its line box: {:?} vs {:?}",
-                            underline.bounds, expected
+                            underline.bounds,
+                            expected
                         );
                     }
                     let marker = Bounds::new(
@@ -325,4 +326,40 @@ fn measured_hover_card_is_offset_and_input_hides_it(cx: &mut TestAppContext) {
     v.simulate_keystrokes("x");
     v.run_until_parked();
     assert!(v.debug_bounds("diagnostic-hover").is_none());
+}
+
+#[gpui::test]
+fn hover_renders_every_diagnostic_at_the_pointer(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"const n=1;");
+    owner.update(&mut v, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.diagnostics.entries = std::sync::Arc::new(
+            ["2322", "6133"]
+                .into_iter()
+                .map(|code| crate::state::diagnostics::Diagnostic {
+                    server: tempest_lsp::lifecycle::ServerId(1),
+                    range: 6..7,
+                    severity: Severity::Error,
+                    source: Some("typescript".into()),
+                    code: Some(code.into()),
+                    message: code.into(),
+                })
+                .collect(),
+        );
+        cx.notify();
+    });
+    v.run_until_parked();
+    owner.update(&mut v, |view, cx| {
+        let t = view.diagnostic_targets[0].clone();
+        view.hover_diagnostic_at(t.bounds.x + 1., t.bounds.y + 1., cx);
+        let now = view.input.epoch.elapsed().as_millis() as u64;
+        view.diagnostic_hover.tick(now + 350, 350, 80);
+        cx.notify();
+    });
+    v.run_until_parked();
+    assert!(v.debug_bounds("diagnostic-message-2322").is_some());
+    assert!(v.debug_bounds("diagnostic-message-6133").is_some());
 }

@@ -34,6 +34,7 @@ fn target() -> Target {
         Encoding::Utf16,
     );
     Target {
+        related: Vec::new(),
         document: 1,
         version: 9,
         diagnostic: store.entries[0].clone(),

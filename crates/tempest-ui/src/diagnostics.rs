@@ -53,6 +53,10 @@ impl Foundation {
                     doc.id == target.document
                         && doc.version == target.version
                         && doc.diagnostics.entries.contains(&target.diagnostic)
+                        && target
+                            .related
+                            .iter()
+                            .all(|d| doc.diagnostics.entries.contains(d))
                 });
             if !valid {
                 self.diagnostic_hover.hide();
@@ -69,7 +73,16 @@ impl Foundation {
             .iter()
             .filter(|t| t.bounds.contains(x, y))
             .min_by_key(|t| t.diagnostic.severity)
-            .cloned();
+            .cloned()
+            .map(|mut target| {
+                target.related = self
+                    .diagnostic_targets
+                    .iter()
+                    .filter(|t| t.bounds.contains(x, y) && t.diagnostic != target.diagnostic)
+                    .map(|t| t.diagnostic.clone())
+                    .collect();
+                target
+            });
         let over_card = self.diagnostic_hover.visible().is_some()
             && self.diagnostic_card_bounds.get().contains(x, y);
         let now = self.input.epoch.elapsed().as_millis() as u64;
@@ -147,7 +160,6 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Option<HoverLayer> {
         let target = self.diagnostic_hover.visible()?;
-        let d = &target.diagnostic;
         let s = &a.scales;
         let mut panel = div()
             .id("diagnostic-hover")
@@ -173,9 +185,14 @@ impl Foundation {
             .text_color(color(a.theme.color.text_primary))
             .flex()
             .flex_col()
-            .gap(length(s.space.step_1))
-            .child(
+            .gap(length(s.space.step_1));
+        for d in std::iter::once(&target.diagnostic).chain(&target.related) {
+            panel = panel.child(
                 div()
+                    .debug_selector({
+                        let code = d.code.clone().unwrap_or_default();
+                        move || format!("diagnostic-message-{code}")
+                    })
                     .flex()
                     .items_center()
                     .gap(length(s.space.step_1_5))
@@ -199,31 +216,32 @@ impl Foundation {
                             .child(d.header_detail()),
                     ),
             );
-        for (i, line) in d.message.lines().enumerate() {
-            let mut row = div()
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .min_w(length(s.space.step_0))
-                .min_h(length(s.typography.ui_md.line))
-                .when(i > 0, |el| {
-                    el.pl(length(s.space.step_3))
-                        .text_color(color(a.theme.color.text_secondary))
-                });
-            for piece in message_pieces(if i > 0 { line.trim_start() } else { line }) {
-                row = row.child(
-                    div()
-                        .min_w(length(s.space.step_0))
-                        .max_w_full()
-                        .when(piece.code, |el| {
-                            el.font_family(a.code_family())
-                                .text_size(length(s.typography.code_sm.size))
-                                .line_height(length(s.typography.code_sm.line))
-                        })
-                        .child(piece.text),
-                );
+            for (i, line) in d.message.lines().enumerate() {
+                let mut row = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .min_w(length(s.space.step_0))
+                    .min_h(length(s.typography.ui_md.line))
+                    .when(i > 0, |el| {
+                        el.pl(length(s.space.step_3))
+                            .text_color(color(a.theme.color.text_secondary))
+                    });
+                for piece in message_pieces(if i > 0 { line.trim_start() } else { line }) {
+                    row = row.child(
+                        div()
+                            .min_w(length(s.space.step_0))
+                            .max_w_full()
+                            .when(piece.code, |el| {
+                                el.font_family(a.code_family())
+                                    .text_size(length(s.typography.code_sm.size))
+                                    .line_height(length(s.typography.code_sm.line))
+                            })
+                            .child(piece.text),
+                    );
+                }
+                panel = panel.child(row);
             }
-            panel = panel.child(row);
         }
         Some(HoverLayer {
             target: target.clone(),

@@ -97,6 +97,7 @@ pub(super) fn paint_row(
                     document: geometry.document,
                     version: geometry.version,
                     diagnostic: d.clone(),
+                    related: Vec::new(),
                     bounds: Rect {
                         x: hit.origin.x.into(),
                         y: hit.origin.y.into(),

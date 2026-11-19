@@ -173,6 +173,7 @@ pub struct Target {
     pub document: DocumentId,
     pub version: u64,
     pub diagnostic: Diagnostic,
+    pub related: Vec<Diagnostic>,
     pub bounds: Rect,
 }
 #[derive(Default)]
@@ -193,6 +194,7 @@ impl Hover {
                 old.document == target.document
                     && old.version == target.version
                     && old.diagnostic == target.diagnostic
+                    && old.related == target.related
             });
             if !same {
                 self.since = now;
