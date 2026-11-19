@@ -203,7 +203,7 @@ impl Foundation {
                         this.save_batch = None;
                         this.dialog = Some(Dialog::notice(
                             "Could not save file".into(),
-                            error.to_string(),
+                            format!("{}: {error}", this.document_path(id)),
                         ))
                     }
                 };
@@ -216,8 +216,8 @@ impl Foundation {
     }
     fn document_path(&self, id: DocumentId) -> String {
         let doc = self.documents.get(id).expect("open document");
-        doc.path
-            .strip_prefix(self.project_root.as_ref().unwrap_or(&doc.path))
+        self.project_root.as_ref()
+            .and_then(|root| doc.path.strip_prefix(root).ok())
             .unwrap_or(&doc.path)
             .to_string_lossy()
             .into_owned()

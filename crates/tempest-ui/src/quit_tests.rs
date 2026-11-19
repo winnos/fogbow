@@ -222,6 +222,7 @@ fn save_all_stops_at_an_io_error_without_saving_later_documents(cx: &mut TestApp
     v.run_until_parked();
     owner.read_with(&v, |view, _| {
         assert_eq!(view.dialog.as_ref().unwrap().title, "Could not save file");
+        assert!(view.dialog.as_ref().unwrap().body.contains("a.ts"));
         assert!(view.documents.tabs.iter().all(|d| d.dirty));
         assert!(view.save_batch.is_none());
         assert!(!view.lsp_shutdown_started);

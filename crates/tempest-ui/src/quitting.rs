@@ -57,7 +57,13 @@ impl Foundation {
                     self.save_batch = None;
                     self.dialog = Some(Dialog::notice(
                         "Could not save file".into(),
-                        "The file is read-only or still loading or saving.".into(),
+                        format!(
+                            "{}: The file is read-only or still loading or saving.",
+                            self.documents
+                                .get(id)
+                                .map(|doc| doc.path.display().to_string())
+                                .unwrap_or_default()
+                        ),
                     ));
                 }
             } else {
