@@ -54,6 +54,9 @@ struct PendingKey {
 }
 #[derive(Debug, Default, Serialize)]
 pub struct Measurement {
+    pub lsp_progress: Vec<(f64, String, Option<u32>)>,
+    pub lsp_memory_limit_mb: Option<u32>,
+    pub server_resident_mb: Option<f64>,
     pub work_profiles: Vec<WorkProfile>,
     pub frame_profiles: Vec<(f64, f64, f64, f64, f64, f64)>,
     pub startup_marks: Vec<(String, f64)>,

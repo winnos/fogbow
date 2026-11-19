@@ -52,6 +52,18 @@ class ComparatorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'submitted text frame'):
             perf.readings(None, None, None, [('checker', {**value, 'files': [{'text': None}]})])
 
+    def test_busy_server_requires_progress_and_contributes_to_worst_scroll(self):
+        busy = {'lsp_progress': [[12, 'Loading project', None]], 'lsp_memory_limit_mb': 4096,
+                'scroll_samples': [9, 17], 'scroll_ticks': 100, 'scroll_ticks_missed': 4,
+                'input_samples': [20], 'server_resident_mb': 214}
+        values = perf.readings(None, None, None, busy=busy)
+        self.assertEqual(values['scroll_frame_p95'], 17)
+        self.assertEqual(values['scroll_frame_max'], 17)
+        self.assertEqual(values['input_frame_max'], 20)
+        self.assertEqual(values['tsserver_memory_default'], 4096)
+        with self.assertRaisesRegex(RuntimeError, 'work-done progress'):
+            perf.readings(None, None, None, busy={**busy, 'lsp_progress': []})
+
     def test_memory_marks_require_all_real_scenario_points(self):
         source = {'memory': [{'name': 'interactive', 'resident_mb': 110},
                               {'name': 'source-tabs', 'resident_mb': 210},

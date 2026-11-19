@@ -16,6 +16,7 @@ pub enum Step {
     ProjectMenu,
     HoverRun,
     SyntaxTsx,
+    NotFoundDocument,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -25,6 +26,18 @@ pub struct Scene {
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "status-not-found",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::NotFoundDocument, Step::FocusEditor],
+    },
+    Scene {
+        name: "perf-busy",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
     Scene {
         name: "dialog-trust",
         tree_required: true,

@@ -44,7 +44,9 @@ def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
         Path(runtime, 'trust.json').write_text('[]\n')
         env = {**os.environ, 'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
-               'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime}
+               'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
+               'PATH': str(ROOT/'fixtures/ts-sample/node_modules/.bin') + os.pathsep + os.environ.get('PATH',''),
+               'TEMPEST_LSP_LOG': str(log.with_suffix('.lsp.jsonl'))}
         if file:
             env['TEMPEST_PERF_FILE'] = file
         if memory:
@@ -99,7 +101,7 @@ def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
         return value
 
 
-def readings(large, sample, tree, files=(), memory=()):
+def readings(large, sample, tree, files=(), memory=(), busy=None):
     values = {}
     if large and sample:
         for value in [large, sample]:
@@ -130,7 +132,13 @@ def readings(large, sample, tree, files=(), memory=()):
             if timings[0]['coloured'] is None:
                 raise RuntimeError('syntax viewport requires its first submitted coloured frame')
             values[name + '_coloured'] = timings[0]['coloured'] - timings[0]['requested']
-    scrolls = [value for value in [tree, *(v for _, v in files)] if value]
+    if busy:
+        if not busy.get('lsp_progress'):
+            raise RuntimeError('busy-server scenario requires work-done progress')
+        if busy.get('lsp_memory_limit_mb') is None:
+            raise RuntimeError('busy-server scenario requires a server memory limit')
+        values['tsserver_memory_default'] = busy['lsp_memory_limit_mb']
+    scrolls = [value for value in [tree, *(v for _, v in files), busy] if value]
     if scrolls:
         for value in scrolls:
             frames = sorted(value['scroll_samples'])
@@ -169,9 +177,9 @@ def compare(limits, values):
 
 def main():
     if len(sys.argv) < 2:
-        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory]')
-    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory']
-    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory'}:
+        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy]')
+    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy']
+    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy'}:
         raise SystemExit('invalid label or scenario')
     destination = ROOT / 'target/perf' / label
     destination.mkdir(parents=True, exist_ok=True)
@@ -187,7 +195,7 @@ def main():
         raise SystemExit('large fixture is modified')
     limits = {name: (float(value), unit) for name, value, unit in
               (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
-    large = sample = tree = None
+    large = sample = tree = busy = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -211,10 +219,11 @@ def main():
                     if kind == 'large': large = result
                     else: sample = result
                 elif scenario == 'perf-memory': memory[kind] = result
+                elif scenario == 'perf-busy': busy = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise SystemExit('large fixture changed during scenario')
-    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else ()))
+    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy))
     table = f'{display_name} main {hz:g} Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
     (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
     print(table, end='')

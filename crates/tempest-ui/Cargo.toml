@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+tempest-lsp = { path = "../tempest-lsp" }
+tokio.workspace = true
+futures = "=0.3.34"
 tempest-text = { path = "../tempest-text" }
 libc = "=0.2.191"
 log = "=0.4.35"

@@ -41,8 +41,12 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
             }
             measurement::memory("interactive");
-            if scene == "perf-file" {
-                let path = std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path");
+            if scene == "perf-file" || scene == "perf-busy" {
+                let path = if scene == "perf-busy" {
+                    "src/compiler/checker.ts".into()
+                } else {
+                    std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path")
+                };
                 cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
                         view.open_document(
@@ -61,7 +65,8 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         .await;
                     let ready = measurement::record(|m| m.files.iter().any(|f| f.text.is_some()))
                         .unwrap_or(false);
-                    let coloured = path == "perf/huge.js"
+                    let coloured = scene == "perf-busy"
+                        || path == "perf/huge.js"
                         || measurement::record(|m| m.files.iter().any(|f| f.coloured.is_some()))
                             .unwrap_or(false);
                     if ready && coloured {
@@ -93,6 +98,57 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     .timer(Duration::from_millis(10_100))
                     .await;
                 measurement::memory("file-scrolled");
+                if scene == "perf-busy" {
+                    let pid = cx
+                        .update(|_, cx| view.read(cx).language_server_process_id())
+                        .ok()
+                        .flatten();
+                    if let Some(pid) = pid {
+                        let rss = cx
+                            .background_executor()
+                            .spawn(async move {
+                                let output = std::process::Command::new("/bin/ps")
+                                    .args(["-axo", "pid=,ppid=,rss="])
+                                    .output()
+                                    .expect("server memory process list");
+                                let text = String::from_utf8_lossy(&output.stdout);
+                                let rows: Vec<Vec<u32>> = text
+                                    .lines()
+                                    .map(|line| {
+                                        line.split_whitespace()
+                                            .filter_map(|s| s.parse().ok())
+                                            .collect()
+                                    })
+                                    .collect();
+                                let mut family = std::collections::HashSet::from([pid]);
+                                loop {
+                                    let before = family.len();
+                                    for row in &rows {
+                                        if row.len() == 3 && family.contains(&row[1]) {
+                                            family.insert(row[0]);
+                                        }
+                                    }
+                                    if family.len() == before {
+                                        break;
+                                    }
+                                }
+                                rows.iter()
+                                    .filter(|r| {
+                                        r.len() == 3 && r[0] != pid && family.contains(&r[0])
+                                    })
+                                    .map(|r| r[2] as f64 * 1024. / 1_000_000.)
+                                    .sum::<f64>()
+                            })
+                            .await;
+                        measurement::record(|m| m.server_resident_mb = Some(rss));
+                    }
+                    let progress = cx
+                        .update(|_, cx| view.read(cx).language_server_progress_seen())
+                        .unwrap_or(false);
+                    if !progress {
+                        fail("server work-done progress (see LSP trace)");
+                    }
+                }
             }
             if scene == "perf-memory" {
                 let large = std::env::var("TEMPEST_PERF_MEMORY_KIND").as_deref() == Ok("large");

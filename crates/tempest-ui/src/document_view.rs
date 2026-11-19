@@ -61,6 +61,7 @@ impl Foundation {
                 this.ensure_active_tab_visible();
                 this.advance_document_scene(cx);
                 this.request_syntax(request.id, Vec::new(), cx);
+                this.sync_language_server(cx);
                 cx.notify();
             });
         })
@@ -81,6 +82,7 @@ impl Foundation {
         if self.dialog.is_some() {
             return;
         }
+        self.sync_language_server(cx);
         if let CloseDecision::Ask(id) = self.documents.request_close(id) {
             let doc = self.documents.get(id).unwrap();
             let path = doc
@@ -106,6 +108,7 @@ impl Foundation {
         let id = self.dialog.as_ref().and_then(|d| d.document);
         match (id, choice) {
             (Some(id), Choice::DontSave) => {
+                self.sync_language_server(cx);
                 self.documents.close(id);
                 self.dialog = None;
             }
@@ -147,10 +150,14 @@ impl Foundation {
             let _ = this.update(cx, |this, cx| {
                 match this.documents.complete_save(id, version, result) {
                     Ok(true) => {
+                        this.language_server_saved(id, cx);
                         this.documents.close(id);
                         this.dialog = None;
                     }
-                    Ok(false) => this.dialog = None,
+                    Ok(false) => {
+                        this.language_server_saved(id, cx);
+                        this.dialog = None;
+                    }
                     Err(error) => {
                         this.dialog = Some(Dialog::notice("Could not save file".into(), error))
                     }
@@ -209,6 +216,7 @@ impl Foundation {
         )
         .expect("scene transaction");
         self.documents.switch(id);
+        self.sync_language_server(cx);
         self.ensure_active_tab_visible();
         self.document_scene_ready = true;
         if close {

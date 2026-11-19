@@ -28,6 +28,7 @@ impl Foundation {
                     this.dialog = Some(Dialog::trust(root.to_string_lossy().into_owned()));
                 }
                 this.folder_trust = Some(trust);
+                this.sync_language_server(cx);
                 cx.notify();
             });
         })
@@ -52,6 +53,7 @@ impl Foundation {
             trust.dont_trust();
             self.folder_trust = Some(trust);
             self.dialog = None;
+            self.sync_language_server(cx);
             cx.notify();
             return;
         }
@@ -70,6 +72,7 @@ impl Foundation {
                 this.dialog = result.err().map(|error| {
                     Dialog::notice("Could not trust folder".into(), error.to_string())
                 });
+                this.sync_language_server(cx);
                 cx.notify();
             });
         })

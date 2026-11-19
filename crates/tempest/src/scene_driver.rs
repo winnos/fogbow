@@ -55,7 +55,7 @@ pub fn start(
             if !steps_arranged {
                 steps_arranged = cx.update(|window, cx| view.update(cx, |view, cx| {
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
-                        view.answer_folder_trust(false, cx);
+                        view.answer_folder_trust(scene.name == "main", cx);
                     }
                     if scene.name == "dialog-trust" && !view.trust_dialog_visible() || scene.name != "dialog-trust" && view.server_trust().is_none() {
                         return false;
@@ -66,7 +66,7 @@ pub fn start(
             }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
-            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (scene.name != "main" || view.read(cx).language_server_settled()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
@@ -91,6 +91,7 @@ fn arrange(
     let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
     for step in scene.steps {
         match step {
+            Step::NotFoundDocument => view.open_document(root.join("a.ts"), cx),
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
             Step::LargeFile => view.open_document(root.join("perf/huge.js"), cx),
             Step::ProjectMenu => view.arrange_project_menu(cx),

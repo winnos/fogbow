@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The approved home-display
 run uses GIGABYTE G24F at 60 Hz; targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -54,6 +54,15 @@ submitted frame containing that document's text. The first two files scroll
 vertically; `min.js` reveals its longest line and scrolls horizontally, all for
 ten seconds at 3,000 pixels per second. The table uses the worst scenario's
 p95, maximum, and missed-tick percentage rather than pooling samples.
+
+`perf-busy` opens `checker.ts` and starts scrolling as soon as its text is
+submitted, while the language server loads the project. It requires real
+work-done progress, records the configured memory limit and the combined RSS
+of the server's child processes (decimal MB, informational), and contributes to
+the same worst-scenario scroll/input readings. The runner puts the fixture's
+project-local server on PATH; the untrusted large project is forced to use that
+server's adjacent TypeScript. Each run retains a JSONL LSP trace beside the
+measurement log. The pending definition request is added with definition navigation.
 
 Lines above 10,000 bytes use 1,024-byte segments extended to a grapheme boundary.
 Only visible segments plus one segment of overscan on either side are shaped.

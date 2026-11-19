@@ -21,6 +21,21 @@ pub struct Foundation {
     specimen: bool,
     font_sample_recorded: bool,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
+    pub(crate) lsp_environment: crate::state::lsp::Environment,
+    pub(crate) lsp_shutdown_started: bool,
+    pub(crate) lsp_session: Option<crate::state::lsp::Session>,
+    pub(crate) lsp_status: crate::state::lsp::Status,
+    pub(crate) lsp_attached: std::collections::HashMap<
+        crate::state::documents::DocumentId,
+        tempest_project::DocumentKey,
+    >,
+    pub(crate) lsp_versions: std::collections::HashMap<
+        (
+            tempest_lsp::lifecycle::ServerId,
+            tempest_project::DocumentKey,
+        ),
+        (u64, i32),
+    >,
     pub(crate) folder_trust: Option<crate::state::trust::FolderTrust>,
     pub(crate) documents: crate::state::documents::Documents,
     pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
@@ -52,6 +67,12 @@ impl Foundation {
             document_scene_ready: false,
             dialog: None,
             folder_trust: None,
+            lsp_environment: Default::default(),
+            lsp_session: None,
+            lsp_shutdown_started: false,
+            lsp_status: Default::default(),
+            lsp_attached: Default::default(),
+            lsp_versions: Default::default(),
             documents: Default::default(),
             hovered_tab: None,
             tab_scroll: ScrollHandle::new(),
@@ -350,6 +371,7 @@ pub fn navigation_button(id: ActionId, adapter: &ThemeAdapter) -> Stateful<Div> 
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_language_server(cx);
         let _span = crate::measurement::WorkSpan::new("shell.build");
         let a = cx.global::<ThemeAdapter>();
         if self.specimen {
@@ -618,7 +640,7 @@ impl Render for Foundation {
                     .text_size(length(a.scales.typography.ui_xs.size))
                     .line_height(length(a.scales.typography.ui_xs.line))
                     .text_color(color(a.theme.color.text_secondary))
-                    .child(div())
+                    .child(self.server_status(a))
                     .children(
                         self.documents
                             .active()

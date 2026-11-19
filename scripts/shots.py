@@ -41,6 +41,8 @@ def capture(label, scene, appearance):
         fixture = work / 'ts-sample'
         shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
         env = {**os.environ, 'TEMPEST_SCENE': scene, 'TEMPEST_APPEARANCE': appearance, 'TMPDIR': runtime_directory}
+        if scene == 'status-not-found':
+            env['PATH'] = '/usr/bin:/bin'
         with log_path.open('w') as log:
             process = subprocess.Popen([str(BINARY), str(fixture)], env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
