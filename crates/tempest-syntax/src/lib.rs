@@ -4,6 +4,9 @@
 use std::{path::Path, sync::LazyLock};
 use tree_sitter::Language;
 
+mod parse;
+pub use parse::SyntaxState;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServerDefinition {
     pub id: &'static str,

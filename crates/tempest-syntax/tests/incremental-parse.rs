@@ -1,0 +1,107 @@
+use proptest::prelude::*;
+use tempest_syntax::{SyntaxState, language_for_path};
+use tempest_text::{Buffer, Change, SelectionSet, Transaction};
+use tree_sitter::Node;
+
+fn assert_same_tree(actual: Node<'_>, expected: Node<'_>) {
+    assert_eq!(actual.kind(), expected.kind());
+    assert_eq!(actual.byte_range(), expected.byte_range());
+    assert_eq!(actual.start_position(), expected.start_position());
+    assert_eq!(actual.end_position(), expected.end_position());
+    assert_eq!(actual.is_missing(), expected.is_missing());
+    assert_eq!(actual.is_error(), expected.is_error());
+    assert_eq!(actual.child_count(), expected.child_count());
+    for index in 0..actual.child_count() {
+        assert_eq!(
+            actual.field_name_for_child(index as u32),
+            expected.field_name_for_child(index as u32)
+        );
+        assert_same_tree(actual.child(index).unwrap(), expected.child(index).unwrap());
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn incremental_reparse_equals_full_parse(
+        operations in prop::collection::vec((any::<usize>(), any::<usize>(), 0usize..8, any::<bool>()), 1..45)
+    ) {
+        let fragments = ["", "/*", "*/", "\nconst tiếng = '😀';\n", "<div/>", "{}", "\n\n", "é"];
+        for path in ["a.ts", "a.tsx", "a.jsx", "a.json"] {
+            let language = language_for_path(path).unwrap();
+            let mut buffer = Buffer::new("const hello: string = 'tiếng 😀';\n// comment\nconst view = <div/>;\n");
+            let mut state = SyntaxState::new(language, &buffer).unwrap();
+            let mut selections = SelectionSet::caret(0);
+            for &(a, b, fragment, multi) in &operations {
+                let text = buffer.to_string();
+                let boundaries: Vec<_> = text.char_indices().map(|(index, _)| index)
+                    .chain(std::iter::once(text.len())).collect();
+                let start = boundaries[a % boundaries.len()];
+                let end = boundaries[b % boundaries.len()].max(start);
+                let mut changes = vec![Change::new(start..end, fragments[fragment])];
+                if multi {
+                    changes.push(Change::new(text.len()..text.len(), "\n// cuối 😀\n"));
+                }
+                let tx = Transaction::new(changes, selections.clone(), SelectionSet::caret(0));
+                let record = tx.apply(&mut buffer, &mut selections).unwrap();
+                state.apply(&record);
+                state.reparse(&buffer);
+                let full = SyntaxState::new(language, &buffer).unwrap();
+                assert_same_tree(state.tree().root_node(), full.tree().root_node());
+                // Undo is another applied record, with sequentially valid ranges.
+                let undo = record.invert().apply(&mut buffer, &mut selections).unwrap();
+                state.apply(&undo);
+                state.reparse(&buffer);
+                let full = SyntaxState::new(language, &buffer).unwrap();
+                assert_same_tree(state.tree().root_node(), full.tree().root_node());
+                let redo = undo.invert().apply(&mut buffer, &mut selections).unwrap();
+                state.apply(&redo);
+                state.reparse(&buffer);
+            }
+        }
+    }
+}
+
+#[test]
+fn syntax_state_is_send() {
+    fn assert_send<T: Send>() {}
+    assert_send::<SyntaxState>();
+}
+
+#[test]
+fn parse_runs_on_a_spawned_thread_and_returns_a_tree() {
+    let buffer = Buffer::new(&"const tiếng = '😀';\n".repeat(400));
+    let original = std::thread::current().id();
+    let (worker, state) = std::thread::spawn(move || {
+        let state = SyntaxState::new(language_for_path("a.ts").unwrap(), &buffer).unwrap();
+        (std::thread::current().id(), state)
+    })
+    .join()
+    .unwrap();
+    assert_ne!(worker, original);
+    assert!(!state.tree().root_node().has_error());
+    assert_eq!(state.tree().root_node().named_child_count(), 400);
+}
+
+#[test]
+fn incremental_reparse_consumes_all_sequential_multiline_edits() {
+    let language = language_for_path("a.ts").unwrap();
+    let mut buffer = Buffer::new("const a = 1;\nconst b = 2;\n");
+    let mut state = SyntaxState::new(language, &buffer).unwrap();
+    let mut selections = SelectionSet::caret(0);
+    let record = Transaction::new(
+        vec![
+            Change::new(0..0, "// 😀\n"),
+            Change::new(10..11, "'tiếng'"),
+            Change::new(24..24, "\nconst c = true;\n"),
+        ],
+        selections.clone(),
+        selections.clone(),
+    )
+    .apply(&mut buffer, &mut selections)
+    .unwrap();
+    state.apply(&record);
+    state.reparse(&buffer);
+    let full = SyntaxState::new(language, &buffer).unwrap();
+    assert_same_tree(state.tree().root_node(), full.tree().root_node());
+}

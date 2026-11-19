@@ -6317,6 +6317,8 @@ dependencies = [
 name = "tempest-syntax"
 version = "0.1.0"
 dependencies = [
+ "proptest",
+ "tempest-text",
  "tree-sitter",
  "tree-sitter-javascript",
  "tree-sitter-json",
