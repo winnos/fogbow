@@ -309,3 +309,29 @@ pub fn message_pieces(line: &str) -> Vec<Piece> {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+thread_local! { static ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+/// Collect intersecting decorations once for the viewport, including ranges
+/// beginning above it and zero-width diagnostics at a line start.
+pub fn visible_diagnostics(
+    entries: &[Diagnostic],
+    buffer: &Buffer,
+    visible: Range<usize>,
+) -> Vec<Vec<Diagnostic>> {
+    let mut rows = vec![Vec::new(); visible.len()];
+    for d in entries {
+        #[cfg(test)]
+        ROW_VISITS.with(|visits| visits.set(visits.get() + 1));
+        let start = buffer.byte_to_line(d.range.start).max(visible.start);
+        let end = buffer
+            .byte_to_line(d.range.end.saturating_sub(1).max(d.range.start))
+            .saturating_add(1)
+            .min(visible.end);
+        for line in start..end {
+            rows[line - visible.start].push(d.clone());
+        }
+    }
+    rows
+}

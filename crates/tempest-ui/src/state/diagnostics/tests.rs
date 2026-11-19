@@ -211,3 +211,28 @@ fn hover_waits_then_survives_card_entry_and_hides_after_leaving_both() {
     hover.tick(981, 350, 80);
     assert!(hover.visible().is_none());
 }
+
+#[test]
+fn viewport_diagnostics_visit_each_entry_once() {
+    let buffer = Buffer::new(&"x\n".repeat(10_000));
+    let mut diagnostic = target().diagnostic;
+    diagnostic.range = 0..buffer.len_bytes();
+    let mut entries = vec![diagnostic.clone()];
+    for line in 0..10_000 {
+        diagnostic.range = line * 2..line * 2 + 1;
+        entries.push(diagnostic.clone());
+    }
+    ROW_VISITS.with(|visits| visits.set(0));
+    let rows = visible_diagnostics(&entries, &buffer, 500..550);
+    assert_eq!(rows.len(), 50);
+    assert!(rows.iter().all(|row| row.len() == 2));
+    assert_eq!(rows[0][0].range, 0..buffer.len_bytes());
+    ROW_VISITS.with(|visits| {
+        assert!(
+            visits.get() <= entries.len(),
+            "visited {} entries for {} diagnostics",
+            visits.get(),
+            entries.len()
+        )
+    });
+}

@@ -66,6 +66,7 @@ impl TextSegment {
 }
 #[derive(Clone)]
 struct Row {
+    diagnostics: Vec<crate::state::diagnostics::Diagnostic>,
     index: usize,
     start: usize,
     len: usize,
@@ -253,13 +254,32 @@ fn diagnostic_code_runs(
     entries: &[crate::state::diagnostics::Diagnostic],
     a: &ThemeAdapter,
 ) -> Vec<TextRun> {
-    let mut boundaries = vec![source.start, source.end];
-    for d in entries
+    let mut faded: Vec<std::ops::Range<usize>> = entries
         .iter()
         .filter(|d| d.unnecessary && d.range.start < source.end && d.range.end > source.start)
-    {
-        boundaries.extend([d.range.start.max(source.start), d.range.end.min(source.end)]);
+        .map(|d| d.range.start.max(source.start)..d.range.end.min(source.end))
+        .collect();
+    faded.sort_by_key(|range| range.start);
+    let mut merged: Vec<std::ops::Range<usize>> = Vec::new();
+    for range in faded {
+        if let Some(previous) = merged
+            .last_mut()
+            .filter(|previous| previous.end >= range.start)
+        {
+            previous.end = previous.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
     }
+    let faded: Vec<_> = merged
+        .iter()
+        .map(|range| {
+            display_byte(range.start - source.start, tabs)
+                ..display_byte(range.end - source.start, tabs)
+        })
+        .collect();
+    let mut boundaries = vec![0, display_byte(source.end - source.start, tabs)];
+    boundaries.extend(faded.iter().flat_map(|range| [range.start, range.end]));
     boundaries.sort_unstable();
     boundaries.dedup();
     let base = code_runs(source.clone(), tabs, spans, a);
@@ -268,26 +288,17 @@ fn diagnostic_code_runs(
     for run in base {
         let end = offset + run.len;
         let mut cursor = offset;
-        for boundary in boundaries
+        for boundary in boundaries[boundaries.partition_point(|&byte| byte <= offset)
+            ..boundaries.partition_point(|&byte| byte < end)]
             .iter()
-            .map(|&byte| display_byte(byte - source.start, tabs))
-            .filter(|&byte| byte > offset && byte < end)
+            .copied()
             .chain(std::iter::once(end))
         {
             let mut part = run.clone();
             part.len = boundary - cursor;
-            let faded = entries.iter().any(|d| {
-                d.unnecessary
-                    && display_byte(
-                        d.range.start.max(source.start).min(source.end) - source.start,
-                        tabs,
-                    ) <= cursor
-                    && display_byte(
-                        d.range.end.max(source.start).min(source.end) - source.start,
-                        tabs,
-                    ) > cursor
-            });
-            if faded {
+            let index = faded.partition_point(|range| range.end <= cursor);
+            let is_faded = faded.get(index).is_some_and(|range| range.start <= cursor);
+            if is_faded {
                 part.color = color(a.theme.color.text_muted);
             }
             result.push(part);
@@ -603,10 +614,16 @@ impl Element for EditorElement {
             v.reveal(x, caret_row as f32 * line_height, line_height);
         }
         v.visible = visible_lines(v.y, v.height, line_height, self.buffer.line_count());
+        let row_diagnostics = crate::state::diagnostics::visible_diagnostics(
+            &self.diagnostics,
+            &self.buffer,
+            v.visible.clone(),
+        );
         let rows = v
             .visible
             .clone()
-            .map(|index| {
+            .zip(row_diagnostics)
+            .map(|(index, row_diagnostics)| {
                 let start = self.buffer.line_to_byte(index);
                 let (len, parts, width) = if let Some(segments) =
                     line_index(&self.buffer, index, cell, &mut v, a, window)
@@ -619,7 +636,7 @@ impl Element for EditorElement {
                                 start,
                                 part,
                                 &self.syntax,
-                                &self.diagnostics,
+                                &row_diagnostics,
                                 a,
                                 window,
                             )
@@ -635,7 +652,7 @@ impl Element for EditorElement {
                         start..start + source.len(),
                         &tabs,
                         &self.syntax,
-                        &self.diagnostics,
+                        &row_diagnostics,
                         a,
                         window,
                     );
@@ -653,6 +670,7 @@ impl Element for EditorElement {
                 };
                 v.content_width = v.content_width.max(width + s.space.step_4);
                 Row {
+                    diagnostics: row_diagnostics,
                     index,
                     start,
                     len,
@@ -815,7 +833,7 @@ impl Element for EditorElement {
                             }
                             diagnostic_targets.extend(diagnostics::paint_row(
                                 row,
-                                &self.diagnostics,
+                                &row.diagnostics,
                                 diagnostics::Geometry {
                                     document: self.document,
                                     version: self.version.0,
@@ -865,11 +883,7 @@ impl Element for EditorElement {
                 for row in &layout.rows {
                     let y = origin.y
                         + length(layout.top + row.index as f32 * layout.line_height - scroll_y);
-                    if let Some(severity) = crate::state::diagnostics::gutter_marker(
-                        &self.diagnostics,
-                        &self.buffer,
-                        row.index,
-                    ) {
+                    if let Some(severity) = row.diagnostics.iter().map(|d| d.severity).min() {
                         diagnostics::paint_marker(severity, point(origin.x, y), a, window);
                     }
                     row.number
@@ -1130,6 +1144,7 @@ mod tests {
             let ink = crate::theme_adapter::color(a.theme.color.text_primary);
             let text = "a界e\u{301}👩‍💻z";
             let row = super::Row {
+                diagnostics: Vec::new(),
                 index: 0,
                 start: 0,
                 len: text.len(),
@@ -1283,6 +1298,7 @@ mod tests {
                 f32::from(super::shape(g.to_owned(), ink, a, window).width())
             });
             let row = super::Row {
+                diagnostics: Vec::new(),
                 index: 0,
                 start: 0,
                 len: text.len(),
