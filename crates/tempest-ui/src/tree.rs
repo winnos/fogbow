@@ -327,7 +327,9 @@ impl ProjectTree {
                     .w_full()
                     .flex()
                     .items_center()
-                    .pl(length(row.depth as f32 * s.metric.tree_indent))
+                    .pl(length(
+                        s.space.step_1_5 + row.depth as f32 * s.metric.tree_indent,
+                    ))
                     .pr(length(s.space.step_1_5))
                     .rounded(length(s.radius.sm))
                     .when(selected, |el| {
@@ -388,6 +390,7 @@ impl ProjectTree {
                     .child(chevron)
                     .child(
                         div()
+                            .ml(length(s.space.step_1))
                             .flex()
                             .items_center()
                             .gap(length(s.space.step_1_5))
@@ -596,6 +599,19 @@ mod tests {
     use crate::{foundation::Foundation, state::theme::Appearance};
     use gpui::{TestAppContext, VisualTestContext, size};
 
+    #[gpui::test]
+    fn tree_label_includes_padding_and_chevron_gap(cx: &mut TestAppContext) {
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(fixture.path().join("a.ts"), "").unwrap();
+        cx.update(|app| app.set_global(ThemeAdapter::new(Appearance::Dark)));
+        let window = cx.add_window(|_, cx| ProjectTree::new(fixture.path().into(), cx));
+        let tree = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let row = visual.debug_bounds("tree-row-0").unwrap();
+        let label = tree.read_with(&visual, |tree, _| tree.labels.borrow()[&vec![0]]);
+        assert_eq!(label.x - f32::from(row.origin.x), 48.);
+    }
     #[gpui::test]
     fn label_width_changes_recompute_unicode_ellipsis(cx: &mut TestAppContext) {
         let fixture = tempfile::tempdir().unwrap();
