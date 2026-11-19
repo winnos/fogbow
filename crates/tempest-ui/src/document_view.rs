@@ -105,6 +105,10 @@ impl Foundation {
             self.answer_folder_trust(choice == Choice::Trust, cx);
             return;
         }
+        if self.dialog.as_ref().is_some_and(|d| d.is_unsaved()) {
+            self.respond_unsaved(choice, cx);
+            return;
+        }
         let close = self.dialog.as_ref().is_some_and(|d| d.close_after_save);
         let id = self.dialog.as_ref().and_then(|d| d.document);
         match (id, choice) {
@@ -116,7 +120,9 @@ impl Foundation {
             (Some(id), Choice::Save) => {
                 self.start_save(id, true, false, cx);
             }
-            (Some(id), Choice::Overwrite) => self.start_save(id, close, true, cx),
+            (Some(id), Choice::Overwrite) => {
+                self.start_save(id, close, true, cx);
+            }
             (Some(id), Choice::Reload) => self.reload_document(id, cx),
             _ => self.dialog = None,
         }
@@ -131,18 +137,24 @@ impl Foundation {
         self.break_edit_run();
         self.start_save(id, false, false, cx);
     }
-    fn start_save(&mut self, id: DocumentId, close: bool, force: bool, cx: &mut Context<Self>) {
+    pub(crate) fn start_save(
+        &mut self,
+        id: DocumentId,
+        close: bool,
+        force: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(doc) = self.documents.get_mut(id) else {
-            return;
+            return false;
         };
         if doc.read_only_reason.is_some() {
-            return;
+            return false;
         }
         let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
-            return;
+            return false;
         };
         let Some(mut disk) = doc.file.take() else {
-            return;
+            return false;
         };
         let version = doc.history.version();
         doc.history.break_group();
@@ -159,18 +171,23 @@ impl Foundation {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 match this.documents.complete_save(id, version, result) {
-                    Ok(true) => {
+                    Ok(clean) => {
                         this.language_server_saved(id, cx);
-                        if close {
+                        if close && clean {
                             this.documents.close(id);
                         }
-                        this.dialog = None;
-                    }
-                    Ok(false) => {
-                        this.language_server_saved(id, cx);
-                        this.dialog = None;
+                        if this.save_batch.is_none() {
+                            this.dialog = None;
+                        }
+                        if clean {
+                            this.advance_save_batch(cx);
+                        } else {
+                            this.save_batch = None;
+                            this.dialog = None;
+                        }
                     }
                     Err(tempest_project::SaveError::Conflict) => {
+                        this.save_batch = None;
                         if let Some(doc) = this.documents.get(id) {
                             this.dialog = Some(Dialog::conflict(
                                 id,
@@ -183,6 +200,7 @@ impl Foundation {
                         }
                     }
                     Err(error) => {
+                        this.save_batch = None;
                         this.dialog = Some(Dialog::notice(
                             "Could not save file".into(),
                             error.to_string(),
@@ -194,6 +212,7 @@ impl Foundation {
             });
         })
         .detach();
+        true
     }
     fn document_path(&self, id: DocumentId) -> String {
         let doc = self.documents.get(id).expect("open document");

@@ -13,6 +13,7 @@ pub enum Step {
     MainDocuments,
     DirtyClose,
     SaveConflict,
+    Quit,
     TreeMenu,
     ProjectMenu,
     HoverRun,
@@ -108,6 +109,18 @@ pub const SCENES: &[Scene] = &[
             Step::MainDocuments,
             Step::FocusEditor,
             Step::TreeMenu,
+        ],
+    },
+    Scene {
+        name: "dialog-quit",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Quit,
         ],
     },
     Scene {

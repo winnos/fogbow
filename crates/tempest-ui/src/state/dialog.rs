@@ -9,6 +9,7 @@ pub enum Choice {
     DontTrust,
     Reload,
     Overwrite,
+    SaveAll,
 }
 #[derive(Debug, Clone)]
 pub struct Button {
@@ -96,6 +97,40 @@ impl Dialog {
             document: Some(id),
         }
     }
+    pub fn unsaved(count: usize) -> Self {
+        Self {
+            busy: false,
+            close_after_save: false,
+            glyph: "icons/save.svg",
+            title: format!("You have {count} unsaved files"),
+            path: None,
+            body: "Your changes will be lost if you don't save them.".into(),
+            buttons: vec![
+                Button {
+                    choice: Choice::DontSave,
+                    title: "Don't Save",
+                    primary: false,
+                },
+                Button {
+                    choice: Choice::Cancel,
+                    title: "Cancel",
+                    primary: false,
+                },
+                Button {
+                    choice: Choice::SaveAll,
+                    title: "Save All",
+                    primary: true,
+                },
+            ],
+            focused: 2,
+            document: None,
+        }
+    }
+    pub fn is_unsaved(&self) -> bool {
+        self.buttons
+            .last()
+            .is_some_and(|b| b.choice == Choice::SaveAll)
+    }
     pub fn conflict(
         id: super::documents::DocumentId,
         name: &str,
@@ -137,12 +172,14 @@ impl Dialog {
         match key {
             "escape" => Some(if self.is_trust() {
                 Choice::DontTrust
-            } else if self.document.is_some() {
+            } else if self.document.is_some() || self.is_unsaved() {
                 Choice::Cancel
             } else {
                 Choice::Ok
             }),
-            "enter" => Some(if self.is_conflict() {
+            "enter" => Some(if self.is_unsaved() {
+                Choice::SaveAll
+            } else if self.is_conflict() {
                 Choice::Overwrite
             } else if self.is_trust() {
                 self.buttons[self.focused].choice
@@ -152,7 +189,10 @@ impl Dialog {
                 Choice::Ok
             }),
             "space" => Some(self.buttons[self.focused].choice),
-            "d" if command && self.document.is_some() && !self.is_conflict() => {
+            "d" if command
+                && (self.document.is_some() || self.is_unsaved())
+                && !self.is_conflict() =>
+            {
                 Some(Choice::DontSave)
             }
             "tab" => {
@@ -169,6 +209,19 @@ impl Dialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quit_dialog_return_escape_and_cmd_d() {
+        let mut dialog = Dialog::unsaved(2);
+        assert_eq!(dialog.buttons[dialog.focused].choice, Choice::SaveAll);
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::SaveAll));
+        assert_eq!(dialog.key("escape", false, false), Some(Choice::Cancel));
+        assert_eq!(dialog.key("d", true, false), Some(Choice::DontSave));
+        dialog.key("tab", false, false);
+        assert_eq!(dialog.key("space", false, false), Some(Choice::DontSave));
+        assert_eq!(dialog.key("enter", false, false), Some(Choice::SaveAll));
+        dialog.busy = true;
+        assert_eq!(dialog.key("d", true, false), None);
+    }
     #[test]
     fn conflict_keys_cannot_discard_or_bypass_a_busy_operation() {
         let mut dialog = Dialog::conflict(7, "a.ts", "src/a.ts".into(), true);

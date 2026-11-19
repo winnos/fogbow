@@ -28,6 +28,8 @@ pub struct Foundation {
     pub(crate) definition_pending: usize,
     pub(crate) history: crate::state::navigation::History,
     pub(crate) history_pending: bool,
+    pub(crate) save_batch: Option<crate::state::documents::SaveBatch>,
+    pub(crate) quit_started: bool,
     pub(crate) navigation: crate::state::navigation::Navigation,
     pub(crate) lsp_environment: crate::state::lsp::Environment,
     pub(crate) lsp_shutdown_started: bool,
@@ -79,6 +81,8 @@ impl Foundation {
             navigation: Default::default(),
             history: Default::default(),
             history_pending: false,
+            save_batch: None,
+            quit_started: false,
             definition_pending: 0,
             definition_scene: Default::default(),
             diagnostic_hover: Default::default(),
@@ -102,6 +106,20 @@ impl Foundation {
             panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
         };
+        let weak = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            let _ = weak.update(cx, |this, cx| this.request_quit(cx));
+            false
+        });
+        cx.on_app_quit(|this, _| {
+            let session = this.take_language_server_for_shutdown();
+            async move {
+                if let Some(session) = session {
+                    session.shutdown().await;
+                }
+            }
+        })
+        .detach();
         shell.show_shell(cx);
         shell
     }
@@ -189,7 +207,10 @@ impl Foundation {
     }
 
     pub(crate) fn editor_focused(&self) -> bool {
-        self.focus.owns(FocusRegion::Editor) && self.dialog.is_none() && self.menu.is_none()
+        self.focus.owns(FocusRegion::Editor)
+            && !self.quit_started
+            && self.dialog.is_none()
+            && self.menu.is_none()
     }
     pub fn tooltip_visible(&self) -> bool {
         self.tooltips.visible()
@@ -337,7 +358,7 @@ impl Foundation {
 
     pub(crate) fn action_context(&self) -> ActionContext {
         ActionContext {
-            dialog_open: self.dialog.is_some(),
+            dialog_open: self.dialog.is_some() || self.save_batch.is_some() || self.quit_started,
             has_active_tab: self.documents.active.is_some(),
             read_only: self
                 .documents
@@ -442,7 +463,15 @@ impl Render for Foundation {
             .track_focus(&self.focus_handle)
             .key_context("Tempest")
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|_, _: &actions::Quit, _, cx| cx.quit()))
+                el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| this.request_quit(cx)))
+            })
+            .when(ActionId::CloseWindow.spec().enabled(&context, true), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &actions::CloseWindow, _, cx| this.request_quit(cx)),
+                )
+            })
+            .when(ActionId::SaveAll.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| this.save_all(cx)))
             })
             .when(ActionId::Save.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Save, _, cx| {

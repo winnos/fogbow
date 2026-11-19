@@ -356,3 +356,50 @@ fn reload_conflict_resyncs_the_server_and_save_sends_did_save(cx: &mut TestAppCo
     assert_eq!(versions.len(), 2);
     assert_eq!(versions[1], versions[0] + 1);
 }
+
+#[gpui::test]
+fn quit_save_all_drains_saved_notifications_before_shutdown_and_exit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    // This peer's separate restart test uses a first-save crash; here it stays alive.
+    std::fs::write(format!("{}.crashed", fixture.log.display()), "").unwrap();
+    let path = fixture.root.join("a.ts");
+    std::fs::write(&path, "const n = 1;\n").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(path.clone(), cx);
+        view.respond_dialog(Choice::Trust, cx);
+    });
+    wait(&mut v, || {
+        fixture
+            .messages()
+            .iter()
+            .any(|m| m["method"] == "textDocument/didOpen")
+    });
+    v.run_until_parked();
+    v.simulate_input("x");
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-q");
+    v.run_until_parked();
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    wait(&mut v, || {
+        fixture.messages().iter().any(|m| m["method"] == "exit")
+    });
+    let messages = fixture.messages();
+    let saved = messages
+        .iter()
+        .position(|m| m["method"] == "textDocument/didSave")
+        .unwrap();
+    let stopped = messages
+        .iter()
+        .position(|m| m["method"] == "shutdown")
+        .unwrap();
+    assert!(saved < stopped);
+    assert_eq!(messages[stopped + 1]["method"], "exit");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "xconst n = 1;\n");
+    owner.read_with(&v, |view, _| {
+        assert!(view.lsp_shutdown_started);
+        assert!(view.lsp_session.is_none());
+        assert!(!view.documents.active().unwrap().dirty);
+    });
+}

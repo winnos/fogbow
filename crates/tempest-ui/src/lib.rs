@@ -34,3 +34,6 @@ mod history;
 
 #[cfg(test)]
 mod save_tests;
+#[cfg(test)]
+mod quit_tests;
+mod quitting;

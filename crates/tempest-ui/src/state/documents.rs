@@ -107,6 +107,14 @@ pub enum CloseDecision {
     Closed,
     Ask(DocumentId),
 }
+pub enum QuitDecision {
+    Ready,
+    Ask(usize),
+}
+pub struct SaveBatch {
+    pub pending: std::collections::VecDeque<DocumentId>,
+    pub quit: bool,
+}
 #[derive(Default)]
 pub struct Documents {
     pub tabs: Vec<Document>,
@@ -200,6 +208,21 @@ impl Documents {
     pub fn switch(&mut self, id: DocumentId) {
         if self.get(id).is_some() {
             self.active = Some(id);
+        }
+    }
+    pub fn dirty_ids(&self) -> Vec<DocumentId> {
+        self.tabs
+            .iter()
+            .filter(|doc| doc.dirty)
+            .map(|doc| doc.id)
+            .collect()
+    }
+    pub fn request_quit(&self) -> QuitDecision {
+        let count = self.tabs.iter().filter(|doc| doc.dirty).count();
+        if count == 0 {
+            QuitDecision::Ready
+        } else {
+            QuitDecision::Ask(count)
         }
     }
     pub fn request_close(&mut self, id: DocumentId) -> CloseDecision {
