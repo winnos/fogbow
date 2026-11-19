@@ -70,6 +70,7 @@ pub struct Diagnostic {
     pub server: ServerId,
     pub range: Range<usize>,
     pub severity: Severity,
+    pub unnecessary: bool,
     pub source: Option<String>,
     pub code: Option<String>,
     pub message: String,
@@ -113,6 +114,7 @@ impl Diagnostics {
                 server: batch.server,
                 range: start..end,
                 severity: Severity::from_protocol(d.severity),
+                unnecessary: d.tags.contains(&1),
                 source: d.source,
                 code: d.code.map(|code| match code {
                     serde_json::Value::String(text) => text,

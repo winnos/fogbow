@@ -69,7 +69,7 @@ fn initialize_advertises_only_the_minimal_capabilities() {
             "general":{"positionEncodings":["utf-8","utf-16"]},
             "textDocument":{
                 "synchronization":{"didSave":true},
-                "publishDiagnostics":{"versionSupport":true},
+                "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1]}},
                 "definition":{"linkSupport":true}
             },
             "window":{"workDoneProgress":true}

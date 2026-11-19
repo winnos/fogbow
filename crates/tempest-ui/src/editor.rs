@@ -246,11 +246,64 @@ fn code_runs(
     runs
 }
 
+fn diagnostic_code_runs(
+    source: std::ops::Range<usize>,
+    tabs: &[(usize, usize)],
+    spans: &[tempest_syntax::Span],
+    entries: &[crate::state::diagnostics::Diagnostic],
+    a: &ThemeAdapter,
+) -> Vec<TextRun> {
+    let mut boundaries = vec![source.start, source.end];
+    for d in entries
+        .iter()
+        .filter(|d| d.unnecessary && d.range.start < source.end && d.range.end > source.start)
+    {
+        boundaries.extend([d.range.start.max(source.start), d.range.end.min(source.end)]);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let base = code_runs(source.clone(), tabs, spans, a);
+    let mut result = Vec::new();
+    let mut offset = 0;
+    for run in base {
+        let end = offset + run.len;
+        let mut cursor = offset;
+        for boundary in boundaries
+            .iter()
+            .map(|&byte| display_byte(byte - source.start, tabs))
+            .filter(|&byte| byte > offset && byte < end)
+            .chain(std::iter::once(end))
+        {
+            let mut part = run.clone();
+            part.len = boundary - cursor;
+            let faded = entries.iter().any(|d| {
+                d.unnecessary
+                    && display_byte(
+                        d.range.start.max(source.start).min(source.end) - source.start,
+                        tabs,
+                    ) <= cursor
+                    && display_byte(
+                        d.range.end.max(source.start).min(source.end) - source.start,
+                        tabs,
+                    ) > cursor
+            });
+            if faded {
+                part.color = color(a.theme.color.text_muted);
+            }
+            result.push(part);
+            cursor = boundary;
+        }
+        offset = end;
+    }
+    result
+}
+
 fn shape_code(
     text: String,
     source: std::ops::Range<usize>,
     tabs: &[(usize, usize)],
     spans: &[tempest_syntax::Span],
+    diagnostics: &[crate::state::diagnostics::Diagnostic],
     a: &ThemeAdapter,
     window: &Window,
 ) -> ShapedLine {
@@ -259,7 +312,7 @@ fn shape_code(
     window.text_system().shape_line(
         text.into(),
         length(a.scales.typography.code_md.size),
-        &code_runs(source, tabs, spans, a),
+        &diagnostic_code_runs(source, tabs, spans, diagnostics, a),
         None,
     )
 }
@@ -445,13 +498,14 @@ fn shape_part(
     a: &ThemeAdapter,
     window: &Window,
 ) -> TextSegment {
-    shape_coloured_part(buffer, row_start, part, &[], a, window)
+    shape_coloured_part(buffer, row_start, part, &[], &[], a, window)
 }
 fn shape_coloured_part(
     buffer: &Buffer,
     row_start: usize,
     part: &Segment,
     spans: &[tempest_syntax::Span],
+    diagnostics: &[crate::state::diagnostics::Diagnostic],
     a: &ThemeAdapter,
     window: &Window,
 ) -> TextSegment {
@@ -468,6 +522,7 @@ fn shape_coloured_part(
             row_start + part.bytes.start..row_start + part.bytes.end,
             &tabs,
             spans,
+            diagnostics,
             a,
             window,
         ),
@@ -559,7 +614,15 @@ impl Element for EditorElement {
                     let parts = segments.parts[segments.visible(v.x, v.width)]
                         .iter()
                         .map(|part| {
-                            shape_coloured_part(&self.buffer, start, part, &self.syntax, a, window)
+                            shape_coloured_part(
+                                &self.buffer,
+                                start,
+                                part,
+                                &self.syntax,
+                                &self.diagnostics,
+                                a,
+                                window,
+                            )
                         })
                         .collect();
                     (segments.len, parts, segments.width)
@@ -572,6 +635,7 @@ impl Element for EditorElement {
                         start..start + source.len(),
                         &tabs,
                         &self.syntax,
+                        &self.diagnostics,
                         a,
                         window,
                     );
@@ -1365,5 +1429,38 @@ mod tests {
                 (a.scales.radius.xs * scale).into()
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod unnecessary_tests {
+    use super::{Buffer, ThemeAdapter, color, diagnostic_code_runs};
+    #[test]
+    fn unnecessary_tags_fade_only_their_range_and_keep_error_severity() {
+        let raw = serde_json::json!({"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"severity":1,"tags":[1],"code":6133,"message":"unused"});
+        let mut store = crate::state::diagnostics::Diagnostics::default();
+        store.receive(
+            tempest_lsp::diagnostics::Batch {
+                server: tempest_lsp::lifecycle::ServerId(1),
+                uri: "file:///a.ts".into(),
+                version: Some(1),
+                diagnostics: vec![serde_json::from_value(raw).unwrap()],
+            },
+            1,
+            1,
+            &Buffer::new("abcd"),
+            tempest_lsp::lifecycle::Encoding::Utf16,
+        );
+        let a = ThemeAdapter::new(crate::state::theme::Appearance::Dark);
+        let runs = diagnostic_code_runs(0..4, &[], &[], &store.entries, &a);
+        assert_eq!(runs.len(), 3);
+        assert_eq!(runs.iter().map(|r| r.len).collect::<Vec<_>>(), [1, 2, 1]);
+        assert_eq!(runs[1].color, color(a.theme.color.text_muted));
+        assert_ne!(runs[1].color, runs[0].color);
+        assert_eq!(runs[0].color, runs[2].color);
+        assert_eq!(
+            store.entries[0].severity,
+            crate::state::diagnostics::Severity::Error
+        );
     }
 }

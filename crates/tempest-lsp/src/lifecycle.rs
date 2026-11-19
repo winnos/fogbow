@@ -157,7 +157,7 @@ fn initialize_params(options: &Options, found: &Found) -> Value {
             "general": {"positionEncodings":["utf-8","utf-16"]},
             "textDocument": {
                 "synchronization":{"didSave":true},
-                "publishDiagnostics":{"versionSupport":true},
+                "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1]}},
                 "definition":{"linkSupport":true}
             },
             "window":{"workDoneProgress":true}

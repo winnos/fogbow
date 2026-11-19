@@ -9,6 +9,8 @@ pub struct Diagnostic {
     pub code: Option<Value>,
     pub source: Option<String>,
     pub message: String,
+    #[serde(default)]
+    pub tags: Vec<u32>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Batch {

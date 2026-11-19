@@ -18,6 +18,7 @@ fn batch(server: u64, severity: u32, start: usize, end: usize) -> Batch {
                 },
             },
             severity: Some(severity),
+            tags: Vec::new(),
             source: Some("typescript".into()),
             code: Some(serde_json::json!(2322)),
             message: "Type 'string' is not assignable.\n  More details".into(),
