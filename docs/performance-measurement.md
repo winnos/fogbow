@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -64,6 +64,36 @@ project-local server on PATH; the untrusted large project is forced to use that
 server's adjacent TypeScript. Each run retains a JSONL LSP trace beside the
 measurement log. A real definition request is sent once the connection is ready; the comparator
 requires its pending interval to overlap the serialized ten-second scroll window.
+
+`perf-palette` opens `src/compiler/checker.ts` on the pinned large fixture, then
+runs the command palette and quick open in separate phases. Quick open waits for
+its file index before typing. Each phase dispatches 100 query-changing keys
+(alternating `a` and Backspace), one display frame apart, through
+`window.dispatch_keystroke` and the registered platform text handler. Samples
+start at key-down capture and end at submission of the frame that painted the
+matching query session/revision/composition stamp. Editor paint cannot complete
+a query sample. The record keeps `palette_keystroke_samples` and
+`quick_open_keystroke_samples` separate; the comparator rejects either phase
+with fewer than 100 samples and reads its nearest-rank p95 into
+`palette_keystroke_p95` and `quick_open_keystroke_p95`, each with the approved
+10 ms limit. `quick_open_results_max_ms` is the longest observed interval from
+a quick-open key to its matching results being applied, before submission;
+superseded results are dropped. That result time is informational, not gated.
+These framework-dispatched readings gate popup regressions; they do not settle
+the separate physical-key target or prove Gõ Nhanh/Telex behavior.
+
+For the popup changes, run three complete warm/read batches on one frozen
+binary. Both new rows must meet their limits in all three batches. An M1 row
+regresses only if it met the limit in all three recorded M1 batches and misses
+it in at least two of the three current batches. One re-run of the entire
+three-batch set is allowed; a second failure stops acceptance. Preserve every
+attempt and report load1 for every batch. The existing M1 misses
+(`input_frame_max`, all three scroll rows, and `closed_tabs_resident_over_idle`)
+remain reported, without gating this no-regression decision. The comparator's
+nonzero exit alone cannot decide popup acceptance because those M1 rows already
+missed. The controlled display/idle protocol below still applies to the formal
+record; functional runs on another display must state its actual cadence and
+cannot claim target acceptance.
 
 Lines above 10,000 bytes use 1,024-byte segments extended to a grapheme boundary.
 Only visible segments plus one segment of overscan on either side are shaped.

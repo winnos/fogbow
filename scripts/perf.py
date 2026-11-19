@@ -101,7 +101,7 @@ def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
         return value
 
 
-def readings(large, sample, tree, files=(), memory=(), busy=None):
+def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None):
     values = {}
     if large and sample:
         for value in [large, sample]:
@@ -162,6 +162,12 @@ def readings(large, sample, tree, files=(), memory=(), busy=None):
         values.update(source_tabs_resident=mark(source, 'source-tabs'),
                       performance_tabs_resident=mark(performance, 'performance-tabs'),
                       closed_tabs_resident_over_idle=mark(source, 'closed-tabs') - mark(source, 'interactive'))
+    if palette is not None:
+        for phase in ['palette', 'quick_open']:
+            samples = sorted(palette.get(phase + '_keystroke_samples', []))
+            if len(samples) < 100:
+                raise RuntimeError(f'{phase} picker phase requires at least 100 submitted keystroke samples')
+            values[phase + '_keystroke_p95'] = samples[(len(samples) * 95 + 99) // 100 - 1]
     return values
 
 
@@ -181,9 +187,9 @@ def compare(limits, values):
 
 def main():
     if len(sys.argv) < 2:
-        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy]')
-    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy']
-    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy'}:
+        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette]')
+    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette']
+    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette'}:
         raise SystemExit('invalid label or scenario')
     destination = ROOT / 'target/perf' / label
     destination.mkdir(parents=True, exist_ok=True)
@@ -199,7 +205,7 @@ def main():
         raise SystemExit('large fixture is modified')
     limits = {name: (float(value), unit) for name, value, unit in
               (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
-    large = sample = tree = busy = None
+    large = sample = tree = busy = palette = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -224,10 +230,11 @@ def main():
                     else: sample = result
                 elif scenario == 'perf-memory': memory[kind] = result
                 elif scenario == 'perf-busy': busy = result
+                elif scenario == 'perf-palette': palette = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise SystemExit('large fixture changed during scenario')
-    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy))
+    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette))
     table = f'{display_name} main {hz:g} Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
     (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
     print(table, end='')

@@ -19,3 +19,5 @@ performance_tabs_resident 1200 MB
 closed_tabs_resident_over_idle 100 MB
 tsserver_memory_default 4096 MB
 keystroke_submitted_p95 10 ms
+palette_keystroke_p95 10 ms
+quick_open_keystroke_p95 10 ms

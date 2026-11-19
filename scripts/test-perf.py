@@ -72,6 +72,46 @@ class ComparatorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'pending definition during scroll'):
                 perf.readings(None, None, None, busy={**busy, 'definition_requests': intervals})
 
+    def test_palette_keystroke_p95_uses_palette_samples(self):
+        record = {'palette_keystroke_samples': list(range(100, 0, -1)),
+                  'quick_open_keystroke_samples': [3] * 100, 'keystroke_samples': [999] * 100}
+        values = perf.readings(None, None, None, palette=record)
+        self.assertEqual(values['palette_keystroke_p95'], 95)
+
+    def test_quick_open_keystroke_p95_uses_quick_open_samples(self):
+        record = {'palette_keystroke_samples': [2] * 100,
+                  'quick_open_keystroke_samples': list(range(101, 0, -1)),
+                  'keystroke_samples': [999] * 100}
+        values = perf.readings(None, None, None, palette=record)
+        self.assertEqual(values['quick_open_keystroke_p95'], 96)
+
+    def test_picker_phase_with_fewer_than_100_samples_is_rejected(self):
+        for phase in ['palette', 'quick_open']:
+            for count in [0, 99]:
+                with self.subTest(phase=phase, count=count):
+                    record = {'palette_keystroke_samples': [2] * 100,
+                              'quick_open_keystroke_samples': [3] * 100}
+                    record[phase + '_keystroke_samples'] = [1] * count
+                    with self.assertRaisesRegex(RuntimeError, phase + ' picker phase requires at least 100'):
+                        perf.readings(None, None, None, palette=record)
+            record.pop(phase + '_keystroke_samples')
+            with self.assertRaisesRegex(RuntimeError, 'at least 100'):
+                perf.readings(None, None, None, palette=record)
+
+    def test_picker_miss_fails_the_comparison(self):
+        targets = {name: (float(value), unit) for name, value, unit in
+                   (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        for phase in ['palette', 'quick_open']:
+            row = phase + '_keystroke_p95'
+            self.assertEqual(targets[row], (10, 'ms'))
+            for reading, expected_miss in [(10, False), (10.001, True)]:
+                record = {'palette_keystroke_samples': [1] * 100,
+                          'quick_open_keystroke_samples': [1] * 100}
+                record[phase + '_keystroke_samples'] = [reading] * 100
+                values = perf.readings(None, None, None, palette=record)
+                rows, missed = perf.compare({row: targets[row]}, values)
+                self.assertEqual(missed, expected_miss, rows)
+
     def test_memory_marks_require_all_real_scenario_points(self):
         source = {'memory': [{'name': 'interactive', 'resident_mb': 110},
                               {'name': 'source-tabs', 'resident_mb': 210},
