@@ -37,6 +37,7 @@ pub enum State {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    Diagnostics(crate::diagnostics::Batch),
     State {
         server: ServerId,
         state: State,
@@ -275,15 +276,7 @@ async fn supervise(
             while let Some(event) = incoming.recv().await {
                 match event {
                     rpc::Event::Notification { method, params } => {
-                        let event = if method == "$/typescriptVersion" {
-                            Event::TypeScriptVersion { server: id, params }
-                        } else {
-                            Event::Notification {
-                                server: id,
-                                method,
-                                params,
-                            }
-                        };
+                        let event = notification_event(id, method, params);
                         let _ = events.send(event);
                     }
                     rpc::Event::Closed(error) => return Err(error),
@@ -339,6 +332,21 @@ async fn supervise(
             };
             state(State::Stopped(reason));
         }
+    }
+}
+
+pub(crate) fn notification_event(server: ServerId, method: String, params: Value) -> Event {
+    if method == "textDocument/publishDiagnostics" {
+        if let Ok(batch) = crate::diagnostics::parse(server, params.clone()) {
+            return Event::Diagnostics(batch);
+        }
+    } else if method == "$/typescriptVersion" {
+        return Event::TypeScriptVersion { server, params };
+    }
+    Event::Notification {
+        server,
+        method,
+        params,
     }
 }
 

@@ -1,3 +1,5 @@
+pub mod definition;
+pub mod diagnostics;
 pub mod discovery;
 pub mod framing;
 pub mod lifecycle;
