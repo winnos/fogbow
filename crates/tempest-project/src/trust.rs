@@ -54,7 +54,7 @@ impl TrustStore {
         let mut bytes = serde_json::to_vec_pretty(&paths)?;
         bytes.push(b'\n');
         fs::create_dir_all(&self.directory)?;
-        fs::write(self.directory.join("trust.json"), bytes)?;
+        crate::atomic::write(&self.directory.join("trust.json"), &bytes)?;
         // A failed write must not grant an in-memory approval either.
         self.folders.push(key);
         Ok(())

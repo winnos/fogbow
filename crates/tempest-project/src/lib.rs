@@ -1,5 +1,6 @@
 //! Filesystem services that can run on a background executor.
 
+mod atomic;
 mod directory;
 
 pub use directory::{DirectoryEntry, DirectoryProfile, list_dir, list_dir_profiled};

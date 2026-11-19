@@ -197,3 +197,60 @@ fn reload_reads_new_text_line_ending_and_timestamp_without_changing_old_state() 
         fs::metadata(path).unwrap().modified().unwrap()
     );
 }
+
+#[test]
+fn failing_write_preserves_original() {
+    if let Some(path) = std::env::var_os("TEMPEST_SAVE_FAILURE_PATH") {
+        let path = std::path::PathBuf::from(path);
+        let mut opened = open_file(&path).unwrap();
+        let known = opened.disk.known_mtime();
+        assert!(
+            opened
+                .disk
+                .save(&Buffer::new(&"x".repeat(128 * 1024)), false)
+                .is_err()
+        );
+        assert_eq!(opened.disk.known_mtime(), known);
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        return;
+    }
+    let root = TestDirectory::new();
+    let path = root.0.join("original.ts");
+    fs::write(&path, "original").unwrap();
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", "ulimit -f 1; trap '' XFSZ; exec \"$@\"", "sh"])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "failing_write_preserves_original", "--nocapture"])
+        .env("TEMPEST_SAVE_FAILURE_PATH", &path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    assert_eq!(
+        fs::read_dir(&root.0).unwrap().count(),
+        1,
+        "failed temporary file is removed"
+    );
+}
+
+#[test]
+fn save_replaces_symlink_target_and_preserves_permissions() {
+    let root = TestDirectory::new();
+    let path = root.0.join("target.ts");
+    let link = root.0.join("alias.ts");
+    fs::write(&path, "original").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&path, &link).unwrap();
+    let mut opened = open_file(&link).unwrap();
+    opened.disk.save(&Buffer::new("saved"), false).unwrap();
+    assert!(fs::symlink_metadata(link).unwrap().is_symlink());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}

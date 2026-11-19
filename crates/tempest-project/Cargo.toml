@@ -8,3 +8,4 @@ license.workspace = true
 [dependencies]
 tempest-text = { path = "../tempest-text" }
 serde_json.workspace = true
+tempfile = "=3.27.0"

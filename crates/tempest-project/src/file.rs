@@ -209,7 +209,7 @@ impl FileState {
                 Err(error) => return Err(error.into()),
             }
         }
-        fs::write(self.key.path(), buffer.serialize())?;
+        crate::atomic::write(self.key.path(), buffer.serialize().as_bytes())?;
         let mtime = fs::metadata(self.key.path())?.modified()?;
         self.known_mtime = mtime;
         Ok(mtime)
