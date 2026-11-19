@@ -15,6 +15,7 @@ pub enum Step {
     TreeMenu,
     ProjectMenu,
     HoverRun,
+    SyntaxTsx,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -24,6 +25,12 @@ pub struct Scene {
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "syntax-tsx",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::SyntaxTsx, Step::FocusEditor],
+    },
     Scene {
         name: "large-file",
         tree_required: false,

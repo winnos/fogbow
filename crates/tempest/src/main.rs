@@ -117,6 +117,9 @@ fn main() {
                     if let Some(scene) = scene {
                         for step in scene.steps {
                             match step {
+                                tempest_ui::state::scenes::Step::SyntaxTsx => {
+                                    view.open_document(project.join("src/view.tsx"), cx)
+                                }
                                 tempest_ui::state::scenes::Step::LargeFile => {
                                     view.open_document(project.join("perf/huge.js"), cx)
                                 }

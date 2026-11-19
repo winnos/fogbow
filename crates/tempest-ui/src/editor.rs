@@ -25,6 +25,7 @@ pub(crate) struct EditorElement {
     caret_visible: bool,
     version: (u64, u64),
     marked: Option<std::ops::Range<usize>>,
+    syntax: Arc<Vec<tempest_syntax::Span>>,
 }
 #[derive(Clone)]
 struct TextSegment {
@@ -92,11 +93,23 @@ pub(crate) struct Layout {
     gutter: f32,
     line_height: f32,
     top: f32,
+    coloured: bool,
 }
 impl Foundation {
     pub(crate) fn editor(&self, focused: bool, cx: &Context<Self>) -> Option<EditorElement> {
         let doc = self.documents.active()?;
         let (buffer, selections) = self.visible_snapshot()?;
+        let mut syntax = doc.syntax.spans.clone();
+        if let Some(composition) = self.composition() {
+            let mut original = doc.buffer.as_ref()?.snapshot();
+            let mut selections = doc.selections.clone();
+            if let Ok(record) = composition
+                .transaction()
+                .apply(&mut original, &mut selections)
+            {
+                tempest_syntax::shift_spans(Arc::make_mut(&mut syntax), &record);
+            }
+        }
         Some(EditorElement {
             owner: cx.entity(),
             document: doc.id,
@@ -109,6 +122,7 @@ impl Foundation {
             marked: self
                 .composition()
                 .map(|c| c.range.start..c.range.start + c.text.len()),
+            syntax,
         })
     }
     pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
@@ -167,6 +181,74 @@ fn shape(text: String, ink: Hsla, a: &ThemeAdapter, window: &Window) -> ShapedLi
             underline: None,
             strikethrough: None,
         }],
+        None,
+    )
+}
+
+fn code_runs(
+    source: std::ops::Range<usize>,
+    tabs: &[(usize, usize)],
+    spans: &[tempest_syntax::Span],
+    a: &ThemeAdapter,
+) -> Vec<TextRun> {
+    let mut runs = Vec::new();
+    let mut cursor = source.start;
+    let run = |len, token: Option<tempest_syntax::Token>| {
+        let italic = token.is_some_and(|token| match token {
+            tempest_syntax::Token::Comment => a.theme.syntax.comment.italic,
+            tempest_syntax::Token::VariableBuiltin => a.theme.syntax.variable_builtin.italic,
+            _ => false,
+        });
+        let mut font = a.font(true, &a.scales.typography.code_md, italic);
+        font.features = crate::theme_adapter::tabular_figures();
+        TextRun {
+            len,
+            font,
+            color: color(token.map_or(a.theme.color.text_primary, |token| {
+                a.theme.syntax.color_for(token.capture())
+            })),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    };
+    let display = |byte| display_byte(byte - source.start, tabs);
+    for span in spans
+        .iter()
+        .skip_while(|span| span.range.end <= source.start)
+        .take_while(|span| span.range.start < source.end)
+    {
+        let start = span.range.start.max(cursor);
+        let end = span.range.end.min(source.end);
+        if start >= end {
+            continue;
+        }
+        if cursor < start {
+            runs.push(run(display(start) - display(cursor), None));
+        }
+        runs.push(run(display(end) - display(start), Some(span.token)));
+        cursor = end;
+    }
+    if cursor < source.end {
+        runs.push(run(display(source.end) - display(cursor), None));
+    }
+    runs
+}
+
+fn shape_code(
+    text: String,
+    source: std::ops::Range<usize>,
+    tabs: &[(usize, usize)],
+    spans: &[tempest_syntax::Span],
+    a: &ThemeAdapter,
+    window: &Window,
+) -> ShapedLine {
+    #[cfg(test)]
+    SHAPED_TEXT.with(|calls| calls.borrow_mut().push(text.len()));
+    window.text_system().shape_line(
+        text.into(),
+        length(a.scales.typography.code_md.size),
+        &code_runs(source, tabs, spans, a),
         None,
     )
 }
@@ -352,6 +434,16 @@ fn shape_part(
     a: &ThemeAdapter,
     window: &Window,
 ) -> TextSegment {
+    shape_coloured_part(buffer, row_start, part, &[], a, window)
+}
+fn shape_coloured_part(
+    buffer: &Buffer,
+    row_start: usize,
+    part: &Segment,
+    spans: &[tempest_syntax::Span],
+    a: &ThemeAdapter,
+    window: &Window,
+) -> TextSegment {
     let source = buffer
         .slice(row_start + part.bytes.start..row_start + part.bytes.end)
         .unwrap()
@@ -360,7 +452,14 @@ fn shape_part(
     TextSegment {
         source: part.bytes.clone(),
         x: part.x,
-        text: shape(text, color(a.theme.color.text_primary), a, window),
+        text: shape_code(
+            text,
+            row_start + part.bytes.start..row_start + part.bytes.end,
+            &tabs,
+            spans,
+            a,
+            window,
+        ),
         tabs,
     }
 }
@@ -448,14 +547,23 @@ impl Element for EditorElement {
                 {
                     let parts = segments.parts[segments.visible(v.x, v.width)]
                         .iter()
-                        .map(|part| shape_part(&self.buffer, start, part, a, window))
+                        .map(|part| {
+                            shape_coloured_part(&self.buffer, start, part, &self.syntax, a, window)
+                        })
                         .collect();
                     (segments.len, parts, segments.width)
                 } else {
                     let source = self.buffer.line(index).unwrap().to_string();
                     let source = source.trim_end_matches('\n');
                     let (text, tabs) = expand_tabs(source);
-                    let text = shape(text, color(a.theme.color.text_primary), a, window);
+                    let text = shape_code(
+                        text,
+                        start..start + source.len(),
+                        &tabs,
+                        &self.syntax,
+                        a,
+                        window,
+                    );
                     let width = f32::from(text.width());
                     (
                         source.len(),
@@ -486,13 +594,46 @@ impl Element for EditorElement {
                     ),
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+        for range in rows
+            .iter()
+            .flat_map(|row| {
+                row.parts
+                    .iter()
+                    .map(|part| row.start + part.source.start..row.start + part.source.end)
+            })
+            .filter(|range| !range.is_empty())
+        {
+            if let Some(previous) = ranges
+                .last_mut()
+                .filter(|previous| previous.end + 1 >= range.start)
+            {
+                previous.end = range.end;
+            } else {
+                ranges.push(range);
+            }
+        }
+        let top = s.space.step_1;
+        drop(v);
+        let coloured = self
+            .owner
+            .read(cx)
+            .documents
+            .get(self.document)
+            .is_some_and(|doc| self.marked.is_none() && doc.syntax.ready(self.version.0, &ranges));
+        if self.marked.is_none() {
+            self.owner.update(cx, |this, cx| {
+                this.request_syntax(self.document, ranges, cx)
+            });
+        }
         Layout {
             rows,
             hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
             gutter,
             line_height,
-            top: s.space.step_1,
+            top,
+            coloured,
         }
     }
     fn paint(
@@ -716,6 +857,9 @@ impl Element for EditorElement {
         let at = crate::measurement::now();
         crate::measurement::record(|m| {
             m.text_drawn(document, at);
+            if layout.coloured {
+                m.syntax_drawn(document, at);
+            }
             m.edit_painted((document, self.version.0, self.version.1), at);
         });
         let owner = self.owner.clone();
@@ -825,6 +969,48 @@ mod tests {
     use crate::{foundation::Foundation, state::theme::Appearance, theme_adapter::ThemeAdapter};
     use gpui::{TestAppContext, VisualTestContext};
     use tempest_text::SelectionSet;
+    #[test]
+    fn every_token_kind_has_a_theme_colour() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let adapter = ThemeAdapter::new(appearance);
+            let entries = adapter.theme.syntax.entries();
+            assert_eq!(tempest_syntax::Token::ALL.len(), entries.len());
+            for &token in tempest_syntax::Token::ALL {
+                let expected = entries
+                    .iter()
+                    .find(|(name, _)| *name == token.capture())
+                    .unwrap()
+                    .1;
+                let spans = vec![tempest_syntax::Span { range: 0..1, token }];
+                let runs = super::code_runs(0..1, &[], &spans, &adapter);
+                assert_eq!(runs.len(), 1);
+                assert_eq!(runs[0].len, 1);
+                assert_eq!(
+                    runs[0].color,
+                    crate::theme_adapter::color(expected),
+                    "{token:?}"
+                );
+                assert_eq!(runs[0].font.weight, gpui::FontWeight::NORMAL);
+                let italic = matches!(
+                    token,
+                    tempest_syntax::Token::Comment | tempest_syntax::Token::VariableBuiltin
+                );
+                assert_eq!(
+                    runs[0].font.style == gpui::FontStyle::Italic,
+                    italic,
+                    "{token:?}"
+                );
+            }
+            let (text, tabs) = crate::state::editor::expand_tabs("\tconst x");
+            let spans = vec![tempest_syntax::Span {
+                range: 1..6,
+                token: tempest_syntax::Token::Keyword,
+            }];
+            let runs = super::code_runs(0..8, &tabs, &spans, &adapter);
+            assert_eq!(runs.iter().map(|r| r.len).sum::<usize>(), text.len());
+            assert_eq!(runs.iter().map(|r| r.len).collect::<Vec<_>>(), [4, 5, 2]);
+        }
+    }
     #[gpui::test]
     fn pixel_to_byte_hit_test_with_wide_and_combining_characters(cx: &mut TestAppContext) {
         cx.update(|app| {
@@ -899,7 +1085,14 @@ mod tests {
         });
         visual.run_until_parked();
         owner.read_with(&visual, |view, _| {
-            let v = view.documents.active().unwrap().viewport.borrow();
+            let doc = view.documents.active().unwrap();
+            let ranges = doc.syntax.desired();
+            assert!(!ranges.is_empty());
+            assert!(
+                ranges.iter().map(|range| range.len()).sum::<usize>() <= 4096,
+                "long-line queries follow only the visible segments: {ranges:?}"
+            );
+            let v = doc.viewport.borrow();
             let index = &v.segments[&0];
             assert_eq!(v.x, 30_000.);
             let visible = index.visible(v.x, v.width);

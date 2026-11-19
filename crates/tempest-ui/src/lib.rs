@@ -25,3 +25,4 @@ mod editor;
 mod input;
 
 mod ime;
+mod syntax;

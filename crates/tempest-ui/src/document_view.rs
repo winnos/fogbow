@@ -60,6 +60,7 @@ impl Foundation {
                 }
                 this.ensure_active_tab_visible();
                 this.advance_document_scene(cx);
+                this.request_syntax(request.id, Vec::new(), cx);
                 cx.notify();
             });
         })

@@ -37,11 +37,14 @@ class ComparatorTests(unittest.TestCase):
                 'entries': 10000, 'visible': 2, 'requested': 1}], 'scroll_samples': []})
 
     def test_file_open_requires_submitted_text_and_scroll_uses_worst_scenario(self):
-        value = {'files': [{'requested': 5, 'text': 15}], 'scroll_samples': [2, 4],
+        value = {'files': [{'requested': 5, 'text': 15, 'coloured': 25}], 'scroll_samples': [2, 4],
                  'scroll_ticks': 100, 'scroll_ticks_missed': 1, 'input_samples': [7]}
         other = {**value, 'scroll_samples': [8, 12], 'scroll_ticks_missed': 3}
         result = perf.readings(None, None, None, [('checker', value), ('typescript', other)])
         self.assertEqual(result['checker_open'], 10)
+        self.assertEqual(result['checker_coloured'], 20)
+        with self.assertRaisesRegex(RuntimeError, 'submitted coloured frame'):
+            perf.readings(None, None, None, [('checker', {**value, 'files': [{'requested': 5, 'text': 15, 'coloured': None}]})])
         self.assertEqual(result['typescript_open'], 10)
         self.assertEqual(result['scroll_frame_p95'], 12)
         self.assertEqual(result['scroll_frame_max'], 12)

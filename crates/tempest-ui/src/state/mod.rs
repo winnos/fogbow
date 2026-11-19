@@ -26,3 +26,4 @@ pub mod editor;
 pub mod file_policy;
 
 pub mod input;
+pub mod syntax;

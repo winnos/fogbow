@@ -16,6 +16,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         let frame =
                             measurement::record(|m| m.root_frame.is_some()).unwrap_or(false);
                         if frame && view.read(cx).root_loaded(cx) {
+                            require_foreground(window);
                             window.dispatch_event(
                                 PlatformInput::MouseDown(MouseDownEvent {
                                     button: MouseButton::Middle,
@@ -55,10 +56,14 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         .await;
                     let ready = measurement::record(|m| m.files.iter().any(|f| f.text.is_some()))
                         .unwrap_or(false);
-                    if ready {
+                    let coloured = path == "perf/huge.js"
+                        || measurement::record(|m| m.files.iter().any(|f| f.coloured.is_some()))
+                            .unwrap_or(false);
+                    if ready && coloured {
                         break;
                     }
                     cx.update(|window, cx| {
+                        require_foreground(window);
                         window.dispatch_event(
                             PlatformInput::MouseDown(MouseDownEvent {
                                 button: MouseButton::Middle,
@@ -192,6 +197,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                             break;
                         }
                         cx.update(|window, cx| {
+                            require_foreground(window);
                             window.dispatch_event(
                                 PlatformInput::MouseDown(MouseDownEvent {
                                     button: MouseButton::Middle,
@@ -253,6 +259,7 @@ fn scroll_frame(
     _cx: &mut App,
 ) {
     window.on_next_frame(move |window, cx| {
+        require_foreground(window);
         let elapsed = start.elapsed().as_secs_f32();
         if elapsed >= 10. {
             return;
@@ -270,4 +277,11 @@ fn scroll_frame(
 fn fail(waiting: &str) -> ! {
     eprintln!("tempest-perf-failed: timed out waiting for {waiting}");
     std::process::exit(1)
+}
+
+fn require_foreground(window: &Window) {
+    if !window.is_window_active() {
+        eprintln!("tempest-perf-failed: foreground lost before scripted input");
+        std::process::exit(1);
+    }
 }

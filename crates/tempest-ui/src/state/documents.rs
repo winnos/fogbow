@@ -33,6 +33,7 @@ pub struct Document {
     pub error: Option<String>,
     pub mode: super::file_policy::FileMode,
     pub valid_utf8: bool,
+    pub syntax: super::syntax::DocumentSyntax,
 }
 impl Document {
     pub fn syntax_snapshot(&self) -> Option<Buffer> {
@@ -81,6 +82,11 @@ impl Document {
         if changes != 0 {
             self.dirty = self.history.version() != self.saved_history_version;
             self.version += changes as u64;
+            if self.mode.language_features_enabled()
+                && tempest_syntax::language_for_path(&self.path).is_some()
+            {
+                self.syntax.edited(&records);
+            }
         }
         Ok(records)
     }
@@ -137,6 +143,7 @@ impl Documents {
             error: None,
             mode: Default::default(),
             valid_utf8: false,
+            syntax: Default::default(),
         });
         self.active = Some(id);
         Some(OpenRequest { id, path })

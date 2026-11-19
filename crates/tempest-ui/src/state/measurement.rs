@@ -82,6 +82,8 @@ pub struct Measurement {
     #[serde(skip)]
     pending_text: Vec<(u64, f64)>,
     #[serde(skip)]
+    pending_coloured: Vec<(u64, f64)>,
+    #[serde(skip)]
     pub scroll_window: Option<(f64, f64)>,
     #[serde(skip)]
     previous_scroll_signal: Option<f64>,
@@ -137,6 +139,15 @@ impl Measurement {
             self.pending_text.push((document, at));
         }
     }
+    pub fn syntax_drawn(&mut self, document: u64, at: f64) {
+        if self
+            .files
+            .iter()
+            .any(|f| f.document == document && f.coloured.is_none())
+        {
+            self.pending_coloured.push((document, at));
+        }
+    }
     pub fn input(&mut self, at: f64) {
         if self.interactive.is_none() && self.root_frame.is_some_and(|frame| at >= frame) {
             self.interactive = Some(at);
@@ -188,6 +199,20 @@ impl Measurement {
                     .find(|f| f.document == *document && f.text.is_none())
             {
                 file.text = Some(submitted);
+            }
+            false
+        });
+        self.pending_coloured.retain(|(document, at)| {
+            if *at > submitted {
+                return true;
+            }
+            if *at >= draw_start
+                && let Some(file) = self
+                    .files
+                    .iter_mut()
+                    .find(|f| f.document == *document && f.coloured.is_none())
+            {
+                file.coloured = Some(submitted);
             }
             false
         });
@@ -288,6 +313,28 @@ mod text_tests {
         assert!(m.files[0].text.is_none());
         m.submitted(7., 9., None, None);
         assert_eq!(m.files[1].text, Some(6.));
+    }
+    #[test]
+    fn coloured_timing_needs_its_own_syntax_paint_and_submission() {
+        let mut m = Measurement::default();
+        m.files.push(FileTiming {
+            document: 1,
+            requested: 1.,
+            ..Default::default()
+        });
+        m.text_drawn(1, 2.);
+        m.submitted(1., 3., None, None);
+        assert_eq!(m.files[0].text, Some(3.));
+        assert!(m.files[0].coloured.is_none());
+        m.syntax_drawn(2, 4.);
+        m.submitted(3., 5., None, None);
+        assert!(m.files[0].coloured.is_none());
+        m.syntax_drawn(1, 6.);
+        m.submitted(5., 7., None, None);
+        assert_eq!(m.files[0].coloured, Some(7.));
+        m.syntax_drawn(1, 9.);
+        m.submitted(8., 10., None, None);
+        assert_eq!(m.files[0].coloured, Some(7.));
     }
 }
 

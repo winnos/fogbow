@@ -126,6 +126,10 @@ def readings(large, sample, tree, files=(), memory=()):
         if len(timings) != 1 or timings[0]['text'] is None:
             raise RuntimeError('file open requires its first submitted text frame')
         values[name + '_open'] = timings[0]['text'] - timings[0]['requested']
+        if name in {'checker', 'typescript'}:
+            if timings[0]['coloured'] is None:
+                raise RuntimeError('syntax viewport requires its first submitted coloured frame')
+            values[name + '_coloured'] = timings[0]['coloured'] - timings[0]['requested']
     scrolls = [value for value in [tree, *(v for _, v in files)] if value]
     if scrolls:
         for value in scrolls:
