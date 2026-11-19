@@ -8,3 +8,5 @@
 /fixtures/ts-sample/node_modules/
 /fixtures/ts-sample/perf/
 /fixtures/ts-sample/stress/
+
+__pycache__/

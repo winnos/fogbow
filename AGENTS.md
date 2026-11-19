@@ -1,6 +1,7 @@
 # Build and test
 
 ```sh
+fixtures/ts-sample/prepare.sh
 cargo build --workspace
 cargo test --workspace
 cargo fmt --all -- --check

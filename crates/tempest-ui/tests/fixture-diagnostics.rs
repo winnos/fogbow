@@ -145,9 +145,7 @@ fn real_server_definitions_reach_source_and_read_only_package_declarations() {
                 root.clone(),
                 true,
                 Environment {
-                    log: Some(
-                        source.join("../../target/features-evidence/u13-real-server-trace.jsonl"),
-                    ),
+                    log: Some(temp.path().join("trace.jsonl")),
                     ..Default::default()
                 },
             );
@@ -217,6 +215,7 @@ fn real_server_definitions_reach_source_and_read_only_package_declarations() {
                 );
             }
             session.shutdown().await;
+            assert!(temp.path().join("trace.jsonl").is_file());
             assert_eq!(
                 targets[0].key,
                 tempest_project::DocumentKey::new(root.join("a.ts")).unwrap()

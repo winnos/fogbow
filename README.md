@@ -18,6 +18,7 @@ compiler available. See [toolchain prerequisites](docs/toolchain-prerequisites.m
 for the machine/toolchain used during development. These commands build locally:
 
 ```sh
+fixtures/ts-sample/prepare.sh
 cargo build --workspace
 cargo test --workspace
 cargo build --release -p tempest
