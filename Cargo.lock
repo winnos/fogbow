@@ -6309,8 +6309,11 @@ dependencies = [
  "futures",
  "serde",
  "serde_json",
+ "tempest-project",
+ "tempest-text",
  "tempfile",
  "tokio",
+ "url",
 ]
 
 [[package]]

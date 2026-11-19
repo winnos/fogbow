@@ -10,6 +10,9 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 futures = "=0.3.34"
+tempest-text = { path = "../tempest-text" }
+tempest-project = { path = "../tempest-project" }
+url = "=2.5.8"
 
 [features]
 test-support = []

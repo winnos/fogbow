@@ -167,6 +167,19 @@ pub struct AppliedEdit {
     pub deleted_text: String,
 }
 
+impl AppliedEdit {
+    /// Replay on the snapshot immediately before this sequential edit.
+    /// Already-applied bytes must not undergo newline normalisation again.
+    pub fn apply_to(&self, buffer: &mut Buffer) -> Result<(), TextError> {
+        buffer.delete(self.old_range.clone())?;
+        buffer.rope.insert(
+            buffer.rope.byte_to_char(self.old_range.start),
+            &self.inserted_text,
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AppliedTransaction {
     pub before: Buffer,
