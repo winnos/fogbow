@@ -8,29 +8,30 @@ use std::{
 /// corrupt list grants no trust; a Don't Trust answer is never stored here.
 pub struct TrustStore {
     directory: PathBuf,
-    folders: Vec<DocumentKey>,
+    folders: Vec<PathBuf>,
+}
+fn read_folders(directory: &Path) -> Vec<PathBuf> {
+    fs::read(directory.join("trust.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Vec<PathBuf>>(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|path| path.is_absolute())
+        .collect()
 }
 impl TrustStore {
     pub fn load(directory: impl AsRef<Path>) -> Self {
         let directory = directory.as_ref().to_owned();
-        let folders = fs::read(directory.join("trust.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Vec<PathBuf>>(&bytes).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|path| path.is_absolute() && path.is_dir())
-            .filter_map(|path| {
-                let key = DocumentKey::new(&path).ok()?;
-                // Stored paths were canonical at approval. Do not redirect a
-                // saved approval if that path has since become a symlink.
-                (key.path() == path).then_some(key)
-            })
-            .collect();
+        let folders = read_folders(&directory);
         Self { directory, folders }
     }
 
     pub fn is_trusted(&self, folder: impl AsRef<Path>) -> bool {
-        DocumentKey::new(folder).is_ok_and(|key| self.folders.contains(&key))
+        // Compare the current canonical path with the spelling approved earlier.
+        // A stored path becoming a symlink must not transfer its approval.
+        DocumentKey::new(folder).is_ok_and(|key| {
+            key.path().is_dir() && self.folders.iter().any(|path| path == key.path())
+        })
     }
 
     pub fn trust(&mut self, folder: impl AsRef<Path>) -> io::Result<()> {
@@ -41,22 +42,23 @@ impl TrustStore {
                 "Only folders can be trusted",
             ));
         }
-        if self.folders.contains(&key) {
-            return Ok(());
-        }
-        let mut paths: Vec<_> = self
-            .folders
-            .iter()
-            .map(|key| key.path().to_owned())
-            .collect();
+        fs::create_dir_all(&self.directory)?;
+        // Lock a stable sibling, since atomic publication replaces trust.json's inode.
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.directory.join("trust.lock"))?;
+        lock.lock()?;
+        let mut paths = read_folders(&self.directory);
         paths.push(key.path().to_owned());
         paths.sort();
+        paths.dedup();
         let mut bytes = serde_json::to_vec_pretty(&paths)?;
         bytes.push(b'\n');
-        fs::create_dir_all(&self.directory)?;
         crate::atomic::write(&self.directory.join("trust.json"), &bytes)?;
         // A failed write must not grant an in-memory approval either.
-        self.folders.push(key);
+        self.folders = paths;
         Ok(())
     }
 }

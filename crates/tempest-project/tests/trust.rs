@@ -82,3 +82,50 @@ fn a_failed_persistence_does_not_grant_trust_and_files_cannot_be_trusted() {
     fs::write(&file, "const x = 1;").unwrap();
     assert!(store.trust(file).is_err());
 }
+
+#[test]
+fn trusting_another_folder_preserves_temporarily_absent_approvals() {
+    let root = TestDirectory::new();
+    let absent = root.0.join("removable");
+    let next = root.0.join("next");
+    let store = root.0.join("store");
+    fs::create_dir(&absent).unwrap();
+    fs::create_dir(&next).unwrap();
+    TrustStore::load(&store).trust(&absent).unwrap();
+    fs::remove_dir(&absent).unwrap();
+    TrustStore::load(&store).trust(&next).unwrap();
+    fs::create_dir(&absent).unwrap();
+    let loaded = TrustStore::load(&store);
+    assert!(loaded.is_trusted(&absent));
+    assert!(loaded.is_trusted(&next));
+}
+
+#[test]
+fn concurrent_trust_writers_merge_under_a_lock() {
+    let root = TestDirectory::new();
+    let store = root.0.join("store");
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let folder = root.0.join(format!("project-{i}"));
+            fs::create_dir(&folder).unwrap();
+            let store = store.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let mut trust = TrustStore::load(store);
+                barrier.wait();
+                trust.trust(folder).unwrap();
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let loaded = TrustStore::load(&store);
+    for i in 0..8 {
+        assert!(
+            loaded.is_trusted(root.0.join(format!("project-{i}"))),
+            "lost writer {i}"
+        );
+    }
+}
