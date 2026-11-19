@@ -58,6 +58,10 @@ pub struct Foundation {
     pub(crate) menu: Option<crate::menu::Session>,
     pub(crate) popup: Option<crate::popup::Session>,
     pub(crate) popup_action: Option<ActionId>,
+    pub(crate) popup_generation: u64,
+    pub(crate) file_index_generation: u64,
+    pub(crate) popup_match_generation: u64,
+    pub(crate) quick_open_index: Option<std::sync::Arc<crate::state::popup::Files>>,
     pub(crate) menu_target: Option<crate::tree::ContextMenuRequest>,
     pub(crate) tab_bounds: std::rc::Rc<
         std::cell::RefCell<
@@ -116,6 +120,10 @@ impl Foundation {
             menu: None,
             popup: None,
             popup_action: None,
+            popup_generation: 0,
+            file_index_generation: 0,
+            popup_match_generation: 0,
+            quick_open_index: None,
             menu_target: None,
             tab_menu_target: None,
             tab_bounds: Default::default(),
@@ -557,6 +565,11 @@ impl Render for Foundation {
                     )
                 },
             )
+            .when(ActionId::GoToFile.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::GoToFile, window, cx| {
+                    this.open_quick_open(window, cx)
+                }))
+            })
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| this.request_quit(cx)))
             })

@@ -268,3 +268,197 @@ fn picker_query_bounds_follow_the_row_and_scroll_to_the_caret(cx: &mut TestAppCo
         assert!(view.input.line_bounds.unwrap().origin.x > row.origin.x)
     });
 }
+
+fn quick_setup(
+    cx: &mut TestAppContext,
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    let (temp, owner, v) = setup(cx, b"original");
+    std::fs::create_dir_all(temp.path().join("src/components")).unwrap();
+    std::fs::write(
+        temp.path().join("src/components/view.tsx"),
+        "export const View = 1;",
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("src/user.service.ts"),
+        "export const user = 1;",
+    )
+    .unwrap();
+    std::fs::write(temp.path().join("src/store.ts"), "export const store = 1;").unwrap();
+    let mut v = v;
+    owner.update(&mut v, |view, _| {
+        view.project_root = Some(temp.path().into())
+    });
+    (temp, owner, v)
+}
+fn quick(v: &mut VisualTestContext) {
+    v.simulate_keystrokes("cmd-p");
+    v.run_until_parked();
+}
+#[gpui::test]
+fn quick_open_finds_view_tsx_and_opens_a_tab(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_input("view");
+    assert_eq!(names(&owner, &v), ["src/components/view.tsx"]);
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.documents.active().unwrap().name(), "view.tsx");
+        assert_eq!(view.documents.tabs.len(), 2);
+    });
+}
+#[gpui::test]
+fn typing_into_quick_open_with_a_read_only_document_active_filters(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = quick_setup(cx);
+    owner.update(&mut v, |view, _| {
+        view.documents.get_mut(1).unwrap().read_only_reason = Some("Definition target".into())
+    });
+    quick(&mut v);
+    v.simulate_input("view");
+    assert_eq!(query(&owner, &v), "view");
+    assert_eq!(names(&owner, &v), ["src/components/view.tsx"]);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().version, 0)
+    });
+}
+#[gpui::test]
+fn quick_open_hides_node_modules_and_gitignored_files(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = quick_setup(cx);
+    std::fs::create_dir(temp.path().join("node_modules")).unwrap();
+    std::fs::write(temp.path().join("node_modules/hidden.ts"), "dependency").unwrap();
+    std::fs::write(temp.path().join("ignored.ts"), "ignored").unwrap();
+    std::fs::write(temp.path().join(".gitignore"), "ignored.ts\n").unwrap();
+    quick(&mut v);
+    let listed = names(&owner, &v);
+    assert!(listed.contains(&"src/components/view.tsx".into()));
+    assert!(
+        !listed
+            .iter()
+            .any(|path| path.contains("node_modules") || path == "ignored.ts")
+    );
+}
+#[gpui::test]
+fn quick_open_shows_indexing_state_until_the_index_arrives(cx: &mut TestAppContext) {
+    use crate::state::popup::ListState;
+    let (_temp, owner, mut v) = quick_setup(cx);
+    owner.read_with(&v, |view, _| assert!(view.quick_open_index.is_none()));
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.open_quick_open(window, cx);
+            assert_eq!(
+                view.popup.as_ref().unwrap().state.state(),
+                ListState::Indexing
+            );
+            assert!(view.quick_open_index.is_none());
+        })
+    });
+    v.simulate_input("view");
+    v.run_until_parked();
+    assert_eq!(names(&owner, &v), ["src/components/view.tsx"]);
+    v.simulate_keystrokes("escape");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.open_quick_open(window, cx);
+            assert_eq!(
+                view.popup.as_ref().unwrap().state.state(),
+                ListState::Results
+            );
+            assert!(view.popup.as_ref().unwrap().state.items.len() >= 4);
+        })
+    });
+    v.run_until_parked();
+}
+#[gpui::test]
+fn quick_open_no_match_shows_the_no_results_state(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_input("a-file-that-does-not-exist");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.popup.as_ref().unwrap().state.state(),
+            crate::state::popup::ListState::NoResults
+        )
+    });
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
+}
+#[gpui::test]
+fn file_created_after_first_open_is_found_on_the_next_open(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_keystrokes("escape");
+    std::fs::write(temp.path().join("freshly-created.ts"), "export {};").unwrap();
+    quick(&mut v);
+    v.simulate_input("freshly");
+    assert_eq!(names(&owner, &v), ["freshly-created.ts"]);
+}
+#[gpui::test]
+fn stale_match_result_is_discarded(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_input("view");
+    let (session, request, index) = owner.read_with(&v, |view, _| {
+        let files = view.popup.as_ref().unwrap().files.as_ref().unwrap();
+        (
+            view.popup_generation,
+            files.request,
+            files.index.as_ref().unwrap().clone(),
+        )
+    });
+    let old_result = index.matching("view");
+    v.simulate_keystrokes("cmd-a");
+    v.simulate_input("store");
+    assert_eq!(names(&owner, &v), ["src/store.ts"]);
+    owner.update(&mut v, |view, cx| {
+        view.apply_file_matches(session, request, index, old_result, cx)
+    });
+    assert_eq!(names(&owner, &v), ["src/store.ts"]);
+    v.simulate_keystrokes("escape cmd-p");
+    v.simulate_input("user");
+    owner.read_with(&v, |view, _| assert_ne!(view.popup_generation, session));
+    assert_eq!(names(&owner, &v), ["src/user.service.ts"]);
+}
+#[gpui::test]
+fn quick_open_filters_on_marked_text_before_commit(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_input("vi");
+    assert_eq!(query(&owner, &v), "vi");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "êw", None, window, cx)
+        })
+    });
+    v.run_until_parked();
+    assert_eq!(query(&owner, &v), "viêw");
+    assert_eq!(names(&owner, &v), ["src/components/view.tsx"]);
+    owner.read_with(&v, |view, _| {
+        assert!(view.line_input.as_ref().unwrap().composition().is_some())
+    });
+}
+#[gpui::test]
+fn quick_open_usẻ_finds_user_service_ts(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_input("usẻ");
+    assert_eq!(query(&owner, &v), "usẻ");
+    assert_eq!(names(&owner, &v), ["src/user.service.ts"]);
+}
+#[gpui::test]
+fn cmd_shift_p_in_quick_open_switches_to_the_palette(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_input("view");
+    palette(&mut v);
+    assert_eq!(query(&owner, &v), "");
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.as_ref().unwrap().files.is_none())
+    });
+    v.simulate_input("project");
+    assert_eq!(names(&owner, &v), ["Project"]);
+    v.simulate_keystrokes("cmd-p");
+    v.simulate_input("view");
+    assert_eq!(names(&owner, &v), ["src/components/view.tsx"]);
+}

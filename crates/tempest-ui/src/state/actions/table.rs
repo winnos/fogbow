@@ -36,7 +36,7 @@ macro_rules! action_table {
             Back, "Back", None, key("[", CMD), 1, Some(back), true;
             Forward, "Forward", None, key("]", CMD), 1, Some(forward), true;
             GoToDefinition, "Go to Definition", None, key("f12", 0), 1, Some(definition), true;
-            GoToFile, "Go to File…", None, None, 2, None, true;
+            GoToFile, "Go to File…", None, key("p", CMD), 2, Some(always), true;
             GoToLine, "Go to Line…", None, None, 2, None, true;
             RecentFiles, "Recent Files", None, None, 2, None, true;
             NextProblem, "Next Problem", None, None, 2, None, true;

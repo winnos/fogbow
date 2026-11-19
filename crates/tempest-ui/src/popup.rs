@@ -4,19 +4,27 @@ use crate::{
     state::{
         actions::ActionId,
         focus::FocusRegion,
-        popup::{Effect, ListState, Popup},
+        popup::{Effect, Files, ListState, Popup},
     },
     theme_adapter::{ThemeAdapter, color, length, no_fill, shadow},
 };
 use gpui::{prelude::*, *};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
-use std::cell::Cell;
+use std::{cell::Cell, path::PathBuf, sync::Arc};
 
 pub(crate) struct Session {
     pub state: Popup,
     pub actions: Vec<ActionId>,
+    pub files: Option<FileSession>,
     scroll: UniformListScrollHandle,
     query_scroll: Cell<f32>,
+}
+pub(crate) struct FileSession {
+    pub root: PathBuf,
+    pub index: Option<Arc<Files>>,
+    pub shown_index: Option<Arc<Files>>,
+    requested_query: Option<String>,
+    pub request: u64,
 }
 impl Foundation {
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -30,31 +38,175 @@ impl Foundation {
             &context,
             cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize,
         );
-        self.clear_menu(cx);
-        self.diagnostic_hover.hide();
-        self.tooltips.hide_on_input();
-        self.open_line_input(window, cx);
-        self.focus_region(FocusRegion::Query, window, cx);
+        self.begin_popup(window, cx);
         self.popup = Some(Session {
             state,
             actions,
+            files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
         });
         cx.notify();
     }
+    fn begin_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_menu(cx);
+        self.diagnostic_hover.hide();
+        self.tooltips.hide_on_input();
+        self.open_line_input(window, cx);
+        self.focus_region(FocusRegion::Query, window, cx);
+        self.popup_generation += 1;
+    }
     pub(crate) fn close_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup_generation += 1;
         self.popup = None;
         self.close_line_input(cx);
         self.focus_editor(window, cx);
     }
-    pub(crate) fn sync_popup(&mut self, _: &mut Context<Self>) {
-        if let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) {
-            popup.state.filter(&input.text());
-            if let Some(row) = popup.state.selected {
-                popup.scroll.scroll_to_item(row, ScrollStrategy::Top);
-            }
+    pub(crate) fn open_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.project_root.clone() else {
+            return;
+        };
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
         }
+        self.begin_popup(window, cx);
+        let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+        let index = self
+            .quick_open_index
+            .as_ref()
+            .filter(|index| index.root == root)
+            .cloned();
+        let state = index
+            .as_ref()
+            .map_or_else(|| Popup::indexing(max), |index| index.initial.clone());
+        self.popup = Some(Session {
+            state,
+            actions: Vec::new(),
+            files: Some(FileSession {
+                root: root.clone(),
+                requested_query: index.as_ref().map(|_| String::new()),
+                shown_index: index.clone(),
+                index,
+                request: 0,
+            }),
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+        });
+        self.file_index_generation += 1;
+        let index_generation = self.file_index_generation;
+        let session_generation = self.popup_generation;
+        cx.spawn(async move |this, cx| {
+            let indexed = cx
+                .background_executor()
+                .spawn(async move {
+                    tempest_project::index_files(&root)
+                        .map(|paths| Arc::new(Files::new(root, paths, max)))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.file_index_generation != index_generation {
+                    return;
+                }
+                match indexed {
+                    Ok(index) => {
+                        if this.project_root.as_ref() != Some(&index.root) {
+                            return;
+                        }
+                        this.quick_open_index = Some(index.clone());
+                        if this.popup_generation == session_generation
+                            && let Some(files) = this.popup.as_mut().and_then(|p| p.files.as_mut())
+                        {
+                            files.index = Some(index);
+                            files.requested_query = None;
+                            this.popup_match_generation += 1;
+                            files.request = this.popup_match_generation;
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("quick open index: {error}");
+                        if this.popup_generation == session_generation
+                            && let Some(popup) = &mut this.popup
+                            && popup
+                                .files
+                                .as_ref()
+                                .is_some_and(|files| files.index.is_none())
+                        {
+                            popup.state = Popup::new(Vec::new(), max);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    pub(crate) fn sync_popup(&mut self, cx: &mut Context<Self>) {
+        let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) else {
+            return;
+        };
+        let query = input.text();
+        if let Some(files) = &mut popup.files {
+            if files.requested_query.as_ref() != Some(&query)
+                && let Some(index) = files.index.clone()
+            {
+                files.requested_query = Some(query.clone());
+                self.popup_match_generation += 1;
+                files.request = self.popup_match_generation;
+                let request = files.request;
+                let session_generation = self.popup_generation;
+                cx.spawn(async move |this, cx| {
+                    let (index, result) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let result = index.matching(&query);
+                            (index, result)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.apply_file_matches(session_generation, request, index, result, cx)
+                    });
+                })
+                .detach();
+            }
+        } else {
+            popup.state.filter(&query);
+        }
+        if let Some(row) = popup.state.selected {
+            popup.scroll.scroll_to_item(row, ScrollStrategy::Top);
+        }
+    }
+    pub(crate) fn apply_file_matches(
+        &mut self,
+        session: u64,
+        request: u64,
+        index: Arc<Files>,
+        result: Popup,
+        cx: &mut Context<Self>,
+    ) {
+        if self.popup_generation != session {
+            return;
+        }
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
+        let Some(files) = &mut popup.files else {
+            return;
+        };
+        if files.request != request
+            || self
+                .line_input
+                .as_ref()
+                .is_none_or(|input| input.text() != result.query())
+        {
+            return;
+        }
+        files.shown_index = Some(index);
+        popup.state = result;
+        if let Some(row) = popup.state.selected {
+            popup.scroll.scroll_to_item(row, ScrollStrategy::Top);
+        }
+        cx.notify();
     }
     pub(crate) fn popup_key(
         &mut self,
@@ -88,10 +240,28 @@ impl Foundation {
         match effect {
             Effect::Close => self.close_popup(window, cx),
             Effect::Accept(index) => {
-                let id = self.popup.as_ref().unwrap().actions[index];
-                self.close_popup(window, cx);
-                // The next render restores conditional handlers before dispatch.
-                self.popup_action = Some(id);
+                let popup = self.popup.as_ref().unwrap();
+                if let Some(files) = &popup.files {
+                    // A pending match must never accept the previous query's row.
+                    if self
+                        .line_input
+                        .as_ref()
+                        .is_none_or(|input| input.text() != popup.state.query())
+                    {
+                        return;
+                    }
+                    let Some(listing) = &files.shown_index else {
+                        return;
+                    };
+                    let path = files.root.join(&listing.paths[index]);
+                    self.close_popup(window, cx);
+                    self.open_document(path, cx);
+                } else {
+                    let id = popup.actions[index];
+                    self.close_popup(window, cx);
+                    // The next render restores conditional handlers before dispatch.
+                    self.popup_action = Some(id);
+                }
             }
             _ => {}
         }
@@ -104,9 +274,10 @@ impl Foundation {
         let selected = popup.state.selected == Some(row);
         let c = &a.theme.color;
         let s = &a.scales;
-        let shortcut = popup.actions[matched.index]
-            .spec()
-            .shortcut
+        let shortcut = popup
+            .actions
+            .get(matched.index)
+            .and_then(|id| id.spec().shortcut)
             .map(|key| key.text());
         div()
             .id(("picker-row", row))
@@ -125,12 +296,18 @@ impl Foundation {
             } else {
                 c.text_disabled
             }))
-            .child(highlight(
-                &item.text,
-                &matched.matched.positions,
-                item.enabled,
-                a,
-            ))
+            .child(if let Some(files) = &popup.files {
+                file_label(
+                    &item.text,
+                    &files.root.join(&item.text),
+                    &matched.matched.positions,
+                    selected,
+                    a,
+                )
+            } else {
+                highlight(&item.text, &matched.matched.positions, item.enabled, a)
+                    .into_any_element()
+            })
             .children(shortcut.map(|text| {
                 let selector = format!("picker-shortcut-{text}");
                 div()
@@ -263,6 +440,38 @@ impl Foundation {
                                     )
                                 })
                             })
+                            .when(popup.state.state() == ListState::Indexing, |el| {
+                                el.child(
+                                    div()
+                                        .h_full()
+                                        .px(length(s.metric.menu_row_padding_x))
+                                        .flex()
+                                        .items_center()
+                                        .gap(length(s.space.step_1_5))
+                                        .text_color(color(c.text_muted))
+                                        .child(
+                                            svg()
+                                                .path("icons/loader-circle.svg")
+                                                .size(length(s.metric.icon_sm))
+                                                .text_color(color(c.status_busy))
+                                                .with_animation(
+                                                    "picker-spinner",
+                                                    Animation::new(
+                                                        std::time::Duration::from_secs_f32(
+                                                            s.motion.spinner_period_ms / 1000.,
+                                                        ),
+                                                    )
+                                                    .repeat(),
+                                                    |icon, delta| {
+                                                        icon.with_transformation(
+                                                            crate::theme_adapter::rotation(delta),
+                                                        )
+                                                    },
+                                                ),
+                                        )
+                                        .child("Indexing files…"),
+                                )
+                            })
                             .when(popup.state.state() == ListState::NoResults, |el| {
                                 el.child(
                                     div()
@@ -271,7 +480,11 @@ impl Foundation {
                                         .flex()
                                         .items_center()
                                         .text_color(color(c.text_muted))
-                                        .child("No matching commands"),
+                                        .child(if popup.files.is_some() {
+                                            "No matching files"
+                                        } else {
+                                            "No matching commands"
+                                        }),
                                 )
                             }),
                     ),
@@ -300,6 +513,80 @@ impl Foundation {
         )
     }
 }
+fn file_label(
+    text: &str,
+    path: &std::path::Path,
+    positions: &[std::ops::Range<usize>],
+    selected: bool,
+    a: &ThemeAdapter,
+) -> AnyElement {
+    use crate::state::tree::{FileTint, file_glyph};
+    let (icon, tint) = file_glyph(path);
+    let c = &a.theme.color;
+    let s = &a.scales;
+    let tint = match tint {
+        FileTint::TypeScript => c.file_ts,
+        FileTint::Tsx => c.file_tsx,
+        FileTint::JavaScript => c.file_js,
+        FileTint::Json => c.file_json,
+        FileTint::Default => c.file_default,
+    };
+    let (directory, name) = text.rsplit_once('/').unwrap_or(("", text));
+    let offset = text.len() - name.len();
+    let local = |start: usize, len: usize| {
+        positions
+            .iter()
+            .filter_map(|r| {
+                let left = r.start.max(start);
+                let right = r.end.min(start + len);
+                (left < right).then_some(left.saturating_sub(start)..right.saturating_sub(start))
+            })
+            .collect::<Vec<_>>()
+    };
+    div()
+        .flex_1()
+        .min_w(length(s.space.step_0))
+        .flex()
+        .items_center()
+        .gap(length(s.space.step_1_5))
+        .child(
+            svg()
+                .path(icon)
+                .flex_shrink_0()
+                .size(length(s.metric.icon_md))
+                .text_color(color(tint)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(length(s.space.step_0))
+                .flex()
+                .items_center()
+                .gap(length(s.space.step_0_5))
+                .child(div().flex_shrink_0().child(highlight(
+                    name,
+                    &local(offset, name.len()),
+                    true,
+                    a,
+                )))
+                .child(
+                    div()
+                        .min_w(length(s.space.step_0))
+                        .text_ellipsis_start()
+                        .overflow_hidden()
+                        .text_size(length(s.typography.ui_sm.size))
+                        .line_height(length(s.typography.ui_sm.line))
+                        .text_color(color(if selected {
+                            c.text_secondary
+                        } else {
+                            c.text_muted
+                        }))
+                        .child(highlight(directory, &local(0, directory.len()), true, a)),
+                ),
+        )
+        .into_any_element()
+}
+
 fn highlight(
     text: &str,
     positions: &[std::ops::Range<usize>],
@@ -348,7 +635,12 @@ pub(crate) fn paint_query(
     let value = buffer.serialize();
     let empty = value.is_empty();
     let text = if empty {
-        "Type a command name".to_owned()
+        if popup.files.is_some() {
+            "Type a file name"
+        } else {
+            "Type a command name"
+        }
+        .to_owned()
     } else {
         value
     };

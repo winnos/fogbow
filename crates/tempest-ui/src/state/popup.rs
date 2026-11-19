@@ -1,6 +1,6 @@
 //! Picker list decisions consume the caller's visible query, including marked text.
 use super::fuzzy::{RankedMatch, rank};
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -21,9 +21,10 @@ pub enum Effect {
     Accept(usize),
     Close,
 }
+#[derive(Clone)]
 pub struct Popup {
-    pub items: Vec<Item>,
-    pub filtered: Vec<RankedMatch>,
+    pub items: Arc<[Item]>,
+    pub filtered: Arc<[RankedMatch]>,
     /// Row in the filtered view, never a disabled item.
     pub selected: Option<usize>,
     pub visible: Range<usize>,
@@ -34,8 +35,8 @@ pub struct Popup {
 impl Popup {
     pub fn new(items: Vec<Item>, max_visible: usize) -> Self {
         let mut popup = Self {
-            items,
-            filtered: Vec::new(),
+            items: items.into(),
+            filtered: Arc::from([]),
             selected: None,
             visible: 0..0,
             query: String::new(),
@@ -50,6 +51,9 @@ impl Popup {
         popup.indexing = true;
         popup
     }
+    pub fn query(&self) -> &str {
+        &self.query
+    }
     pub fn state(&self) -> ListState {
         if self.indexing {
             ListState::Indexing
@@ -60,7 +64,7 @@ impl Popup {
         }
     }
     pub fn set_items(&mut self, items: Vec<Item>) {
-        self.items = items;
+        self.items = items.into();
         self.indexing = false;
         self.refilter();
     }
@@ -74,7 +78,8 @@ impl Popup {
         self.filtered = rank(
             &self.query,
             self.items.iter().map(|item| item.text.as_str()),
-        );
+        )
+        .into();
         self.selected = (0..self.filtered.len()).find(|row| self.enabled(*row));
         self.visible = 0..self.filtered.len().min(self.max_visible);
         self.reveal_selection();
@@ -306,4 +311,32 @@ pub fn palette(
         })
         .collect();
     (Popup::new(items, max_visible), actions)
+}
+
+/// Built off-thread. The empty-query result is retained for immediate reopen.
+pub struct Files {
+    pub root: PathBuf,
+    pub paths: Vec<PathBuf>,
+    pub initial: Popup,
+}
+impl Files {
+    pub fn new(root: PathBuf, paths: Vec<PathBuf>, max_visible: usize) -> Self {
+        let items = paths
+            .iter()
+            .map(|path| Item {
+                text: path.to_string_lossy().into_owned(),
+                enabled: true,
+            })
+            .collect();
+        Self {
+            root,
+            paths,
+            initial: Popup::new(items, max_visible),
+        }
+    }
+    pub fn matching(&self, visible_query: &str) -> Popup {
+        let mut result = self.initial.clone();
+        result.filter(visible_query);
+        result
+    }
 }
