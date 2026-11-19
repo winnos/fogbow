@@ -4,6 +4,9 @@ mod atomic;
 mod directory;
 
 pub use directory::{DirectoryEntry, DirectoryProfile, list_dir, list_dir_profiled};
+mod index;
+pub use index::index_files;
+
 mod file;
 
 pub use file::{
