@@ -200,6 +200,18 @@ impl Drop for Transport {
         self.stderr.abort();
     }
 }
+#[cfg(unix)]
+struct ProcessGroup(u32);
+#[cfg(unix)]
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        // The child starts a new group with its PID as PGID. Keep the guard
+        // through graceful exit too: descendants may outlive their leader.
+        unsafe {
+            libc::kill(-(self.0 as libc::pid_t), libc::SIGKILL);
+        }
+    }
+}
 enum End {
     Quit,
     Failed(String),
@@ -264,6 +276,8 @@ async fn supervise(
                 return;
             }
         };
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = match command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -278,6 +292,8 @@ async fn supervise(
             }
         };
         let process_id = child.id().unwrap();
+        #[cfg(unix)]
+        let _group = ProcessGroup(process_id);
         let (router, mut incoming) = Router::start(
             child.stdout.take().unwrap(),
             child.stdin.take().unwrap(),

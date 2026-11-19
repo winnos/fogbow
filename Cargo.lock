@@ -6307,6 +6307,7 @@ name = "tempest-lsp"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "libc",
  "serde",
  "serde_json",
  "tempest-project",

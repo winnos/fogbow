@@ -679,3 +679,63 @@ fn untrusted_server_accepts_verified_typescript_before_ready() {
 fn untrusted_server_stops_when_typescript_verification_is_missing() {
     check_untrusted_typescript_verification("missing");
 }
+
+#[test]
+fn server_cleanup_kills_descendants_on_drop_shutdown_and_restart() {
+    run(async {
+        for action in ["drop", "shutdown", "restart"] {
+            let root = tempfile::tempdir().unwrap();
+            let peer = process_peer(root.path(), "silent", false);
+            let script = std::fs::read_to_string(&peer.command).unwrap().replace("config = json.load", "import subprocess\ndescendant = subprocess.Popen(['/bin/sleep', '60'])\nwith open('descendants', 'a') as out: out.write(str(descendant.pid) + '\\n')\nconfig = json.load");
+            std::fs::write(&peer.command, script).unwrap();
+            let (mut server, mut events) =
+                Server::start(Discovery::Found(peer), options(root.path()));
+            ready(&mut events, server.id(), 1).await;
+            if action == "restart" {
+                server
+                    .connection()
+                    .unwrap()
+                    .router
+                    .notify("test/crash", Value::Null)
+                    .await
+                    .unwrap();
+                loop {
+                    if matches!(
+                        events.recv().await.unwrap(),
+                        Event::State {
+                            state: State::Ready { generation: 2, .. },
+                            ..
+                        }
+                    ) {
+                        break;
+                    }
+                }
+            }
+            if action != "drop" {
+                server.shutdown().await;
+            }
+            drop(server);
+            let pids: Vec<u32> = std::fs::read_to_string(root.path().join("descendants"))
+                .unwrap()
+                .lines()
+                .map(|line| line.parse().unwrap())
+                .collect();
+            for _ in 0..100 {
+                if pids.iter().all(|&pid| !alive(pid)) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let survivors: Vec<_> = pids.into_iter().filter(|&pid| alive(pid)).collect();
+            for pid in &survivors {
+                let _ = std::process::Command::new("kill")
+                    .args(["-9", &pid.to_string()])
+                    .status();
+            }
+            assert!(
+                survivors.is_empty(),
+                "descendants survived {action}: {survivors:?}"
+            );
+        }
+    });
+}

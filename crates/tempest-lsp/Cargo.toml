@@ -14,6 +14,9 @@ tempest-text = { path = "../tempest-text" }
 tempest-project = { path = "../tempest-project" }
 url = "=2.5.8"
 
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"
+
 [features]
 test-support = []
 
