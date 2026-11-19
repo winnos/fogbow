@@ -4,7 +4,7 @@ use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType};
 use tempest_ui::{
     actions,
     state::{
-        actions::{ActionContext, ActionId},
+        actions::{ActionContext, ActionId, ActionSpec},
         menus::{MENUS, Row, SystemItem},
     },
 };
@@ -58,22 +58,7 @@ fn rows(model: &[Row]) -> Vec<MenuItem> {
         .filter(|row| !matches!(row, Row::System(item) if item.automatic()))
         .map(|row| match row {
             Row::Separator => MenuItem::separator(),
-            Row::Action(id) => MenuItem::Action {
-                name: id.spec().title.into(),
-                action: actions::action(*id),
-                os_action: match id {
-                    ActionId::Undo => Some(OsAction::Undo),
-                    ActionId::Redo => Some(OsAction::Redo),
-                    ActionId::Cut => Some(OsAction::Cut),
-                    ActionId::Copy => Some(OsAction::Copy),
-                    ActionId::Paste => Some(OsAction::Paste),
-                    ActionId::SelectAll => Some(OsAction::SelectAll),
-                    _ => None,
-                },
-                checked: false,
-                // Unavailable current actions are validated by gpui, never frozen at startup.
-                disabled: id.spec().milestone > 1,
-            },
+            Row::Action(id) => action_row(id.spec()),
             Row::Submenu {
                 title,
                 rows: children,
@@ -98,6 +83,25 @@ fn rows(model: &[Row]) -> Vec<MenuItem> {
             },
         })
         .collect()
+}
+
+fn action_row(spec: &ActionSpec) -> MenuItem {
+    MenuItem::Action {
+        name: spec.title.into(),
+        action: actions::action(spec.id),
+        os_action: match spec.id {
+            ActionId::Undo => Some(OsAction::Undo),
+            ActionId::Redo => Some(OsAction::Redo),
+            ActionId::Cut => Some(OsAction::Cut),
+            ActionId::Copy => Some(OsAction::Copy),
+            ActionId::Paste => Some(OsAction::Paste),
+            ActionId::SelectAll => Some(OsAction::SelectAll),
+            _ => None,
+        },
+        checked: false,
+        // Unavailable current actions are validated by gpui, never frozen at startup.
+        disabled: !spec.is_built(),
+    }
 }
 
 #[cfg(test)]
@@ -127,6 +131,31 @@ mod tests {
         }
     }
     #[test]
+    fn native_menu_row_for_a_built_action_is_not_disabled_whatever_its_milestone() {
+        for milestone in 1..=5 {
+            let spec = ActionSpec {
+                milestone,
+                ..*ActionId::Save.spec()
+            };
+            let MenuItem::Action {
+                disabled, action, ..
+            } = action_row(&spec)
+            else {
+                panic!("expected a native action row");
+            };
+            assert!(!disabled);
+            assert!(action.partial_eq(actions::action(ActionId::Save).as_ref()));
+            let unbuilt = ActionSpec {
+                enabled_rule: None,
+                ..spec
+            };
+            assert!(matches!(
+                action_row(&unbuilt),
+                MenuItem::Action { disabled: true, .. }
+            ));
+        }
+    }
+    #[test]
     fn native_adapter_preserves_actions_shortcuts_and_dynamic_validation() {
         fn check(model: &[Row], native: &[MenuItem]) {
             let mut model: Vec<_> = model
@@ -152,7 +181,7 @@ mod tests {
                     ) => {
                         assert_eq!(name.as_ref(), id.spec().title);
                         assert!(action.partial_eq(actions::action(*id).as_ref()));
-                        assert_eq!(*disabled, id.spec().milestone > 1);
+                        assert_eq!(*disabled, !id.spec().is_built());
                     }
                     (Row::Submenu { title, rows }, MenuItem::Submenu(menu)) => {
                         assert_eq!(menu.name.as_ref(), title.title());

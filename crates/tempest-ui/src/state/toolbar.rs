@@ -190,7 +190,7 @@ mod tests {
                     .spec()
                     .enabled(&ActionContext::default(), true)
             );
-            assert!(control.action.spec().milestone > 1);
+            assert!(!control.action.spec().is_built());
         }
     }
 }

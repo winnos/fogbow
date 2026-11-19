@@ -74,14 +74,18 @@ pub struct ActionSpec {
     pub context_title: Option<&'static str>,
     pub shortcut: Option<Shortcut>,
     pub milestone: u8,
+    pub palette_listable: bool,
     pub enabled_rule: Option<EnabledRule>,
 }
 
 impl ActionSpec {
+    pub fn is_built(&self) -> bool {
+        self.enabled_rule.is_some()
+    }
+
     pub fn enabled(&self, context: &ActionContext, handler_present: bool) -> bool {
         !context.dialog_open
             && handler_present
-            && self.milestone == 1
             && self.enabled_rule.is_some_and(|rule| rule(context))
     }
 
@@ -96,7 +100,7 @@ impl ActionSpec {
             None => self.title.to_owned(),
         };
         let mut lines = vec![title];
-        if self.milestone > 1 {
+        if !self.is_built() {
             lines.push(format!("Coming in milestone {}", self.milestone));
         }
         lines
@@ -104,12 +108,13 @@ impl ActionSpec {
 }
 
 macro_rules! define_table {
-    ($( $id:ident, $title:literal, $context_title:expr, $shortcut:expr, $milestone:literal, $rule:expr; )*) => {
+    ($( $id:ident, $title:literal, $context_title:expr, $shortcut:expr, $milestone:literal, $rule:expr, $palette_listable:literal; )*) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub enum ActionId { $( $id, )* }
         pub static ACTIONS: &[ActionSpec] = &[$(ActionSpec {
             id: ActionId::$id, title: $title, context_title: $context_title,
             shortcut: $shortcut, milestone: $milestone, enabled_rule: $rule,
+            palette_listable: $palette_listable,
         },)*];
         impl ActionId {
             pub fn spec(self) -> &'static ActionSpec { &ACTIONS[self as usize] }

@@ -298,7 +298,7 @@ mod tests {
         for menu in MENUS {
             visit(menu.rows, &mut |row| {
                 if let A(id) = row {
-                    if id.spec().milestone > 1 {
+                    if !id.spec().is_built() {
                         assert!(!id.spec().enabled(&ActionContext::default(), true));
                     }
                 }

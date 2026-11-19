@@ -573,7 +573,7 @@ impl Foundation {
                     this.menu_effect(effect, window, cx);
                 }
             }));
-        } else if id.spec().milestone > 1 {
+        } else if !id.spec().is_built() {
             el = self
                 .tooltips
                 .anchor(&format!("menu-{depth}-{index}"), Content::Action(id), el, a);

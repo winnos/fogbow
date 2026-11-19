@@ -39,17 +39,66 @@ fn no_two_actions_share_a_shortcut() {
 }
 
 #[test]
-fn future_actions_have_a_milestone_and_no_enabled_rule() {
+fn unbuilt_actions_have_a_future_milestone() {
     for spec in ACTIONS {
-        if spec.milestone > 1 {
+        if !spec.is_built() {
             assert!((2..=5).contains(&spec.milestone));
-            assert!(spec.enabled_rule.is_none());
             assert!(!spec.enabled(&ready(), true));
-        } else {
-            assert_eq!(spec.milestone, 1);
-            assert!(spec.enabled_rule.is_some());
         }
     }
+}
+
+#[test]
+fn action_with_rule_and_handler_is_enabled_whatever_its_milestone() {
+    for milestone in 1..=5 {
+        let spec = ActionSpec {
+            milestone,
+            ..*ActionId::Save.spec()
+        };
+        assert!(spec.is_built());
+        assert!(spec.enabled(&ready(), true));
+        assert!(!spec.enabled(&ready(), false));
+    }
+}
+
+#[test]
+fn built_action_tooltip_has_no_milestone_line() {
+    for milestone in 1..=5 {
+        let spec = ActionSpec {
+            milestone,
+            ..*ActionId::Save.spec()
+        };
+        assert_eq!(spec.tooltip_lines(), ["Save (⌘S)"]);
+    }
+}
+
+#[test]
+fn palette_excludes_actions_that_need_a_menu_target() {
+    use ActionId::*;
+    let excluded: HashSet<_> = [
+        ProjectMenu,
+        RunConfigurations,
+        Open,
+        Expand,
+        Collapse,
+        New,
+        NewFolder,
+        CopyPath,
+        CopyRelativePath,
+        RevealInFinder,
+        Rename,
+        MoveToTrash,
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        ACTIONS
+            .iter()
+            .filter(|spec| !spec.palette_listable)
+            .map(|spec| spec.id)
+            .collect::<HashSet<_>>(),
+        excluded
+    );
 }
 
 #[test]
@@ -243,7 +292,7 @@ fn enabled_rule_table() {
     assert_eq!(
         ACTIONS
             .iter()
-            .filter(|spec| spec.milestone == 1)
+            .filter(|spec| spec.is_built())
             .map(|spec| spec.id)
             .collect::<HashSet<_>>(),
         live

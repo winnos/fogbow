@@ -4,7 +4,7 @@ use crate::state::actions::{ACTIONS, ActionContext, ActionId, action_table};
 use gpui::{Action, App, KeyBinding};
 
 macro_rules! define_actions {
-    ($( $id:ident, $title:literal, $context_title:expr, $shortcut:expr, $milestone:literal, $rule:expr; )*) => {
+    ($( $id:ident, $title:literal, $context_title:expr, $shortcut:expr, $milestone:literal, $rule:expr, $palette_listable:literal; )*) => {
         gpui::actions!(tempest, [$( $id, )*]);
         pub fn action(id: ActionId) -> Box<dyn Action> {
             match id { $(ActionId::$id => Box::new($id),)* }

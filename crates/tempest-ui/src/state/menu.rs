@@ -311,7 +311,7 @@ mod tests {
             );
             assert!(
                 rows.iter()
-                    .all(|row| row.action.is_none_or(|id| id.spec().milestone == 1))
+                    .all(|row| row.action.is_none_or(|id| id.spec().is_built()))
             );
             let mut menu = MenuState::new(rows);
             for i in 0..enabled.len() {
