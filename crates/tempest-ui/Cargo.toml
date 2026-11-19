@@ -16,6 +16,7 @@ log = "=0.4.35"
 tempest-project = { path = "../tempest-project" }
 tempest-syntax = { path = "../tempest-syntax" }
 unicode-segmentation.workspace = true
+unicode-normalization = "=0.1.26"
 serde.workspace = true
 serde_json.workspace = true
 gpui.workspace = true
