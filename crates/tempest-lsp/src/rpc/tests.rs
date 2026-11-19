@@ -20,6 +20,22 @@ fn connection(trace: Option<TraceSink>) -> (Router, mpsc::UnboundedReceiver<Even
     (router, events, server)
 }
 #[test]
+fn oversized_frames_close_with_an_explicit_protocol_error() {
+    use tokio::io::AsyncWriteExt;
+    run(async {
+        let (client, mut peer) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(client);
+        let (_router, mut events) = Router::start(reader, writer, None);
+        peer.write_all(b"Content-Length: 268435457\r\n\r\n")
+            .await
+            .unwrap();
+        assert!(
+            matches!(events.recv().await, Some(Event::Closed(Error::Protocol(message))) if message.contains("limit"))
+        );
+    });
+}
+
+#[test]
 fn responses_correlate_by_id_out_of_order() {
     run(async {
         let (router, _, mut server) = connection(None);

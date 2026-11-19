@@ -214,6 +214,9 @@ impl Router {
                 let bytes = match reader.read_frame().await {
                     Ok(Some(bytes)) => bytes,
                     Ok(None) => break Error::Closed,
+                    Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+                        break Error::Protocol(error.to_string());
+                    }
                     Err(error) => break Error::Transport(error.to_string()),
                 };
                 let message: Value = match serde_json::from_slice(&bytes) {

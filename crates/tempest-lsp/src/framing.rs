@@ -2,6 +2,9 @@
 use std::io;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_BODY_BYTES: usize = 256 * 1024 * 1024;
+
 pub struct FrameReader<R> {
     reader: BufReader<R>,
 }
@@ -16,9 +19,18 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
     pub async fn read_frame(&mut self) -> io::Result<Option<Vec<u8>>> {
         let mut content_length = None;
         let mut seen_header = false;
+        let mut header_bytes = 0;
         loop {
             let mut line = Vec::new();
-            if self.reader.read_until(b'\n', &mut line).await? == 0 {
+            let count = (&mut self.reader)
+                .take((MAX_HEADER_BYTES - header_bytes + 1) as u64)
+                .read_until(b'\n', &mut line)
+                .await?;
+            header_bytes += count;
+            if header_bytes > MAX_HEADER_BYTES {
+                return Err(invalid("frame header exceeds size limit"));
+            }
+            if count == 0 {
                 return if seen_header {
                     Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
@@ -58,6 +70,9 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
             }
         }
         let length = content_length.ok_or_else(|| invalid("missing Content-Length"))?;
+        if length > MAX_BODY_BYTES {
+            return Err(invalid("Content-Length exceeds size limit"));
+        }
         let mut body = Vec::new();
         body.try_reserve_exact(length).map_err(io::Error::other)?;
         body.resize(length, 0);
@@ -169,5 +184,35 @@ mod tests {
                 );
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use super::*;
+    #[test]
+    fn oversized_headers_and_bodies_are_protocol_errors() {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let huge_line = format!(
+                    "X-Extra: {}\r\nContent-Length: 0\r\n\r\n",
+                    "a".repeat(16 * 1024)
+                );
+                let many_lines = format!("{}Content-Length: 0\r\n\r\n", "X: a\r\n".repeat(4096));
+                for header in [
+                    huge_line,
+                    many_lines,
+                    "Content-Length: 268435457\r\n\r\n".into(),
+                ] {
+                    let error = FrameReader::new(header.as_bytes())
+                        .read_frame()
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                    assert!(error.to_string().contains("limit"));
+                }
+            });
     }
 }
