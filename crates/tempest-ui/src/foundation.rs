@@ -207,6 +207,54 @@ impl Foundation {
         cx.notify();
     }
 
+    pub fn arrange_picker(
+        &mut self,
+        step: crate::state::scenes::Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::scenes::Step;
+        if self.popup.is_some() {
+            return;
+        }
+        let query = match step {
+            Step::Palette => {
+                self.open_palette(window, cx);
+                "re"
+            }
+            Step::QuickOpen => {
+                self.open_quick_open(window, cx);
+                "stts"
+            }
+            Step::RecentFiles => {
+                self.open_recent_files(window, cx);
+                "vi"
+            }
+            Step::GoToLine => {
+                self.open_go_to_line(window, cx);
+                "42:7"
+            }
+            Step::Switcher => {
+                // Establish the previous/current pair through normal activation.
+                for name in ["view.tsx", "store.ts"] {
+                    if let Some(id) = self
+                        .documents
+                        .tabs
+                        .iter()
+                        .find(|doc| doc.name() == name)
+                        .map(|doc| doc.id)
+                    {
+                        self.switch_document(id, window, cx);
+                    }
+                }
+                self.open_tab_switcher(true, window, cx);
+                return;
+            }
+            _ => return,
+        };
+        self.replace_text_in_range(None, query, window, cx);
+    }
+
     pub fn arrange_tree(&mut self, scene: TreeScene, cx: &mut Context<Self>) {
         if let Some(project) = &self.project {
             project.update(cx, |tree, cx| tree.arrange(scene, cx));

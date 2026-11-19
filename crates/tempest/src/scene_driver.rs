@@ -71,14 +71,14 @@ pub fn start(
                 definition_arranged = cx.update(|window,cx|view.update(cx,|view,cx|view.arrange_main_definition(window,cx))).unwrap_or(false);
             }
             if features_main(scene) && definition_arranged && !overlays_arranged {
-                overlays_arranged = cx.update(|window,cx|view.update(cx,|view,cx| {arrange(scene,true,view,window,cx);(scene.name != "menu-context-editor" || view.editor_menu_visible()) && (scene.name != "menu-context-tab" || view.tab_menu_visible())})).unwrap_or(false);
+                overlays_arranged = cx.update(|window,cx|view.update(cx,|view,cx| {arrange(scene,true,view,window,cx);(scene.name != "menu-context-editor" || view.editor_menu_visible()) && (scene.name != "menu-context-tab" || view.tab_menu_visible()) && (!features_picker(scene) || view.picker_ready())})).unwrap_or(false);
             }
             if scene.name == "main" && definition_arranged && !diagnostic_hover_arranged {
                 diagnostic_hover_arranged = cx.update(|_,cx|view.update(cx,|view,cx|view.arrange_diagnostic_hover(cx))).unwrap_or(false);
             }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
-            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
@@ -111,6 +111,11 @@ fn arrange(
             continue;
         }
         match step {
+            Step::Palette
+            | Step::QuickOpen
+            | Step::RecentFiles
+            | Step::GoToLine
+            | Step::Switcher => view.arrange_picker(*step, window, cx),
             Step::NotFoundDocument => view.open_document(root.join("a.ts"), cx),
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
             Step::LargeFile => view.open_document(root.join("perf/huge.js"), cx),
@@ -139,6 +144,15 @@ fn arrange(
     }
 }
 
+fn features_picker(scene: &tempest_ui::state::scenes::Scene) -> bool {
+    use tempest_ui::state::scenes::Step;
+    scene.steps.iter().any(|step| {
+        matches!(
+            step,
+            Step::Palette | Step::QuickOpen | Step::RecentFiles | Step::GoToLine | Step::Switcher
+        )
+    })
+}
 fn features_main(scene: &tempest_ui::state::scenes::Scene) -> bool {
     scene.name != "dialog-trust"
         && scene
@@ -168,6 +182,11 @@ mod tests {
             "menu-context-tab",
             "menu-project",
             "tooltip-disabled",
+            "palette",
+            "quick-open",
+            "recent-files",
+            "go-to-line",
+            "switcher",
         ] {
             let scene = tempest_ui::state::scenes::find(name).unwrap();
             assert!(features_main(scene), "{name} still uses the spine-only tab");
@@ -191,6 +210,11 @@ mod tests {
             Step::ProjectMenu,
             Step::HoverRun,
             Step::ToggleProject,
+            Step::Palette,
+            Step::QuickOpen,
+            Step::RecentFiles,
+            Step::GoToLine,
+            Step::Switcher,
         ] {
             assert!(
                 !base_step(&step),

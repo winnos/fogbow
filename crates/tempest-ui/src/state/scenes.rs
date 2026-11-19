@@ -3,6 +3,11 @@
 pub enum Step {
     ShowSpecimen,
     ShowShell,
+    Palette,
+    QuickOpen,
+    RecentFiles,
+    GoToLine,
+    Switcher,
     LargeFile,
     HoverBack,
     MainTree,
@@ -30,6 +35,66 @@ pub struct Scene {
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "palette",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Palette,
+        ],
+    },
+    Scene {
+        name: "quick-open",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::QuickOpen,
+        ],
+    },
+    Scene {
+        name: "recent-files",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::RecentFiles,
+        ],
+    },
+    Scene {
+        name: "go-to-line",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::GoToLine,
+        ],
+    },
+    Scene {
+        name: "switcher",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Switcher,
+        ],
+    },
     Scene {
         name: "perf-palette",
         tree_required: false,
