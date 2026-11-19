@@ -827,3 +827,269 @@ fn switcher_arrows_reveal_selection_in_an_overflowing_list(cx: &mut TestAppConte
     v.simulate_keystrokes("escape");
     v.simulate_modifiers_change(gpui::Modifiers::none());
 }
+
+#[gpui::test]
+fn quick_open_without_a_project_root_opens_nothing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    owner.update(&mut v, |view, _| view.project_root = None);
+    quick(&mut v);
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none() && view.editor_focused())
+    });
+}
+#[gpui::test]
+fn quick_open_on_an_empty_project_shows_no_results_and_enter_does_nothing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    let empty = tempfile::tempdir().unwrap();
+    owner.update(&mut v, |view, _| {
+        view.project_root = Some(empty.path().into())
+    });
+    quick(&mut v);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.popup.as_ref().unwrap().state.state(),
+            crate::state::popup::ListState::NoResults
+        )
+    });
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_some());
+        assert_eq!(view.documents.tabs.len(), 1);
+    });
+}
+#[gpui::test]
+fn quick_open_finds_and_opens_a_decomposed_filename_with_a_composed_query(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = quick_setup(cx);
+    let nfd = "tie\u{302}\u{301}ng.ts";
+    std::fs::write(temp.path().join(nfd), "export {};").unwrap();
+    quick(&mut v);
+    v.simulate_input("tiếng");
+    assert_eq!(names(&owner, &v), [nfd]);
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "export {};");
+        assert_eq!(view.documents.tabs.len(), 2);
+    });
+}
+#[gpui::test]
+fn quick_open_lists_hidden_files_but_not_symlinked_ones(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = quick_setup(cx);
+    std::fs::write(temp.path().join(".env.example"), "KEY=").unwrap();
+    std::os::unix::fs::symlink(
+        temp.path().join("src/store.ts"),
+        temp.path().join("store-link.ts"),
+    )
+    .unwrap();
+    quick(&mut v);
+    let listed = names(&owner, &v);
+    assert!(listed.contains(&".env.example".into()));
+    assert!(!listed.contains(&"store-link.ts".into()));
+}
+#[gpui::test]
+fn enter_while_a_file_match_is_pending_opens_nothing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_input("s");
+    assert!(names(&owner, &v).len() >= 2);
+    // Type and press Enter in one turn, before the background match for "st" lands.
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_text_in_range(None, "t", window, cx);
+            view.sync_popup(cx);
+        });
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), app);
+        owner.read_with(app, |view, _| {
+            assert!(view.popup.is_some(), "Enter accepted a stale row");
+            assert_eq!(view.documents.tabs.len(), 1);
+        });
+    });
+    v.run_until_parked();
+    assert_eq!(names(&owner, &v)[0], "src/store.ts");
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().name(), "store.ts")
+    });
+}
+#[gpui::test]
+fn palette_enter_on_a_disabled_command_does_nothing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("redo");
+    owner.read_with(&v, |view, _| {
+        let p = &view.popup.as_ref().unwrap().state;
+        assert_eq!(p.filtered.len(), 1);
+        assert!(!p.items[p.filtered[0].index].enabled);
+        assert_eq!(p.selected, None);
+    });
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_some() && view.popup_action.is_none());
+        assert_eq!(view.documents.active().unwrap().version, 0);
+    });
+}
+#[gpui::test]
+fn escape_during_composition_closes_without_leaking_marked_text(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("pro");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "jếct", None, window, cx)
+        })
+    });
+    v.simulate_keystrokes("escape");
+    v.update(|window, app| owner.update(app, |view, cx| view.unmark_text(window, cx)));
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none() && view.line_input.is_none() && view.editor_focused());
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "original");
+        assert_eq!(doc.version, 0);
+        assert!(view.input.composition.is_none());
+    });
+    v.simulate_input("x");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize(),
+            "xoriginal"
+        )
+    });
+}
+#[gpui::test]
+fn go_to_line_with_no_tab_open_does_not_open(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    owner.update(&mut v, |view, cx| {
+        let id = view.documents.active().unwrap().id;
+        view.close_document(id, cx);
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("ctrl-g");
+    owner.read_with(&v, |view, _| {
+        assert!(view.documents.tabs.is_empty());
+        assert!(view.popup.is_none());
+    });
+}
+#[gpui::test]
+fn go_to_line_column_counts_an_astral_character_as_one(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, "😀ab\n😀😀z".as_bytes());
+    v.simulate_keystrokes("ctrl-g");
+    v.simulate_input("2:3");
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections[0].head,
+            "😀ab\n😀😀".len()
+        );
+        assert_eq!(view.caret_position().as_deref(), Some("2:3"));
+    });
+    v.simulate_keystrokes("ctrl-g");
+    v.simulate_input("1:99");
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.caret_position().as_deref(), Some("1:4"))
+    });
+}
+#[gpui::test]
+fn go_to_line_past_the_end_lands_on_the_last_line(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"one\ntwo\n");
+    v.simulate_keystrokes("ctrl-g");
+    v.simulate_input("50");
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.caret_position().as_deref(), Some("3:1"));
+    });
+}
+#[test]
+#[ignore = "bug: a line number beyond usize is treated as non-numeric instead of clamping"]
+fn go_to_line_overflowing_number_clamps_like_any_out_of_range_line() {
+    use crate::state::popup::LineColumn;
+    let buffer = tempest_text::Buffer::new("first\nlast");
+    let target = LineColumn::parse("99999999999999999999999", 1)
+        .expect("an all-digit line number is a line number");
+    assert_eq!(buffer.line_col(target.byte(&buffer)), (2, 1));
+}
+#[gpui::test]
+fn recent_file_deleted_on_disk_opens_no_tab_and_does_not_panic(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = recent_setup(cx);
+    std::fs::remove_file(temp.path().join("src/components/view.tsx")).unwrap();
+    v.simulate_keystrokes("ctrl-r");
+    v.simulate_input("view");
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert!(
+            view.documents
+                .tabs
+                .iter()
+                .all(|doc| doc.name() != "view.tsx" || doc.buffer.is_none())
+        );
+    });
+}
+#[gpui::test]
+fn recent_files_with_an_empty_history_shows_only_open_files(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    v.simulate_keystrokes("ctrl-r");
+    assert_eq!(names(&owner, &v).len(), 1);
+    v.simulate_input("#");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.popup.as_ref().unwrap().state.state(),
+            crate::state::popup::ListState::NoResults
+        )
+    });
+    v.simulate_keystrokes("enter");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
+}
+#[gpui::test]
+fn tab_switcher_with_no_tab_open_does_not_open(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    owner.update(&mut v, |view, cx| {
+        let id = view.documents.active().unwrap().id;
+        view.close_document(id, cx);
+    });
+    v.run_until_parked();
+    hold_control(&mut v);
+    v.simulate_keystrokes("ctrl-tab");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_none()));
+    v.simulate_modifiers_change(gpui::Modifiers::none());
+}
+#[gpui::test]
+fn closing_the_selected_tab_while_the_switcher_is_open_keeps_a_live_tab_active(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, owner, mut v) = switcher_setup(cx);
+    hold_control(&mut v);
+    v.simulate_keystrokes("ctrl-tab");
+    assert_eq!(selected_tab(&owner, &v), "store.ts");
+    owner.update(&mut v, |view, cx| {
+        let id = view
+            .documents
+            .tabs
+            .iter()
+            .find(|doc| doc.name() == "store.ts")
+            .unwrap()
+            .id;
+        view.close_document(id, cx);
+    });
+    v.simulate_modifiers_change(gpui::Modifiers::none());
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.documents.tabs.len(), 2);
+        let active = view.documents.active().expect("a live tab stays active");
+        assert_ne!(active.name(), "store.ts");
+    });
+}

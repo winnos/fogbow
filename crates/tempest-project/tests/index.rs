@@ -89,3 +89,33 @@ fn index_does_not_follow_symlinks() {
     assert_eq!(index_files(&root.0).unwrap(), [PathBuf::from("real.ts")]);
     assert!(index_files(root.0.join("external")).is_err());
 }
+
+#[test]
+fn index_of_an_empty_project_is_empty() {
+    let root = TestDirectory::new();
+    assert_eq!(index_files(&root.0).unwrap(), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn index_keeps_a_decomposed_filename_byte_for_byte() {
+    let root = TestDirectory::new();
+    let nfd = "tie\u{302}\u{301}ng.ts";
+    fs::write(root.0.join(nfd), "").unwrap();
+    let files = index_files(&root.0).unwrap();
+    assert_eq!(files, [PathBuf::from(nfd)]);
+    assert!(fs::metadata(root.0.join(&files[0])).is_ok());
+}
+
+#[test]
+#[ignore = "bug: one unreadable subdirectory makes index_files fail for the whole project"]
+fn index_skips_an_unreadable_directory_and_lists_the_rest() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TestDirectory::new();
+    fs::create_dir(root.0.join("locked")).unwrap();
+    fs::write(root.0.join("locked/secret.ts"), "").unwrap();
+    fs::write(root.0.join("kept.ts"), "").unwrap();
+    fs::set_permissions(root.0.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    let result = index_files(&root.0);
+    fs::set_permissions(root.0.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(result.unwrap(), [PathBuf::from("kept.ts")]);
+}
