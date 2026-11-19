@@ -177,6 +177,7 @@ async fn run(
     };
     let mut options = Options::new(root.clone(), uri);
     options.memory_limit_mb = environment.memory_mb;
+    options.path = environment.path.clone();
     match trace(environment.log) {
         Ok(sink) => options.trace = sink,
         Err(error) => {

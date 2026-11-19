@@ -19,7 +19,13 @@ pub fn discover(project: &Path, trusted: bool, path: &OsStr) -> Discovery {
     let Ok(root) = project.canonicalize() else {
         return Discovery::NotFound("Project folder is unavailable".into());
     };
-    let directories: Vec<_> = std::env::split_paths(path)
+    let safe_path = if trusted {
+        path.to_owned()
+    } else {
+        external_path(&root, path)
+    };
+    let directories: Vec<_> = std::env::split_paths(&safe_path)
+        .filter(|path| trusted || path.is_absolute())
         .map(|path| {
             if path.is_absolute() {
                 path
@@ -28,9 +34,11 @@ pub fn discover(project: &Path, trusted: bool, path: &OsStr) -> Discovery {
             }
         })
         .collect();
-    if !directories
-        .iter()
-        .any(|dir| executable(&dir.join("node")).is_some())
+    if (trusted
+        && !directories
+            .iter()
+            .any(|dir| executable(&dir.join("node")).is_some()))
+        || (!trusted && external_node(&root, &safe_path).is_none())
     {
         return Discovery::NotFound("Node.js is not on PATH".into());
     }
@@ -67,6 +75,23 @@ pub fn discover(project: &Path, trusted: bool, path: &OsStr) -> Discovery {
         reason = "The PATH language server has no usable TypeScript of its own";
     }
     Discovery::NotFound(reason.into())
+}
+
+pub(crate) fn external_path(root: &Path, path: &OsStr) -> std::ffi::OsString {
+    std::env::join_paths(
+        std::env::split_paths(path)
+            .filter(|p| p.is_absolute())
+            .filter_map(|p| p.canonicalize().ok())
+            .filter(|p| p.is_dir() && !p.starts_with(root)),
+    )
+    .unwrap_or_default()
+}
+
+pub(crate) fn external_node(root: &Path, path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .filter_map(|dir| executable(&dir.join("node")))
+        .find(|node| !node.starts_with(root))
 }
 
 fn executable(path: &Path) -> Option<PathBuf> {

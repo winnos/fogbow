@@ -235,3 +235,28 @@ fn non_executable_path_entries_are_not_servers() {
     .unwrap();
     assert!(matches!(fixture.discover(false), Discovery::NotFound(_)));
 }
+
+#[test]
+fn untrusted_empty_path_cannot_search_the_launch_directory() {
+    if let Some(root) = std::env::var_os("TEMPEST_EMPTY_PATH_ROOT") {
+        assert!(external_node(Path::new(&root), OsStr::new("")).is_none());
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.node();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "discovery::tests::untrusted_empty_path_cannot_search_the_launch_directory",
+            "--nocapture",
+        ])
+        .current_dir(&fixture.bin)
+        .env("TEMPEST_EMPTY_PATH_ROOT", &fixture.project)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}

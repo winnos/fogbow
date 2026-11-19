@@ -55,6 +55,7 @@ pub enum Event {
 }
 pub struct Options {
     pub root: PathBuf,
+    pub path: std::ffi::OsString,
     pub root_uri: String,
     pub memory_limit_mb: u32,
     pub trace: Option<TraceSink>,
@@ -63,6 +64,7 @@ impl Options {
     pub fn new(root: PathBuf, root_uri: String) -> Self {
         Self {
             root,
+            path: std::env::var_os("PATH").unwrap_or_default(),
             root_uri,
             memory_limit_mb: memory_limit(
                 std::env::var("TEMPEST_TSSERVER_MAX_MEMORY_MB")
@@ -203,6 +205,39 @@ enum End {
     Failed(String),
 }
 
+fn launch_command(
+    found: &Found,
+    root: &std::path::Path,
+    path: &std::ffi::OsStr,
+) -> std::io::Result<Command> {
+    let mut command = if found.forced_tsserver_path.is_some() {
+        let root = root.canonicalize()?;
+        let path = crate::discovery::external_path(&root, path);
+        let node = crate::discovery::external_node(&root, &path)
+            .ok_or_else(|| std::io::Error::other("No external Node.js on PATH"))?;
+        let script = found.command.canonicalize()?;
+        if script.starts_with(&root) {
+            return Err(std::io::Error::other(
+                "Language server is inside untrusted folder",
+            ));
+        }
+        let mut command = Command::new(node);
+        command
+            .arg(&script)
+            .current_dir(script.parent().unwrap())
+            .env("PATH", path)
+            .env_remove("NODE_OPTIONS")
+            .env_remove("NODE_PATH");
+        command
+    } else {
+        let mut command = Command::new(&found.command);
+        command.current_dir(root).env("PATH", path);
+        command
+    };
+    command.arg("--stdio");
+    Ok(command)
+}
+
 async fn supervise(
     id: ServerId,
     discovery: Discovery,
@@ -222,9 +257,14 @@ async fn supervise(
     };
     for generation in 1..=2 {
         state(State::Starting);
-        let mut child = match Command::new(&found.command)
-            .arg("--stdio")
-            .current_dir(&options.root)
+        let mut command = match launch_command(&found, &options.root, &options.path) {
+            Ok(command) => command,
+            Err(error) => {
+                state(State::Stopped(error.to_string()));
+                return;
+            }
+        };
+        let mut child = match command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

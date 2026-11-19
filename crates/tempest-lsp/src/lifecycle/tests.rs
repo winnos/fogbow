@@ -559,3 +559,59 @@ fn handshake_rejects_an_unsupported_position_encoding() {
         );
     });
 }
+
+#[test]
+fn untrusted_launch_excludes_project_interpreters_and_relative_path() {
+    use std::os::unix::fs::PermissionsExt;
+    run(async {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        let tools = project.join("tools");
+        let external = temp.path().join("external");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        let marker = project.join("executed");
+        let fake = tools.join("node");
+        std::fs::write(&fake, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let node = std::process::Command::new("which")
+            .arg("node")
+            .output()
+            .unwrap();
+        let node = PathBuf::from(String::from_utf8(node.stdout).unwrap().trim())
+            .canonicalize()
+            .unwrap();
+        std::os::unix::fs::symlink(node, external.join("node")).unwrap();
+        let script = external.join("typescript-language-server");
+        std::fs::write(&script, "#!/usr/bin/env node\nconsole.log(JSON.stringify({cwd:process.cwd(),path:process.env.PATH}));\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::join_paths([
+            PathBuf::from("tools"),
+            tools,
+            external.clone(),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+        ])
+        .unwrap();
+        let found = Found {
+            command: script,
+            forced_tsserver_path: Some(external.join("tsserver.js")),
+        };
+        let output = launch_command(&found, &project, &path)
+            .unwrap()
+            .output()
+            .await
+            .unwrap();
+        assert!(!marker.exists(), "project-owned node executed");
+        assert!(output.status.success());
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            !Path::new(result["cwd"].as_str().unwrap())
+                .starts_with(project.canonicalize().unwrap())
+        );
+        for entry in std::env::split_paths(std::ffi::OsStr::new(result["path"].as_str().unwrap())) {
+            assert!(entry.is_absolute());
+            assert!(!entry.starts_with(project.canonicalize().unwrap()));
+        }
+    });
+}
