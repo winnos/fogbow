@@ -1,6 +1,7 @@
 //! Application state independent of the rendering toolkit.
 pub mod actions;
 pub mod focus;
+pub mod fuzzy;
 pub mod scenes;
 pub mod theme;
 
