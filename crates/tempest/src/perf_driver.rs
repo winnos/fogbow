@@ -43,8 +43,8 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
             }
             measurement::memory("interactive");
-            if scene == "perf-file" || scene == "perf-busy" {
-                let path = if scene == "perf-busy" {
+            if scene == "perf-file" || scene == "perf-busy" || scene == "perf-palette" {
+                let path = if scene == "perf-busy" || scene == "perf-palette" {
                     "src/compiler/checker.ts".into()
                 } else {
                     std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path")
@@ -88,6 +88,65 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     if Instant::now() >= deadline {
                         fail("first submitted file text");
                     }
+                }
+                if scene == "perf-palette" {
+                    for (binding, phase) in [
+                        (
+                            "cmd-shift-p",
+                            tempest_ui::state::measurement::PickerPhase::Palette,
+                        ),
+                        (
+                            "cmd-p",
+                            tempest_ui::state::measurement::PickerPhase::QuickOpen,
+                        ),
+                    ] {
+                        cx.update(|window, cx| {
+                            require_foreground(window);
+                            measurement::record(|m| m.picker_phase = Some(phase));
+                            window.dispatch_keystroke(gpui::Keystroke::parse(binding).unwrap(), cx);
+                        })
+                        .ok();
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(2))
+                                .await;
+                            if cx
+                                .update(|_, cx| view.read(cx).picker_ready())
+                                .unwrap_or(false)
+                            {
+                                break;
+                            }
+                            if Instant::now() >= deadline {
+                                fail("picker and file index");
+                            }
+                        }
+                        cx.update(|window, _| picker_frame(window, 0)).ok();
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(2))
+                                .await;
+                            let count = measurement::record(|m| match phase {
+                                tempest_ui::state::measurement::PickerPhase::Palette => {
+                                    m.palette_keystroke_samples.len()
+                                }
+                                tempest_ui::state::measurement::PickerPhase::QuickOpen => {
+                                    m.quick_open_keystroke_samples.len()
+                                }
+                            })
+                            .unwrap_or(0);
+                            if count >= 100 {
+                                break;
+                            }
+                            if Instant::now() >= deadline {
+                                fail("100 submitted picker keys per phase");
+                            }
+                        }
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    cx.update(|_, cx| cx.quit()).ok();
+                    return;
                 }
                 let horizontal = path == "perf/min.js";
                 if horizontal {
@@ -385,4 +444,19 @@ fn require_foreground(window: &Window) {
         eprintln!("tempest-perf-failed: foreground lost before scripted input");
         std::process::exit(1);
     }
+}
+
+fn picker_frame(window: &mut Window, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let stroke = if key.is_multiple_of(2) {
+            "a"
+        } else {
+            "backspace"
+        };
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        if key + 1 < 100 {
+            picker_frame(window, key + 1);
+        }
+    });
 }

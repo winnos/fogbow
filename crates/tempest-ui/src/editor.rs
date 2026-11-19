@@ -970,7 +970,14 @@ impl Element for EditorElement {
             if layout.coloured {
                 m.syntax_drawn(document, at);
             }
-            m.edit_painted((document, self.version.0, self.version.1), at);
+            m.edit_painted(
+                crate::state::measurement::Target::Document(
+                    document,
+                    self.version.0,
+                    self.version.1,
+                ),
+                at,
+            );
         });
         let owner = self.owner.clone();
         let hitbox = layout.hitbox.clone();

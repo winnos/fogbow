@@ -46,10 +46,53 @@ pub struct FileTiming {
     pub text: Option<f64>,
     pub coloured: Option<f64>,
 }
+/// A query revision cannot be satisfied by a document's paint stamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Document(u64, u64, u64),
+    LineInput {
+        session: u64,
+        revision: u64,
+        generation: u64,
+    },
+}
+impl From<(u64, u64, u64)> for Target {
+    fn from((document, version, generation): (u64, u64, u64)) -> Self {
+        Self::Document(document, version, generation)
+    }
+}
+impl Target {
+    fn painted_by(self, painted: Self) -> bool {
+        match (self, painted) {
+            (Self::Document(id, version, generation), Self::Document(other, newer, composed)) => {
+                id == other && (version, generation) <= (newer, composed)
+            }
+            (
+                Self::LineInput {
+                    session,
+                    revision,
+                    generation,
+                },
+                Self::LineInput {
+                    session: other,
+                    revision: newer,
+                    generation: composed,
+                },
+            ) => session == other && (revision, generation) <= (newer, composed),
+            _ => false,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerPhase {
+    Palette,
+    QuickOpen,
+}
 #[derive(Debug)]
 struct PendingKey {
     start: f64,
-    target: (u64, u64, u64),
+    target: Target,
+    phase: Option<PickerPhase>,
     painted: Vec<f64>,
 }
 #[derive(Debug, Default, Serialize)]
@@ -75,6 +118,13 @@ pub struct Measurement {
     pub refresh_ms: Option<f64>,
     pub input_samples: Vec<f64>,
     pub keystroke_samples: Vec<f64>,
+    pub palette_keystroke_samples: Vec<f64>,
+    pub quick_open_keystroke_samples: Vec<f64>,
+    pub quick_open_results_max_ms: Option<f64>,
+    #[serde(skip)]
+    pub picker_phase: Option<PickerPhase>,
+    #[serde(skip)]
+    pending_results: Vec<(Target, f64)>,
     pub window_focus: Vec<(f64, bool)>,
     #[serde(skip)]
     pending_keys: Vec<PendingKey>,
@@ -111,7 +161,18 @@ impl Measurement {
                 .count(),
         )
     }
-    pub fn edited(&mut self, start: f64, target: (u64, u64, u64)) {
+    pub fn edited(&mut self, start: f64, target: impl Into<Target>) {
+        let target = target.into();
+        let phase = matches!(target, Target::LineInput { .. })
+            .then_some(self.picker_phase)
+            .flatten();
+        if phase == Some(PickerPhase::QuickOpen) {
+            if let Some(entry) = self.pending_results.iter_mut().find(|(_, at)| *at == start) {
+                entry.0 = target;
+            } else {
+                self.pending_results.push((target, start));
+            }
+        }
         if let Some(key) = self.pending_keys.iter_mut().find(|key| key.start == start) {
             key.target = target;
             key.painted.clear();
@@ -119,19 +180,28 @@ impl Measurement {
             self.pending_keys.push(PendingKey {
                 start,
                 target,
+                phase,
                 painted: Vec::new(),
             });
         }
     }
-    pub fn edit_painted(&mut self, target: (u64, u64, u64), at: f64) {
+    pub fn edit_painted(&mut self, target: impl Into<Target>, at: f64) {
+        let target = target.into();
         for key in &mut self.pending_keys {
-            if key.target.0 == target.0
-                && (key.target.1, key.target.2) <= (target.1, target.2)
-                && key.start <= at
-            {
+            if key.target.painted_by(target) && key.start <= at {
                 key.painted.push(at);
             }
         }
+    }
+    pub fn results_applied(&mut self, target: Target, at: f64) {
+        self.pending_results.retain(|(pending, start)| {
+            if *pending == target {
+                let elapsed = at - start;
+                self.quick_open_results_max_ms =
+                    Some(self.quick_open_results_max_ms.unwrap_or(0.).max(elapsed));
+            }
+            !pending.painted_by(target)
+        });
     }
     pub fn text_drawn(&mut self, document: u64, at: f64) {
         if self
@@ -171,7 +241,12 @@ impl Measurement {
                 .iter()
                 .any(|at| *at >= draw_start && *at <= submitted)
             {
-                self.keystroke_samples.push(submitted - key.start);
+                let elapsed = submitted - key.start;
+                match key.phase {
+                    Some(PickerPhase::Palette) => self.palette_keystroke_samples.push(elapsed),
+                    Some(PickerPhase::QuickOpen) => self.quick_open_keystroke_samples.push(elapsed),
+                    None => self.keystroke_samples.push(elapsed),
+                }
                 false
             } else {
                 key.painted.retain(|at| *at > submitted);
@@ -426,5 +501,55 @@ mod busy_window_tests {
             record["definition_requests"],
             serde_json::json!([[20., null]])
         );
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+    fn query(session: u64, revision: u64, generation: u64) -> Target {
+        Target::LineInput {
+            session,
+            revision,
+            generation,
+        }
+    }
+    #[test]
+    fn line_input_key_finishes_on_the_frame_that_painted_its_revision() {
+        let mut m = Measurement {
+            picker_phase: Some(PickerPhase::Palette),
+            ..Default::default()
+        };
+        m.edited(10., query(1, 2, 1));
+        m.edit_painted(query(1, 1, 1), 12.);
+        m.edit_painted(query(2, 2, 1), 12.);
+        m.submitted(11., 13., None, None);
+        assert!(m.palette_keystroke_samples.is_empty());
+        m.edit_painted(query(1, 2, 1), 15.);
+        m.edit_painted(query(1, 3, 0), 18.);
+        m.submitted(14., 16., None, None);
+        assert_eq!(m.palette_keystroke_samples, [6.]);
+        m.picker_phase = Some(PickerPhase::QuickOpen);
+        m.edited(20., query(2, 1, 0));
+        m.edit_painted(query(2, 1, 0), 22.);
+        m.results_applied(query(2, 1, 0), 23.);
+        m.submitted(21., 24., None, None);
+        assert_eq!(m.quick_open_keystroke_samples, [4.]);
+        assert_eq!(m.quick_open_results_max_ms, Some(3.));
+        assert!(m.keystroke_samples.is_empty());
+    }
+    #[test]
+    fn editor_paint_alone_does_not_finish_a_palette_key() {
+        let mut m = Measurement {
+            picker_phase: Some(PickerPhase::Palette),
+            ..Default::default()
+        };
+        m.edited(10., query(1, 2, 0));
+        m.edit_painted(Target::Document(0, 2, 0), 12.);
+        m.edit_painted(Target::Document(1, 2, 0), 12.);
+        m.submitted(11., 14., None, None);
+        assert!(m.palette_keystroke_samples.is_empty());
+        assert!(m.keystroke_samples.is_empty());
+        assert_eq!(m.pending_keys.len(), 1);
     }
 }

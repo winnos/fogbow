@@ -33,6 +33,14 @@ pub(crate) struct FileSession {
     pub request: u64,
 }
 impl Foundation {
+    pub fn picker_ready(&self) -> bool {
+        self.popup.as_ref().is_some_and(|popup| {
+            popup
+                .files
+                .as_ref()
+                .is_none_or(|files| files.shown_index.is_some())
+        })
+    }
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut context = self.action_context();
         // Switching providers preserves the context behind the query.
@@ -379,6 +387,18 @@ impl Foundation {
                 .is_none_or(|input| input.text() != result.query())
         {
             return;
+        }
+        if let Some(input) = &self.line_input {
+            crate::measurement::record(|m| {
+                m.results_applied(
+                    crate::state::measurement::Target::LineInput {
+                        session,
+                        revision: input.revision,
+                        generation: self.input.composition_generation,
+                    },
+                    crate::measurement::now(),
+                )
+            });
         }
         files.shown_index = Some(index);
         popup.state = result;
@@ -989,6 +1009,17 @@ pub(crate) fn paint_query(
                 caret_color,
             ));
         }
+    });
+    let at = crate::measurement::now();
+    crate::measurement::record(|m| {
+        m.edit_painted(
+            crate::state::measurement::Target::LineInput {
+                session: view.popup_generation,
+                revision: input.revision,
+                generation: view.input.composition_generation,
+            },
+            at,
+        )
     });
     text_bounds
 }

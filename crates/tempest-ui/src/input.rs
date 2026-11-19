@@ -54,7 +54,11 @@ impl Foundation {
             crate::measurement::record(|m| {
                 m.edited(
                     start,
-                    (0, input.revision, self.input.composition_generation),
+                    crate::state::measurement::Target::LineInput {
+                        session: self.popup_generation,
+                        revision: input.revision,
+                        generation: self.input.composition_generation,
+                    },
                 )
             });
         } else if let Some(doc) = self.documents.active() {

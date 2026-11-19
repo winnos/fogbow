@@ -31,6 +31,12 @@ pub struct Scene {
 }
 pub const SCENES: &[Scene] = &[
     Scene {
+        name: "perf-palette",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
         name: "status-not-found",
         tree_required: false,
         tooltip_required: false,
