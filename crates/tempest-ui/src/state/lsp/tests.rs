@@ -356,3 +356,27 @@ fn shutdown_is_bounded_when_a_ready_peer_stops_reading() {
         }
     });
 }
+
+#[test]
+fn stale_protocol_diagnostics_are_dropped_before_local_version_mapping() {
+    runtime().block_on(async {
+        let fixture=Fixture::new(false);
+        let command=fixture.root.join("node_modules/.bin/typescript-language-server");
+        let source=std::fs::read_to_string(&command).unwrap().replace(
+            "send(dict(method='textDocument/publishDiagnostics', params=dict(uri=doc['uri'], version=doc['version'], diagnostics=[diagnostic])))",
+            "old=dict(diagnostic, message='stale')\n        send(dict(method='textDocument/publishDiagnostics', params=dict(uri=doc['uri'], version=doc['version']-1, diagnostics=[old])))\n        send(dict(method='textDocument/publishDiagnostics', params=dict(uri=doc['uri'], version=doc['version'], diagnostics=[diagnostic])))"
+        );
+        std::fs::write(command,source).unwrap();
+        let path=fixture.root.join("a.ts");
+        std::fs::write(&path,"abc").unwrap();
+        let key=DocumentKey::new(path).unwrap();
+        let (session,mut rx)=Session::start(fixture.root.clone(),true,fixture.environment.clone());
+        session.send(Command::Open{key,language:"typescript".into(),buffer:Buffer::new("abc"),version:42});
+        let (message,local)=loop {
+            if let Event::Diagnostics{batch,local,..}=next(&mut rx).await {break (batch.diagnostics[0].message.clone(),local);}
+        };
+        session.shutdown().await;
+        assert_eq!(message,"real framed diagnostic");
+        assert_eq!(local,42);
+    });
+}

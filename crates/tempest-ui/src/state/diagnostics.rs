@@ -1,0 +1,307 @@
+//! Per-document, per-server byte decorations and diagnostic hover decisions.
+use super::{
+    documents::DocumentId,
+    theme::{Color, Colors},
+    tooltip::Rect,
+};
+use std::{ops::Range, sync::Arc};
+use tempest_lsp::{
+    diagnostics::Batch,
+    lifecycle::{Encoding, ServerId},
+};
+use tempest_text::{AppliedTransaction, Buffer};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+    Hint,
+}
+impl Severity {
+    pub fn from_protocol(value: Option<u32>) -> Self {
+        match value {
+            Some(2) => Self::Warning,
+            Some(3) => Self::Info,
+            Some(4) => Self::Hint,
+            _ => Self::Error,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Error => "Error",
+            Self::Warning => "Warning",
+            Self::Info => "Information",
+            Self::Hint => "Hint",
+        }
+    }
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Error => "icons/circle-x.svg",
+            Self::Warning => "icons/triangle-exclamation-point.svg",
+            Self::Info => "icons/info.svg",
+            Self::Hint => "icons/lightbulb.svg",
+        }
+    }
+    pub fn color(self, colors: &Colors) -> Color {
+        match self {
+            Self::Error => colors.diag_error,
+            Self::Warning => colors.diag_warning,
+            Self::Info => colors.diag_info,
+            Self::Hint => colors.diag_hint,
+        }
+    }
+    pub fn decoration_style(self) -> Underline {
+        match self {
+            Self::Error | Self::Warning => Underline::Wavy,
+            Self::Info => Underline::Straight,
+            Self::Hint => Underline::Dotted,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Underline {
+    Wavy,
+    Straight,
+    Dotted,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub server: ServerId,
+    pub range: Range<usize>,
+    pub severity: Severity,
+    pub source: Option<String>,
+    pub code: Option<String>,
+    pub message: String,
+}
+impl Diagnostic {
+    pub fn header_detail(&self) -> String {
+        [self.source.as_deref(), self.code.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+#[derive(Default)]
+pub struct Diagnostics {
+    pub entries: Arc<Vec<Diagnostic>>,
+}
+impl Diagnostics {
+    /// The owning document supplies its canonical key and local version before this boundary.
+    pub fn receive(
+        &mut self,
+        batch: Batch,
+        local: u64,
+        current: u64,
+        buffer: &Buffer,
+        encoding: Encoding,
+    ) -> bool {
+        if batch.version.is_some() && local != current {
+            return false;
+        }
+        let mut entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|d| d.server != batch.server)
+            .cloned()
+            .collect();
+        entries.extend(batch.diagnostics.into_iter().map(|d| {
+            let start = encoding.byte(buffer, d.range.start);
+            let end = encoding.byte(buffer, d.range.end).max(start);
+            Diagnostic {
+                server: batch.server,
+                range: start..end,
+                severity: Severity::from_protocol(d.severity),
+                source: d.source,
+                code: d.code.map(|code| match code {
+                    serde_json::Value::String(text) => text,
+                    other => other.to_string(),
+                }),
+                message: d.message,
+            }
+        }));
+        entries.sort_by_key(|d| (d.range.start, d.severity, d.server.0));
+        self.entries = Arc::new(entries);
+        true
+    }
+    pub fn edited(&mut self, records: &[AppliedTransaction]) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let entries = Arc::make_mut(&mut self.entries);
+        for record in records {
+            for edit in &record.edits {
+                for d in entries.iter_mut() {
+                    let shift = |byte: usize| edit.new_range.end + (byte - edit.old_range.end);
+                    if d.range.end <= edit.old_range.start {
+                        continue;
+                    }
+                    if d.range.start >= edit.old_range.end {
+                        d.range = shift(d.range.start)..shift(d.range.end);
+                    } else {
+                        if d.range.start >= edit.old_range.start {
+                            d.range.start = edit.new_range.end;
+                        }
+                        d.range.end = if d.range.end > edit.old_range.end {
+                            shift(d.range.end)
+                        } else {
+                            edit.old_range.start
+                        };
+                    }
+                }
+                entries.retain(|d| {
+                    d.range.start <= d.range.end
+                        && (!d.range.is_empty() || edit.old_range.is_empty())
+                });
+            }
+        }
+    }
+}
+pub fn gutter_marker(entries: &[Diagnostic], buffer: &Buffer, line: usize) -> Option<Severity> {
+    entries
+        .iter()
+        .filter(|d| {
+            buffer.byte_to_line(d.range.start) <= line
+                && buffer.byte_to_line(d.range.end.saturating_sub(1).max(d.range.start)) >= line
+        })
+        .map(|d| d.severity)
+        .min()
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub document: DocumentId,
+    pub version: u64,
+    pub diagnostic: Diagnostic,
+    pub bounds: Rect,
+}
+#[derive(Default)]
+pub struct Hover {
+    target: Option<Target>,
+    since: u64,
+    left: Option<u64>,
+    visible: bool,
+}
+impl Hover {
+    pub fn point(&mut self, target: Option<Target>, over_card: bool, now: u64) -> bool {
+        if over_card && self.visible {
+            self.left = None;
+            return false;
+        }
+        if let Some(target) = target {
+            let same = self.target.as_ref().is_some_and(|old| {
+                old.document == target.document
+                    && old.version == target.version
+                    && old.diagnostic == target.diagnostic
+            });
+            if !same {
+                self.since = now;
+                self.visible = false;
+            }
+            let schedule = !same;
+            self.target = Some(target);
+            self.left = None;
+            return schedule;
+        } else if self.target.is_some() && self.left.is_none() {
+            self.left = Some(now);
+            return true;
+        }
+        false
+    }
+    pub fn tick(&mut self, now: u64, delay: u64, hide_delay: u64) {
+        if self
+            .left
+            .is_some_and(|left| now.saturating_sub(left) >= hide_delay)
+        {
+            self.hide();
+        } else if self.left.is_none()
+            && self.target.is_some()
+            && now.saturating_sub(self.since) >= delay
+        {
+            self.visible = true;
+        }
+    }
+    pub fn hide(&mut self) {
+        *self = Self::default();
+    }
+    pub fn target(&self) -> Option<&Target> {
+        self.target.as_ref()
+    }
+    pub fn visible(&self) -> Option<&Target> {
+        self.target.as_ref().filter(|_| self.visible)
+    }
+}
+pub fn place_hover(
+    anchor: Rect,
+    panel: [f32; 2],
+    viewport: [f32; 2],
+    offset: f32,
+    gap: f32,
+    margin: f32,
+) -> [f32; 2] {
+    super::tooltip::place(
+        Rect {
+            x: anchor.x - offset,
+            ..anchor
+        },
+        panel,
+        viewport,
+        gap,
+        margin,
+    )
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    pub code: bool,
+}
+/// Keep the server's quotes and whitespace; quoted type names get the code face.
+pub fn message_pieces(line: &str) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut quoted = None;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if let Some(quote) = quoted {
+            if c == quote && !escaped {
+                pieces.push(Piece {
+                    text: line[start..i + c.len_utf8()].into(),
+                    code: true,
+                });
+                start = i + c.len_utf8();
+                quoted = None;
+            }
+            escaped = c == '\\' && !escaped;
+        } else if matches!(c, '\'' | '"' | '\u{60}')
+            && !line[..i]
+                .chars()
+                .next_back()
+                .is_some_and(|previous| previous.is_alphanumeric() || previous == '_')
+        {
+            if start < i {
+                pieces.push(Piece {
+                    text: line[start..i].into(),
+                    code: false,
+                });
+            }
+            start = i;
+            quoted = Some(c);
+            escaped = false;
+        } else if c.is_whitespace() {
+            pieces.push(Piece {
+                text: line[start..i + c.len_utf8()].into(),
+                code: false,
+            });
+            start = i + c.len_utf8();
+        }
+    }
+    if start < line.len() {
+        pieces.push(Piece {
+            text: line[start..].into(),
+            code: false,
+        });
+    }
+    pieces
+}
+#[cfg(test)]
+mod tests;

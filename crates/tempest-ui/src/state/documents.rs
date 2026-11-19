@@ -34,6 +34,7 @@ pub struct Document {
     pub mode: super::file_policy::FileMode,
     pub valid_utf8: bool,
     pub syntax: super::syntax::DocumentSyntax,
+    pub diagnostics: super::diagnostics::Diagnostics,
     pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
 }
 impl Document {
@@ -83,6 +84,7 @@ impl Document {
         if changes != 0 {
             self.dirty = self.history.version() != self.saved_history_version;
             self.version += changes as u64;
+            self.diagnostics.edited(&records);
             if let Some(pending) = &mut self.lsp_edits {
                 pending.extend(records.iter().filter(|r| !r.edits.is_empty()).cloned());
             }
@@ -148,6 +150,7 @@ impl Documents {
             mode: Default::default(),
             valid_utf8: false,
             syntax: Default::default(),
+            diagnostics: Default::default(),
             lsp_edits: None,
         });
         self.active = Some(id);

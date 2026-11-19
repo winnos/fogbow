@@ -21,6 +21,9 @@ pub struct Foundation {
     specimen: bool,
     font_sample_recorded: bool,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
+    pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
+    pub(crate) diagnostic_targets: Vec<crate::state::diagnostics::Target>,
+    pub(crate) diagnostic_card_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) lsp_environment: crate::state::lsp::Environment,
     pub(crate) lsp_shutdown_started: bool,
     pub(crate) lsp_session: Option<crate::state::lsp::Session>,
@@ -68,6 +71,9 @@ impl Foundation {
             dialog: None,
             folder_trust: None,
             lsp_environment: Default::default(),
+            diagnostic_hover: Default::default(),
+            diagnostic_targets: Vec::new(),
+            diagnostic_card_bounds: Default::default(),
             lsp_session: None,
             lsp_shutdown_started: false,
             lsp_status: Default::default(),
@@ -372,6 +378,7 @@ pub fn navigation_button(id: ActionId, adapter: &ThemeAdapter) -> Stateful<Div> 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_language_server(cx);
+        self.validate_diagnostic_hover();
         let _span = crate::measurement::WorkSpan::new("shell.build");
         let a = cx.global::<ThemeAdapter>();
         if self.specimen {
@@ -489,8 +496,21 @@ impl Render for Foundation {
                     this.input.key_started = None;
                 }))
             })
-            .on_hover(cx.listener(|this, hovered, _, cx| {
+            .on_hover(cx.listener(|this, hovered, window, cx| {
                 if !hovered {
+                    // An occluding child can stop hovering the parent while
+                    // the pointer is still inside the diagnostic card.
+                    let position = window.mouse_position();
+                    if this.diagnostic_hover.visible().is_some()
+                        && this
+                            .diagnostic_card_bounds
+                            .get()
+                            .contains(position.x.into(), position.y.into())
+                    {
+                        this.hover_diagnostic_at(position.x.into(), position.y.into(), cx);
+                    } else {
+                        this.hover_diagnostic_at(f32::NEG_INFINITY, f32::NEG_INFINITY, cx);
+                    }
                     this.hover_tooltip(None, cx);
                 }
             }))
@@ -510,6 +530,7 @@ impl Render for Foundation {
                     cx.notify();
                     return;
                 }
+                this.hover_diagnostic_at(event.position.x.into(), event.position.y.into(), cx);
                 let id = this
                     .tooltips
                     .target_at(event.position.x.into(), event.position.y.into());
@@ -531,6 +552,7 @@ impl Render for Foundation {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.tooltips.hide_on_input();
+                this.diagnostic_hover.hide();
                 cx.notify();
                 if this.menu.is_some() {
                     let effect = this.menu.as_mut().unwrap().state.key(&event.keystroke.key);
@@ -652,6 +674,7 @@ impl Render for Foundation {
                             }),
                     ),
             )
+            .children(self.render_diagnostic_hover(a, cx))
             .children(self.render_menu(a, cx))
             .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))
             .when_some(self.dialog.as_ref(), |el, dialog| {

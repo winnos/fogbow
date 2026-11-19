@@ -64,6 +64,13 @@ impl Foundation {
                                         this.lsp_versions.insert((server, key), (local, protocol));
                                     }
                                 }
+                                Event::Diagnostics {
+                                    batch,
+                                    key,
+                                    local,
+                                    buffer,
+                                    encoding,
+                                } => this.receive_diagnostics(key, batch, local, buffer, encoding),
                                 Event::Error(error) => eprintln!("tempest-lsp-failed: {error}"),
                                 Event::Progress(progress) if !progress.done => {
                                     crate::measurement::record(|m| {

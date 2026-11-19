@@ -24,6 +24,7 @@ pub fn start(
         let mut collector = collector;
         let mut submitted = None;
         let mut steps_arranged = false;
+        let mut diagnostic_hover_arranged = false;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -64,9 +65,12 @@ pub fn start(
                     true
                 })).unwrap_or(false);
             }
+            if scene.name == "main" && steps_arranged && !diagnostic_hover_arranged {
+                diagnostic_hover_arranged = cx.update(|_,cx|view.update(cx,|view,cx|view.arrange_diagnostic_hover(cx))).unwrap_or(false);
+            }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
-            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (scene.name != "main" || view.read(cx).language_server_settled()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (scene.name != "main" || (view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"] && view.read(cx).diagnostic_hover_visible())) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());

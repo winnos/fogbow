@@ -1,4 +1,6 @@
 //! Viewport-only editor layout over shared rope snapshots and bounded shaped segments.
+mod diagnostics;
+
 use crate::state::editor::{
     LONG_LINE_BYTES, LineSegments, Segment, display_byte, expand_tabs, expand_tabs_at, source_byte,
 };
@@ -26,6 +28,7 @@ pub(crate) struct EditorElement {
     version: (u64, u64),
     marked: Option<std::ops::Range<usize>>,
     syntax: Arc<Vec<tempest_syntax::Span>>,
+    diagnostics: Arc<Vec<crate::state::diagnostics::Diagnostic>>,
 }
 #[derive(Clone)]
 struct TextSegment {
@@ -100,6 +103,7 @@ impl Foundation {
         let doc = self.documents.active()?;
         let (buffer, selections) = self.visible_snapshot()?;
         let mut syntax = doc.syntax.spans.clone();
+        let mut diagnostics = doc.diagnostics.entries.clone();
         if let Some(composition) = self.composition() {
             let mut original = doc.buffer.as_ref()?.snapshot();
             let mut selections = doc.selections.clone();
@@ -108,6 +112,11 @@ impl Foundation {
                 .apply(&mut original, &mut selections)
             {
                 tempest_syntax::shift_spans(Arc::make_mut(&mut syntax), &record);
+                let mut preview = crate::state::diagnostics::Diagnostics {
+                    entries: diagnostics,
+                };
+                preview.edited(&[record]);
+                diagnostics = preview.entries;
             }
         }
         Some(EditorElement {
@@ -123,6 +132,7 @@ impl Foundation {
                 .composition()
                 .map(|c| c.range.start..c.range.start + c.text.len()),
             syntax,
+            diagnostics,
         })
     }
     pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
@@ -154,6 +164,7 @@ impl Foundation {
         }
     }
     pub fn scroll_editor(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.diagnostic_hover.hide();
         if let Some(doc) = self.documents.active() {
             doc.viewport.borrow_mut().scroll_to(x, y);
             cx.notify();
@@ -646,6 +657,7 @@ impl Element for EditorElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let mut diagnostic_targets = Vec::new();
         cx.update_global::<ThemeAdapter, _>(|a, cx| {
             let s = &a.scales;
             let c = &a.theme.color;
@@ -737,6 +749,18 @@ impl Element for EditorElement {
                                     )
                                     .expect("editor glyph paint");
                             }
+                            diagnostic_targets.extend(diagnostics::paint_row(
+                                row,
+                                &self.diagnostics,
+                                diagnostics::Geometry {
+                                    document: self.document,
+                                    version: self.version.0,
+                                    origin: point(x, y),
+                                    clip: text_bounds,
+                                },
+                                a,
+                                window,
+                            ));
                             if let Some(mark) = &self.marked {
                                 let start = mark.start.max(row.start);
                                 let end = mark.end.min(row.start + row.len);
@@ -777,6 +801,13 @@ impl Element for EditorElement {
                 for row in &layout.rows {
                     let y = origin.y
                         + length(layout.top + row.index as f32 * layout.line_height - scroll_y);
+                    if let Some(severity) = crate::state::diagnostics::gutter_marker(
+                        &self.diagnostics,
+                        &self.buffer,
+                        row.index,
+                    ) {
+                        diagnostics::paint_marker(severity, point(origin.x, y), a, window);
+                    }
                     row.number
                         .paint(
                             point(
@@ -843,7 +874,8 @@ impl Element for EditorElement {
             drop(v);
         });
         self.owner.update(cx, |this, _| {
-            this.input.bounds = Some((self.document, bounds))
+            this.input.bounds = Some((self.document, bounds));
+            this.diagnostic_targets = diagnostic_targets;
         });
         if self.focused {
             let focus = self.owner.read(cx).focus_handle.clone();
@@ -877,6 +909,7 @@ impl Element for EditorElement {
                     if this.dialog.is_some() || this.menu.is_some() {
                         return;
                     }
+                    this.diagnostic_hover.hide();
                     if let Some(doc) = this.documents.active() {
                         let mut v = doc.viewport.borrow_mut();
                         let (x, y) = (v.x - f32::from(delta.x), v.y - f32::from(delta.y));

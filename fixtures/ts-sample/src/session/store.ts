@@ -39,3 +39,9 @@ export class SessionStore {
     for (const [id, s] of this.#cache) {
       if (s.expiresAt <= now) {
         this.#cache.delete(id);
+        removed++;
+      }
+    }
+    return removed;
+  }
+}

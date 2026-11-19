@@ -1,0 +1,211 @@
+use super::*;
+use tempest_lsp::sync::{Position, Range as ProtocolRange};
+use tempest_text::{Change, SelectionSet, Transaction};
+fn batch(server: u64, severity: u32, start: usize, end: usize) -> Batch {
+    Batch {
+        server: ServerId(server),
+        uri: "file:///a.ts".into(),
+        version: Some(300),
+        diagnostics: vec![tempest_lsp::diagnostics::Diagnostic {
+            range: ProtocolRange {
+                start: Position {
+                    line: 0,
+                    character: start,
+                },
+                end: Position {
+                    line: 0,
+                    character: end,
+                },
+            },
+            severity: Some(severity),
+            source: Some("typescript".into()),
+            code: Some(serde_json::json!(2322)),
+            message: "Type 'string' is not assignable.\n  More details".into(),
+        }],
+    }
+}
+fn target() -> Target {
+    let mut store = Diagnostics::default();
+    store.receive(
+        batch(1, 1, 0, 3),
+        9,
+        9,
+        &Buffer::new("abc"),
+        Encoding::Utf16,
+    );
+    Target {
+        document: 1,
+        version: 9,
+        diagnostic: store.entries[0].clone(),
+        bounds: Rect {
+            x: 120.,
+            y: 50.,
+            width: 30.,
+            height: 20.,
+        },
+    }
+}
+#[test]
+fn diagnostics_for_stale_version_are_dropped() {
+    let buffer = Buffer::new("abc");
+    let mut store = Diagnostics::default();
+    assert!(store.receive(batch(1, 1, 0, 2), 9, 9, &buffer, Encoding::Utf16));
+    let before = store.entries.clone();
+    let mut empty = batch(1, 1, 0, 1);
+    empty.diagnostics.clear();
+    assert!(!store.receive(empty.clone(), 8, 9, &buffer, Encoding::Utf16));
+    assert_eq!(store.entries, before);
+    // Protocol counter300 is deliberately unrelated to local counter9.
+    empty.version = None;
+    assert!(store.receive(empty, 8, 9, &buffer, Encoding::Utf16));
+    assert!(store.entries.is_empty());
+}
+#[test]
+fn diagnostic_ranges_shift_across_later_edits() {
+    let mut buffer = Buffer::new("😀abc tail");
+    let mut store = Diagnostics::default();
+    store.receive(batch(1, 1, 2, 5), 0, 0, &buffer, Encoding::Utf16);
+    assert_eq!(store.entries[0].range, 4..7);
+    let mut selection = SelectionSet::caret(0);
+    for (range, text, expected) in [
+        (0..0, "tiếng ", 12..15),
+        (13..13, "X", 12..16),
+        (0..2, "", 10..14),
+    ] {
+        let tx = Transaction::new(
+            vec![Change::new(range, text)],
+            selection.clone(),
+            selection.clone(),
+        );
+        let record = tx.apply(&mut buffer, &mut selection).unwrap();
+        store.edited(&[record]);
+        assert_eq!(store.entries[0].range, expected);
+    }
+    let range = store.entries[0].range.clone();
+    let tx = Transaction::new(
+        vec![Change::new(range, "")],
+        selection.clone(),
+        selection.clone(),
+    );
+    store.edited(&[tx.apply(&mut buffer, &mut selection).unwrap()]);
+    assert!(store.entries.is_empty());
+}
+#[test]
+fn empty_batch_clears_only_its_server_and_highest_severity_wins() {
+    let buffer = Buffer::new("abc\ndef");
+    let mut store = Diagnostics::default();
+    store.receive(batch(1, 4, 0, 2), 0, 0, &buffer, Encoding::Utf16);
+    store.receive(batch(2, 2, 1, 3), 0, 0, &buffer, Encoding::Utf16);
+    assert_eq!(
+        gutter_marker(&store.entries, &buffer, 0),
+        Some(Severity::Warning)
+    );
+    store.receive(batch(3, 1, 0, 1), 0, 0, &buffer, Encoding::Utf16);
+    assert_eq!(
+        gutter_marker(&store.entries, &buffer, 0),
+        Some(Severity::Error)
+    );
+    let mut empty = batch(3, 1, 0, 0);
+    empty.diagnostics.clear();
+    store.receive(empty, 0, 0, &buffer, Encoding::Utf16);
+    assert_eq!(store.entries.len(), 2);
+    assert_eq!(
+        gutter_marker(&store.entries, &buffer, 0),
+        Some(Severity::Warning)
+    );
+    assert_eq!(gutter_marker(&store.entries, &buffer, 1), None);
+}
+#[test]
+fn gutter_marker_uses_highest_severity_on_the_line() {
+    let buffer = Buffer::new("abc\ndef\nghi");
+    let mut store = Diagnostics::default();
+    let mut value = batch(1, 3, 1, 0);
+    value.diagnostics[0].range.end = Position {
+        line: 2,
+        character: 0,
+    };
+    store.receive(value, 0, 0, &buffer, Encoding::Utf16);
+    assert_eq!(
+        gutter_marker(&store.entries, &buffer, 1),
+        Some(Severity::Info)
+    );
+    assert_eq!(gutter_marker(&store.entries, &buffer, 2), None);
+}
+#[test]
+fn hover_card_flips_above_when_it_would_cross_the_bottom() {
+    let anchor = Rect {
+        x: 120.,
+        y: 270.,
+        width: 30.,
+        height: 20.,
+    };
+    assert_eq!(
+        place_hover(anchor, [200., 80.], [500., 320.], 12., 4., 8.),
+        [108., 186.]
+    );
+    let anchor = Rect { y: 50., ..anchor };
+    assert_eq!(
+        place_hover(anchor, [200., 80.], [500., 320.], 12., 4., 8.),
+        [108., 74.]
+    );
+    assert_eq!(
+        place_hover(
+            Rect { x: 2., ..anchor },
+            [200., 80.],
+            [500., 320.],
+            12.,
+            4.,
+            8.
+        )[0],
+        8.
+    );
+}
+#[test]
+fn hover_card_header_shows_source_and_code() {
+    let t = target();
+    assert_eq!(t.diagnostic.header_detail(), "typescript · 2322");
+    assert_eq!(t.diagnostic.severity.label(), "Error");
+    let line = "Type 'number | \"3\"' is not assignable to 'number'.";
+    let pieces = message_pieces(line);
+    assert_eq!(
+        pieces.iter().map(|p| p.text.as_str()).collect::<String>(),
+        line
+    );
+    assert_eq!(
+        pieces
+            .iter()
+            .filter(|p| p.code)
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>(),
+        ["'number | \"3\"'", "'number'"]
+    );
+    assert_eq!(
+        message_pieces("'string' isn't compatible with 'number'")
+            .iter()
+            .filter(|p| p.code)
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>(),
+        ["'string'", "'number'"]
+    );
+    assert_eq!(Severity::Error.decoration_style(), Underline::Wavy);
+    assert_eq!(Severity::Warning.decoration_style(), Underline::Wavy);
+    assert_eq!(Severity::Info.decoration_style(), Underline::Straight);
+    assert_eq!(Severity::Hint.decoration_style(), Underline::Dotted);
+}
+#[test]
+fn hover_waits_then_survives_card_entry_and_hides_after_leaving_both() {
+    let mut hover = Hover::default();
+    assert!(hover.point(Some(target()), false, 0));
+    hover.tick(349, 350, 80);
+    assert!(hover.visible().is_none());
+    hover.tick(350, 350, 80);
+    assert!(hover.visible().is_some());
+    assert!(!hover.point(None, true, 360));
+    hover.tick(900, 350, 80);
+    assert!(hover.visible().is_some());
+    assert!(hover.point(None, false, 901));
+    hover.tick(980, 350, 80);
+    assert!(hover.visible().is_some());
+    hover.tick(981, 350, 80);
+    assert!(hover.visible().is_none());
+}
