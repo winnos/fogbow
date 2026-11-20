@@ -2,7 +2,8 @@
 
 Tempest is licensed MIT OR Apache-2.0. Dependencies retain their own licences.
 The following unmodified crates are transitive dependencies of gpui-component
-0.10.0 or gpui-pre-platform 0.3.12 and have narrowly approved exceptions in `deny.toml`:
+0.10.0 or gpui-pre-platform 0.3.12; notify is also used directly by tempest-project.
+They have narrowly approved exceptions in `deny.toml`:
 
 | Crate | Version | Licence | Source |
 |---|---|---|---|

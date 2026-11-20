@@ -11,3 +11,4 @@ serde_json.workspace = true
 tempfile = "=3.27.0"
 ignore = "=0.4.34"
 jsonc-parser = "=0.34.0"
+notify = "=8.2.2"

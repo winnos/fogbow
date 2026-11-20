@@ -6338,6 +6338,7 @@ version = "0.1.0"
 dependencies = [
  "ignore",
  "jsonc-parser",
+ "notify",
  "serde_json",
  "tempest-text",
  "tempfile",
