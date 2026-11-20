@@ -1,0 +1,416 @@
+//! Pure keymap resolution. Toolkit loading remains the caller's final validation step.
+use super::actions::{ACTIONS, ALT, ActionId, CMD, CTRL, FN, SHIFT, Shortcut};
+use tempest_project::jsonc::{self, ConfigError, Ranged, Value};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Binding {
+    pub keystrokes: Vec<Shortcut>,
+    pub action: ActionId,
+    /// Source position for a later toolkit-validation error (defaults use line 1).
+    pub line: usize,
+    pub column: usize,
+}
+
+impl Binding {
+    pub fn keystroke(&self) -> String {
+        self.keystrokes
+            .iter()
+            .map(Shortcut::keystroke)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    pub fn text(&self) -> String {
+        self.keystrokes
+            .iter()
+            .map(Shortcut::text)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Keymap {
+    pub bindings: Vec<Binding>,
+}
+
+impl Default for Keymap {
+    fn default() -> Self {
+        Self {
+            bindings: ACTIONS
+                .iter()
+                .filter_map(|spec| {
+                    spec.shortcut.map(|shortcut| Binding {
+                        keystrokes: vec![Shortcut {
+                            key: shortcut.key.to_owned(),
+                            modifiers: shortcut.modifiers,
+                        }],
+                        action: spec.id,
+                        line: 1,
+                        column: 1,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Keymap {
+    pub fn effective_shortcut(&self, action: ActionId) -> Option<&Binding> {
+        self.bindings
+            .iter()
+            .rev()
+            .find(|binding| binding.action == action)
+    }
+}
+
+fn modifier(component: &str) -> Option<u8> {
+    match component.to_ascii_lowercase().as_str() {
+        "ctrl" => Some(CTRL),
+        "alt" => Some(ALT),
+        "shift" => Some(SHIFT),
+        "cmd" | "super" | "win" | "secondary" => Some(CMD),
+        "fn" => Some(FN),
+        _ => None,
+    }
+}
+
+fn parse_stroke(source: &str) -> Option<Shortcut> {
+    if source.is_empty() || source.chars().any(char::is_control) {
+        return None;
+    }
+    let mut modifiers = 0;
+    let mut key = source;
+    loop {
+        let (component, rest) = key
+            .split_once('-')
+            .map_or((key, None), |(a, b)| (a, Some(b)));
+        let Some(flag) = modifier(component) else {
+            break;
+        };
+        modifiers |= flag;
+        if let Some(rest) = rest {
+            if rest.is_empty() {
+                return None;
+            }
+            key = rest;
+        } else {
+            // Modifier-only keys follow the toolkit's physical-key naming and priority.
+            let (flag, name) = [
+                (SHIFT, "shift"),
+                (CTRL, "control"),
+                (ALT, "alt"),
+                (CMD, "platform"),
+                (FN, "function"),
+            ]
+            .into_iter()
+            .find(|(flag, _)| modifiers & flag != 0)?;
+            return Some(Shortcut {
+                key: name.to_owned(),
+                modifiers: modifiers & !flag,
+            });
+        }
+    }
+    if key.is_empty() || key != "-" && key.contains('-') {
+        return None;
+    }
+    if key.len() == 1 && key.as_bytes()[0].is_ascii_uppercase() {
+        modifiers |= SHIFT;
+    }
+    Some(Shortcut {
+        key: key.to_ascii_lowercase(),
+        modifiers,
+    })
+}
+
+fn parse_keys(source: &str) -> Option<Vec<Shortcut>> {
+    let strokes = source
+        .split_whitespace()
+        .map(parse_stroke)
+        .collect::<Option<Vec<_>>>()?;
+    (!strokes.is_empty()).then_some(strokes)
+}
+
+/// Resolve each saved file over table defaults, publishing only a fully valid result.
+/// A missing/deleted file restores defaults; an error never modifies `previous`.
+pub fn load(_previous: &Keymap, source: Option<&str>) -> Result<Keymap, ConfigError> {
+    let mut keymap = Keymap::default();
+    let Some(source) = source else {
+        return Ok(keymap);
+    };
+    let value = jsonc::parse("keymap.json", source)?;
+    let error = |offset, message: String| ConfigError::at("keymap.json", source, offset, message);
+    let array = value
+        .as_array()
+        .ok_or_else(|| error(value.start(), "Expected a keymap array".into()))?;
+    for entry in &array.elements {
+        let object = entry
+            .as_object()
+            .ok_or_else(|| error(entry.start(), "Expected a keymap entry object".into()))?;
+        let (mut key, mut action) = (None, None);
+        for property in &object.properties {
+            let target = match property.name.as_str() {
+                "key" => &mut key,
+                "action" => &mut action,
+                name => {
+                    return Err(error(
+                        property.start(),
+                        format!("Unknown keymap field: {name}"),
+                    ));
+                }
+            };
+            if target.replace(&property.value).is_some() {
+                return Err(error(
+                    property.start(),
+                    format!("Duplicate keymap field: {}", property.name.as_str()),
+                ));
+            }
+        }
+        let key = key.ok_or_else(|| error(entry.start(), "Missing keymap field: key".into()))?;
+        let action =
+            action.ok_or_else(|| error(entry.start(), "Missing keymap field: action".into()))?;
+        let spelling = key
+            .as_string_lit()
+            .ok_or_else(|| error(key.start(), "key must be a keystroke string".into()))?;
+        let keystrokes = parse_keys(&spelling.value).ok_or_else(|| {
+            error(
+                key.start(),
+                format!("Unparsable keystroke: {}", spelling.value),
+            )
+        })?;
+        let action = match action {
+            Value::NullKeyword(_) => None,
+            Value::StringLit(name) => {
+                Some(ActionId::from_identifier(&name.value).ok_or_else(|| {
+                    error(
+                        action.start(),
+                        format!("Unknown action identifier: {}", name.value),
+                    )
+                })?)
+            }
+            _ => {
+                return Err(error(
+                    action.start(),
+                    "action must be an identifier string or null".into(),
+                ));
+            }
+        };
+        keymap
+            .bindings
+            .retain(|binding| binding.keystrokes != keystrokes);
+        if let Some(action) = action {
+            let position = error(key.start(), String::new());
+            keymap.bindings.push(Binding {
+                keystrokes,
+                action,
+                line: position.line,
+                column: position.column,
+            });
+        }
+    }
+    Ok(keymap)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn resolve(source: &str) -> Keymap {
+        load(&Keymap::default(), Some(source)).unwrap()
+    }
+
+    #[test]
+    fn user_entry_adds_a_binding_and_keeps_the_default() {
+        let defaults = Keymap::default();
+        let custom = resolve(r#"[{"key":"cmd-j","action":"GoToFile"}]"#);
+        assert_eq!(custom.bindings.len(), defaults.bindings.len() + 1);
+        assert_eq!(
+            &custom.bindings[..defaults.bindings.len()],
+            defaults.bindings
+        );
+        let binding = custom.bindings.last().unwrap();
+        assert_eq!(binding.action, ActionId::GoToFile);
+        assert_eq!(binding.keystroke(), "cmd-j");
+    }
+
+    #[test]
+    fn null_action_removes_the_default_binding_for_that_key() {
+        let keymap = resolve(r#"[{"key":"cmd-p","action":null}]"#);
+        assert!(
+            Keymap::default()
+                .bindings
+                .iter()
+                .any(|b| b.keystroke() == "cmd-p")
+        );
+        assert!(keymap.bindings.iter().all(|b| b.keystroke() != "cmd-p"));
+        assert!(keymap.effective_shortcut(ActionId::GoToFile).is_none());
+        let keymap =
+            resolve(r#"[{"key":"cmd-p","action":"Save"},{"key":"super-p","action":null}]"#);
+        assert!(keymap.bindings.iter().all(|b| b.keystroke() != "cmd-p"));
+    }
+
+    #[test]
+    fn chord_keys_parse() {
+        let keymap = resolve("[\n // chord\n {\"key\":\"cmd-k cmd-s\",\"action\":\"Save\",},\n]");
+        let binding = keymap.effective_shortcut(ActionId::Save).unwrap();
+        assert_eq!(binding.keystrokes.len(), 2);
+        assert_eq!(binding.keystroke(), "cmd-k cmd-s");
+        assert_eq!(binding.text(), "⌘K ⌘S");
+        assert_eq!((binding.line, binding.column), (3, 9));
+    }
+
+    #[test]
+    fn unknown_action_or_unparsable_key_rejects_the_file_with_its_line() {
+        let previous = resolve(r#"[{"key":"cmd-j","action":"GoToFile"}]"#);
+        let before = previous.clone();
+        for (key, action, message) in [
+            ("cmd-j", "Unknown", "Unknown action"),
+            ("cmd-j", "Go to File…", "Unknown action"),
+            ("cmd-foo-bar", "GoToFile", "Unparsable keystroke"),
+            ("", "GoToFile", "Unparsable keystroke"),
+            ("cmd-", "GoToFile", "Unparsable keystroke"),
+            ("cmd-k bad-key", "GoToFile", "Unparsable keystroke"),
+        ] {
+            let source = format!(
+                "[\n {{\"key\":\"cmd-p\",\"action\":null}},\n /* earlier entry must not apply */\n {{\"key\":\"{key}\",\"action\":\"{action}\"}}\n]"
+            );
+            let error = load(&previous, Some(&source)).unwrap_err();
+            assert_eq!(error.file, "keymap.json");
+            assert_eq!(error.line, 4);
+            assert!(error.message.contains(message), "{error}");
+            assert_eq!(previous, before);
+        }
+    }
+
+    #[test]
+    fn entry_with_a_context_field_rejects_the_file() {
+        let error = load(
+            &Keymap::default(),
+            Some("[\n {\"key\":\"cmd-j\",\"action\":\"GoToFile\",\n \"context\":\"Editor\"}\n]"),
+        )
+        .unwrap_err();
+        assert_eq!((error.line, error.column), (3, 2));
+        assert!(error.message.contains("Unknown keymap field: context"));
+    }
+
+    #[test]
+    fn effective_shortcut_of_an_action_is_its_last_binding() {
+        let keymap =
+            resolve(r#"[{"key":"cmd-j","action":"GoToFile"},{"key":"alt-j","action":"GoToFile"}]"#);
+        assert_eq!(
+            keymap
+                .effective_shortcut(ActionId::GoToFile)
+                .unwrap()
+                .keystroke(),
+            "alt-j"
+        );
+        assert_eq!(
+            keymap
+                .effective_shortcut(ActionId::GoToFile)
+                .unwrap()
+                .text(),
+            "⌥J"
+        );
+        let keymap =
+            resolve(r#"[{"key":"cmd-j","action":"GoToFile"},{"key":"cmd-j","action":"Save"}]"#);
+        assert_eq!(
+            keymap
+                .effective_shortcut(ActionId::GoToFile)
+                .unwrap()
+                .keystroke(),
+            "cmd-p"
+        );
+        assert_eq!(
+            keymap
+                .effective_shortcut(ActionId::Save)
+                .unwrap()
+                .keystroke(),
+            "cmd-j"
+        );
+    }
+
+    #[test]
+    fn every_action_identifier_resolves_to_its_table_row() {
+        let mut identifiers = HashSet::new();
+        for spec in ACTIONS {
+            assert!(identifiers.insert(spec.identifier));
+            assert_eq!(ActionId::from_identifier(spec.identifier), Some(spec.id));
+            assert!(std::ptr::eq(
+                ActionId::from_identifier(spec.identifier).unwrap().spec(),
+                spec
+            ));
+            let keymap = resolve(&format!(
+                r#"[{{"key":"cmd-j","action":"{}"}}]"#,
+                spec.identifier
+            ));
+            assert_eq!(keymap.bindings.last().unwrap().action, spec.id);
+        }
+        assert_eq!(
+            ActionId::from_identifier("GoToFile"),
+            Some(ActionId::GoToFile)
+        );
+        for unknown in [
+            "Go to File…",
+            "tempest::GoToFile",
+            "gotoFile",
+            "",
+            "Unknown",
+        ] {
+            assert_eq!(ActionId::from_identifier(unknown), None);
+        }
+    }
+
+    #[test]
+    fn malformed_entries_reject_the_whole_file() {
+        for source in [
+            "",
+            "{}",
+            "[null]",
+            "[3]",
+            r#"[{}]"#,
+            r#"[{"key":"cmd-j"}]"#,
+            r#"[{"action":"Save"}]"#,
+            r#"[{"key":null,"action":"Save"}]"#,
+            r#"[{"key":"cmd-j","action":false}]"#,
+            r#"[{"key":"cmd-j","action":"Save","extra":1}]"#,
+            r#"[{"key":"cmd-j","key":"cmd-k","action":"Save"}]"#,
+            r#"[{"key":"cmd-j","action":null,"action":"Save"}]"#,
+        ] {
+            assert!(load(&Keymap::default(), Some(source)).is_err(), "{source}");
+        }
+        let previous = resolve(r#"[{"key":"cmd-p","action":null}]"#);
+        assert_eq!(load(&previous, None).unwrap(), Keymap::default());
+        assert_eq!(resolve("[]"), Keymap::default());
+    }
+
+    #[test]
+    fn normalized_keys_share_one_binding_and_owned_storage() {
+        let source = String::from(
+            r#"[{"key":"SUPER-Shift-P","action":null},{"key":"cmd-P","action":"Save"}]"#,
+        );
+        let keymap = resolve(&source);
+        drop(source);
+        assert_eq!(
+            keymap
+                .bindings
+                .iter()
+                .filter(|b| b.keystroke() == "shift-cmd-p")
+                .count(),
+            1
+        );
+        let binding = keymap.effective_shortcut(ActionId::Save).unwrap();
+        assert_eq!(binding.keystroke(), "shift-cmd-p");
+        assert_eq!(binding.text(), "⇧⌘P");
+        for (source, expected) in [
+            ("cmd--", "cmd--"),
+            ("ctrl-shift-tab", "ctrl-shift-tab"),
+            ("secondary-j", "cmd-j"),
+            ("fn-left", "fn-left"),
+            ("ctrl", "control"),
+        ] {
+            let strokes = parse_keys(source).unwrap();
+            assert_eq!(strokes[0].keystroke(), expected);
+        }
+    }
+}

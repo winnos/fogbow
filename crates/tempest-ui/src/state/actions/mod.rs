@@ -7,47 +7,55 @@ pub const CTRL: u8 = 1;
 pub const ALT: u8 = 2;
 pub const SHIFT: u8 = 4;
 pub const CMD: u8 = 8;
+pub const FN: u8 = 16;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct Shortcut {
-    pub key: &'static str,
+pub struct Shortcut<Key = String> {
+    pub key: Key,
     pub modifiers: u8,
 }
 
-impl Shortcut {
-    pub fn text(self) -> String {
+impl<Key: AsRef<str>> Shortcut<Key> {
+    pub fn text(&self) -> String {
         let mut text = String::new();
-        for (flag, glyph) in [(CTRL, "⌃"), (ALT, "⌥"), (SHIFT, "⇧"), (CMD, "⌘")] {
+        for (flag, glyph) in [
+            (CTRL, "⌃"),
+            (ALT, "⌥"),
+            (SHIFT, "⇧"),
+            (CMD, "⌘"),
+            (FN, "fn"),
+        ] {
             if self.modifiers & flag != 0 {
                 text.push_str(glyph);
             }
         }
-        text.push_str(&if self.key == "tab" {
+        text.push_str(&if self.key.as_ref() == "tab" {
             "⇥".into()
         } else {
-            self.key.to_uppercase()
+            self.key.as_ref().to_uppercase()
         });
         text
     }
 
-    pub fn keystroke(self) -> String {
+    pub fn keystroke(&self) -> String {
         let mut text = String::new();
         for (flag, name) in [
             (CTRL, "ctrl-"),
             (ALT, "alt-"),
             (SHIFT, "shift-"),
             (CMD, "cmd-"),
+            (FN, "fn-"),
         ] {
             if self.modifiers & flag != 0 {
                 text.push_str(name);
             }
         }
-        text.push_str(self.key);
+        text.push_str(self.key.as_ref());
         text
     }
 }
 
-const fn key(key: &'static str, modifiers: u8) -> Option<Shortcut> {
+const fn key(key: &'static str, modifiers: u8) -> Option<Shortcut<&'static str>> {
     Some(Shortcut { key, modifiers })
 }
 
@@ -75,10 +83,11 @@ pub type EnabledRule = fn(&ActionContext) -> bool;
 #[derive(Debug)]
 pub struct ActionSpec {
     pub id: ActionId,
+    pub identifier: &'static str,
     pub title: &'static str,
     /// Short labels mandated by nested/context menus, still from this table.
     pub context_title: Option<&'static str>,
-    pub shortcut: Option<Shortcut>,
+    pub shortcut: Option<Shortcut<&'static str>>,
     pub milestone: u8,
     pub palette_listable: bool,
     pub enabled_rule: Option<EnabledRule>,
@@ -131,16 +140,19 @@ impl ActionSpec {
 }
 
 macro_rules! define_table {
-    ($( $id:ident, $title:literal, $context_title:expr, $shortcut:expr, $milestone:literal, $rule:expr, $palette_listable:literal; )*) => {
+    ($( $id:ident, $identifier:literal, $title:literal, $context_title:expr, $shortcut:expr, $milestone:literal, $rule:expr, $palette_listable:literal; )*) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub enum ActionId { $( $id, )* }
         pub static ACTIONS: &[ActionSpec] = &[$(ActionSpec {
-            id: ActionId::$id, title: $title, context_title: $context_title,
+            id: ActionId::$id, identifier: $identifier, title: $title, context_title: $context_title,
             shortcut: $shortcut, milestone: $milestone, enabled_rule: $rule,
             palette_listable: $palette_listable,
         },)*];
         impl ActionId {
             pub fn spec(self) -> &'static ActionSpec { &ACTIONS[self as usize] }
+            pub fn from_identifier(identifier: &str) -> Option<Self> {
+                match identifier { $($identifier => Some(Self::$id),)* _ => None }
+            }
         }
     }
 }
