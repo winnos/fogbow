@@ -2,6 +2,7 @@
 
 mod atomic;
 mod directory;
+pub mod jsonc;
 
 pub use directory::{DirectoryEntry, DirectoryProfile, list_dir, list_dir_profiled};
 mod index;
