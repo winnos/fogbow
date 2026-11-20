@@ -78,7 +78,7 @@ pub fn start(
             }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
-            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
@@ -111,6 +111,8 @@ fn arrange(
             continue;
         }
         match step {
+            Step::MultiCaret => view.arrange_multi_caret(cx),
+            Step::Occurrences => view.arrange_occurrences(window, cx),
             Step::SettingsError => view.arrange_settings_error(cx),
             Step::Palette
             | Step::QuickOpen
@@ -154,6 +156,16 @@ fn features_picker(scene: &tempest_ui::state::scenes::Scene) -> bool {
         )
     })
 }
+fn caret_scene_ready(
+    scene: &tempest_ui::state::scenes::Scene,
+    view: &tempest_ui::foundation::Foundation,
+) -> bool {
+    match scene.name {
+        "multi-caret" => view.editor_selection_count() == 3,
+        "occurrences" => view.arrange_occurrences_ready(),
+        _ => true,
+    }
+}
 fn features_main(scene: &tempest_ui::state::scenes::Scene) -> bool {
     scene.name != "dialog-trust"
         && scene
@@ -170,6 +182,66 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[gpui::test]
+    fn caret_scenes_require_their_arranged_selection_state(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+        use tempest_ui::{foundation::Foundation, state::theme::Appearance, theme_adapter};
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let source = include_str!("../../../fixtures/ts-sample/src/session/store.ts");
+        let path = directory.path().join("store.ts");
+        std::fs::write(&path, source).unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_document(path, cx);
+            view.focus_editor(window, cx);
+            view
+        });
+        let view = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                for (name, step) in [
+                    ("multi-caret", tempest_ui::state::scenes::Step::MultiCaret),
+                    ("occurrences", tempest_ui::state::scenes::Step::Occurrences),
+                ] {
+                    let scene = tempest_ui::state::scenes::find(name).unwrap();
+                    assert!(features_main(scene));
+                    assert!(scene.steps.contains(&step));
+                    assert!(!base_step(&step));
+                    assert!(!caret_scene_ready(scene, view));
+                    match step {
+                        tempest_ui::state::scenes::Step::MultiCaret => {
+                            view.arrange_multi_caret(cx);
+                            let head = source.find("this.#cache.set").unwrap();
+                            assert_eq!(
+                                view.selected_text_range(false, window, cx).unwrap().range,
+                                head..head
+                            );
+                        }
+                        _ => {
+                            view.arrange_occurrences(window, cx);
+                            let start = source.find("get(id)").unwrap() + "get(".len();
+                            assert_eq!(
+                                view.selected_text_range(false, window, cx).unwrap().range,
+                                start..start + "id".len()
+                            );
+                        }
+                    }
+                    assert!(caret_scene_ready(scene, view));
+                    view.set_selected_text_range(0..0, window, cx);
+                    assert!(!caret_scene_ready(scene, view));
+                }
+            });
+        });
+    }
+
     #[gpui::test]
     fn settings_error_scene_loads_invalid_file_before_opening_the_settings_tab(
         cx: &mut gpui::TestAppContext,

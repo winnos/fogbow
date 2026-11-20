@@ -9,6 +9,8 @@ pub enum Step {
     RecentFiles,
     GoToLine,
     Switcher,
+    MultiCaret,
+    Occurrences,
     LargeFile,
     HoverBack,
     MainTree,
@@ -36,6 +38,30 @@ pub struct Scene {
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "multi-caret",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::MultiCaret,
+        ],
+    },
+    Scene {
+        name: "occurrences",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Occurrences,
+        ],
+    },
     Scene {
         name: "settings-error",
         tree_required: true,

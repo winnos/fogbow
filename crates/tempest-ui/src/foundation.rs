@@ -571,6 +571,62 @@ impl Foundation {
         self.replace_text_in_range(None, query, window, cx);
     }
 
+    pub fn arrange_multi_caret(&mut self, cx: &mut Context<Self>) {
+        use tempest_text::{Selection, SelectionSet};
+        let doc = self.documents.active().expect("scene document");
+        let buffer = doc.buffer.as_ref().expect("scene buffer");
+        let at = |row, text| {
+            buffer.line_to_byte(row)
+                + buffer
+                    .line(row)
+                    .expect("scene line")
+                    .to_string()
+                    .find(text)
+                    .expect("scene text")
+        };
+        let first = at(24, "const");
+        let selected = at(25, "const");
+        let primary = at(26, "this");
+        let id = doc.id;
+        let doc = self.documents.get_mut(id).expect("scene document");
+        doc.selections = SelectionSet {
+            selections: vec![
+                Selection::caret(primary),
+                Selection::caret(first),
+                Selection {
+                    anchor: selected + "const".len(),
+                    head: selected,
+                },
+            ],
+        };
+        doc.selections.normalize();
+        doc.viewport.borrow_mut().reveal_caret = true;
+        self.reset_caret(cx);
+    }
+
+    pub fn arrange_occurrences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.documents.active().expect("scene document");
+        let buffer = doc.buffer.as_ref().expect("scene buffer");
+        let start = buffer.line_to_byte(17)
+            + buffer
+                .line(17)
+                .expect("scene line")
+                .to_string()
+                .find("id:")
+                .expect("scene identifier");
+        self.select_at(start, false, false, cx);
+        for _ in 0..2 {
+            self.editor_command(ActionId::SelectNextOccurrence, window, cx);
+        }
+    }
+
+    pub fn arrange_occurrences_ready(&self) -> bool {
+        self.editor_selection_count() == 2
+            && self
+                .occurrence_session()
+                .is_some_and(|session| session.highlight)
+    }
+
     pub fn arrange_tree(&mut self, scene: TreeScene, cx: &mut Context<Self>) {
         if let Some(project) = &self.project {
             project.update(cx, |tree, cx| tree.arrange(scene, cx));
