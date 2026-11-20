@@ -29,10 +29,19 @@ impl<Key: AsRef<str>> Shortcut<Key> {
                 text.push_str(glyph);
             }
         }
-        text.push_str(&if self.key.as_ref() == "tab" {
-            "⇥".into()
-        } else {
-            self.key.as_ref().to_uppercase()
+        text.push_str(&match self.key.as_ref() {
+            "tab" => "⇥".into(),
+            "left" => "←".into(),
+            "right" => "→".into(),
+            "up" => "↑".into(),
+            "down" => "↓".into(),
+            "enter" => "⏎".into(),
+            "backspace" => "⌫".into(),
+            "delete" => "⌦".into(),
+            "escape" => "⎋".into(),
+            "home" => "↖".into(),
+            "end" => "↘".into(),
+            key => key.to_uppercase(),
         });
         text
     }
@@ -61,6 +70,9 @@ const fn key(key: &'static str, modifiers: u8) -> Option<Shortcut<&'static str>>
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ActionContext {
+    pub editor_focused: bool,
+    pub composing: bool,
+    pub selection_count: usize,
     pub dialog_open: bool,
     pub popup_open: bool,
     pub tab_switcher_open: bool,
@@ -215,3 +227,16 @@ fn tabs(c: &ActionContext) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+fn caret_plain(c: &ActionContext) -> bool {
+    caret_command(c) && !c.composing
+}
+fn caret_command(c: &ActionContext) -> bool {
+    active(c) && c.editor_focused
+}
+fn text_plain(c: &ActionContext) -> bool {
+    caret_plain(c) && !c.read_only
+}
+fn text_command(c: &ActionContext) -> bool {
+    caret_command(c) && !c.read_only
+}

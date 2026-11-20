@@ -65,30 +65,34 @@ pub fn keymap_error(cx: &App) -> Option<ConfigError> {
 }
 
 fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigError> {
-    let mut bindings = keymap
-        .bindings
-        .iter()
-        .map(|binding| {
-            KeyBinding::load(
-                &binding.keystroke(),
-                action(binding.action),
-                None,
-                false,
-                None,
-                cx,
-            )
-            .map_err(|error| ConfigError {
-                file: "keymap.json".into(),
-                line: binding.line,
-                column: binding.column,
-                message: error.to_string(),
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    bindings.extend([
+    // Later bindings at equal depth win. Keep these before the keymap so Tab
+    // can run Indent while NoAction still suppresses Root focus cycling.
+    let mut bindings = vec![
         KeyBinding::new("tab", gpui::NoAction, Some("Tempest")),
         KeyBinding::new("shift-tab", gpui::NoAction, Some("Tempest")),
-    ]);
+    ];
+    bindings.extend(
+        keymap
+            .bindings
+            .iter()
+            .map(|binding| {
+                KeyBinding::load(
+                    &binding.keystroke(),
+                    action(binding.action),
+                    None,
+                    false,
+                    None,
+                    cx,
+                )
+                .map_err(|error| ConfigError {
+                    file: "keymap.json".into(),
+                    line: binding.line,
+                    column: binding.column,
+                    message: error.to_string(),
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+    );
     Ok(bindings)
 }
 

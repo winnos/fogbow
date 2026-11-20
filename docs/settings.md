@@ -77,9 +77,26 @@ action keeps its original default unless that key is removed with `null`.
 Removing a user entry from the file restores the corresponding default on reload.
 
 Action identifiers are case-sensitive and are listed in full below. There is
-no `context` field: adding one rejects the file. Editing and movement keys
-handled directly by the editor (including Tab, Backspace and arrow keys)
-cannot be rebound through this registry yet.
+no `context` field: adding one rejects the file. Editing and movement actions can be rebound. All require editor focus; plain
+caret actions require no composition, command caret actions commit composition
+before moving, plain text actions require no composition and a writable document,
+and command text actions commit composition before editing a writable document.
+The rule belongs to the action, including when rebound. Pickers keep fixed editing
+keys. Write a symbol key with Shift as the shifted character (for example `cmd-|`).
+
+Extra default bindings (the action table below shows the primary default):
+
+| Action | Extra default |
+|---|---|
+| `MoveToLineStart` | `home` |
+| `MoveToLineEnd` | `end` |
+| `SelectToLineStart` | `shift-home` |
+| `SelectToLineEnd` | `shift-end` |
+| `DeleteLeft` | `shift-backspace` |
+| `DeleteRight` | `shift-delete` |
+| `DeleteWordLeft` | `alt-shift-backspace` |
+| `InsertNewline` | `shift-enter` |
+| `Indent` | `shift-tab` |
 
 ## Reload and errors
 
@@ -168,6 +185,32 @@ closed with Escape or a selection.
 | `Copy` | Copy | `cmd-c` | Built |
 | `Paste` | Paste | `cmd-v` | Built |
 | `SelectAll` | Select All | `cmd-a` | Built |
+| `MoveLeft` | Move Left | `left` | Built |
+| `SelectLeft` | Select Left | `shift-left` | Built |
+| `MoveRight` | Move Right | `right` | Built |
+| `SelectRight` | Select Right | `shift-right` | Built |
+| `MoveUp` | Move Up | `up` | Built |
+| `SelectUp` | Select Up | `shift-up` | Built |
+| `MoveDown` | Move Down | `down` | Built |
+| `SelectDown` | Select Down | `shift-down` | Built |
+| `MoveWordLeft` | Move Word Left | `alt-left` | Built |
+| `SelectWordLeft` | Select Word Left | `alt-shift-left` | Built |
+| `MoveWordRight` | Move Word Right | `alt-right` | Built |
+| `SelectWordRight` | Select Word Right | `alt-shift-right` | Built |
+| `MoveToLineStart` | Move to Line Start | `cmd-left` | Built |
+| `SelectToLineStart` | Select to Line Start | `shift-cmd-left` | Built |
+| `MoveToLineEnd` | Move to Line End | `cmd-right` | Built |
+| `SelectToLineEnd` | Select to Line End | `shift-cmd-right` | Built |
+| `MoveToDocumentStart` | Move to Document Start | `cmd-up` | Built |
+| `SelectToDocumentStart` | Select to Document Start | `shift-cmd-up` | Built |
+| `MoveToDocumentEnd` | Move to Document End | `cmd-down` | Built |
+| `SelectToDocumentEnd` | Select to Document End | `shift-cmd-down` | Built |
+| `DeleteLeft` | Delete Left | `backspace` | Built |
+| `DeleteRight` | Delete Right | `delete` | Built |
+| `DeleteWordLeft` | Delete Word Left | `alt-backspace` | Built |
+| `DeleteToLineStart` | Delete to Line Start | `cmd-backspace` | Built |
+| `InsertNewline` | Insert Line Break | `enter` | Built |
+| `Indent` | Indent | `tab` | Built |
 | `Find` | Find… | `cmd-f` | Not built |
 | `FindNext` | Find Next | `cmd-g` | Not built |
 | `Replace` | Replace… | `alt-cmd-f` | Not built |

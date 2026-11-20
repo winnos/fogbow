@@ -11,8 +11,8 @@ use crate::{
 use gpui::*;
 use std::time::{Duration, Instant};
 use tempest_text::{
-    EditCommand, EditKind, Movement, Selection, SelectionSet, edit_transaction, move_selection,
-    select_all, word_range_at_offset,
+    EditCommand, EditKind, Movement, Selection, SelectionSet, edit_transaction, select_all,
+    word_range_at_offset,
 };
 
 pub(crate) struct EditorInput {
@@ -352,67 +352,6 @@ impl Foundation {
             _ => return,
         }
         self.reset_caret(cx);
-    }
-    pub(crate) fn editor_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if !self.editor_focused() {
-            return;
-        }
-        if self.composition().is_some()
-            && !event.keystroke.modifiers.platform
-            && !event.keystroke.modifiers.control
-        {
-            return;
-        }
-        self.commit_composition();
-        let k = &event.keystroke;
-        let m = k.modifiers;
-        let movement = key_movement(k);
-        if let Some(movement) = movement.filter(|_| !m.control) {
-            if let Some(doc) = self
-                .documents
-                .active
-                .and_then(|id| self.documents.get_mut(id))
-                && let Some(buffer) = &doc.buffer
-                && let Ok(moved) = move_selection(
-                    buffer,
-                    doc.selections.selections[0],
-                    movement,
-                    m.shift,
-                    self.input.goal,
-                )
-            {
-                doc.selections = SelectionSet {
-                    selections: vec![moved.selection],
-                };
-                self.input.goal = moved.goal_column;
-                doc.history.break_group();
-                doc.viewport.borrow_mut().reveal_caret = true;
-            }
-            self.reset_caret(cx);
-            cx.stop_propagation();
-            return;
-        }
-        if m.control {
-            return;
-        }
-        let indent;
-        let command = if k.key == "tab" && !m.platform && !m.alt {
-            indent = self.documents.active().map(|doc| {
-                let indentation = doc.indentation(&self.settings);
-                if indentation.insert_spaces {
-                    " ".repeat(indentation.size)
-                } else {
-                    "\t".into()
-                }
-            });
-            indent.as_deref().map(EditCommand::Insert)
-        } else {
-            key_command(k)
-        };
-        if let Some(command) = command {
-            self.edit(command, EditKind::Typing, cx);
-            cx.stop_propagation();
-        }
     }
 }
 

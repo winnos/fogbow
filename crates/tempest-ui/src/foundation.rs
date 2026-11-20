@@ -786,6 +786,12 @@ impl Foundation {
 
     pub(crate) fn action_context(&self) -> ActionContext {
         let mut context = ActionContext {
+            editor_focused: self.editor_focused(),
+            composing: self.composition().is_some(),
+            selection_count: self
+                .documents
+                .active()
+                .map_or(0, |d| d.selections.selections.len()),
             popup_open: self.popup.is_some(),
             tab_switcher_open: self
                 .popup
@@ -929,6 +935,7 @@ impl Render for Foundation {
             .relative()
             .track_focus(&self.focus_handle)
             .key_context("Tempest")
+            .map(|el| crate::editor_commands::register(el, &context, cx))
             .when(
                 ActionId::CommandPalette.spec().enabled(&context, true),
                 |el| {
@@ -1283,7 +1290,6 @@ impl Render for Foundation {
                     window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }
-                this.editor_key(event, cx);
                 window.notify_text_input_changed(&this.focus_handle);
             }))
             .size_full()

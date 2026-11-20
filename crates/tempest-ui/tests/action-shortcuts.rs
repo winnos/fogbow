@@ -26,6 +26,7 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 .iter()
                 .filter(|spec| spec.shortcut.is_some())
                 .count()
+                + tempest_ui::state::keymap::EXTRA_DEFAULTS.len()
         );
         assert_eq!(
             bindings

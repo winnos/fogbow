@@ -1,0 +1,382 @@
+use crate::{
+    actions,
+    foundation::Foundation,
+    input::tests::{setup, state},
+    state::theme::Appearance,
+    theme_adapter::ThemeAdapter,
+};
+use gpui::{AppContext, Entity, EntityInputHandler, TestAppContext, VisualTestContext};
+use tempest_text::Selection;
+
+#[gpui::test]
+fn every_former_editor_key_keeps_its_effect(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"one two\nabc\nx");
+    for (key, from, to) in [
+        ("left", 2, 1),
+        ("right", 2, 3),
+        ("up", 10, 2),
+        ("down", 2, 10),
+        ("home", 5, 0),
+        ("end", 3, 7),
+        ("cmd-left", 5, 0),
+        ("cmd-right", 3, 7),
+        ("alt-left", 7, 4),
+        ("alt-right", 0, 3),
+        ("cmd-up", 10, 0),
+        ("cmd-down", 2, 13),
+    ] {
+        for shift in [false, true] {
+            owner.update(&mut v, |view, cx| view.select_at(from, false, false, cx));
+            v.run_until_parked();
+            let key = if shift {
+                format!("shift-{key}")
+            } else {
+                key.into()
+            };
+            v.simulate_keystrokes(&key);
+            assert_eq!(
+                state(&owner, &v).1,
+                Selection {
+                    anchor: if shift { from } else { to },
+                    head: to
+                },
+                "{key}"
+            );
+        }
+    }
+    for (key, expected) in [
+        ("backspace", "one tw\nabc\nx"),
+        ("delete", "one twoabc\nx"),
+        ("alt-backspace", "one \nabc\nx"),
+        ("cmd-backspace", "\nabc\nx"),
+        ("enter", "one two\n\nabc\nx"),
+        ("tab", "one two    \nabc\nx"),
+    ] {
+        for shift in [false, true] {
+            if shift && key == "cmd-backspace" {
+                continue;
+            }
+            owner.update(&mut v, |view, cx| view.select_at(7, false, false, cx));
+            v.run_until_parked();
+            let key = if shift {
+                format!("shift-{key}")
+            } else {
+                key.into()
+            };
+            v.simulate_keystrokes(&key);
+            assert_eq!(state(&owner, &v).0, expected, "{key}");
+            v.simulate_keystrokes("cmd-z");
+            assert_eq!(state(&owner, &v).0, "one two\nabc\nx");
+        }
+    }
+}
+#[gpui::test]
+fn alt_cmd_arrows_no_longer_move_the_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"one two\nabc\nx");
+    o.update(&mut v, |s, cx| s.select_at(5, false, false, cx));
+    v.run_until_parked();
+    for key in [
+        "alt-cmd-left",
+        "alt-cmd-right",
+        "alt-cmd-up",
+        "alt-cmd-down",
+        "alt-cmd-backspace",
+        "shift-cmd-backspace",
+    ] {
+        v.simulate_keystrokes(key);
+        assert_eq!(
+            state(&o, &v),
+            ("one two\nabc\nx".into(), Selection::caret(5)),
+            "{key}"
+        );
+    }
+}
+fn composition_key(cx: &mut TestAppContext, key: &str, commit: bool, head: usize) {
+    let (_t, o, mut v) = setup(cx, b"");
+    v.simulate_input("abc");
+    assert_eq!(state(&o, &v).0, "abc");
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "ế", None, w, cx)
+        })
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes(key);
+    o.read_with(&v, |s, _| assert_eq!(s.composition().is_none(), commit));
+    assert_eq!(state(&o, &v).0, if commit { "abcế" } else { "abc" });
+    if commit {
+        assert_eq!(state(&o, &v).1.head, head);
+    } else {
+        o.read_with(&v, |s, _| {
+            assert_eq!(s.visible_snapshot().unwrap().1.selections[0].head, 6)
+        });
+    }
+}
+#[gpui::test]
+fn home_during_composition_commits_then_moves(cx: &mut TestAppContext) {
+    composition_key(cx, "home", true, 0);
+}
+#[gpui::test]
+fn cmd_left_during_composition_commits_then_moves(cx: &mut TestAppContext) {
+    composition_key(cx, "cmd-left", true, 0);
+}
+#[gpui::test]
+fn arrow_key_during_composition_changes_nothing(cx: &mut TestAppContext) {
+    composition_key(cx, "left", false, 0);
+}
+#[gpui::test]
+fn rebound_move_left_moves_the_caret_and_the_old_key_does_not(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"abc");
+    let path = t.path().join("keymap.json");
+    std::fs::write(
+        &path,
+        r#"[{"key":"ctrl-b","action":"MoveLeft"},{"key":"left","action":null}]"#,
+    )
+    .unwrap();
+    let source = std::fs::read_to_string(path).unwrap();
+    v.update(|_, app| {
+        app.clear_key_bindings();
+        actions::install_keymap(
+            crate::state::keymap::load(&Default::default(), Some(&source)),
+            |_| {},
+            app,
+        )
+    });
+    o.update(&mut v, |s, cx| s.select_at(2, false, false, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("ctrl-b");
+    assert_eq!(state(&o, &v).1.head, 1);
+    v.simulate_keystrokes("left");
+    assert_eq!(state(&o, &v).1.head, 1);
+}
+struct FocusNeighbour {
+    shell: Entity<Foundation>,
+    neighbour: gpui::FocusHandle,
+}
+impl gpui::Render for FocusNeighbour {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement, ParentElement, Styled};
+        gpui::div().child(self.shell.clone()).child(
+            gpui::div().track_focus(&self.neighbour).tab_index(0).size(
+                crate::theme_adapter::length(cx.global::<ThemeAdapter>().scales.border.hairline),
+            ),
+        )
+    }
+}
+fn rooted(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    let t = tempfile::tempdir().unwrap();
+    let path = t.path().join("a.ts");
+    std::fs::write(&path, "abc").unwrap();
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_global(ThemeAdapter::new(Appearance::Dark));
+        app.bind_keys(actions::key_bindings(app));
+    });
+    let mut owner = None;
+    let w = cx.add_window(|w, cx| {
+        let view = cx.new(|cx| {
+            let mut s = Foundation::new(w, cx);
+            s.open_document(path, cx);
+            s.focus_editor(w, cx);
+            s
+        });
+        owner = Some(view.clone());
+        let content = cx.new(|cx| FocusNeighbour {
+            shell: view,
+            neighbour: cx.focus_handle().tab_stop(true),
+        });
+        gpui_component::Root::new(content, w, cx)
+    });
+    cx.run_until_parked();
+    (
+        t,
+        owner.unwrap(),
+        VisualTestContext::from_window(w.into(), cx),
+    )
+}
+fn focused(o: &Entity<Foundation>, v: &mut VisualTestContext) {
+    v.update(|w, app| assert!(o.read(app).focus_handle.is_focused(w)));
+}
+#[gpui::test]
+fn tab_runs_indent_through_the_keymap(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = rooted(cx);
+    v.simulate_keystrokes("tab Q");
+    assert_eq!(state(&o, &v).0, "    Qabc");
+    focused(&o, &mut v);
+}
+#[gpui::test]
+fn tab_in_the_palette_does_not_move_focus(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = rooted(cx);
+    v.simulate_keystrokes("shift-cmd-p tab");
+    focused(&o, &mut v);
+    v.simulate_input("q");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.line_input.as_ref().unwrap().text(), "q")
+    });
+}
+#[gpui::test]
+fn tab_with_the_tree_focused_does_not_move_focus(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = rooted(cx);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.focus_region(crate::state::focus::FocusRegion::Tree, w, cx)
+        })
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("tab");
+    focused(&o, &mut v);
+    v.simulate_keystrokes("left");
+    o.read_with(&v, |s, _| assert!(!s.editor_focused()));
+    assert_eq!(state(&o, &v).1.head, 0);
+}
+#[gpui::test]
+fn tab_in_a_read_only_document_does_not_move_focus(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = rooted(cx);
+    o.update(&mut v, |s, cx| {
+        s.documents.get_mut(1).unwrap().read_only_reason = Some("read only".into());
+        cx.notify();
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("tab");
+    focused(&o, &mut v);
+    v.simulate_keystrokes("right");
+    assert_eq!(state(&o, &v).1.head, 1);
+    assert_eq!(state(&o, &v).0, "abc");
+}
+#[gpui::test]
+fn shift_tab_in_go_to_line_does_not_move_focus(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = rooted(cx);
+    v.simulate_keystrokes("ctrl-g shift-tab");
+    focused(&o, &mut v);
+    v.simulate_input("1");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.line_input.as_ref().unwrap().text(), "1")
+    });
+}
+
+#[gpui::test]
+fn key_handled_as_an_action_records_its_input_time(cx: &mut TestAppContext) {
+    // A fresh process enables the real collector without mutating the test runner's environment.
+    if std::env::var_os("TEMPEST_ACTION_MEASUREMENT_TEST").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "caret_tests::key_handled_as_an_action_records_its_input_time",
+                "--nocapture",
+            ])
+            .env("TEMPEST_MEASURE", "1")
+            .env("TEMPEST_ACTION_MEASUREMENT_TEST", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    crate::measurement::init(std::time::Instant::now());
+    let (_t, o, mut v) = setup(cx, b"abc");
+    o.update(&mut v, |s, cx| s.select_at(3, false, false, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("backspace");
+    assert_eq!(state(&o, &v).0, "ab");
+    // Headless GPUI has no Present callback; count the actual input and painted edit awaiting submission.
+    assert_eq!(
+        crate::measurement::record(|m| m.staged_inputs()),
+        Some((1, 1))
+    );
+}
+#[gpui::test]
+fn moved_key_hides_the_tooltip_and_the_diagnostic_hover(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    o.update(&mut v, |s, cx| {
+        s.tooltips = crate::tooltip::TooltipHost::new(0.);
+        cx.notify();
+    });
+    v.run_until_parked();
+    o.update(&mut v, |s, cx| {
+        s.hover_tooltip(Some("toolbar-settings"), cx)
+    });
+    v.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    v.run_until_parked();
+    o.update(&mut v, |s, _| {
+        s.diagnostic_hover.point(
+            Some(crate::state::diagnostics::Target {
+                document: 1,
+                version: 0,
+                diagnostic: crate::state::diagnostics::Diagnostic {
+                    server: tempest_lsp::lifecycle::ServerId(1),
+                    range: 0..1,
+                    severity: crate::state::diagnostics::Severity::Error,
+                    unnecessary: false,
+                    source: None,
+                    code: None,
+                    message: "test error".into(),
+                },
+                related: vec![],
+                bounds: Default::default(),
+            }),
+            false,
+            0,
+        );
+        s.diagnostic_hover.tick(1, 0, 0);
+        assert!(s.tooltip_visible());
+        assert!(s.diagnostic_hover_visible());
+    });
+    v.simulate_keystrokes("right");
+    o.read_with(&v, |s, _| {
+        assert!(!s.tooltip_visible());
+        assert!(!s.diagnostic_hover_visible());
+    });
+}
+#[gpui::test]
+fn arrow_keys_reach_the_palette_the_tree_and_an_open_context_menu_unchanged(
+    cx: &mut TestAppContext,
+) {
+    let (t, o, mut v) = setup(cx, b"abc");
+    v.simulate_keystrokes("shift-cmd-p");
+    let before = o.read_with(&v, |s, _| s.popup.as_ref().unwrap().state.selected);
+    v.simulate_keystrokes("down");
+    o.read_with(&v, |s, _| {
+        assert_ne!(s.popup.as_ref().unwrap().state.selected, before)
+    });
+    assert_eq!(state(&o, &v).1.head, 0);
+    v.simulate_keystrokes("escape");
+    o.update(&mut v, |s, cx| s.open_project(t.path().into(), cx));
+    v.run_until_parked();
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.focus_region(crate::state::focus::FocusRegion::Tree, w, cx)
+        })
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("down right");
+    assert_eq!(state(&o, &v).1.head, 0);
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    v.run_until_parked();
+    let at = v.update(|w, app| {
+        let s = o.read(app);
+        s.input_range_bounds(0..0, s.input.bounds.unwrap().1, w, app)
+            .unwrap()
+            .center()
+    });
+    v.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+    v.run_until_parked();
+    o.read_with(&v, |s, _| assert!(s.menu.is_some()));
+    v.simulate_keystrokes("down");
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.menu.as_ref().unwrap().state.levels[0]
+                .highlighted
+                .is_some()
+        )
+    });
+    assert_eq!(state(&o, &v).1.head, 0);
+}

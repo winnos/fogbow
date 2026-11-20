@@ -34,21 +34,91 @@ pub struct Keymap {
     pub bindings: Vec<Binding>,
 }
 
+pub const EXTRA_DEFAULTS: &[(ActionId, Shortcut<&str>)] = &[
+    (
+        ActionId::MoveToLineStart,
+        Shortcut {
+            key: "home",
+            modifiers: 0,
+        },
+    ),
+    (
+        ActionId::MoveToLineEnd,
+        Shortcut {
+            key: "end",
+            modifiers: 0,
+        },
+    ),
+    (
+        ActionId::SelectToLineStart,
+        Shortcut {
+            key: "home",
+            modifiers: SHIFT,
+        },
+    ),
+    (
+        ActionId::SelectToLineEnd,
+        Shortcut {
+            key: "end",
+            modifiers: SHIFT,
+        },
+    ),
+    (
+        ActionId::DeleteLeft,
+        Shortcut {
+            key: "backspace",
+            modifiers: SHIFT,
+        },
+    ),
+    (
+        ActionId::DeleteRight,
+        Shortcut {
+            key: "delete",
+            modifiers: SHIFT,
+        },
+    ),
+    (
+        ActionId::DeleteWordLeft,
+        Shortcut {
+            key: "backspace",
+            modifiers: ALT | SHIFT,
+        },
+    ),
+    (
+        ActionId::InsertNewline,
+        Shortcut {
+            key: "enter",
+            modifiers: SHIFT,
+        },
+    ),
+    (
+        ActionId::Indent,
+        Shortcut {
+            key: "tab",
+            modifiers: SHIFT,
+        },
+    ),
+];
+
 impl Default for Keymap {
     fn default() -> Self {
         Self {
-            bindings: ACTIONS
+            bindings: EXTRA_DEFAULTS
                 .iter()
-                .filter_map(|spec| {
-                    spec.shortcut.map(|shortcut| Binding {
-                        keystrokes: vec![Shortcut {
-                            key: shortcut.key.to_owned(),
-                            modifiers: shortcut.modifiers,
-                        }],
-                        action: spec.id,
-                        line: 1,
-                        column: 1,
-                    })
+                .map(|&(action, shortcut)| (action, shortcut))
+                .chain(
+                    ACTIONS
+                        .iter()
+                        .filter_map(|spec| spec.shortcut.map(|shortcut| (spec.id, shortcut))),
+                )
+                .map(|(action, shortcut)| Binding {
+                    keystrokes: vec![Shortcut {
+                        key: shortcut.key.to_owned(),
+                        modifiers: shortcut.modifiers,
+                    }],
+                    action,
+                    line: 1,
+                    column: 1,
                 })
                 .collect(),
         }
@@ -545,5 +615,17 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.line, 3);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn effective_shortcut_of_an_action_with_an_extra_is_its_table_default() {
+    let keymap = Keymap::default();
+    for (id, _) in EXTRA_DEFAULTS {
+        assert_eq!(
+            keymap.effective_shortcut(*id).unwrap().keystroke(),
+            id.spec().shortcut.unwrap().keystroke()
+        );
     }
 }

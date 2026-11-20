@@ -3,6 +3,7 @@ use std::collections::HashSet;
 
 fn ready() -> ActionContext {
     ActionContext {
+        editor_focused: true,
         has_active_tab: true,
         has_selection: true,
         can_undo: true,
@@ -76,6 +77,32 @@ fn built_action_tooltip_has_no_milestone_line() {
 fn palette_excludes_actions_that_need_a_menu_target() {
     use ActionId::*;
     let excluded: HashSet<_> = [
+        MoveLeft,
+        SelectLeft,
+        MoveRight,
+        SelectRight,
+        MoveUp,
+        SelectUp,
+        MoveDown,
+        SelectDown,
+        MoveWordLeft,
+        SelectWordLeft,
+        MoveWordRight,
+        SelectWordRight,
+        MoveToLineStart,
+        SelectToLineStart,
+        MoveToLineEnd,
+        SelectToLineEnd,
+        MoveToDocumentStart,
+        SelectToDocumentStart,
+        MoveToDocumentEnd,
+        SelectToDocumentEnd,
+        DeleteLeft,
+        DeleteRight,
+        DeleteWordLeft,
+        DeleteToLineStart,
+        InsertNewline,
+        Indent,
         ProjectMenu,
         RunConfigurations,
         Open,
@@ -105,6 +132,32 @@ fn palette_excludes_actions_that_need_a_menu_target() {
 fn enabled_rule_table() {
     use ActionId::*;
     let live: HashSet<_> = [
+        MoveLeft,
+        SelectLeft,
+        MoveRight,
+        SelectRight,
+        MoveUp,
+        SelectUp,
+        MoveDown,
+        SelectDown,
+        MoveWordLeft,
+        SelectWordLeft,
+        MoveWordRight,
+        SelectWordRight,
+        MoveToLineStart,
+        SelectToLineStart,
+        MoveToLineEnd,
+        SelectToLineEnd,
+        MoveToDocumentStart,
+        SelectToDocumentStart,
+        MoveToDocumentEnd,
+        SelectToDocumentEnd,
+        DeleteLeft,
+        DeleteRight,
+        DeleteWordLeft,
+        DeleteToLineStart,
+        InsertNewline,
+        Indent,
         About,
         Settings,
         KeyboardShortcuts,
@@ -179,9 +232,25 @@ fn enabled_rule_table() {
                 read_only: true,
                 ..ready()
             },
-            live.difference(&[Save, Undo, Redo, Cut, Paste].into_iter().collect())
-                .copied()
+            live.difference(
+                &[
+                    Save,
+                    Undo,
+                    Redo,
+                    Cut,
+                    Paste,
+                    DeleteLeft,
+                    DeleteRight,
+                    DeleteWordLeft,
+                    DeleteToLineStart,
+                    InsertNewline,
+                    Indent,
+                ]
+                .into_iter()
                 .collect(),
+            )
+            .copied()
+            .collect(),
         ),
         (
             ActionContext {
@@ -190,6 +259,32 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    MoveLeft,
+                    SelectLeft,
+                    MoveRight,
+                    SelectRight,
+                    MoveUp,
+                    SelectUp,
+                    MoveDown,
+                    SelectDown,
+                    MoveWordLeft,
+                    SelectWordLeft,
+                    MoveWordRight,
+                    SelectWordRight,
+                    MoveToLineStart,
+                    SelectToLineStart,
+                    MoveToLineEnd,
+                    SelectToLineEnd,
+                    MoveToDocumentStart,
+                    SelectToDocumentStart,
+                    MoveToDocumentEnd,
+                    SelectToDocumentEnd,
+                    DeleteLeft,
+                    DeleteRight,
+                    DeleteWordLeft,
+                    DeleteToLineStart,
+                    InsertNewline,
+                    Indent,
                     Save,
                     CloseTab,
                     Undo,
@@ -392,6 +487,32 @@ fn tooltip_lines_for_live_and_future_actions() {
 fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
     use ActionId::*;
     let expected: HashSet<_> = [
+        MoveLeft,
+        SelectLeft,
+        MoveRight,
+        SelectRight,
+        MoveUp,
+        SelectUp,
+        MoveDown,
+        SelectDown,
+        MoveWordLeft,
+        SelectWordLeft,
+        MoveWordRight,
+        SelectWordRight,
+        MoveToLineStart,
+        SelectToLineStart,
+        MoveToLineEnd,
+        SelectToLineEnd,
+        MoveToDocumentStart,
+        SelectToDocumentStart,
+        MoveToDocumentEnd,
+        SelectToDocumentEnd,
+        DeleteLeft,
+        DeleteRight,
+        DeleteWordLeft,
+        DeleteToLineStart,
+        InsertNewline,
+        Indent,
         About,
         Settings,
         Quit,
@@ -458,4 +579,99 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
     assert_eq!(NewFile.spec().context_title, Some("File…"));
     assert_eq!(NewFolder.spec().context_title, Some("Folder…"));
     assert_eq!(Find.spec().context_title, Some("Find"));
+}
+
+#[test]
+fn every_default_with_shift_names_a_letter_or_a_named_key() {
+    for shortcut in ACTIONS
+        .iter()
+        .filter_map(|s| s.shortcut)
+        .chain(crate::state::keymap::EXTRA_DEFAULTS.iter().map(|(_, s)| *s))
+    {
+        if shortcut.modifiers & SHIFT != 0 {
+            assert!(
+                shortcut.key.len() > 1 || shortcut.key.chars().all(char::is_alphabetic),
+                "{shortcut:?}"
+            );
+        }
+    }
+}
+#[test]
+fn no_extra_default_repeats_a_table_shortcut() {
+    let mut keys: HashSet<_> = ACTIONS.iter().filter_map(|s| s.shortcut).collect();
+    for (_, shortcut) in crate::state::keymap::EXTRA_DEFAULTS {
+        assert!(keys.insert(*shortcut), "{shortcut:?}");
+    }
+}
+#[test]
+fn shortcut_text_uses_glyphs_for_named_keys() {
+    for (key, glyph) in [
+        ("left", "←"),
+        ("right", "→"),
+        ("up", "↑"),
+        ("down", "↓"),
+        ("enter", "⏎"),
+        ("backspace", "⌫"),
+        ("delete", "⌦"),
+        ("escape", "⎋"),
+        ("home", "↖"),
+        ("end", "↘"),
+        ("tab", "⇥"),
+    ] {
+        assert_eq!(
+            Shortcut {
+                key,
+                modifiers: ALT | CMD
+            }
+            .text(),
+            format!("⌥⌘{glyph}")
+        );
+    }
+}
+#[test]
+fn editor_rule_families_follow_the_action_during_composition() {
+    for (context, plain, command, text) in [
+        (ready(), true, true, true),
+        (
+            ActionContext {
+                composing: true,
+                ..ready()
+            },
+            false,
+            true,
+            true,
+        ),
+        (
+            ActionContext {
+                editor_focused: false,
+                ..ready()
+            },
+            false,
+            false,
+            false,
+        ),
+        (
+            ActionContext {
+                read_only: true,
+                ..ready()
+            },
+            true,
+            true,
+            false,
+        ),
+    ] {
+        assert_eq!(ActionId::MoveLeft.spec().enabled(&context, true), plain);
+        assert_eq!(
+            ActionId::MoveToLineStart.spec().enabled(&context, true),
+            command
+        );
+        assert_eq!(
+            ActionId::DeleteLeft.spec().enabled(&context, true),
+            plain && text
+        );
+        assert_eq!(
+            ActionId::DeleteToLineStart.spec().enabled(&context, true),
+            command && text
+        );
+    }
 }
