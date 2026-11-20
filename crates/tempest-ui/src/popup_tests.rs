@@ -1280,6 +1280,73 @@ fn query_mouse_click_and_drag_select_unicode_after_horizontal_scroll(cx: &mut Te
 }
 
 #[gpui::test]
+fn query_drag_ends_when_mouse_up_is_outside_the_window(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("abcdef");
+    let at = query_point(&owner, &mut v, 1);
+    v.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.as_ref().unwrap().query_dragging)
+    });
+    let outside = point(-at.x, -at.y);
+    v.simulate_mouse_move(outside, MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_up(outside, MouseButton::Left, Modifiers::default());
+    owner.read_with(&v, |view, _| {
+        assert!(!view.popup.as_ref().unwrap().query_dragging)
+    });
+}
+
+#[gpui::test]
+fn query_drag_recovers_from_a_lost_mouse_up_on_unpressed_move(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseMoveEvent};
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("abcdef");
+    let at = query_point(&owner, &mut v, 1);
+    v.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    // No mouse-up is delivered to this window after releasing outside it.
+    v.simulate_event(MouseMoveEvent {
+        position: at,
+        ..Default::default()
+    });
+    owner.read_with(&v, |view, _| {
+        assert!(!view.popup.as_ref().unwrap().query_dragging)
+    });
+}
+
+#[gpui::test]
+fn query_drag_recovers_from_a_lost_mouse_up_on_another_mouse_down(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point};
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("abcdef");
+    for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+        let at = query_point(&owner, &mut v, 1);
+        v.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        let panel = v.debug_bounds("picker-panel").unwrap();
+        let below_query = point(panel.center().x, panel.bottom() - panel.size.height / 8.);
+        v.simulate_mouse_down(below_query, button, Modifiers::default());
+        owner.read_with(&v, |view, _| {
+            assert!(!view.popup.as_ref().unwrap().query_dragging)
+        });
+        let selection = owner.read_with(&v, |view, _| {
+            view.line_input.as_ref().unwrap().selections.selections[0]
+        });
+        let end = query_point(&owner, &mut v, 5);
+        v.simulate_mouse_move(end, button, Modifiers::default());
+        owner.read_with(&v, |view, _| {
+            assert_eq!(
+                view.line_input.as_ref().unwrap().selections.selections[0],
+                selection
+            )
+        });
+        v.simulate_mouse_up(end, button, Modifiers::default());
+    }
+}
+
+#[gpui::test]
 fn query_double_click_selects_a_unicode_word_and_shift_click_extends(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent};
     let (_temp, owner, mut v) = setup(cx, b"original");
