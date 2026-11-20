@@ -127,6 +127,11 @@ impl Foundation {
             Command::Occurrences(id) => self.select_occurrences(id, cx),
             Command::Carets(id) => self.change_carets(id, cx),
             Command::Move(movement, extend) => {
+                let movement = match (self.settings.camel_humps, movement) {
+                    (true, Movement::WordLeft) => Movement::WordLeftHumps,
+                    (true, Movement::WordRight) => Movement::WordRightHumps,
+                    _ => movement,
+                };
                 if let Some(doc) = self
                     .documents
                     .active
@@ -149,7 +154,15 @@ impl Foundation {
                 }
                 self.reset_caret(cx);
             }
-            Command::Edit(command) => self.edit(command, EditKind::Typing, cx),
+            Command::Edit(command) => {
+                let command = if self.settings.camel_humps && command == EditCommand::DeleteWordLeft
+                {
+                    EditCommand::DeleteWordLeftHumps
+                } else {
+                    command
+                };
+                self.edit(command, EditKind::Typing, cx);
+            }
             Command::Indent(outdent) => {
                 if let Some(tx) = self.documents.active().and_then(|doc| {
                     let indentation = doc.indentation(&self.settings);

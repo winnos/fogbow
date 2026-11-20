@@ -385,3 +385,72 @@ fn indent_on_a_caret_and_a_multi_line_selection_treats_each_by_its_own_rule(
     v.simulate_keystrokes("tab");
     assert_eq!(state(&o, &v).0, "a    bc\n    def\n    ghi");
 }
+
+fn camel_humps(owner: &Entity<Foundation>, v: &mut VisualTestContext, enabled: bool) {
+    owner.update(v, |s, cx| {
+        let source = format!(r#"{{"editor.camelHumps":{enabled}}}"#);
+        s.apply_settings(crate::state::settings::load(&s.settings, Some(&source)), cx);
+    });
+    v.run_until_parked();
+}
+#[gpui::test]
+fn alt_right_with_camel_humps_on_stops_inside_the_name(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"getElementById");
+    camel_humps(&o, &mut v, true);
+    v.simulate_keystrokes("alt-right");
+    assert_eq!(state(&o, &v).1.head, 3);
+    v.simulate_keystrokes("alt-shift-right");
+    assert_eq!(
+        state(&o, &v).1,
+        Selection {
+            anchor: 3,
+            head: 10
+        }
+    );
+    v.simulate_keystrokes("alt-left");
+    assert_eq!(state(&o, &v).1, Selection::caret(3));
+    carets(&o, &mut v, &[10]);
+    v.simulate_keystrokes("alt-backspace");
+    assert_eq!(state(&o, &v).0, "getById");
+}
+#[gpui::test]
+fn double_click_with_camel_humps_on_selects_one_hump(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"getElementById");
+    camel_humps(&o, &mut v, true);
+    let position = v.update(|w, cx| {
+        o.read_with(cx, |s, _| {
+            let bounds = s.input.bounds.unwrap().1;
+            let rect = s.input_range_bounds(5..5, bounds, w, cx).unwrap();
+            gpui::point(rect.left(), rect.center().y)
+        })
+    });
+    v.simulate_event(gpui::MouseDownEvent {
+        position,
+        button: gpui::MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    v.simulate_mouse_up(position, gpui::MouseButton::Left, Default::default());
+    assert_eq!(
+        state(&o, &v).1,
+        Selection {
+            anchor: 3,
+            head: 10
+        }
+    );
+}
+#[gpui::test]
+fn camel_humps_setting_applies_on_reload_without_restart(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"getElementById");
+    v.simulate_keystrokes("alt-right");
+    assert_eq!(state(&o, &v).1.head, 14);
+    carets(&o, &mut v, &[0]);
+    camel_humps(&o, &mut v, true);
+    v.simulate_keystrokes("alt-right");
+    assert_eq!(state(&o, &v).1.head, 3);
+    carets(&o, &mut v, &[0]);
+    camel_humps(&o, &mut v, false);
+    v.simulate_keystrokes("alt-right");
+    assert_eq!(state(&o, &v).1.head, 14);
+}

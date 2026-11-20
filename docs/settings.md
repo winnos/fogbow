@@ -40,6 +40,7 @@ use their defaults. For example:
 | `editor.lineHeight` | `1.54` | Number from 1.0 through 2.0, multiplied by the editor font size |
 | `editor.tabSize` | `4` | Integer from 1 through 16; indentation size and displayed tab width |
 | `editor.insertSpaces` | `true` | Boolean; Tab inserts indentation spaces when true, a literal tab when false |
+| `editor.camelHumps` | `false` | Boolean; word movement, word deletion and double-click stop inside camelCase, acronym, underscore and letter/digit runs |
 
 <!-- /settings -->
 

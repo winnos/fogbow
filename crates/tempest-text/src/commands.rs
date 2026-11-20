@@ -14,6 +14,8 @@ pub enum Movement {
     LineEnd,
     WordLeft,
     WordRight,
+    WordLeftHumps,
+    WordRightHumps,
     DocumentStart,
     DocumentEnd,
 }
@@ -51,8 +53,10 @@ pub fn move_selection(
             Movement::LineEnd => line_end(buffer, row),
             Movement::DocumentStart => 0,
             Movement::DocumentEnd => buffer.len_bytes(),
-            Movement::WordLeft => word_boundary(buffer, byte, false),
-            Movement::WordRight => word_boundary(buffer, byte, true),
+            Movement::WordLeft => word_boundary(buffer, byte, false, false),
+            Movement::WordLeftHumps => word_boundary(buffer, byte, false, true),
+            Movement::WordRight => word_boundary(buffer, byte, true, false),
+            Movement::WordRightHumps => word_boundary(buffer, byte, true, true),
             Movement::Up | Movement::Down => {
                 let column = goal_column.unwrap_or_else(|| {
                     let mut cursor = buffer.line_to_byte(row);
@@ -133,6 +137,7 @@ pub enum EditCommand<'a> {
     Backspace,
     Delete,
     DeleteWordLeft,
+    DeleteWordLeftHumps,
     DeleteToLineStart,
 }
 
@@ -168,7 +173,10 @@ pub fn edit_transaction(
                             boundary(buffer, end, false)
                         })..end
                     }
-                    EditCommand::DeleteWordLeft => word_boundary(buffer, byte, false)..byte,
+                    EditCommand::DeleteWordLeft => word_boundary(buffer, byte, false, false)..byte,
+                    EditCommand::DeleteWordLeftHumps => {
+                        word_boundary(buffer, byte, false, true)..byte
+                    }
                     EditCommand::DeleteToLineStart => {
                         let start = buffer.line_to_byte(buffer.byte_to_line(byte));
                         if start == byte {
@@ -323,6 +331,16 @@ pub fn replace_each(
 /// underscores; whitespace and punctuation form separate runs. EOF selects the
 /// preceding run, and an empty buffer returns an empty range.
 pub fn word_range_at_offset(buffer: &Buffer, byte: usize) -> Result<Range<usize>, TextError> {
+    word_range_at_offset_with_humps(buffer, byte, false)
+}
+
+/// Optionally split identifier runs at camel-case, acronym, underscore and
+/// letter/digit boundaries, using graphemes even across rope chunks.
+pub fn word_range_at_offset_with_humps(
+    buffer: &Buffer,
+    byte: usize,
+    humps: bool,
+) -> Result<Range<usize>, TextError> {
     buffer.validate_range(&(byte..byte))?;
     if buffer.is_empty() {
         return Ok(0..0);
@@ -337,14 +355,18 @@ pub fn word_range_at_offset(buffer: &Buffer, byte: usize) -> Result<Range<usize>
     let class = classify(buffer, start..end);
     while start > 0 {
         let previous = boundary(buffer, start, false);
-        if classify(buffer, previous..start) != class {
+        if classify(buffer, previous..start) != class
+            || (humps && class == Class::Word && hump_boundary(buffer, start))
+        {
             break;
         }
         start = previous;
     }
     while end < buffer.len_bytes() {
         let next = boundary(buffer, end, true);
-        if classify(buffer, end..next) != class {
+        if classify(buffer, end..next) != class
+            || (humps && class == Class::Word && hump_boundary(buffer, end))
+        {
             break;
         }
         end = next;
@@ -375,7 +397,7 @@ fn classify(buffer: &Buffer, range: Range<usize>) -> Class {
     }
 }
 
-fn word_boundary(buffer: &Buffer, byte: usize, forward: bool) -> usize {
+fn word_boundary(buffer: &Buffer, byte: usize, forward: bool, humps: bool) -> usize {
     let limit = if forward { buffer.len_bytes() } else { 0 };
     let mut cursor = byte;
     // Skip whitespace, then consume one identifier or punctuation run.
@@ -392,14 +414,45 @@ fn word_boundary(buffer: &Buffer, byte: usize, forward: bool) -> usize {
     }
     let next = boundary(buffer, cursor, forward);
     let class = classify(buffer, cursor.min(next)..cursor.max(next));
+    let start = cursor;
     while cursor != limit {
         let next = boundary(buffer, cursor, forward);
-        if classify(buffer, cursor.min(next)..cursor.max(next)) != class {
+        if classify(buffer, cursor.min(next)..cursor.max(next)) != class
+            || (humps && class == Class::Word && cursor != start && hump_boundary(buffer, cursor))
+        {
             break;
         }
         cursor = next;
     }
     cursor
+}
+
+fn hump_boundary(buffer: &Buffer, byte: usize) -> bool {
+    if byte == 0 || byte == buffer.len_bytes() {
+        return true;
+    }
+    let previous = boundary(buffer, byte, false);
+    let next = boundary(buffer, byte, true);
+    let first = |range| {
+        buffer
+            .slice(range)
+            .unwrap()
+            .chunks()
+            .flat_map(str::chars)
+            .next()
+            .unwrap()
+    };
+    let left = first(previous..byte);
+    let right = first(byte..next);
+    left == '_'
+        || right == '_'
+        || (left.is_lowercase() && right.is_uppercase())
+        || (left.is_alphabetic() && right.is_numeric())
+        || (left.is_numeric() && right.is_alphabetic())
+        || (left.is_uppercase()
+            && right.is_uppercase()
+            && next < buffer.len_bytes()
+            && first(next..boundary(buffer, next, true)).is_lowercase())
 }
 
 fn line_end(buffer: &Buffer, row: usize) -> usize {

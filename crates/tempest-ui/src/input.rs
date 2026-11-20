@@ -12,7 +12,7 @@ use gpui::*;
 use std::time::{Duration, Instant};
 use tempest_text::{
     EditCommand, EditKind, Movement, Selection, SelectionSet, edit_selections, select_all,
-    word_range_at_offset,
+    word_range_at_offset_with_humps,
 };
 
 pub(crate) struct EditorInput {
@@ -222,11 +222,9 @@ impl Foundation {
             .and_then(|id| self.documents.get_mut(id))
         {
             let selection = if word {
-                let Some(range) = doc
-                    .buffer
-                    .as_ref()
-                    .and_then(|b| word_range_at_offset(b, byte).ok())
-                else {
+                let Some(range) = doc.buffer.as_ref().and_then(|b| {
+                    word_range_at_offset_with_humps(b, byte, self.settings.camel_humps).ok()
+                }) else {
                     return;
                 };
                 Selection {
