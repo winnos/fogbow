@@ -2,6 +2,7 @@
 
 mod atomic;
 mod directory;
+pub mod editorconfig;
 pub mod jsonc;
 pub mod watch;
 
