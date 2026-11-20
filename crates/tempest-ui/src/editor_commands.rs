@@ -11,6 +11,7 @@ enum Command {
     Move(Movement, bool),
     Edit(EditCommand<'static>),
     Indent,
+    CopyReference,
     Carets(ActionId),
     Occurrences(ActionId),
 }
@@ -28,6 +29,7 @@ macro_rules! commands {
     }
 }
 commands! {
+    CopyReference => Command::CopyReference,
     SelectNextOccurrence => Command::Occurrences(ActionId::SelectNextOccurrence),
     SelectAllOccurrences => Command::Occurrences(ActionId::SelectAllOccurrences),
     UnselectLastOccurrence => Command::Occurrences(ActionId::UnselectLastOccurrence),
@@ -85,6 +87,27 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.commit_composition();
         match command {
+            Command::CopyReference => {
+                if let Some(doc) = self.documents.active()
+                    && let Some(buffer) = &doc.buffer
+                {
+                    let path = self
+                        .project_root
+                        .as_ref()
+                        .and_then(|root| doc.path.strip_prefix(root).ok())
+                        .unwrap_or(&doc.path);
+                    let path = path.to_string_lossy().replace('\\', "/");
+                    let mut references = Vec::new();
+                    for (_, selection) in doc.selections.in_document_order() {
+                        let reference =
+                            format!("{}:{}", path, buffer.byte_to_line(selection.head) + 1);
+                        if references.last() != Some(&reference) {
+                            references.push(reference);
+                        }
+                    }
+                    cx.write_to_clipboard(ClipboardItem::new_string(references.join("\n")));
+                }
+            }
             Command::Occurrences(id) => self.select_occurrences(id, cx),
             Command::Carets(id) => self.change_carets(id, cx),
             Command::Move(movement, extend) => {

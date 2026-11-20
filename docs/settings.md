@@ -219,6 +219,7 @@ closed with Escape or a selection.
 | `SelectAllOccurrences` | Select All Occurrences | `shift-cmd-l` | Built |
 | `UnselectLastOccurrence` | Unselect Last Occurrence | `cmd-u` | Built |
 | `SkipOccurrence` | Skip Occurrence | `Unbound` | Built |
+| `CopyReference` | Copy Reference | `alt-shift-cmd-c` | Built |
 | `Find` | Find… | `cmd-f` | Not built |
 | `FindNext` | Find Next | `cmd-g` | Not built |
 | `Replace` | Replace… | `alt-cmd-f` | Not built |

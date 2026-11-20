@@ -133,7 +133,7 @@ fn palette_run_copy_copies_the_editor_selection(cx: &mut TestAppContext) {
     v.simulate_keystrokes("cmd-a");
     palette(&mut v);
     v.simulate_input("copy");
-    assert_eq!(names(&owner, &v), ["Copy"]);
+    assert_eq!(names(&owner, &v), ["Copy", "Copy Reference"]);
     v.simulate_keystrokes("enter");
     v.run_until_parked();
     v.update(|window, app| {

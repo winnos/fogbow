@@ -227,3 +227,40 @@ fn ordinary_multi_caret_paste_normalizes_crlf_before_mapping_carets(cx: &mut Tes
     v.simulate_keystrokes("cmd-v");
     assert_eq!(state(&o, &v).0, "a\nb\ncx a\nb\ncy");
 }
+
+#[gpui::test]
+fn copy_reference_writes_relative_path_and_line(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"one\ntwo");
+    o.update(&mut v, |s, _| {
+        s.project_root = Some(t.path().canonicalize().unwrap())
+    });
+    carets(&o, &mut v, &[5]);
+    v.simulate_keystrokes("alt-shift-cmd-c");
+    assert_eq!(clipboard(&mut v), "a.ts:2");
+}
+#[gpui::test]
+fn copy_reference_outside_the_project_is_absolute(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"abc");
+    o.update(&mut v, |s, _| s.project_root = Some(t.path().join("other")));
+    v.simulate_keystrokes("alt-shift-cmd-c");
+    assert_eq!(
+        clipboard(&mut v),
+        format!(
+            "{}:1",
+            t.path().canonicalize().unwrap().join("a.ts").display()
+        )
+    );
+}
+#[gpui::test]
+fn copy_reference_with_three_carets_writes_three_lines(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"aa\nbb\ncc");
+    o.update(&mut v, |s, _| {
+        s.project_root = Some(t.path().canonicalize().unwrap())
+    });
+    carets(&o, &mut v, &[7, 1, 4]);
+    v.simulate_keystrokes("alt-shift-cmd-c");
+    assert_eq!(clipboard(&mut v), "a.ts:1\na.ts:2\na.ts:3");
+    carets(&o, &mut v, &[1, 0, 4]);
+    v.simulate_keystrokes("alt-shift-cmd-c");
+    assert_eq!(clipboard(&mut v), "a.ts:1\na.ts:2");
+}
