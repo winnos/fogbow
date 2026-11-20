@@ -3,6 +3,7 @@
 pub enum Step {
     ShowSpecimen,
     ShowShell,
+    SettingsError,
     Palette,
     QuickOpen,
     RecentFiles,
@@ -35,6 +36,17 @@ pub struct Scene {
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "settings-error",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::SettingsError,
+            Step::FocusEditor,
+        ],
+    },
     Scene {
         name: "palette",
         tree_required: true,

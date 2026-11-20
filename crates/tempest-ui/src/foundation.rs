@@ -464,6 +464,32 @@ impl Foundation {
         cx.notify();
     }
 
+    pub fn arrange_settings_error(&mut self, cx: &mut Context<Self>) {
+        let directory = self
+            .config_directory
+            .as_ref()
+            .expect("scene config directory");
+        let source = crate::state::settings::default_file().replace(
+            "// \"editor.fontSize\": 13,",
+            "\"editor.fontSize\": \"13 pixels; editor font sizes must be whole numbers between 10 and 32\",",
+        );
+        std::fs::write(directory.join("settings.json"), source).expect("scene settings file");
+        self.apply_settings(read_settings(directory), cx);
+        self.open_settings(cx);
+    }
+
+    pub fn arrange_settings_error_ready(&self) -> bool {
+        self.settings_error.is_some()
+            && self.documents.active().is_some_and(|document| {
+                self.config_directory.as_ref().is_some_and(|directory| {
+                    directory
+                        .join("settings.json")
+                        .canonicalize()
+                        .is_ok_and(|path| document.path == path)
+                })
+            })
+    }
+
     pub fn arrange_picker(
         &mut self,
         step: crate::state::scenes::Step,
