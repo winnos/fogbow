@@ -276,7 +276,6 @@ fn rebinding_cmd_s_to_the_palette_opens_it_and_no_longer_saves(cx: &mut TestAppC
 }
 
 #[gpui::test]
-#[ignore = "bug: a VS Code style key such as 'cmd+j' is accepted silently, binds nothing and shows no error"]
 fn plus_separated_key_in_keymap_json_is_reported(cx: &mut TestAppContext) {
     let (_directory, owner, _v) = setup(cx, Some(r#"[{"key":"cmd+j","action":"CommandPalette"}]"#));
     owner.read_with(cx, |view, _| {
@@ -317,4 +316,27 @@ fn when_both_files_are_invalid_only_the_settings_error_shows(cx: &mut TestAppCon
         v.debug_bounds(keymap).is_some(),
         "the keymap error surfaces once settings are fixed"
     );
+}
+
+#[gpui::test]
+fn unknown_key_rejects_reload_and_keeps_previous_shortcut(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) =
+        setup(cx, Some(r#"[{"key":"cmd-j","action":"CommandPalette"}]"#));
+    let before = v.read(|cx| actions::effective_keymap(cx).into_owned());
+    std::fs::write(
+        directory.path().join("keymap.json"),
+        "[\n{\"key\":\"cmd-j\",\"action\":null},\n{\"key\":\"cmd-notakey\",\"action\":\"Save\"}]",
+    )
+    .unwrap();
+    wait(&owner, &mut v, |view, _| view.keymap_error.is_some());
+    assert_eq!(
+        v.read(|cx| actions::effective_keymap(cx).into_owned()),
+        before
+    );
+    assert!(
+        v.debug_bounds("config-error-location:keymap.json:3:8")
+            .is_some()
+    );
+    v.simulate_keystrokes("cmd-j");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
 }

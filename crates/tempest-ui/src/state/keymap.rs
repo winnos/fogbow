@@ -75,6 +75,42 @@ fn modifier(component: &str) -> Option<u8> {
     }
 }
 
+// GPUI's parser accepts arbitrary names; restrict them to its emitted physical
+// keys and single printable characters here, keeping state toolkit-independent.
+fn known_key(key: &str) -> bool {
+    key.chars().count() == 1
+        || matches!(
+            key,
+            "space"
+                | "tab"
+                | "enter"
+                | "backspace"
+                | "delete"
+                | "escape"
+                | "left"
+                | "right"
+                | "up"
+                | "down"
+                | "pageup"
+                | "pagedown"
+                | "home"
+                | "end"
+                | "insert"
+                | "back"
+                | "forward"
+                | "shift"
+                | "control"
+                | "alt"
+                | "platform"
+                | "function"
+        )
+        || key.strip_prefix('f').is_some_and(|number| {
+            number
+                .parse::<u8>()
+                .is_ok_and(|n| (1..=35).contains(&n) && number == n.to_string())
+        })
+}
+
 fn parse_stroke(source: &str) -> Option<Shortcut> {
     if source.is_empty() || source.chars().any(char::is_control) {
         return None;
@@ -117,10 +153,8 @@ fn parse_stroke(source: &str) -> Option<Shortcut> {
     if key.len() == 1 && key.as_bytes()[0].is_ascii_uppercase() {
         modifiers |= SHIFT;
     }
-    Some(Shortcut {
-        key: key.to_ascii_lowercase(),
-        modifiers,
-    })
+    let key = key.to_ascii_lowercase();
+    known_key(&key).then_some(Shortcut { key, modifiers })
 }
 
 fn parse_keys(source: &str) -> Option<Vec<Shortcut>> {
@@ -443,6 +477,37 @@ mod tests {
                 .keystroke(),
             "cmd-s"
         );
+    }
+
+    #[test]
+    fn unknown_key_names_reject_the_whole_file() {
+        let previous = resolve(r#"[{"key":"cmd-j","action":"Save"}]"#);
+        let before = previous.clone();
+        for key in [
+            "cmd+j",
+            "cmd-notakey",
+            "cmd-f36",
+            "cmd-unknown",
+            "cmd-k cmd-notakey",
+        ] {
+            let source =
+                format!(r#"[{{"key":"cmd-j","action":null}},{{"key":"{key}","action":"Save"}}]"#);
+            assert!(load(&previous, Some(&source)).is_err(), "{key}");
+            assert_eq!(previous, before);
+        }
+        for key in [
+            "cmd-+",
+            "cmd-é",
+            "cmd-f1",
+            "cmd-f35",
+            "ctrl-shift-tab",
+            "cmd-enter",
+            "alt-pageup",
+            "cmd--",
+        ] {
+            let source = format!(r#"[{{"key":"{key}","action":"Save"}}]"#);
+            assert!(load(&previous, Some(&source)).is_ok(), "{key}");
+        }
     }
 
     #[test]
