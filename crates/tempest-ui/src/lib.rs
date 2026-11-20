@@ -54,3 +54,6 @@ mod editor_commands;
 
 #[cfg(test)]
 mod line_tests;
+
+#[cfg(test)]
+mod syntax_command_tests;

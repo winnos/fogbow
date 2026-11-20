@@ -5,8 +5,9 @@ use std::{path::Path, sync::LazyLock};
 use tree_sitter::Language;
 
 mod parse;
-pub use parse::SyntaxState;
+pub use parse::{SyntaxState, TreeSnapshot};
 mod highlight;
+pub mod structure;
 pub use highlight::{Highlighter, Span, Token, shift_spans};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

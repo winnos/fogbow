@@ -283,6 +283,7 @@ impl EntityInputHandler for Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_pending_syntax(cx);
         let start = self.input_started();
         let mut changed = false;
         if self.input.key_started.is_none() {
@@ -339,6 +340,7 @@ impl EntityInputHandler for Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_pending_syntax(cx);
         let start = self.input_started();
         if self.input.key_started.is_none() {
             crate::measurement::record(|m| m.input(start));

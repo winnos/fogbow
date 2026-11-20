@@ -216,6 +216,7 @@ impl Foundation {
         }
     }
     pub fn select_at(&mut self, byte: usize, extend: bool, word: bool, cx: &mut Context<Self>) {
+        self.flush_pending_syntax(cx);
         if let Some(doc) = self
             .documents
             .active
@@ -256,6 +257,7 @@ impl Foundation {
         self.reset_caret(cx);
     }
     pub(crate) fn alt_select_at(&mut self, byte: usize, cx: &mut Context<Self>) -> bool {
+        self.flush_pending_syntax(cx);
         self.commit_composition();
         let mut added = false;
         let mut capped = false;
@@ -292,6 +294,7 @@ impl Foundation {
             .map(|doc| (doc.id, doc.version, doc.selections.clone()));
     }
     pub(crate) fn editor_action(&mut self, id: ActionId, cx: &mut Context<Self>) {
+        self.flush_pending_syntax(cx);
         if self.dialog.is_some() || self.menu.is_some() {
             return;
         }

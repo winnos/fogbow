@@ -1,7 +1,15 @@
 //! Background syntax jobs and versioned viewport caches, independent of the toolkit.
-use std::{ops::Range, sync::Arc};
-use tempest_syntax::{Highlighter, LanguageConfig, Span, SyntaxState, shift_spans};
+use super::actions::ActionId;
+use std::{ops::Range, sync::Arc, time::Duration};
+use tempest_syntax::{Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot, shift_spans};
 use tempest_text::{AppliedTransaction, Buffer};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PendingCommand {
+    pub id: ActionId,
+    pub version: u64,
+    pub deadline: Duration,
+}
 
 struct Worker {
     #[cfg(test)]
@@ -17,6 +25,8 @@ pub struct DocumentSyntax {
     pending: Vec<AppliedTransaction>,
     desired: Vec<Range<usize>>,
     completed: Option<(u64, Vec<Range<usize>>)>,
+    published: Option<(u64, TreeSnapshot)>,
+    pub pending_command: Option<PendingCommand>,
     pub spans: Arc<Vec<Span>>,
     pub generation: u64,
     pub error: Option<String>,
@@ -38,6 +48,22 @@ pub struct SyntaxResult {
 }
 
 impl DocumentSyntax {
+    pub fn tree(&self, version: u64) -> Option<&TreeSnapshot> {
+        self.published
+            .as_ref()
+            .filter(|(v, _)| *v == version)
+            .map(|(_, tree)| tree)
+    }
+
+    pub fn take_pending(&mut self, version: u64, now: Duration, force: bool) -> Option<ActionId> {
+        let pending = self.pending_command?;
+        if force || self.tree(version).is_some() || now >= pending.deadline {
+            self.pending_command = None;
+            (pending.version == version).then_some(pending.id)
+        } else {
+            None
+        }
+    }
     #[cfg(test)]
     pub(crate) fn worker_lifetime(&self) -> std::sync::Weak<()> {
         Arc::downgrade(&self.worker.as_ref().expect("completed parser").lifetime)
@@ -89,6 +115,7 @@ impl DocumentSyntax {
         self.busy = false;
         match result {
             Ok(result) => {
+                self.published = Some((result.version, result.worker.state.snapshot()));
                 self.worker = Some(result.worker);
                 if result.version == version && result.ranges == self.desired {
                     self.completed = Some((version, result.ranges));
@@ -229,6 +256,96 @@ mod tests {
         assert_eq!(
             syntax.spans, previous,
             "a stale viewport must not replace the current one"
+        );
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    fn syntax() -> DocumentSyntax {
+        let mut syntax = DocumentSyntax::default();
+        let buffer = Buffer::new("f(a);");
+        let job = syntax
+            .request(
+                tempest_syntax::language_for_path("a.ts").unwrap(),
+                buffer,
+                7,
+                vec![0..5],
+            )
+            .unwrap();
+        syntax.finish(job.run(), 7);
+        syntax
+    }
+    #[test]
+    fn finished_job_publishes_the_tree_with_its_version() {
+        let syntax = syntax();
+        assert_eq!(
+            tempest_syntax::structure::ancestor_ranges(syntax.tree(7).unwrap(), 2..3),
+            vec![2..3, 1..4, 0..4, 0..5]
+        );
+    }
+    #[test]
+    fn tree_is_not_offered_for_a_newer_document_version() {
+        assert!(syntax().tree(8).is_none());
+    }
+    #[test]
+    fn tree_survives_while_the_next_job_runs() {
+        let mut syntax = syntax();
+        let snapshot = syntax.tree(7).unwrap().clone();
+        let _job = syntax
+            .request(
+                tempest_syntax::language_for_path("a.ts").unwrap(),
+                Buffer::new("f(a);"),
+                7,
+                vec![0..1],
+            )
+            .unwrap();
+        assert!(syntax.tree(7).is_some());
+        assert_eq!(
+            tempest_syntax::structure::ancestor_ranges(&snapshot, 2..3)[0],
+            2..3
+        );
+    }
+    #[test]
+    fn pending_command_runs_when_the_tree_for_its_version_arrives() {
+        let mut syntax = DocumentSyntax::default();
+        syntax.pending_command = Some(PendingCommand {
+            id: ActionId::DuplicateLine,
+            version: 7,
+            deadline: Duration::from_millis(100),
+        });
+        assert_eq!(syntax.take_pending(7, Duration::ZERO, false), None);
+        let job = syntax
+            .request(
+                tempest_syntax::language_for_path("a.ts").unwrap(),
+                Buffer::new("f(a);"),
+                7,
+                vec![0..5],
+            )
+            .unwrap();
+        syntax.finish(job.run(), 7);
+        assert_eq!(
+            syntax.take_pending(7, Duration::ZERO, false),
+            Some(ActionId::DuplicateLine)
+        );
+        assert!(syntax.pending_command.is_none());
+    }
+    #[test]
+    fn pending_command_falls_back_at_the_deadline() {
+        let mut syntax = DocumentSyntax::default();
+        syntax.pending_command = Some(PendingCommand {
+            id: ActionId::DuplicateLine,
+            version: 7,
+            deadline: Duration::from_millis(100),
+        });
+        assert_eq!(
+            syntax.take_pending(7, Duration::from_millis(99), false),
+            None
+        );
+        assert_eq!(
+            syntax.take_pending(7, Duration::from_millis(100), false),
+            Some(ActionId::DuplicateLine)
         );
     }
 }

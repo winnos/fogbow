@@ -81,6 +81,12 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_pending_syntax(cx);
+        self.run_editor_command(id, cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    pub(crate) fn run_editor_command(&mut self, id: ActionId, cx: &mut Context<Self>) {
         if !id.spec().enabled(&self.action_context(), true) {
             return;
         }
@@ -188,7 +194,6 @@ impl Foundation {
             }
         }
         self.input.key_started = None;
-        window.notify_text_input_changed(&self.focus_handle);
     }
     fn change_carets(&mut self, id: ActionId, cx: &mut Context<Self>) {
         use tempest_text::{Selection, SelectionSet, move_selection};

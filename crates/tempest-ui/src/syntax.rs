@@ -38,6 +38,7 @@ impl Foundation {
                 doc.syntax.finish(result, doc.version);
                 let changed = generation != doc.syntax.generation;
                 let ranges = doc.syntax.desired();
+                this.finish_pending_syntax(id, cx);
                 this.request_syntax(id, ranges, cx);
                 if changed {
                     cx.notify();
@@ -45,6 +46,88 @@ impl Foundation {
             });
         })
         .detach();
+    }
+
+    /// Ordinary input flushes the slot before changing the document or selection.
+    pub(crate) fn flush_pending_syntax(&mut self, cx: &mut Context<Self>) {
+        let now = self.input_now();
+        let pending = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            .and_then(|doc| doc.syntax.take_pending(doc.version, now, true));
+        if let Some(id) = pending {
+            self.run_editor_command(id, cx);
+        }
+    }
+
+    fn finish_pending_syntax(&mut self, document: DocumentId, cx: &mut Context<Self>) {
+        let now = self.input_now();
+        let pending = self
+            .documents
+            .get_mut(document)
+            .and_then(|doc| doc.syntax.take_pending(doc.version, now, false));
+        if self.documents.active == Some(document) {
+            if let Some(id) = pending {
+                self.run_editor_command(id, cx);
+            }
+        }
+    }
+
+    pub(crate) fn defer_syntax_command(
+        &mut self,
+        id: crate::state::actions::ActionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let now = self.input_now();
+        let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        else {
+            return false;
+        };
+        if doc.syntax.tree(doc.version).is_some()
+            || doc.syntax.error.is_some()
+            || doc.syntax_snapshot().is_none()
+            || tempest_syntax::language_for_path(&doc.path).is_none()
+        {
+            return false;
+        }
+        let document = doc.id;
+        let pending = crate::state::syntax::PendingCommand {
+            id,
+            version: doc.version,
+            deadline: now + std::time::Duration::from_millis(100),
+        };
+        doc.syntax.pending_command = Some(pending);
+        let ranges = doc.syntax.desired();
+        self.request_syntax(document, ranges, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let still_pending = this
+                    .documents
+                    .get_mut(document)
+                    .is_some_and(|doc| doc.syntax.pending_command == Some(pending));
+                if still_pending {
+                    // The executor timer is the deadline; input_now is a real clock.
+                    let id = this.documents.get_mut(document).and_then(|doc| {
+                        doc.syntax
+                            .take_pending(doc.version, pending.deadline, false)
+                    });
+                    if this.documents.active == Some(document) {
+                        if let Some(id) = id {
+                            this.run_editor_command(id, cx);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+        true
     }
 
     pub fn active_syntax_ready(&self) -> bool {
