@@ -395,7 +395,20 @@ impl Foundation {
         if m.control {
             return;
         }
-        let command = key_command(k);
+        let indent;
+        let command = if k.key == "tab" && !m.platform && !m.alt {
+            indent = self.documents.active().map(|doc| {
+                let indentation = doc.indentation(&self.settings);
+                if indentation.insert_spaces {
+                    " ".repeat(indentation.size)
+                } else {
+                    "\t".into()
+                }
+            });
+            indent.as_deref().map(EditCommand::Insert)
+        } else {
+            key_command(k)
+        };
         if let Some(command) = command {
             self.edit(command, EditKind::Typing, cx);
             cx.stop_propagation();
@@ -405,6 +418,10 @@ impl Foundation {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "indentation_tests.rs"]
+mod indentation_tests;
 
 fn key_movement(k: &Keystroke) -> Option<Movement> {
     let m = k.modifiers;

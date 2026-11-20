@@ -31,10 +31,22 @@ pub struct Viewport {
     pub reveal_caret: bool,
     pub last_head: Option<usize>,
     pub segment_version: Option<(u64, u64)>,
+    pub tab_width: usize,
     pub segments: HashMap<usize, Arc<LineSegments>>,
     pub glyph_widths: HashMap<String, f32>,
 }
 impl Viewport {
+    pub fn sync_segments(&mut self, version: (u64, u64), tab_width: usize) {
+        if self.tab_width != tab_width {
+            self.content_width = 0.;
+            self.reveal_caret = true;
+        }
+        if self.segment_version != Some(version) || self.tab_width != tab_width {
+            self.segments.clear();
+            self.segment_version = Some(version);
+            self.tab_width = tab_width;
+        }
+    }
     pub fn invalidate_font(&mut self) {
         self.segment_version = None;
         self.segments.clear();
@@ -99,8 +111,8 @@ mod tests {
 }
 
 /// The map stores only tabs, so ordinary lines need no offset table.
-pub fn expand_tabs(text: &str) -> (String, Vec<(usize, usize)>) {
-    expand_tabs_at(text, 0)
+pub fn expand_tabs(text: &str, tab_width: usize) -> (String, Vec<(usize, usize)>) {
+    expand_tabs_at(text, 0, tab_width)
 }
 pub fn display_byte(byte: usize, tabs: &[(usize, usize)]) -> usize {
     byte + tabs
@@ -115,7 +127,7 @@ mod tab_tests {
     use super::*;
     #[test]
     fn tabs_keep_source_byte_positions_including_vietnamese() {
-        let (expanded, tabs) = expand_tabs("a\tế\tb");
+        let (expanded, tabs) = expand_tabs("a\tế\tb", 4);
         assert_eq!(expanded, "a   ế   b");
         assert_eq!(display_byte(1, &tabs), 1);
         assert_eq!(display_byte(2, &tabs), 4);
@@ -134,6 +146,7 @@ pub struct Segment {
     pub x: f32,
     pub width: f32,
     pub column: usize,
+    pub tab_width: usize,
 }
 #[derive(Debug)]
 pub struct LineSegments {
@@ -142,7 +155,13 @@ pub struct LineSegments {
     pub len: usize,
 }
 impl LineSegments {
-    pub fn new(text: &str, cell: f32, mut glyph_width: impl FnMut(&str) -> f32) -> Self {
+    pub fn new(
+        text: &str,
+        cell: f32,
+        tab_width: usize,
+        mut glyph_width: impl FnMut(&str) -> f32,
+    ) -> Self {
+        let tab_width = tab_width.max(1);
         let mut parts = Vec::new();
         let mut ascii_width = vec![0_f32; SEGMENT_BYTES + 2];
         for i in 1..ascii_width.len() {
@@ -174,7 +193,7 @@ impl LineSegments {
                 let mut width = 0_f32;
                 for grapheme in part.graphemes(true) {
                     if grapheme == "\t" {
-                        let spaces = 4 - column % 4;
+                        let spaces = tab_width - column % tab_width;
                         for _ in 0..spaces {
                             width += cell;
                         }
@@ -195,6 +214,7 @@ impl LineSegments {
                 x: x as f32,
                 width,
                 column: initial_column,
+                tab_width,
             });
             // Match local native f32 advances, but retain precise distant origins.
             x += f64::from(width);
@@ -221,13 +241,18 @@ impl LineSegments {
     }
 }
 
-pub fn expand_tabs_at(text: &str, initial_column: usize) -> (String, Vec<(usize, usize)>) {
+pub fn expand_tabs_at(
+    text: &str,
+    initial_column: usize,
+    tab_width: usize,
+) -> (String, Vec<(usize, usize)>) {
+    let tab_width = tab_width.max(1);
     let mut result = String::with_capacity(text.len());
     let mut tabs = Vec::new();
     let mut column = initial_column;
     for (byte, ch) in text.char_indices() {
         if ch == '\t' {
-            let spaces = 4 - column % 4;
+            let spaces = tab_width - column % tab_width;
             result.extend(std::iter::repeat_n(' ', spaces));
             tabs.push((byte, result.len() - byte - 1));
             column += spaces;
@@ -264,7 +289,7 @@ mod segment_tests {
             "e\u{301}👩‍💻🇻🇳\t".repeat(1500),
             "z"
         );
-        let index = LineSegments::new(&text, 8., |_| 8.);
+        let index = LineSegments::new(&text, 8., 4, |_| 8.);
         let boundaries: Vec<_> = text
             .grapheme_indices(true)
             .map(|(i, _)| i)
@@ -293,9 +318,10 @@ mod segment_tests {
     #[test]
     fn segment_tabs_keep_the_original_columns_and_reverse_map() {
         let text = format!("{}e\u{301}\tế\tz", "a".repeat(1023));
-        let index = LineSegments::new(&text, 8., |_| 8.);
+        let index = LineSegments::new(&text, 8., 4, |_| 8.);
         let part = &index.parts[1];
-        let (expanded, tabs) = expand_tabs_at(&text[part.bytes.clone()], part.column);
+        let (expanded, tabs) =
+            expand_tabs_at(&text[part.bytes.clone()], part.column, part.tab_width);
         assert_eq!(part.column, 1025);
         assert_eq!(expanded, "   ế   z");
         for byte in [0, 1, 4, 5, 6] {

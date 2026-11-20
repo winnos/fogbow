@@ -8,6 +8,30 @@ use crate::{
 };
 use gpui::Context;
 use std::path::PathBuf;
+
+/// Blocking reads share the same configuration boundary on every opening route.
+pub(crate) fn read_document(
+    path: PathBuf,
+    project_root: Option<PathBuf>,
+) -> Result<
+    (
+        tempest_project::OpenedFile,
+        tempest_project::editorconfig::EditorConfig,
+    ),
+    tempest_project::OpenError,
+> {
+    let opened = tempest_project::open_file_with_limit(
+        &path,
+        crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
+    )?;
+    let config = project_root
+        .as_deref()
+        .or_else(|| path.parent())
+        .map(|root| tempest_project::editorconfig::resolve(opened.disk.key().path(), root))
+        .unwrap_or_default();
+    Ok((opened, config))
+}
+
 impl Foundation {
     pub fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.break_edit_run();
@@ -27,12 +51,10 @@ impl Foundation {
                 coloured: None,
             })
         });
-        let task = cx.background_executor().spawn(async move {
-            tempest_project::open_file_with_limit(
-                request.path,
-                crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
-            )
-        });
+        let root = self.project_root.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { read_document(request.path, root) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -53,7 +75,7 @@ impl Foundation {
                 } else {
                     let result = result.map_err(|error| error.to_string());
                     let error = result.as_ref().err().cloned();
-                    this.documents.complete_open(request.id, result);
+                    this.documents.complete_configured_open(request.id, result);
                     if let Some(error) = error {
                         this.dialog = Some(Dialog::notice("Could not open file".into(), error));
                     }

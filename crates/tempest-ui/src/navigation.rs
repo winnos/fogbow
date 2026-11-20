@@ -123,6 +123,7 @@ impl Foundation {
             m.definition_requests.len() - 1
         });
         self.tooltips.hide_on_input();
+        let root = self.project_root.clone();
         cx.spawn(async move |this, cx| {
             let outcome =
                 match futures::future::select(Box::pin(incoming), Box::pin(request.cancelled()))
@@ -155,20 +156,16 @@ impl Foundation {
                         let path = target.key.path().to_owned();
                         let opened = cx
                             .background_executor()
-                            .spawn(async move {
-                                tempest_project::open_file_with_limit(
-                                    path,
-                                    crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
-                                )
-                            })
+                            .spawn(async move { crate::document_view::read_document(path, root) })
                             .await;
                         let _ = this.update(cx, |this, cx| {
                             if !this.definition_current(&request) {
                                 return;
                             }
                             match opened {
-                                Ok(opened) => {
-                                    this.finish_definition(&request, &target, Some(opened), cx)
+                                Ok((opened, config)) => {
+                                    this.finish_definition(&request, &target, Some(opened), cx);
+                                    this.documents.configure_open(&target.key, config);
                                 }
                                 Err(error) => {
                                     this.dialog = Some(crate::state::dialog::Dialog::notice(

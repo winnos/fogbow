@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use tempest_project::editorconfig::{EditorConfig, IndentSize};
 use tempest_project::{DocumentKey, FileState, OpenedFile, SaveError};
 use tempest_text::{AppliedTransaction, Buffer, EditKind, SelectionSet, Transaction, UndoHistory};
 
@@ -41,8 +42,31 @@ pub struct Document {
     pub syntax: super::syntax::DocumentSyntax,
     pub diagnostics: super::diagnostics::Diagnostics,
     pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
+    pub(crate) editorconfig: Option<EditorConfig>,
+}
+pub struct Indentation {
+    pub size: usize,
+    pub tab_width: usize,
+    pub insert_spaces: bool,
 }
 impl Document {
+    pub fn indentation(&self, settings: &super::settings::Settings) -> Indentation {
+        let config = self.editorconfig.as_ref();
+        let tab_width = config
+            .and_then(|c| c.tab_width)
+            .unwrap_or(settings.tab_size) as usize;
+        Indentation {
+            size: match config.and_then(|c| c.indent_size) {
+                Some(IndentSize::Columns(size)) => size as usize,
+                Some(IndentSize::TabWidth) => tab_width,
+                None => settings.tab_size as usize,
+            },
+            tab_width,
+            insert_spaces: config
+                .and_then(|c| c.insert_spaces)
+                .unwrap_or(settings.insert_spaces),
+        }
+    }
     pub fn syntax_snapshot(&self) -> Option<Buffer> {
         self.buffer
             .as_ref()
@@ -189,6 +213,7 @@ impl Documents {
             syntax: Default::default(),
             diagnostics: Default::default(),
             lsp_edits: None,
+            editorconfig: None,
         });
         self.switch(id);
         Some(OpenRequest { id, path })
@@ -233,6 +258,27 @@ impl Documents {
                     .record(doc.canonical.as_ref().unwrap().clone(), doc.last_activation);
             }
             Err(error) => self.tabs[index].error = Some(error),
+        }
+    }
+    pub(crate) fn complete_configured_open(
+        &mut self,
+        id: DocumentId,
+        result: Result<(OpenedFile, EditorConfig), String>,
+    ) {
+        match result {
+            Ok((opened, config)) => {
+                let key = opened.disk.key().clone();
+                self.complete_open(id, Ok(opened));
+                self.configure_open(&key, config);
+            }
+            Err(error) => self.complete_open(id, Err(error)),
+        }
+    }
+    pub(crate) fn configure_open(&mut self, key: &DocumentKey, config: EditorConfig) {
+        if let Some(doc) = self.tabs.iter_mut().find(|doc| doc.key() == Some(key))
+            && doc.editorconfig.is_none()
+        {
+            doc.editorconfig = Some(config);
         }
     }
     pub fn get(&self, id: DocumentId) -> Option<&Document> {

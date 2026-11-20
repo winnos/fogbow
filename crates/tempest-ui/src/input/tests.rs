@@ -85,17 +85,17 @@ fn dispatched_editor_keys_cover_movement_and_shift_anchors(cx: &mut TestAppConte
 fn dispatched_typing_deletion_and_history_use_the_document_boundary(cx: &mut TestAppContext) {
     let (_temp, owner, mut v) = setup(cx, b"");
     v.simulate_keystrokes("h e l l o space w o r l d enter tab x backspace");
-    assert_eq!(state(&owner, &v).0, "hello world\n\t");
+    assert_eq!(state(&owner, &v).0, "hello world\n    ");
     v.simulate_keystrokes("cmd-z");
-    assert_eq!(state(&owner, &v).0, "hello world\n\t");
+    assert_eq!(state(&owner, &v).0, "hello world\n    ");
     v.simulate_keystrokes("cmd-z");
     assert_eq!(state(&owner, &v).0, "hello world\n");
     v.simulate_keystrokes("cmd-shift-z");
-    assert_eq!(state(&owner, &v).0, "hello world\n\t");
+    assert_eq!(state(&owner, &v).0, "hello world\n    ");
     v.simulate_keystrokes("cmd-up alt-right alt-backspace");
-    assert_eq!(state(&owner, &v).0, " world\n\t");
+    assert_eq!(state(&owner, &v).0, " world\n    ");
     v.simulate_keystrokes("end cmd-backspace delete");
-    assert_eq!(state(&owner, &v).0, "\t");
+    assert_eq!(state(&owner, &v).0, "    ");
     v.simulate_keystrokes("cmd-a backspace");
     assert_eq!(state(&owner, &v).0, "");
     owner.read_with(&v, |view, _| {
@@ -302,7 +302,7 @@ fn tab_and_shift_tab_reach_editor_inside_the_application_root(cx: &mut TestAppCo
     let owner = owner.unwrap();
     let mut v = VisualTestContext::from_window(window.into(), cx);
     v.simulate_keystrokes("tab Q shift-tab R");
-    assert_eq!(state(&owner, &v).0, "\tQ\tR");
+    assert_eq!(state(&owner, &v).0, "    Q    R");
     owner.update(&mut v, |view, cx| {
         view.close_document(view.documents.active.unwrap(), cx);
     });

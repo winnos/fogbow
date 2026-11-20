@@ -46,12 +46,10 @@ impl Foundation {
         }
         self.history_pending = true;
         let path = target.key.path().to_owned();
-        let read = cx.background_executor().spawn(async move {
-            tempest_project::open_file_with_limit(
-                path,
-                crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
-            )
-        });
+        let root = self.project_root.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { crate::document_view::read_document(path, root) });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -64,8 +62,10 @@ impl Foundation {
                     return;
                 }
                 match result {
-                    Ok(opened) => {
-                        this.finish_history(direction, request, current, target, Some(opened), cx)
+                    Ok((opened, config)) => {
+                        let key = opened.disk.key().clone();
+                        this.finish_history(direction, request, current, target, Some(opened), cx);
+                        this.documents.configure_open(&key, config);
                     }
                     Err(error) => {
                         this.dialog = Some(crate::state::dialog::Dialog::notice(

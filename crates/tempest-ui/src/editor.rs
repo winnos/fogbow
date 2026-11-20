@@ -26,6 +26,7 @@ pub(crate) struct EditorElement {
     focused: bool,
     caret_visible: bool,
     version: (u64, u64),
+    tab_width: usize,
     marked: Option<std::ops::Range<usize>>,
     syntax: Arc<Vec<tempest_syntax::Span>>,
     diagnostics: Arc<Vec<crate::state::diagnostics::Diagnostic>>,
@@ -129,6 +130,7 @@ impl Foundation {
             focused,
             caret_visible: self.caret_visible(cx),
             version: (doc.version, self.input.composition_generation),
+            tab_width: doc.indentation(&self.settings).tab_width,
             marked: self
                 .composition()
                 .map(|c| c.range.start..c.range.start + c.text.len()),
@@ -346,14 +348,19 @@ fn line_index(
             .or_insert_with(|| {
                 let started = crate::measurement::enabled().then(std::time::Instant::now);
                 let text = buffer.line(row).unwrap().to_string();
-                let index = Arc::new(LineSegments::new(text.trim_end_matches('\n'), cell, |g| {
-                    *v.glyph_widths.entry(g.to_owned()).or_insert_with(|| {
-                        f32::from(
-                            shape(g.to_owned(), color(a.theme.color.text_primary), a, window)
-                                .width(),
-                        )
-                    })
-                }));
+                let index = Arc::new(LineSegments::new(
+                    text.trim_end_matches('\n'),
+                    cell,
+                    v.tab_width,
+                    |g| {
+                        *v.glyph_widths.entry(g.to_owned()).or_insert_with(|| {
+                            f32::from(
+                                shape(g.to_owned(), color(a.theme.color.text_primary), a, window)
+                                    .width(),
+                            )
+                        })
+                    },
+                ));
                 if let Some(started) = started {
                     crate::measurement::mark(&format!(
                         "long-line-index row={row} bytes={} segments={} build_ms={:.3}",
@@ -388,7 +395,7 @@ fn position_x(
         .x_for_byte(byte - start)
     } else {
         let source = buffer.line(row).unwrap().to_string();
-        let (text, tabs) = expand_tabs(source.trim_end_matches('\n'));
+        let (text, tabs) = expand_tabs(source.trim_end_matches('\n'), v.tab_width);
         f32::from(
             shape(text, color(a.theme.color.text_primary), a, window)
                 .x_for_index(display_byte(byte - start, &tabs)),
@@ -427,10 +434,7 @@ impl Foundation {
             .max(start);
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
-        if v.segment_version != Some(key) {
-            v.segments.clear();
-            v.segment_version = Some(key);
-        }
+        v.sync_segments(key, doc.indentation(&self.settings).tab_width);
         let left = position_x(&buffer, start, cell, &mut v, a, window);
         let right = position_x(&buffer, end, cell, &mut v, a, window);
         Some(Bounds::new(
@@ -469,10 +473,7 @@ impl Foundation {
         );
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
-        if v.segment_version != Some(key) {
-            v.segments.clear();
-            v.segment_version = Some(key);
-        }
+        v.sync_segments(key, doc.indentation(&self.settings).tab_width);
         let x = f32::from(point.x - bounds.origin.x) - gutter + v.x;
         let row = ((f32::from(point.y - bounds.origin.y) - s.space.step_1 + v.y).max(0.)
             / s.typography.code_md.line)
@@ -489,7 +490,7 @@ impl Foundation {
         } else {
             let source = buffer.line(row).unwrap().to_string();
             let source = source.trim_end_matches('\n');
-            let (text, tabs) = expand_tabs(source);
+            let (text, tabs) = expand_tabs(source, v.tab_width);
             start
                 + TextSegment {
                     source: 0..source.len(),
@@ -524,7 +525,7 @@ fn shape_coloured_part(
         .slice(row_start + part.bytes.start..row_start + part.bytes.end)
         .unwrap()
         .to_string();
-    let (text, tabs) = expand_tabs_at(&source, part.column);
+    let (text, tabs) = expand_tabs_at(&source, part.column, part.tab_width);
     TextSegment {
         source: part.bytes.clone(),
         x: part.x,
@@ -590,10 +591,7 @@ impl Element for EditorElement {
             s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
         );
         let mut v = self.viewport.borrow_mut();
-        if v.segment_version != Some(self.version) {
-            v.segments.clear();
-            v.segment_version = Some(self.version);
-        }
+        v.sync_segments(self.version, self.tab_width);
         v.width = (f32::from(bounds.size.width) - gutter).max(0.);
         v.height = (f32::from(bounds.size.height) - s.space.step_1).max(0.);
         v.content_height = self.buffer.line_count() as f32 * line_height;
@@ -646,7 +644,7 @@ impl Element for EditorElement {
                 } else {
                     let source = self.buffer.line(index).unwrap().to_string();
                     let source = source.trim_end_matches('\n');
-                    let (text, tabs) = expand_tabs(source);
+                    let (text, tabs) = expand_tabs(source, v.tab_width);
                     let text = shape_code(
                         text,
                         start..start + source.len(),
@@ -1127,7 +1125,7 @@ mod tests {
                     "{token:?}"
                 );
             }
-            let (text, tabs) = crate::state::editor::expand_tabs("\tconst x");
+            let (text, tabs) = crate::state::editor::expand_tabs("\tconst x", 4);
             let spans = vec![tempest_syntax::Span {
                 range: 1..6,
                 token: tempest_syntax::Token::Keyword,
@@ -1301,7 +1299,7 @@ mod tests {
             let text = format!("{}e\u{301}\t界👩‍💻{}", "0".repeat(1023), "0".repeat(12_000));
             let buffer = tempest_text::Buffer::new(&text);
             let cell = f32::from(super::shape("0".into(), ink, a, window).width());
-            let index = super::LineSegments::new(&text, cell, |g| {
+            let index = super::LineSegments::new(&text, cell, 4, |g| {
                 f32::from(super::shape(g.to_owned(), ink, a, window).width())
             });
             let row = super::Row {
