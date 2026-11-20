@@ -71,6 +71,7 @@ const fn key(key: &'static str, modifiers: u8) -> Option<Shortcut<&'static str>>
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ActionContext {
     pub editor_focused: bool,
+    pub has_comment_token: bool,
     pub composing: bool,
     pub selection_count: usize,
     pub dialog_open: bool,
@@ -243,4 +244,8 @@ fn text_command(c: &ActionContext) -> bool {
 
 fn multiple_carets(c: &ActionContext) -> bool {
     caret_command(c) && c.selection_count > 1
+}
+
+fn comment(c: &ActionContext) -> bool {
+    text_command(c) && c.has_comment_token
 }

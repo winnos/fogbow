@@ -12,6 +12,7 @@ enum Command {
     Move(Movement, bool),
     Expand(bool),
     Bracket(ActionId),
+    Comment,
     Edit(EditCommand<'static>),
     Indent(bool),
     CopyReference,
@@ -33,6 +34,7 @@ macro_rules! commands {
     }
 }
 commands! {
+    ToggleComment => Command::Comment,
     MoveToMatchingBracket => Command::Bracket(ActionId::MoveToMatchingBracket),
     MoveToBlockStart => Command::Bracket(ActionId::MoveToBlockStart),
     MoveToBlockEnd => Command::Bracket(ActionId::MoveToBlockEnd),
@@ -97,7 +99,9 @@ impl Foundation {
             self.flush_pending_syntax(cx);
         }
         self.commit_composition();
-        if id != ActionId::ExpandSelection || !self.defer_syntax_command(id, cx) {
+        if !matches!(id, ActionId::ExpandSelection | ActionId::ToggleComment)
+            || !self.defer_syntax_command(id, cx)
+        {
             self.run_editor_command(id, cx);
         }
         window.notify_text_input_changed(&self.focus_handle);
@@ -119,6 +123,31 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.commit_composition();
         match command {
+            Command::Comment => {
+                if let Some(tx) = self.documents.active().and_then(|doc| {
+                    let buffer = doc.buffer.as_ref()?;
+                    let tokens = tempest_syntax::comment_tokens_for_path(
+                        &doc.path,
+                        self.config_directory.as_deref(),
+                    )?;
+                    tempest_text::lines::toggle_line_comments(
+                        buffer,
+                        &doc.selections,
+                        tokens.line,
+                        |row| {
+                            let line = buffer.line(row).unwrap().to_string();
+                            let point = buffer.line_to_byte(row) + line.len()
+                                - line.trim_start_matches([' ', '\t']).len();
+                            doc.syntax.tree(doc.version).is_some_and(|tree| {
+                                tempest_syntax::structure::among_jsx_children(tree, point)
+                            })
+                        },
+                    )
+                    .ok()
+                }) {
+                    self.apply_editor_transaction(tx, EditKind::Isolated, cx);
+                }
+            }
             Command::Bracket(id) => {
                 if let Some(doc) = self
                     .documents

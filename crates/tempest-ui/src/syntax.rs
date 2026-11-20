@@ -68,7 +68,7 @@ impl Foundation {
             .and_then(|id| self.documents.get_mut(id))
             .and_then(|doc| doc.syntax.take_pending(doc.version, now, true));
         if let Some(id) = pending {
-            self.run_editor_command(id, cx);
+            self.run_pending_syntax(id, cx);
         }
     }
 
@@ -80,9 +80,24 @@ impl Foundation {
             .and_then(|doc| doc.syntax.take_pending(doc.version, now, false));
         if self.documents.active == Some(document) {
             if let Some(id) = pending {
-                self.run_editor_command(id, cx);
+                self.run_pending_syntax(id, cx);
             }
         }
+    }
+
+    fn run_pending_syntax(&mut self, id: crate::state::actions::ActionId, cx: &mut Context<Self>) {
+        self.run_editor_command(id, cx);
+        let focus = self.focus_handle.clone();
+        cx.defer(move |cx| {
+            use gpui::AppContext;
+            for handle in cx.windows() {
+                let _ = cx.update_window(handle, |_, window, _| {
+                    if focus.is_focused(window) {
+                        window.notify_text_input_changed(&focus);
+                    }
+                });
+            }
+        });
     }
 
     pub(crate) fn defer_syntax_command(
@@ -131,7 +146,7 @@ impl Foundation {
                     });
                     if this.documents.active == Some(document) {
                         if let Some(id) = id {
-                            this.run_editor_command(id, cx);
+                            this.run_pending_syntax(id, cx);
                         }
                     }
                 }

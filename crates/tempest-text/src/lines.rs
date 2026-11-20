@@ -265,3 +265,83 @@ fn map_point(point: usize, changes: &[Change]) -> usize {
     }
     (point as isize + delta) as usize
 }
+
+/// Comment each touched line block at its smallest nonblank indentation.
+pub fn toggle_line_comments(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    token: &str,
+    jsx: impl Fn(usize) -> bool,
+) -> Result<Transaction, TextError> {
+    let mut changes = Vec::new();
+    let mut suffixes = std::collections::BTreeSet::new();
+    for block in blocks(buffer, selections, false)? {
+        let lines: Vec<_> = (block.first..=block.last)
+            .filter_map(|row| {
+                let line = buffer.line(row)?.to_string();
+                let line = line.trim_end_matches('\n').to_owned();
+                let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+                (!line.trim().is_empty()).then(|| (row, line, indent, jsx(row)))
+            })
+            .collect();
+        let indent = lines
+            .iter()
+            .map(|(_, _, indent, _)| *indent)
+            .min()
+            .unwrap_or(0);
+        let commented = lines.iter().all(|(_, line, leading, jsx)| {
+            let body = &line[*leading..];
+            if *jsx {
+                body.starts_with("{/*") && body.trim_end().ends_with("*/}")
+            } else {
+                body.starts_with(token)
+            }
+        });
+        for (row, line, leading, jsx) in lines {
+            let start = buffer.line_to_byte(row);
+            if commented {
+                let prefix = if jsx { "{/*" } else { token };
+                let space = usize::from(line[leading + prefix.len()..].starts_with(' '));
+                changes.push(Change::new(
+                    start + leading..start + leading + prefix.len() + space,
+                    "",
+                ));
+                if jsx {
+                    let end = start + line.trim_end().len();
+                    let space = usize::from(line[..line.trim_end().len() - 3].ends_with(' '));
+                    changes.push(Change::new(end - 3 - space..end, ""));
+                }
+            } else {
+                changes.push(Change::new(
+                    start + indent..start + indent,
+                    format!("{} ", if jsx { "{/*" } else { token }),
+                ));
+                if jsx {
+                    let end = start + line.len();
+                    changes.push(Change::new(end..end, " */}"));
+                    suffixes.insert(end);
+                }
+            }
+        }
+    }
+    changes.sort_by_key(|change| (change.range.start, change.range.end));
+    let mut after = selections.clone();
+    for selection in &mut after.selections {
+        let map = |point| {
+            map_point(point, &changes)
+                - changes
+                    .iter()
+                    .filter(|change| {
+                        change.range.is_empty()
+                            && change.range.start == point
+                            && suffixes.contains(&point)
+                    })
+                    .map(|change| change.text().len())
+                    .sum::<usize>()
+        };
+        selection.anchor = map(selection.anchor);
+        selection.head = map(selection.head);
+    }
+    after.normalize();
+    Ok(Transaction::new(changes, selections.clone(), after))
+}

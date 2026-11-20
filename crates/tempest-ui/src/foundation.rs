@@ -798,6 +798,10 @@ impl Foundation {
 
     pub(crate) fn action_context(&self) -> ActionContext {
         let mut context = ActionContext {
+            has_comment_token: self.documents.active().is_some_and(|doc| {
+                tempest_syntax::comment_tokens_for_path(&doc.path, self.config_directory.as_deref())
+                    .is_some()
+            }),
             editor_focused: self.editor_focused(),
             composing: self.composition().is_some(),
             selection_count: self

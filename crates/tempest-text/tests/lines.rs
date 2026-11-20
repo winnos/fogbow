@@ -171,3 +171,58 @@ fn indent_and_outdent_shared_lines_only_once() {
         .unwrap();
     assert_eq!(buffer.to_string(), "abc\ndef\nghi");
 }
+
+fn comments(text: &str, set: &SelectionSet) -> (String, SelectionSet) {
+    let mut buffer = Buffer::new(text);
+    let mut after = set.clone();
+    tempest_text::lines::toggle_line_comments(&buffer, set, "//", |_| false)
+        .unwrap()
+        .apply(&mut buffer, &mut after)
+        .unwrap();
+    (buffer.to_string(), after)
+}
+#[test]
+fn three_selected_lines_gain_line_comments_at_the_block_indent() {
+    let source = "  a\n    b\n  c";
+    let set = SelectionSet {
+        selections: vec![Selection {
+            anchor: 0,
+            head: source.len(),
+        }],
+    };
+    assert_eq!(comments(source, &set).0, "  // a\n  //   b\n  // c");
+}
+#[test]
+fn toggling_again_restores_the_original_text() {
+    let source = "  a\n    b\n  c";
+    let original = SelectionSet {
+        selections: vec![Selection {
+            anchor: 0,
+            head: source.len(),
+        }],
+    };
+    let (text, set) = comments(source, &original);
+    assert_eq!(comments(&text, &set), (source.into(), original));
+}
+#[test]
+fn mixed_block_is_commented_not_uncommented() {
+    let source = "// a\nb";
+    let set = SelectionSet {
+        selections: vec![Selection {
+            anchor: 0,
+            head: source.len(),
+        }],
+    };
+    assert_eq!(comments(source, &set).0, "// // a\n// b");
+}
+#[test]
+fn blank_lines_are_skipped() {
+    let source = "a\n \n\nb";
+    let set = SelectionSet {
+        selections: vec![Selection {
+            anchor: 0,
+            head: source.len(),
+        }],
+    };
+    assert_eq!(comments(source, &set).0, "// a\n \n\n// b");
+}

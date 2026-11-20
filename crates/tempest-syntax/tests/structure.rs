@@ -38,3 +38,21 @@ fn bracket_queries_use_the_nearest_pair_and_exclude_literal_contents() {
         assert!(tempest_syntax::structure::bracket_pair(&tree(source), p, false).is_none());
     }
 }
+
+#[test]
+fn jsx_children_are_distinct_from_attributes_and_expression_code() {
+    let source = "const v = <div title='hello'>\n  <span/>\n  text\n  {fn(value)}\n</div>;";
+    let snapshot = tree(source);
+    for needle in ["<span", "text", "{fn"] {
+        assert!(
+            tempest_syntax::structure::among_jsx_children(&snapshot, source.find(needle).unwrap()),
+            "{needle}"
+        );
+    }
+    for needle in ["title", "hello", "value"] {
+        assert!(
+            !tempest_syntax::structure::among_jsx_children(&snapshot, source.find(needle).unwrap()),
+            "{needle}"
+        );
+    }
+}

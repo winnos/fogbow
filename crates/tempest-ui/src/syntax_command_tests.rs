@@ -464,3 +464,194 @@ fn matching_bracket_with_a_stale_tree_scans_without_waiting(cx: &mut TestAppCont
     });
     finish_job(&o, &mut v, held);
 }
+
+#[gpui::test]
+fn line_inside_jsx_children_uses_the_brace_comment(cx: &mut TestAppContext) {
+    let source = "const v = <div>\n  hello\n</div>;";
+    let (t, o, mut v) = setup(cx, source.as_bytes());
+    file_type(&t, &o, &mut v, "a.tsx");
+    let caret = source.find("hello").unwrap() + 1;
+    select(&o, &mut v, &[(caret, caret)]);
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v).0, "const v = <div>\n  {/* hello */}\n</div>;");
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v).0, source);
+    assert_eq!(state(&o, &v).1, Selection::caret(caret));
+}
+#[gpui::test]
+fn jsx_attribute_line_uses_the_line_comment(cx: &mut TestAppContext) {
+    let source = "const v = <div\n  title='hello'\n/>;";
+    let (t, o, mut v) = setup(cx, source.as_bytes());
+    file_type(&t, &o, &mut v, "a.tsx");
+    let caret = source.find("title").unwrap() + 1;
+    select(&o, &mut v, &[(caret, caret)]);
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v).0, "const v = <div\n  // title='hello'\n/>;");
+}
+#[gpui::test]
+fn toggle_comment_right_after_typing_in_jsx_uses_the_brace_comment(cx: &mut TestAppContext) {
+    let source = "const v = <div>\n  hello\n</div>;";
+    let (t, o, mut v) = setup(cx, source.as_bytes());
+    file_type(&t, &o, &mut v, "a.tsx");
+    let caret = source.find("hello").unwrap() + 2;
+    select(&o, &mut v, &[(caret, caret)]);
+    let held = hold_job(&o, &mut v);
+    v.simulate_keystrokes("x cmd-/");
+    let text = state(&o, &v).0;
+    assert!(!text.contains("//"), "unexpected early fallback: {text}");
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_some()
+        )
+    });
+    finish_job(&o, &mut v, held);
+    assert_eq!(
+        state(&o, &v).0,
+        "const v = <div>\n  {/* hexllo */}\n</div>;"
+    );
+}
+#[gpui::test]
+fn stale_tree_past_the_bound_uses_the_fallback(cx: &mut TestAppContext) {
+    let source = "const v = <div>\n  hello\n</div>;";
+    let (t, o, mut v) = setup(cx, source.as_bytes());
+    file_type(&t, &o, &mut v, "a.tsx");
+    let caret = source.find("hello").unwrap() + 2;
+    select(&o, &mut v, &[(caret, caret)]);
+    let held = hold_job(&o, &mut v);
+    v.simulate_keystrokes("x cmd-/");
+    v.executor().advance_clock(Duration::from_millis(100));
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).0, "const v = <div>\n  // hexllo\n</div>;");
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        )
+    });
+    finish_job(&o, &mut v, held);
+}
+#[gpui::test]
+fn typing_while_toggle_comment_waits_runs_the_comment_first(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"g(a);");
+    let held = hold_job(&o, &mut v);
+    v.simulate_keystrokes("x cmd-/ y");
+    assert_eq!(state(&o, &v).0, "// xyg(a);");
+    finish_job(&o, &mut v, held);
+}
+#[gpui::test]
+fn toggle_comment_in_tsconfig_uses_line_comments(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"{}");
+    file_type(&t, &o, &mut v, "tsconfig.build.json");
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v).0, "// {}");
+}
+#[gpui::test]
+fn toggle_comment_in_the_settings_file_uses_line_comments(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"{}");
+    o.update(&mut v, |s, _| {
+        s.config_directory = Some(t.path().to_owned())
+    });
+    for name in ["settings.json", "keymap.json"] {
+        file_type(&t, &o, &mut v, name);
+        v.simulate_keystrokes("cmd-/");
+        assert_eq!(state(&o, &v).0, "// {}");
+        v.simulate_keystrokes("cmd-/");
+        assert_eq!(state(&o, &v).0, "{}");
+    }
+}
+#[gpui::test]
+fn toggle_comment_is_disabled_in_other_json_files(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"{}");
+    file_type(&t, &o, &mut v, "package.json");
+    o.read_with(&v, |s, _| {
+        assert!(
+            !ActionId::ToggleComment
+                .spec()
+                .enabled(&s.action_context(), true)
+        )
+    });
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v).0, "{}");
+}
+#[gpui::test]
+fn comment_at_two_carets_is_one_undo_step(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a\nb");
+    select(&o, &mut v, &[(2, 2), (0, 0)]);
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v).0, "// a\n// b");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().version, 1)
+    });
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "a\nb");
+}
+#[gpui::test]
+fn caret_keeps_its_place_in_the_commented_text(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"  abc");
+    select(&o, &mut v, &[(4, 4)]);
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v), ("  // abc".into(), Selection::caret(7)));
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v), ("  abc".into(), Selection::caret(4)));
+}
+
+#[gpui::test]
+fn toggle_comment_without_a_tree_uses_the_line_token_at_once(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a");
+    o.update(&mut v, |s, cx| {
+        let doc = s
+            .documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap();
+        doc.mode = crate::state::file_policy::FileMode::Large {
+            size_bytes: 20_000_001,
+        };
+        doc.syntax = Default::default();
+        cx.notify();
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v).0, "// a");
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        )
+    });
+}
+#[gpui::test]
+fn comment_tokens_follow_the_configured_symlink_target(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"{}");
+    let directory = t.path().join("config");
+    std::fs::create_dir(&directory).unwrap();
+    let target = t.path().join("custom.json");
+    std::fs::write(&target, "{}").unwrap();
+    std::os::unix::fs::symlink(&target, directory.join("settings.json")).unwrap();
+    o.update(&mut v, |s, cx| {
+        s.config_directory = Some(directory.clone());
+        s.open_document(directory.join("settings.json"), cx);
+    });
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().path,
+            target.canonicalize().unwrap()
+        )
+    });
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(state(&o, &v).0, "// {}");
+}

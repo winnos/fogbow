@@ -17,9 +17,22 @@ pub struct ServerDefinition {
     pub args: &'static [&'static str],
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommentTokens {
+    pub line: &'static str,
+    pub block_open: &'static str,
+    pub block_close: &'static str,
+}
+const SCRIPT_COMMENTS: CommentTokens = CommentTokens {
+    line: "//",
+    block_open: "/*",
+    block_close: "*/",
+};
+
 #[derive(Debug)]
 pub struct LanguageConfig {
     pub id: &'static str,
+    pub comment_tokens: Option<CommentTokens>,
     pub extensions: &'static [&'static str],
     pub lsp_language_id: &'static str,
     pub grammar: Language,
@@ -40,6 +53,7 @@ static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
     [
         LanguageConfig {
             id: "typescript",
+            comment_tokens: Some(SCRIPT_COMMENTS),
             extensions: &["ts", "mts", "cts"],
             lsp_language_id: "typescript",
             grammar: tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -48,6 +62,7 @@ static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
         },
         LanguageConfig {
             id: "tsx",
+            comment_tokens: Some(SCRIPT_COMMENTS),
             extensions: &["tsx"],
             lsp_language_id: "typescriptreact",
             grammar: tree_sitter_typescript::LANGUAGE_TSX.into(),
@@ -56,6 +71,7 @@ static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
         },
         LanguageConfig {
             id: "javascript",
+            comment_tokens: Some(SCRIPT_COMMENTS),
             extensions: &["js", "jsx", "mjs", "cjs"],
             lsp_language_id: "javascript",
             grammar: tree_sitter_javascript::LANGUAGE.into(),
@@ -64,6 +80,7 @@ static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
         },
         LanguageConfig {
             id: "json",
+            comment_tokens: None,
             extensions: &["json"],
             lsp_language_id: "json",
             grammar: tree_sitter_json::LANGUAGE.into(),
@@ -82,4 +99,31 @@ pub fn language_for_path(path: impl AsRef<Path>) -> Option<&'static LanguageConf
     languages()
         .iter()
         .find(|language| language.extensions.contains(&extension))
+}
+
+/// JSONC is enabled only for compiler configs and the two configured user files.
+pub fn comment_tokens_for_path(
+    path: impl AsRef<Path>,
+    config_directory: Option<&Path>,
+) -> Option<CommentTokens> {
+    let path = path.as_ref();
+    if let Some(tokens) = language_for_path(path).and_then(|language| language.comment_tokens) {
+        return Some(tokens);
+    }
+    let compiler_config = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            ["tsconfig", "jsconfig"].iter().any(|stem| {
+                name == format!("{stem}.json")
+                    || (name.starts_with(&format!("{stem}.")) && name.ends_with(".json"))
+            })
+        });
+    let user_config = config_directory.is_some_and(|directory| {
+        ["settings.json", "keymap.json"].iter().any(|name| {
+            let configured = directory.join(name);
+            configured == path || configured.canonicalize().is_ok_and(|target| target == path)
+        })
+    });
+    (compiler_config || user_config).then_some(SCRIPT_COMMENTS)
 }

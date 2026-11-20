@@ -4,6 +4,7 @@ use std::collections::HashSet;
 fn ready() -> ActionContext {
     ActionContext {
         editor_focused: true,
+        has_comment_token: true,
         selection_count: 2,
         has_active_tab: true,
         has_selection: true,
@@ -134,6 +135,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
 fn enabled_rule_table() {
     use ActionId::*;
     let live: HashSet<_> = [
+        ToggleComment,
         MoveToMatchingBracket,
         MoveToBlockStart,
         MoveToBlockEnd,
@@ -257,6 +259,7 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    ToggleComment,
                     Outdent,
                     MoveLineUp,
                     MoveLineDown,
@@ -289,6 +292,7 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    ToggleComment,
                     MoveToMatchingBracket,
                     MoveToBlockStart,
                     MoveToBlockEnd,
