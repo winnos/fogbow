@@ -90,5 +90,5 @@ pub fn resolve(file: &Path, project_root: &Path) -> EditorConfig {
 }
 
 fn positive(value: &str) -> Option<u32> {
-    value.parse().ok().filter(|value| *value > 0)
+    value.parse().ok().filter(|value| (1..=16).contains(value))
 }

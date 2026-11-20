@@ -161,3 +161,27 @@ fn root_true_in_a_subdirectory_ignores_the_project_root_file_for_that_subtree_on
     assert_eq!(resolved.indent_size, None);
     assert_eq!(resolved.insert_final_newline, Some(true));
 }
+
+#[test]
+fn indentation_widths_outside_one_through_sixteen_are_ignored() {
+    let temp = tempfile::tempdir().unwrap();
+    let file = write(temp.path(), "a.ts", "");
+    for size in [0, 17, u32::MAX] {
+        write(
+            temp.path(),
+            ".editorconfig",
+            &format!("[*]\nindent_size={size}\ntab_width={size}\n"),
+        );
+        assert_eq!(resolve(&file, temp.path()), EditorConfig::default());
+    }
+    for size in 1..=16 {
+        write(
+            temp.path(),
+            ".editorconfig",
+            &format!("[*]\nindent_size={size}\ntab_width={size}\n"),
+        );
+        let resolved = resolve(&file, temp.path());
+        assert_eq!(resolved.indent_size, Some(IndentSize::Columns(size)));
+        assert_eq!(resolved.tab_width, Some(size));
+    }
+}

@@ -220,3 +220,39 @@ fn history_reopen_resolves_editorconfig_before_the_first_edit(cx: &mut TestAppCo
     v.simulate_keystrokes("tab");
     assert_eq!(state(&owner, &v).0, "      ");
 }
+
+#[gpui::test]
+fn oversized_untrusted_editorconfig_falls_back_before_tab_allocation(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = setup(
+        cx,
+        "",
+        Some("[*]\nindent_style=space\nindent_size=4294967295\ntab_width=4294967295\n"),
+        Settings {
+            tab_size: 3,
+            ..Default::default()
+        },
+    );
+    owner.update(&mut v, |view, cx| {
+        let mut trust = FolderTrust::load(
+            temp.path().canonicalize().unwrap(),
+            temp.path().join("trust-store"),
+        );
+        trust.dont_trust();
+        view.folder_trust = Some(trust);
+        assert_eq!(view.server_trust(), Some(false));
+        let doc = view.documents.active().unwrap();
+        let (id, path) = (doc.id, doc.path.clone());
+        view.documents.close(id);
+        view.open_document(path, cx);
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let indentation = doc.indentation(&view.settings);
+        // Assert the boundary before pressing Tab, so the regression cannot allocate GiB.
+        assert_eq!(indentation.tab_width, 3);
+        assert_eq!(indentation.size, 3);
+    });
+    v.simulate_keystrokes("tab");
+    assert_eq!(state(&owner, &v).0, "   ");
+}

@@ -38,7 +38,7 @@ use their defaults. For example:
 | `editor.fontFamily` | `"IBM Plex Mono"` | Font family string; unavailable fonts fall back to bundled IBM Plex Mono |
 | `editor.fontSize` | `13` | Integer from 10 through 32, in pixels |
 | `editor.lineHeight` | `1.54` | Number from 1.0 through 2.0, multiplied by the editor font size |
-| `editor.tabSize` | `4` | Integer from 1 through 4294967295; indentation size and displayed tab width |
+| `editor.tabSize` | `4` | Integer from 1 through 16; indentation size and displayed tab width |
 | `editor.insertSpaces` | `true` | Boolean; Tab inserts indentation spaces when true, a literal tab when false |
 
 <!-- /settings -->
@@ -115,14 +115,15 @@ The five applied keys are:
 | EditorConfig key | Effect |
 |---|---|
 | `indent_style` | `space` inserts indentation spaces; `tab` inserts a literal tab |
-| `indent_size` | Positive integer indentation size, or `tab` to use the displayed tab width |
-| `tab_width` | Positive integer number of display columns per tab stop; defaults to numeric `indent_size` when supplied |
+| `indent_size` | Integer indentation size from 1 through 16, or `tab` to use the displayed tab width |
+| `tab_width` | Integer from 1 through 16 display columns per tab stop; defaults to numeric `indent_size` when supplied |
 | `trim_trailing_whitespace` | `true` removes trailing whitespace on save; `false` preserves it |
 | `insert_final_newline` | `true` adds a missing final newline to nonempty text; `false` removes terminal newlines |
 
 Indentation precedence is EditorConfig, then `editor.tabSize` /
 `editor.insertSpaces`, then their defaults. A tab-width change rebuilds cached
-long-line segments. Unknown keys and invalid values are ignored.
+long-line segments. Unknown keys and invalid values, including indentation sizes
+and tab widths outside 1–16, are ignored and fall back to the setting.
 `end_of_line`, `charset` and `max_line_length` are parsed and ignored. Cleanup is
 one undo step and is skipped for read-only, invalid-UTF-8 and large-file
 buffers. See [file saving](file-saving.md) for empty-file, newline and encoding

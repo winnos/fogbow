@@ -62,7 +62,7 @@ settings_schema! {
     font_family: String, "editor.fontFamily", String, super::theme::Scales::load().expect("embedded scales").font.code.family, None, "Editor font family; unavailable fonts fall back to the bundled family.";
     font_size: u32, "editor.fontSize", Integer, 13, Some((10.0, 32.0)), "Editor font size in pixels.";
     line_height: f64, "editor.lineHeight", Number, 1.54, Some((1.0, 2.0)), "Editor line height as a multiple of font size.";
-    tab_size: u32, "editor.tabSize", Integer, 4, Some((1.0, u32::MAX as f64)), "Positive number of columns in an indentation tab stop.";
+    tab_size: u32, "editor.tabSize", Integer, 4, Some((1.0, 16.0)), "Number of columns in an indentation tab stop (1–16).";
     insert_spaces: bool, "editor.insertSpaces", Boolean, true, None, "Insert spaces instead of a tab when indenting.";
 }
 
@@ -221,6 +221,22 @@ mod tests {
                 .font_size,
                 size
             );
+        }
+    }
+
+    #[test]
+    fn tab_size_is_limited_to_one_through_sixteen() {
+        let previous = previous();
+        let before = previous.clone();
+        for size in [17, u32::MAX, 0] {
+            let source = format!(r#"{{"theme":"light","editor.tabSize":{size}}}"#);
+            let error = load(&previous, Some(&source)).unwrap_err();
+            assert!(error.message.contains("between 1 and 16"));
+            assert_eq!(previous, before);
+        }
+        for size in 1..=16 {
+            let source = format!(r#"{{"editor.tabSize":{size}}}"#);
+            assert_eq!(load(&previous, Some(&source)).unwrap().tab_size, size);
         }
     }
 
