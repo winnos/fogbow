@@ -493,14 +493,81 @@ fn picker_frame(window: &mut Window, key: usize) {
     });
 }
 
+fn picker_result_stroke(key: usize) -> (bool, &'static str) {
+    // Type checker, erase back to c, then replace with t and type/erase tsc.
+    // Keep one character on every backspace so every sample runs the matcher.
+    const STROKES: [&str; 18] = [
+        "c",
+        "h",
+        "e",
+        "c",
+        "k",
+        "e",
+        "r",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "t",
+        "s",
+        "c",
+        "backspace",
+        "backspace",
+    ];
+    let step = key % STROKES.len();
+    (step == 0 || step == 13, STROKES[step])
+}
+
 fn picker_result_frame(window: &mut Window, key: usize) {
     window.on_next_frame(move |window, cx| {
         require_foreground(window);
-        let stroke = if key.is_multiple_of(2) {
-            "a"
-        } else {
-            "backspace"
-        };
+        let (replace, stroke) = picker_result_stroke(key);
+        if replace {
+            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-a").unwrap(), cx);
+        }
         window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picker_result_stroke;
+
+    #[test]
+    fn every_gated_result_key_matches_a_nonempty_changed_query() {
+        let mut query = String::new();
+        let mut queries = Vec::new();
+        for key in 0..100 {
+            let previous = query.clone();
+            let (replace, stroke) = picker_result_stroke(key);
+            if replace {
+                query.clear();
+            }
+            if stroke == "backspace" {
+                query.pop();
+            } else {
+                query.push_str(stroke);
+            }
+            assert!(!query.is_empty(), "empty query at gated sample {key}");
+            assert_ne!(query, previous, "unchanged query at gated sample {key}");
+            queries.push(query.clone());
+        }
+        assert!(
+            queries
+                .windows(7)
+                .any(|queries| queries == ["c", "ch", "che", "chec", "check", "checke", "checker"])
+        );
+        assert!(
+            queries
+                .windows(7)
+                .any(|queries| queries == ["checker", "checke", "check", "chec", "che", "ch", "c"])
+        );
+        assert!(
+            queries
+                .windows(3)
+                .any(|queries| queries == ["t", "ts", "tsc"])
+        );
+    }
 }

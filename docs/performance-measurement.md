@@ -78,6 +78,10 @@ with fewer than 100 samples and reads its nearest-rank p95 into
 `palette_keystroke_p95` and `quick_open_keystroke_p95`, each with the approved
 10 ms limit. A separate quick-open results phase dispatches 100 further query-changing
 keys, each on a display frame after the previous query's results have applied.
+It repeatedly types `checker` character by character and backspaces to `c`, then
+selects the query and types `tsc` (a many-hit query), backspacing to `t` before
+starting the next cycle. Selection changes add no result samples; every sampled
+key changes the query to a nonempty value and runs real matching.
 Those keys retain key-down → results-applied latency in `quick_open_results_samples`
 and do not enter the keystroke-submit arrays. This avoids sampling only the jobs
 that survived the rapid typing phase. The nearest-rank `quick_open_results_p95`
