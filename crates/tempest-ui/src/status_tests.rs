@@ -283,9 +283,11 @@ fn fixing_settings_syntax_removes_the_status_item(cx: &mut TestAppContext) {
         "{\n\"editor.fontSize\": 18}",
     )
     .unwrap();
-    let result = crate::foundation::read_settings(directory.path());
-    owner.update(&mut v, |view, cx| view.apply_settings(result, cx));
-    v.run_until_parked();
+    // Stay on the live reload stream: a direct apply can race its queued
+    // startup snapshot and restore the old error before the next reload.
+    wait_for_settings(&owner, &mut v, |view| {
+        view.settings.font_size == 18 && view.settings_error.is_none()
+    });
     assert!(v.debug_bounds("config-error").is_none());
     owner.read_with(&v, |view, _| assert_eq!(view.settings.font_size, 18));
 }
@@ -515,4 +517,105 @@ fn theme_switch_while_the_palette_is_open_keeps_it_open(cx: &mut TestAppContext)
     });
     v.simulate_keystrokes("escape");
     owner.read_with(&v, |view, _| assert!(view.popup.is_none()));
+}
+
+fn missing_target_notes(files: &[&str]) -> Vec<tempest_project::watch::WatchError> {
+    use std::{sync::mpsc, time::Duration};
+    let directory = tempfile::tempdir().unwrap();
+    for file in files {
+        std::os::unix::fs::symlink(
+            directory.path().join("absent").join(file),
+            directory.path().join(file),
+        )
+        .unwrap();
+    }
+    let (sender, receiver) = mpsc::channel();
+    let _watcher = tempest_project::watch::ConfigWatcher::new(directory.path(), move |result| {
+        if let Err(note) = result {
+            let _ = sender.send(note);
+        }
+    })
+    .unwrap();
+    files
+        .iter()
+        .map(|_| receiver.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect()
+}
+
+#[gpui::test]
+fn missing_keymap_note_does_not_hide_invalid_settings(cx: &mut TestAppContext) {
+    let (_directory, owner, mut v) = setup(cx, b"x");
+    let settings =
+        crate::state::settings::load(&Default::default(), Some("{\n \"unknown\": true\n}"));
+    owner.update(&mut v, |view, cx| view.apply_settings(settings, cx));
+    let error = owner.read_with(&v, |view, _| view.settings_error.clone().unwrap());
+    let note = missing_target_notes(&["keymap.json"]).pop().unwrap();
+    owner.update(&mut v, |view, cx| {
+        view.apply_configuration((None, None, Some(note)), cx)
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.settings_error.as_ref(), Some(&error))
+    });
+    assert!(
+        v.debug_bounds("config-error-location:settings.json:2:2")
+            .is_some()
+    );
+    owner.update(&mut v, |view, cx| {
+        view.apply_settings(Ok(Default::default()), cx)
+    });
+    v.run_until_parked();
+    assert!(
+        v.debug_bounds("config-error-location:keymap.json:1:1")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn per_file_missing_target_notes_do_not_hide_keymap_validation_errors(cx: &mut TestAppContext) {
+    let (_directory, owner, mut v) = setup(cx, b"x");
+    let keymap = crate::state::keymap::load(&Default::default(), Some("[\n {\"key\":false}\n]"));
+    let error = keymap.clone().unwrap_err();
+    owner.update(&mut v, |view, cx| {
+        view.apply_configuration((None, Some(keymap), None), cx)
+    });
+    for note in missing_target_notes(&["settings.json", "keymap.json"]) {
+        owner.update(&mut v, |view, cx| {
+            view.apply_configuration((None, None, Some(note)), cx)
+        });
+    }
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.keymap_error.as_ref(), Some(&error));
+        assert!(
+            view.settings_error.is_none(),
+            "availability notes are separate from validation errors"
+        );
+    });
+    assert!(
+        v.debug_bounds("config-error-location:keymap.json:2:2")
+            .is_some()
+    );
+    owner.update(&mut v, |view, cx| {
+        view.keymap_error = None;
+        cx.notify();
+    });
+    v.run_until_parked();
+    assert!(
+        v.debug_bounds("config-error-location:settings.json:1:1")
+            .is_some()
+    );
+    owner.update(&mut v, |view, cx| {
+        view.apply_settings(Ok(Default::default()), cx)
+    });
+    v.run_until_parked();
+    assert!(
+        v.debug_bounds("config-error-location:keymap.json:1:1")
+            .is_some()
+    );
+    owner.update(&mut v, |view, cx| {
+        view.apply_configuration((None, Some(Ok(Default::default())), None), cx)
+    });
+    v.run_until_parked();
+    assert!(v.debug_bounds("config-error").is_none());
 }

@@ -1,4 +1,5 @@
-//! Debounced local watching and polling of external configuration targets.
+//! Debounced local watching and polling of symlinked configuration targets.
+pub use notify::Error as WatchError;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     path::{Path, PathBuf},
@@ -38,7 +39,7 @@ pub struct ConfigWatcher {
 
 impl ConfigWatcher {
     /// Setup, callbacks and teardown run on a worker; dropping only requests stop.
-    /// Each snapshot rereads both files. A missing external directory reports a
+    /// Each snapshot rereads both files. A missing linked directory reports a
     /// status note after that snapshot, so defaults apply without hiding the note.
     pub fn new(
         directory: &Path,
@@ -138,9 +139,9 @@ struct Target {
 fn snapshots(directory: &Path) -> [Target; 2] {
     FILES.map(|file| {
         let path = directory.join(file.name());
-        let target = path.canonicalize().unwrap_or_else(|_| {
-            std::fs::read_link(&path).map_or(path.clone(), |link| directory.join(link))
-        });
+        let target = path
+            .canonicalize()
+            .unwrap_or_else(|_| unresolved_target(&path));
         let metadata = std::fs::metadata(&path).ok();
         let missing_directory = target.parent().is_some_and(|parent| !parent.is_dir());
         Target {
@@ -153,6 +154,28 @@ fn snapshots(directory: &Path) -> [Target; 2] {
             missing_directory,
         }
     })
+}
+
+// Canonicalization stops at a missing directory. Follow the remaining file-link
+// chain to keep its missing parent visible, normalizing existing parents so a
+// cyclic link cannot grow an unbounded sequence of equivalent paths.
+fn unresolved_target(path: &Path) -> PathBuf {
+    let mut target = path.to_owned();
+    let mut visited = std::collections::HashSet::new();
+    while let (Some(parent), Some(name)) = (target.parent(), target.file_name()) {
+        let Ok(parent) = parent.canonicalize() else {
+            break;
+        };
+        target = parent.join(name);
+        if !visited.insert(target.clone()) {
+            break;
+        }
+        match std::fs::read_link(&target) {
+            Ok(link) => target = parent.join(link),
+            Err(_) => break,
+        }
+    }
+    target
 }
 
 // Register exactly once, before resolving targets. The hook pins the startup
@@ -175,7 +198,8 @@ fn publish(targets: &[Target; 2], reload: &mut impl FnMut(notify::Result<Vec<Con
                 "{} target directory is missing: {}; using defaults and retrying every second",
                 file.name(),
                 target.target.parent().unwrap().display(),
-            ))));
+            ))
+            .add_path(PathBuf::from(file.name()))));
         }
     }
 }

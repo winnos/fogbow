@@ -61,6 +61,10 @@ pub struct Foundation {
     pub(crate) settings: crate::state::settings::Settings,
     pub(crate) settings_error: Option<tempest_project::jsonc::ConfigError>,
     pub(crate) keymap_error: Option<tempest_project::jsonc::ConfigError>,
+    config_notes: std::collections::BTreeMap<
+        tempest_project::watch::ConfigFile,
+        tempest_project::jsonc::ConfigError,
+    >,
     focus: FocusState,
     pub(crate) input: crate::input::EditorInput,
     pub(crate) line_input: Option<crate::state::line_input::LineInput>,
@@ -138,6 +142,7 @@ impl Foundation {
             settings: Default::default(),
             settings_error: None,
             keymap_error: None,
+            config_notes: Default::default(),
             focus: FocusState::default(),
             input: Default::default(),
             line_input: None,
@@ -235,18 +240,10 @@ impl Foundation {
                 let keymap = files
                     .contains(&ConfigFile::Keymap)
                     .then(|| read_keymap(&watched_directory));
-                let _ = sender.unbounded_send((settings, keymap));
+                let _ = sender.unbounded_send((settings, keymap, None));
             }
             Err(error) => {
-                let _ = sender.unbounded_send((
-                    Some(Err(tempest_project::jsonc::ConfigError::at(
-                        "settings.json",
-                        "",
-                        0,
-                        format!("Could not watch configuration: {error}"),
-                    ))),
-                    None,
-                ));
+                let _ = sender.unbounded_send((None, None, Some(error)));
             }
         });
         match watcher {
@@ -275,18 +272,52 @@ impl Foundation {
         }));
     }
 
-    fn apply_configuration(
+    pub(crate) fn apply_configuration(
         &mut self,
-        (settings, keymap): (
+        (settings, keymap, watch_error): (
             Option<Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError>>,
             Option<Result<crate::state::keymap::Keymap, tempest_project::jsonc::ConfigError>>,
+            Option<tempest_project::watch::WatchError>,
         ),
         cx: &mut Context<Self>,
     ) {
+        if let Some(error) = watch_error {
+            use tempest_project::watch::ConfigFile;
+            // Availability notes carry their config filename; they coexist with
+            // validation errors and must never replace either file's error.
+            if let Some(file) =
+                [ConfigFile::Settings, ConfigFile::Keymap]
+                    .into_iter()
+                    .find(|file| {
+                        error
+                            .paths
+                            .iter()
+                            .any(|path| path == std::path::Path::new(file.name()))
+                    })
+            {
+                self.config_notes.insert(
+                    file,
+                    tempest_project::jsonc::ConfigError::at(file.name(), "", 0, error.to_string()),
+                );
+                cx.notify();
+            } else {
+                self.apply_settings(
+                    Err(tempest_project::jsonc::ConfigError::at(
+                        "settings.json",
+                        "",
+                        0,
+                        format!("Could not watch configuration: {error}"),
+                    )),
+                    cx,
+                );
+            }
+        }
         if let Some(settings) = settings {
             self.apply_settings(settings, cx);
         }
         if let Some(keymap) = keymap {
+            self.config_notes
+                .remove(&tempest_project::watch::ConfigFile::Keymap);
             self.keymap_error = actions::reload_keymap(keymap, cx).err();
             self.tooltips.hide_on_input();
             cx.notify();
@@ -298,6 +329,8 @@ impl Foundation {
         result: Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError>,
         cx: &mut Context<Self>,
     ) {
+        self.config_notes
+            .remove(&tempest_project::watch::ConfigFile::Settings);
         match result {
             Ok(settings) => {
                 crate::theme_adapter::apply_settings(&settings, cx);
@@ -356,7 +389,8 @@ impl Foundation {
         let error = self
             .settings_error
             .as_ref()
-            .or(self.keymap_error.as_ref())?;
+            .or(self.keymap_error.as_ref())
+            .or_else(|| self.config_notes.values().next())?;
         let location = format!("{}:{}:{}", error.file, error.line, error.column);
         Some(
             div()

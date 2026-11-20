@@ -451,3 +451,69 @@ fn in_directory_alias_saved_by_atomic_rename_reloads() {
     fs::rename(staged, target).unwrap();
     await_snapshot(&receiver, ("", "[ ]"));
 }
+
+fn assert_multi_hop_note(missing_middle: bool) {
+    let directory = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let middle = external.path().join("middle");
+    let terminal = external.path().join("terminal");
+    fs::create_dir(&terminal).unwrap();
+    if !missing_middle {
+        fs::create_dir(&middle).unwrap();
+        std::os::unix::fs::symlink(
+            terminal.join("absent/settings.json"),
+            middle.join("current.json"),
+        )
+        .unwrap();
+    }
+    std::os::unix::fs::symlink(
+        middle.join("current.json"),
+        directory.path().join("alias.json"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("alias.json", directory.path().join("settings.json")).unwrap();
+    let (_watcher, receiver) = watch_results(directory.path());
+    await_snapshot(&receiver, ("", ""));
+    let note = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap_err();
+    assert!(note.contains("settings.json") && note.contains("target directory is missing"));
+    // An unrelated reload must retain the note while the chain is unresolved.
+    fs::write(directory.path().join("keymap.json"), "[ ]").unwrap();
+    await_snapshot(&receiver, ("", "[ ]"));
+    assert!(
+        receiver
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap_err()
+            .contains("settings.json")
+    );
+    if missing_middle {
+        fs::create_dir(&middle).unwrap();
+        std::os::unix::fs::symlink(terminal.join("settings.json"), middle.join("current.json"))
+            .unwrap();
+        fs::write(terminal.join("settings.json"), "{ }").unwrap();
+    } else {
+        fs::create_dir(terminal.join("absent")).unwrap();
+        fs::write(terminal.join("absent/settings.json"), "{ }").unwrap();
+    }
+    await_snapshot(&receiver, ("{ }", "[ ]"));
+    assert!(
+        matches!(
+            receiver.recv_timeout(Duration::from_millis(600)),
+            Err(RecvTimeoutError::Timeout)
+        ),
+        "recovery clears the note"
+    );
+}
+
+#[test]
+fn multi_hop_link_keeps_note_for_missing_middle_directory() {
+    assert_multi_hop_note(true);
+}
+
+#[test]
+fn multi_hop_link_keeps_note_for_missing_target_directory() {
+    assert_multi_hop_note(false);
+}
