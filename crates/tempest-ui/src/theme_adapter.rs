@@ -33,7 +33,8 @@ impl ThemeAdapter {
         let fallback_code_family = scales.font.code.family.clone();
         scales.font.code.family = settings.font_family.clone();
         scales.typography.code_md.size = settings.font_size as f32;
-        scales.typography.code_md.line = settings.font_size as f32 * settings.line_height as f32;
+        scales.typography.code_md.line =
+            (settings.font_size as f64 * settings.line_height).round() as f32;
         Self {
             theme: Theme::load(appearance).expect("embedded Squall theme"),
             scales,
@@ -53,7 +54,8 @@ impl ThemeAdapter {
     fn apply_zoom(&mut self) {
         let size = self.zoom_size.unwrap_or(self.settings.font_size) as f32;
         self.scales.typography.code_md.size = size;
-        self.scales.typography.code_md.line = size * self.settings.line_height as f32;
+        self.scales.typography.code_md.line =
+            (size as f64 * self.settings.line_height).round() as f32;
     }
     pub fn font(&self, code: bool, style: &TypeStyle, italic: bool) -> Font {
         let mut result = font(if code {
@@ -386,6 +388,70 @@ mod font_tests;
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    #[test]
+    fn runtime_settings_round_line_height_to_whole_pixels() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let adapter = ThemeAdapter::with_settings(appearance, &Settings::default());
+            assert_eq!(adapter.settings.line_height, 1.54);
+            assert_eq!(adapter.scales.typography.code_md.line, 20.);
+            let settings = Settings {
+                font_size: 13,
+                line_height: 1.5,
+                ..Default::default()
+            };
+            assert_eq!(
+                ThemeAdapter::with_settings(appearance, &settings)
+                    .scales
+                    .typography
+                    .code_md
+                    .line,
+                20.
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn runtime_appearance_reload_and_zoom_keep_whole_pixel_line_heights(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            register_fonts(cx);
+            apply_appearance_with_settings(WindowAppearance::Dark, None, &Settings::default(), cx);
+            assert_eq!(
+                cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+                20.
+            );
+            zoom_editor(Some(1), cx);
+            assert_eq!(
+                cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+                22.
+            );
+            appearance_changed(WindowAppearance::Light, cx);
+            assert_eq!(
+                cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+                22.
+            );
+            zoom_editor(None, cx);
+            assert_eq!(
+                cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+                20.
+            );
+            apply_settings(
+                &Settings {
+                    font_size: 23,
+                    line_height: 1.9,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(
+                cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+                44.
+            );
+        });
+    }
+
     #[test]
     fn every_gpui_component_theme_field_has_a_token_mapping() {
         let recorded: Vec<String> = serde_json::from_str(include_str!(

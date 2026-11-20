@@ -149,7 +149,7 @@ fn os_appearance_change_keeps_the_font_setting(cx: &mut TestAppContext) {
         );
         assert_eq!(
             adapter.scales.typography.code_md.line,
-            settings.font_size as f32 * settings.line_height as f32
+            (settings.font_size as f64 * settings.line_height).round() as f32
         );
         assert_eq!(adapter.code_family().as_ref(), settings.font_family);
     });
