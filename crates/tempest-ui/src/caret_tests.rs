@@ -928,3 +928,110 @@ fn typing_ends_the_occurrence_session(cx: &mut TestAppContext) {
         assert!(s.occurrence_session().is_none());
     });
 }
+#[gpui::test]
+fn cmd_d_is_case_sensitive(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id ID Id id");
+    v.simulate_keystrokes("cmd-d cmd-d");
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![
+            Selection {
+                anchor: 9,
+                head: 11
+            },
+            Selection { anchor: 0, head: 2 }
+        ]
+    );
+}
+#[gpui::test]
+fn cmd_d_from_the_last_match_wraps_to_the_first(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id x id");
+    o.update(&mut v, |s, cx| s.select_at(6, false, false, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-d cmd-d");
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![
+            Selection { anchor: 0, head: 2 },
+            Selection { anchor: 5, head: 7 }
+        ]
+    );
+}
+#[gpui::test]
+fn cmd_d_on_a_word_with_a_longer_neighbour_skips_the_longer_word(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id_x id idx id");
+    o.update(&mut v, |s, cx| s.select_at(5, false, false, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-d cmd-d cmd-d");
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![
+            Selection {
+                anchor: 12,
+                head: 14
+            },
+            Selection { anchor: 5, head: 7 }
+        ]
+    );
+}
+#[gpui::test]
+fn adding_a_caret_below_up_to_exactly_the_cap_reports_nothing(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "abcd\n".repeat(1002).as_bytes());
+    o.update(&mut v, |s, cx| {
+        let d = s.documents.get_mut(1).unwrap();
+        d.selections.selections = (0..999).map(|i| Selection::caret(i * 5)).collect();
+        d.selections.normalize();
+        cx.notify();
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("alt-cmd-down");
+    assert_eq!(caret_set(&o, &v).len(), 1000);
+    assert_eq!(caret_set(&o, &v)[0], Selection::caret(999 * 5));
+    assert!(v.debug_bounds("selection-cap-note").is_none());
+    v.simulate_keystrokes("alt-cmd-down");
+    assert_eq!(caret_set(&o, &v).len(), 1000);
+    assert!(v.debug_bounds("selection-cap-note").is_some());
+}
+#[gpui::test]
+fn select_all_occurrences_with_exactly_the_cap_reports_nothing(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "id ".repeat(1000).as_bytes());
+    v.simulate_keystrokes("shift-cmd-l");
+    assert_eq!(caret_set(&o, &v).len(), 1000);
+    assert!(v.debug_bounds("selection-cap-note").is_none());
+}
+#[gpui::test]
+fn select_all_occurrences_counts_carets_already_added_toward_the_cap(cx: &mut TestAppContext) {
+    let text = format!("{}{}", "x\n".repeat(10), "id ".repeat(995));
+    let (_t, o, mut v) = setup(cx, text.as_bytes());
+    let first = 20;
+    o.update(&mut v, |s, cx| {
+        let d = s.documents.get_mut(1).unwrap();
+        d.selections.selections = std::iter::once(Selection::caret(first))
+            .chain((0..9).map(|i| Selection::caret(i * 2)))
+            .collect();
+        cx.notify();
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("shift-cmd-l");
+    assert_eq!(caret_set(&o, &v).len(), 1000);
+    assert!(v.debug_bounds("selection-cap-note").is_some());
+}
+#[gpui::test]
+fn tab_with_the_context_menu_open_does_not_edit_the_document(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    let p = pointer_at(&o, &mut v, 1);
+    v.simulate_mouse_down(p, gpui::MouseButton::Right, Default::default());
+    v.run_until_parked();
+    o.read_with(&v, |s, _| assert!(s.menu.is_some()));
+    v.simulate_keystrokes("tab shift-tab");
+    assert_eq!(state(&o, &v).0, "abc");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().version, 0)
+    });
+}
+#[gpui::test]
+fn tab_with_the_palette_open_does_not_edit_the_document(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    v.simulate_keystrokes("shift-cmd-p tab shift-tab");
+    assert_eq!(state(&o, &v).0, "abc");
+}

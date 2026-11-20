@@ -375,3 +375,95 @@ fn closing_bracket_before_nonwhitespace_does_not_reindent(cx: &mut TestAppContex
     v.simulate_input("}");
     assert_eq!(state(&o, &v).0, "{\n    }value");
 }
+#[gpui::test]
+fn quote_before_a_word_character_is_not_paired(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    v.simulate_input("\"");
+    assert_eq!(state(&o, &v).0, "\"abc");
+}
+#[gpui::test]
+fn quote_after_an_underscore_or_digit_is_not_paired(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"x_ 1");
+    select(&o, &mut v, vec![Selection::caret(2), Selection::caret(4)]);
+    v.simulate_input("'");
+    assert_eq!(state(&o, &v).0, "x_' 1'");
+}
+#[gpui::test]
+fn quote_after_a_closed_string_is_paired(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"'a' ");
+    v.simulate_keystrokes("end");
+    v.simulate_input("\"");
+    assert_eq!(state(&o, &v), ("'a' \"\"".into(), Selection::caret(5)));
+}
+#[gpui::test]
+fn escaped_quote_keeps_the_string_open(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"\"a\\\" ");
+    v.simulate_keystrokes("end");
+    v.simulate_input("'");
+    assert_eq!(state(&o, &v).0, "\"a\\\" '");
+}
+#[gpui::test]
+fn typing_the_quote_again_types_over_the_inserted_closer(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"");
+    v.simulate_input("`");
+    v.simulate_input("`");
+    assert_eq!(state(&o, &v), ("``".into(), Selection::caret(2)));
+}
+#[gpui::test]
+fn quote_pairs_only_at_carets_where_the_text_rule_allows(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a\n\nb");
+    select(
+        &o,
+        &mut v,
+        vec![
+            Selection::caret(1),
+            Selection::caret(2),
+            Selection::caret(3),
+        ],
+    );
+    v.simulate_input("\"");
+    assert_eq!(state(&o, &v).0, "a\"\n\"\"\n\"b");
+}
+#[gpui::test]
+fn wrapping_a_multi_line_selection_keeps_it_selected(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd");
+    select(&o, &mut v, vec![Selection { anchor: 1, head: 4 }]);
+    v.simulate_input("{");
+    assert_eq!(
+        state(&o, &v),
+        ("a{b\nc}d".into(), Selection { anchor: 2, head: 5 })
+    );
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(
+        state(&o, &v),
+        ("ab\ncd".into(), Selection { anchor: 1, head: 4 })
+    );
+}
+#[gpui::test]
+fn enter_between_parens_and_brackets_opens_a_middle_line(cx: &mut TestAppContext) {
+    for (text, caret, expected) in [("f()", 2, "f(\n    \n)"), ("[]", 1, "[\n    \n]")] {
+        let (_t, o, mut v) = setup(cx, text.as_bytes());
+        select(&o, &mut v, vec![Selection::caret(caret)]);
+        v.simulate_keystrokes("enter");
+        assert_eq!(state(&o, &v).0, expected);
+    }
+}
+#[gpui::test]
+fn enter_after_an_open_brace_followed_by_spaces_still_indents(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"x = {  ");
+    v.simulate_keystrokes("end enter");
+    assert_eq!(state(&o, &v).0, "x = {  \n    ");
+}
+#[gpui::test]
+fn enter_between_braces_in_a_crlf_file_writes_crlf(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"{}\r\n");
+    select(&o, &mut v, vec![Selection::caret(1)]);
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).0, "{\r\n    \r\n}\r\n");
+}
+#[gpui::test]
+fn enter_in_an_empty_file_inserts_a_bare_line_break(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"");
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v), ("\n".into(), Selection::caret(1)));
+}

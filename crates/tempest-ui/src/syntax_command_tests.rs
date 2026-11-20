@@ -935,3 +935,47 @@ fn opening_a_picker_flushes_pending_syntax_before_query_input(cx: &mut TestAppCo
         assert_eq!(s.line_input.as_ref().unwrap().text(), "x")
     });
 }
+#[gpui::test]
+fn every_kind_of_edit_flushes_the_pending_command_first(cx: &mut TestAppContext) {
+    // Pending duplicate of "abc", caret after "a"; then one edit at the moved caret.
+    let cases = [
+        ("alt-down", "abc\ndef\nabc"),
+        ("tab", "abc\na    bc\ndef"),
+        ("enter", "abc\na\nbc\ndef"),
+        ("delete", "abc\nac\ndef"),
+        ("alt-backspace", "abc\nbc\ndef"),
+        ("cmd-x", "abc\ndef"),
+        ("cmd-z", "abc\ndef"),
+        ("shift-cmd-k", "abc\ndef"),
+        ("cmd-enter", "abc\nabc\n\ndef"),
+        ("cmd-/", "abc\n// abc\ndef"),
+    ];
+    for (keys, expected) in cases {
+        let (_t, o, mut v) = setup(cx, b"abc\ndef");
+        select(&o, &mut v, &[(1, 1)]);
+        pending(&o, &mut v);
+        v.simulate_keystrokes(keys);
+        v.run_until_parked();
+        assert_eq!(state(&o, &v).0, expected, "after {keys}");
+    }
+}
+#[gpui::test]
+fn paired_typing_flushes_the_pending_command_first(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc\ndef");
+    select(&o, &mut v, &[(3, 3)]);
+    pending(&o, &mut v);
+    v.simulate_input("(");
+    assert_eq!(state(&o, &v).0, "abc\nabc()\ndef");
+}
+#[gpui::test]
+fn comment_commands_are_disabled_in_a_file_with_no_language(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"plain\ntext");
+    file_type(&t, &o, &mut v, "notes.txt");
+    o.read_with(&v, |s, _| {
+        let context = s.action_context();
+        assert!(!ActionId::ToggleComment.spec().enabled(&context, true));
+        assert!(!ActionId::ToggleBlockComment.spec().enabled(&context, true));
+    });
+    v.simulate_keystrokes("cmd-a cmd-/ alt-shift-a");
+    assert_eq!(state(&o, &v).0, "plain\ntext");
+}

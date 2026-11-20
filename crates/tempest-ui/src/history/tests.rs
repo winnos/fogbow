@@ -424,3 +424,38 @@ fn last_edit_tracks_the_primary_of_a_multi_caret_transaction(cx: &mut TestAppCon
         ("x\nx\nx".into(), tempest_text::Selection::caret(5))
     );
 }
+#[gpui::test]
+fn last_edit_after_the_text_around_it_was_deleted_lands_where_it_was(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, "x\n".repeat(20).as_bytes());
+    v.simulate_keystrokes("cmd-down");
+    v.simulate_input("y");
+    // Delete lines 2..=20 (the edit location among them) from far away: the edit
+    // location collapses onto the deletion, and the walk still lands inside the text.
+    owner.update(&mut v, |s, cx| {
+        s.select_at(2, false, false, cx);
+        s.select_at(41, true, false, cx);
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("backspace cmd-up shift-cmd-backspace");
+    let (text, caret) = crate::input::tests::state(&owner, &v);
+    assert_eq!(text, "x\n");
+    assert_eq!(caret, tempest_text::Selection::caret(2));
+}
+#[gpui::test]
+fn last_edit_in_a_closed_file_that_shrank_on_disk_stays_inside_the_text(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = crate::input::tests::setup(cx, "x\n".repeat(20).as_bytes());
+    v.simulate_keystrokes("cmd-down");
+    v.simulate_input("y");
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    let id = owner.read_with(&v, |s, _| s.documents.active.unwrap());
+    owner.update(&mut v, |s, cx| s.close_document(id, cx));
+    v.run_until_parked();
+    std::fs::write(temp.path().join("a.ts"), "ab").unwrap();
+    v.simulate_keystrokes("shift-cmd-backspace");
+    v.run_until_parked();
+    assert_eq!(
+        crate::input::tests::state(&owner, &v),
+        ("ab".into(), tempest_text::Selection::caret(2))
+    );
+}

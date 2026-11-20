@@ -454,3 +454,53 @@ fn camel_humps_setting_applies_on_reload_without_restart(cx: &mut TestAppContext
     v.simulate_keystrokes("alt-right");
     assert_eq!(state(&o, &v).1.head, 14);
 }
+#[gpui::test]
+fn read_only_document_rejects_every_line_and_comment_command(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a {\nb\n}");
+    carets(&o, &mut v, &[1, 4]);
+    o.update(&mut v, |s, cx| {
+        s.documents.get_mut(1).unwrap().read_only_reason = Some("read only".into());
+        cx.notify();
+    });
+    v.run_until_parked();
+    put(&mut v, "p\nq");
+    v.simulate_keystrokes(
+        "alt-up alt-down shift-alt-down shift-cmd-k cmd-enter shift-cmd-enter \
+         cmd-/ alt-shift-a ctrl-alt-i tab shift-tab cmd-v cmd-x",
+    );
+    v.simulate_input("(");
+    assert_eq!(state(&o, &v).0, "a {\nb\n}");
+    o.read_with(&v, |s, _| {
+        let doc = s.documents.active().unwrap();
+        assert_eq!(doc.version, 0);
+        assert_eq!(doc.selections.selections.len(), 2);
+    });
+}
+#[gpui::test]
+fn per_caret_paste_with_crlf_text_maps_one_line_per_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a\nb\nc");
+    carets(&o, &mut v, &[1, 3, 5]);
+    put(&mut v, "1\r\n2\r\n3\r\n");
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(state(&o, &v).0, "a1\nb2\nc3");
+}
+#[gpui::test]
+fn cut_of_the_last_line_without_a_final_newline_undoes_exactly(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a\nb");
+    carets(&o, &mut v, &[3]);
+    v.simulate_keystrokes("cmd-x");
+    assert_eq!(clipboard(&mut v), "b\n");
+    assert_eq!(state(&o, &v).0, "a\n");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v), ("a\nb".into(), Selection::caret(3)));
+}
+#[gpui::test]
+fn copy_reference_in_a_crlf_file_counts_lines_from_one(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"a\r\nb\r\nc");
+    o.update(&mut v, |s, _| {
+        s.project_root = Some(t.path().canonicalize().unwrap())
+    });
+    carets(&o, &mut v, &[4]);
+    v.simulate_keystrokes("alt-shift-cmd-c");
+    assert_eq!(clipboard(&mut v), "a.ts:3");
+}
