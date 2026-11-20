@@ -371,8 +371,11 @@ impl LineColumn {
     pub fn parse(query: &str, current_line: usize) -> Option<Self> {
         let number = |text: &str| {
             (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| text.parse::<usize>().ok())
-                .flatten()
+                .then(|| {
+                    text.bytes().fold(0usize, |n, digit| {
+                        n.saturating_mul(10).saturating_add((digit - b'0') as usize)
+                    })
+                })
                 .map(|n| n.max(1))
         };
         let (line, column) = match query.trim().split_once(':') {

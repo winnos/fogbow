@@ -1012,7 +1012,6 @@ fn go_to_line_past_the_end_lands_on_the_last_line(cx: &mut TestAppContext) {
     });
 }
 #[test]
-#[ignore = "bug: a line number beyond usize is treated as non-numeric instead of clamping"]
 fn go_to_line_overflowing_number_clamps_like_any_out_of_range_line() {
     use crate::state::popup::LineColumn;
     let buffer = tempest_text::Buffer::new("first\nlast");
