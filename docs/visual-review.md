@@ -205,3 +205,90 @@ The user's physical-key run at a non-default editor font size and the formal
 three-batch performance record are tracked in
 [the PR-2 measurement record](performance-measurement.md#pr-2-record--pending-user).
 CP-C remains pending-user; no user verdict has been filled.
+
+## PR-3 multi-caret review — 2026-11-21
+
+Author self-check only; every user verdict and physical-input check remains
+**pending-user**. CP-3B review and reconciliation remain open under the standing
+manual-session deferral. The separate Gõ Nhanh gate below still blocks PR-4.
+
+Source: `c92387c5bebafbc1bbc276a03d08de0bd912eb19`. One unchanged release
+binary produced all four originals, SHA-256
+`9f1c706cd077f61b4db16c30b78d2ceefc61cc7a509c31b0dc13246abc5ee3c6`.
+`scripts/shots.sh pr3 multi-caret occurrences` exited 0. Actual display:
+**GIGABYTE G24F, main, 1920×1080, 60 Hz, scale 1×**; all four PNGs are
+**1440×900**. No 2× display was available, so these establish 1× evidence only.
+No display setting was changed. Originals retain their ICC profiles and were
+copied byte-for-byte to
+`<plans>/reports/cook-b20-evidence/`; none was resized,
+cropped, repainted or color-converted on disk. On a later 2× display, retain
+and document the untouched native captures, including their actual dimensions.
+
+### PR-3 scene inventory and mock comparison
+
+Each row links the approved mock and its full native original side by side.
+All four pairs were opened for this self-check. The real fixture has additional
+tree entries and a `typescript.d.ts` definition tab; its existing unused-constant
+diagnostic also differs from the mock. No static contract-P clause miss was
+found. PNGs cannot establish blinking, composition or physical-key behavior.
+
+| Scene / theme | Approved mock | Native original | User verdict |
+|---|---|---|---|
+| multi-caret / dark | [Mock](design/reference/tempest-m2-dark-carets.png) | [PNG](../target/shots/pr3/multi-caret-dark.png) | pending-user |
+| multi-caret / light | [Mock](design/reference/tempest-m2-light-carets.png) | [PNG](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| occurrences / dark | [Mock](design/reference/tempest-m2-dark-occurrences.png) | [PNG](../target/shots/pr3/occurrences-dark.png) | pending-user |
+| occurrences / light | [Mock](design/reference/tempest-m2-light-occurrences.png) | [PNG](../target/shots/pr3/occurrences-light.png) | pending-user |
+
+### PR-3 bar sheet
+
+Static observations apply to both themes. UNIT rows name the existing tests;
+their results are retained with the batch's workspace-test output. LIVE rows
+remain pending-user, with a PNG only as a static reference.
+
+| Clause | Author self-check / remaining live check | Evidence | User verdict |
+|---|---|---|---|
+| MC-1 | Three full-line-height caret bars between glyphs on lines 25–27; each measures 2×20 physical pixels at 1×. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-2 | Line 27 is the primary caret; the two secondary bars use the dimmer secondary token in both themes. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-3 | Only primary line 27 has the band, including its gutter, and the active line-number color. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-4 | Line 26 has a quiet blue secondary `const` selection, rounded ends, and the caret at its backward head. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-5 | Status `27:9` matches the primary head. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-6 | The primary caret is the only editor accent; the other caret bars are dimmer. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-7 UNIT | Inactive selections and absence of carets are checked by `unfocused_editor_paints_no_carets_and_inactive_selections`. | [Test](../crates/tempest-ui/src/editor.rs) | pending-user |
+| MC-8 UNIT | `carets_outside_the_viewport_paint_nothing` and `moving_a_secondary_caret_does_not_scroll_the_view` cover clipping and primary-only reveal. | [Tests](../crates/tempest-ui/src/editor.rs) | pending-user |
+| MC-9 LIVE | Check that all carets blink together and stay solid while typing; the held-caret scene does not prove this. | [Static reference](../target/shots/pr3/multi-caret-dark.png) | pending-user |
+| OC-1 | Two selected whole-word `id` matches on lines 18/19; newest line 19 is primary, line 18 uses secondary tokens. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
+| OC-2 | Four other visible matches on lines 25/27/30/39 have neutral fills, inset 1 px outlines and rounded corners; no blue occurrence box. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
+| OC-3 | Identifier/string syntax colors remain visible inside selections and occurrence boxes. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
+| OC-4 | `SessionId` contains the query but has no box. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
+| OC-5 | The selected matches on lines 18/19 have selection paint and no occurrence outline. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
+| OC-6 UNIT | `occurrence_highlight_covers_unselected_matches_in_view_only` and `moving_the_caret_ends_the_occurrence_session` cover visibility and dismissal. | [Tests](../crates/tempest-ui/src/caret_tests.rs) | pending-user |
+| IM-1 UNIT | `marked_text_previews_at_the_primary_caret_only` checks that only the primary preview is underlined. | [Test](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
+| IM-2 UNIT | `marked_text_preview_keeps_secondary_selections_in_place` checks secondary ranges during composition. | [Test](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
+| IM-3 LIVE | With macOS Telex, commit `việt` at three carets and undo once to remove all three; check the primary-only underline. | [Automated companion: committing_marked_text_inserts_it_at_every_caret_in_one_undo_step](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
+| IM-4 LIVE | With Gõ Nhanh, type `tiếng` at three carets and check identical text at every caret. | [Automated companion: backspace_reconstruction_yields_tiếng_at_every_caret](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
+| SEL-1 UNIT | `touching_selections_paint_two_quads` checks separate rounded quads for touching ranges. | [Test](../crates/tempest-ui/src/editor.rs) | pending-user |
+
+### PR-3 live input checklist
+
+The first **three Gõ Nhanh lines are the gate before PR-4**, to be performed
+by the user in the same approximately five-minute session. The coordinator
+records that result in `decisions-pr3-user-check.md` in the plan directory;
+neither PR-4 planning nor implementation starts before that record. The other
+lines remain part of CP-3B's deferred live review. Automated companions above
+do not fill a physical-input result or a user verdict.
+
+| Live input / observation line | User result |
+|---|---|
+| Gate before PR-4 — Gõ Nhanh on, three carets: type `tiếng việt`; all three must match with no dropped or doubled letter. | pending-user |
+| Gate before PR-4 — Gõ Nhanh on: type `("tiếng việt")` character by character; the result must be exactly that text. | pending-user |
+| Gate before PR-4 — Gõ Nhanh on: press ⌥↑ / ⌥↓ and check that the line moves. | pending-user |
+| Gõ Nhanh on: type `useState`; no diacritics are introduced. | pending-user |
+| macOS Telex on: the marked underline appears at one caret; committing `việt` inserts it at all three, and one undo removes all three (IM-3). | pending-user |
+| Gõ Nhanh on: typing `tiếng` gives it at every caret (IM-4). | pending-user |
+| ⌥⌘↓ reaches Tempest and adds a caret; macOS does not take the shortcut. | pending-user |
+| ⌃⇧→ / ⌃⇧← reach Tempest on this machine. | pending-user |
+| Rebind a movement action in `keymap.json`, save it, and check that the new key moves the caret. | pending-user |
+| All carets blink together and stay solid while typing (MC-9). | pending-user |
+| Type at many carets in a large file; highlight colors do not flicker. | pending-user |
+| Review both scenes in both themes against their approved mocks and every bar clause; record Approve or Fix by clause. | pending-user |
+| Capture untouched originals on a 2× display and record their native scale and dimensions. | pending-user |
