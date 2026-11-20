@@ -90,6 +90,35 @@ pub fn move_selection(
     })
 }
 
+/// Move every selection, retaining index-aligned logical goal columns. When
+/// selections merge, the goal follows the same survivor as normalization.
+/// A mismatched goal count is an invalid range in selection index space.
+pub fn move_selections(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    movement: Movement,
+    extend: bool,
+    goals: &[Option<usize>],
+) -> Result<(SelectionSet, Vec<Option<usize>>), TextError> {
+    if goals.len() != selections.selections.len() {
+        return Err(TextError::InvalidRange {
+            start: goals.len(),
+            end: goals.len(),
+            len: selections.selections.len(),
+        });
+    }
+    let mut after = selections.clone();
+    let mut next_goals = Vec::with_capacity(goals.len());
+    for (index, selection) in after.selections.iter_mut().enumerate() {
+        let moved = move_selection(buffer, *selection, movement, extend, goals[index])?;
+        *selection = moved.selection;
+        next_goals.push(moved.goal_column);
+    }
+    let origins = after.normalize_with_origins();
+    let goals = origins.into_iter().map(|index| next_goals[index]).collect();
+    Ok((after, goals))
+}
+
 pub fn select_all(buffer: &Buffer) -> Selection {
     Selection {
         anchor: 0,

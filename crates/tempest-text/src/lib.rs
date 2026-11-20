@@ -9,7 +9,7 @@ mod transaction;
 pub use buffer::{Buffer, LineEnding, TextError, TextSlice};
 pub use commands::{
     EditCommand, MovedSelection, Movement, Replacement, edit_selections, edit_transaction,
-    move_selection, replace_each, select_all, word_range_at_offset,
+    move_selection, move_selections, replace_each, select_all, word_range_at_offset,
 };
 pub use history::{EditKind, UndoHistory};
 pub use position::{BytePoint, Utf16Point};
