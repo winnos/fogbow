@@ -121,6 +121,9 @@ fn enabled_rule_table() {
         SelectAll,
         Project,
         CommandPalette,
+        ZoomIn,
+        ZoomOut,
+        ActualSize,
         GoToFile,
         RecentFiles,
         GoToLine,
@@ -197,6 +200,9 @@ fn enabled_rule_table() {
                     SelectAll,
                     GoToDefinition,
                     GoToLine,
+                    ZoomIn,
+                    ZoomOut,
+                    ActualSize,
                     CloseOthers,
                 ]
                 .into_iter()

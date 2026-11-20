@@ -18,6 +18,7 @@ pub struct ThemeAdapter {
     system: Appearance,
     appearance_override: Option<String>,
     fallback_code_family: String,
+    zoom_size: Option<u32>,
 }
 impl Global for ThemeAdapter {}
 impl ThemeAdapter {
@@ -40,6 +41,7 @@ impl ThemeAdapter {
             system: appearance,
             appearance_override: None,
             fallback_code_family,
+            zoom_size: None,
         }
     }
     pub fn ui_family(&self) -> SharedString {
@@ -47,6 +49,11 @@ impl ThemeAdapter {
     }
     pub fn code_family(&self) -> SharedString {
         self.scales.font.code.family.clone().into()
+    }
+    fn apply_zoom(&mut self) {
+        let size = self.zoom_size.unwrap_or(self.settings.font_size) as f32;
+        self.scales.typography.code_md.size = size;
+        self.scales.typography.code_md.line = size * self.settings.line_height as f32;
     }
     pub fn font(&self, code: bool, style: &TypeStyle, italic: bool) -> Font {
         let mut result = font(if code {
@@ -301,6 +308,10 @@ fn apply(system: Appearance, override_value: Option<&str>, settings: &Settings, 
     let appearance = selected_appearance(configured_appearance(system, settings), override_value)
         .expect("validated appearance override");
     let mut adapter = ThemeAdapter::with_settings(appearance, settings);
+    adapter.zoom_size = cx
+        .try_global::<ThemeAdapter>()
+        .and_then(|previous| previous.zoom_size);
+    adapter.apply_zoom();
     adapter.system = system;
     adapter.appearance_override = override_value.map(str::to_owned);
     adapter.scales.font.code.family = cx
@@ -343,6 +354,24 @@ pub fn apply_settings(settings: &Settings, cx: &mut App) {
     let system = adapter.system;
     let override_value = adapter.appearance_override.clone();
     apply(system, override_value.as_deref(), settings, cx);
+}
+
+/// Session-only editor size override. Actual Size clears it to the latest setting.
+pub fn zoom_editor(delta: Option<i32>, cx: &mut App) {
+    let range = crate::state::settings::SETTINGS
+        .iter()
+        .find(|spec| spec.key == "editor.fontSize")
+        .and_then(|spec| spec.range)
+        .expect("registered editor font size range");
+    let adapter = cx.global_mut::<ThemeAdapter>();
+    let current = adapter.zoom_size.unwrap_or(adapter.settings.font_size);
+    adapter.zoom_size = delta.map(|delta| {
+        current
+            .saturating_add_signed(delta)
+            .clamp(range.0 as u32, range.1 as u32)
+    });
+    adapter.apply_zoom();
+    cx.refresh_windows();
 }
 
 #[cfg(test)]

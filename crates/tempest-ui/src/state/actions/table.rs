@@ -30,9 +30,9 @@ macro_rules! action_table {
             Run, "Run", "Run", None, key("4", CMD), 4, None, true;
             Debug, "Debug", "Debug", None, key("5", CMD), 5, None, true;
             CommandPalette, "CommandPalette", "Command Palette…", None, key("p", SHIFT | CMD), 2, Some(always), true;
-            ZoomIn, "ZoomIn", "Zoom In", None, None, 2, None, true;
-            ZoomOut, "ZoomOut", "Zoom Out", None, None, 2, None, true;
-            ActualSize, "ActualSize", "Actual Size", None, None, 2, None, true;
+            ZoomIn, "ZoomIn", "Zoom In", None, key("=", CMD), 2, Some(active), true;
+            ZoomOut, "ZoomOut", "Zoom Out", None, key("-", CMD), 2, Some(active), true;
+            ActualSize, "ActualSize", "Actual Size", None, key("0", CMD), 2, Some(active), true;
             Back, "Back", "Back", None, key("[", CMD), 1, Some(back), true;
             Forward, "Forward", "Forward", None, key("]", CMD), 1, Some(forward), true;
             GoToDefinition, "GoToDefinition", "Go to Definition", None, key("f12", 0), 1, Some(definition), true;

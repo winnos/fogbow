@@ -939,6 +939,21 @@ impl Render for Foundation {
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| this.request_quit(cx)))
             })
+            .when(ActionId::ZoomIn.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|_, _: &actions::ZoomIn, _, cx| {
+                    crate::theme_adapter::zoom_editor(Some(1), cx)
+                }))
+            })
+            .when(ActionId::ZoomOut.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|_, _: &actions::ZoomOut, _, cx| {
+                    crate::theme_adapter::zoom_editor(Some(-1), cx)
+                }))
+            })
+            .when(ActionId::ActualSize.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|_, _: &actions::ActualSize, _, cx| {
+                    crate::theme_adapter::zoom_editor(None, cx)
+                }))
+            })
             .when(ActionId::CloseWindow.spec().enabled(&context, true), |el| {
                 el.on_action(
                     cx.listener(|this, _: &actions::CloseWindow, _, cx| this.request_quit(cx)),
@@ -1725,3 +1740,7 @@ mod large_file_tests {
 #[cfg(test)]
 #[path = "keymap_tests.rs"]
 mod keymap_tests;
+
+#[cfg(test)]
+#[path = "zoom_tests.rs"]
+mod zoom_tests;
