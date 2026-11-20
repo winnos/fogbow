@@ -17,19 +17,29 @@ pub struct ThemeAdapter {
     settings: Settings,
     system: Appearance,
     appearance_override: Option<String>,
+    fallback_code_family: String,
 }
 impl Global for ThemeAdapter {}
 impl ThemeAdapter {
+    /// Token-only presentation for static specimens; runtime preferences use `with_settings`.
     pub fn new(appearance: Appearance) -> Self {
-        Self::with_settings(appearance, &Settings::default())
+        let mut adapter = Self::with_settings(appearance, &Settings::default());
+        adapter.scales = Scales::load().expect("embedded Squall scales");
+        adapter
     }
     pub fn with_settings(appearance: Appearance, settings: &Settings) -> Self {
+        let mut scales = Scales::load().expect("embedded Squall scales");
+        let fallback_code_family = scales.font.code.family.clone();
+        scales.font.code.family = settings.font_family.clone();
+        scales.typography.code_md.size = settings.font_size as f32;
+        scales.typography.code_md.line = settings.font_size as f32 * settings.line_height as f32;
         Self {
             theme: Theme::load(appearance).expect("embedded Squall theme"),
-            scales: Scales::load().expect("embedded Squall scales"),
+            scales,
             settings: settings.clone(),
             system: appearance,
             appearance_override: None,
+            fallback_code_family,
         }
     }
     pub fn ui_family(&self) -> SharedString {
@@ -293,6 +303,12 @@ fn apply(system: Appearance, override_value: Option<&str>, settings: &Settings, 
     let mut adapter = ThemeAdapter::with_settings(appearance, settings);
     adapter.system = system;
     adapter.appearance_override = override_value.map(str::to_owned);
+    adapter.scales.font.code.family = cx
+        .text_system()
+        .all_font_names()
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(&settings.font_family))
+        .unwrap_or_else(|| adapter.fallback_code_family.clone());
     apply_to_gpui_component(&adapter, cx);
     cx.set_global(adapter);
     cx.refresh_windows();
@@ -332,6 +348,10 @@ pub fn apply_settings(settings: &Settings, cx: &mut App) {
 #[cfg(test)]
 #[path = "appearance_tests.rs"]
 mod appearance_tests;
+
+#[cfg(test)]
+#[path = "font_tests.rs"]
+mod font_tests;
 
 #[cfg(test)]
 mod tests {

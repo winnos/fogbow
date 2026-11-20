@@ -67,6 +67,7 @@ pub struct Foundation {
     pub(crate) focus_handle: FocusHandle,
     specimen: bool,
     font_sample_recorded: bool,
+    editor_font: Option<(SharedString, f32, f32)>,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
     pub(crate) diagnostic_targets: Vec<crate::state::diagnostics::Target>,
@@ -143,6 +144,7 @@ impl Foundation {
             focus_handle,
             specimen: false,
             font_sample_recorded: false,
+            editor_font: None,
             document_scene: None,
             document_scene_ready: false,
             dialog: None,
@@ -836,6 +838,19 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let adapter = cx.global::<ThemeAdapter>();
+        let font = (
+            adapter.code_family(),
+            adapter.scales.typography.code_md.size,
+            adapter.scales.typography.code_md.line,
+        );
+        if self.editor_font.as_ref() != Some(&font) {
+            self.editor_font = Some(font);
+            self.font_sample_recorded = false;
+            for document in &self.documents.tabs {
+                document.viewport.borrow_mut().invalidate_font();
+            }
+        }
         self.sync_navigation_history();
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();

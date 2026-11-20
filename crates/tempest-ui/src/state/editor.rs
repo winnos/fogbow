@@ -35,6 +35,14 @@ pub struct Viewport {
     pub glyph_widths: HashMap<String, f32>,
 }
 impl Viewport {
+    pub fn invalidate_font(&mut self) {
+        self.segment_version = None;
+        self.segments.clear();
+        self.glyph_widths.clear();
+        self.content_width = 0.;
+        self.reveal_caret = true;
+    }
+
     pub fn scroll_to(&mut self, x: f32, y: f32) {
         self.x = x.clamp(0., (self.content_width - self.width).max(0.));
         self.y = y.clamp(0., (self.content_height - self.height).max(0.));
