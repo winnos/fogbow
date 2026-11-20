@@ -139,3 +139,69 @@ P7 requires the native menu action walk-through; P8 requires real hover/press,
 tooltip timing, IME underline, narrow title and appearance switching. P9 is the
 user's final M1 visual verdict. No 2× Retina capture or physical input-method
 retest was performed in this review.
+
+## PR-2 settings review — 2026-11-20
+
+User verdicts and live input checks are **pending-user**, deferred to the user
+session. This is an author self-check, not CP-C approval. The scene loads a real
+invalid `settings.json` from its isolated temporary config directory, opens that
+file in a tab, and waits for its validation error and submitted document frame.
+The invalid string value exercises the status message's ellipsis; defaults stay
+in force.
+
+Release source: `f75175c`. SHA-256:
+`8a9020e98cfaca63aa6f1b13dc1648ad99362f99aac4fe357751a6731056964f`.
+Captured on Color LCD / Built-in Retina Display, main, 120 Hz mode, scale 2×.
+Both originals are **2880×1802**, untouched, including the extra two native
+border pixels. The unmodified `scripts/shots.sh pr2 settings-error` returned 1
+because it expects 2880×1800 at this scale. An explicitly approved evidence-only
+wrapper retained the native dimensions and completed both captures; the harness
+was not changed. Formal 1× capture on the DELL main display is pending-user.
+Original failure, capture logs, hashes, copied PNGs and an HTML side-by-side are
+preserved under
+`<plans>/reports/cook-b11-evidence/` (`218-shots.log`,
+`capture-retina.py`, `218-final-shots-retina.log`, `shots-audit.json`, `pr2/`,
+`settings-comparison.html`).
+
+| Scene | Dark original | Light original | User verdict |
+|---|---|---|---|
+| settings-error | [PNG](../target/shots/pr2/settings-error-dark.png) | [PNG](../target/shots/pr2/settings-error-light.png) | pending-user |
+
+Mock-versus-shot comparison (displayed to fit the columns; originals unchanged):
+
+| Theme | Approved mock | Native scene |
+|---|---|---|
+| Dark | ![Dark mock](design/reference/tempest-m2-dark-settings-error.png) | ![Dark native capture](../target/shots/pr2/settings-error-dark.png) |
+| Light | ![Light mock](design/reference/tempest-m2-light-settings-error.png) | ![Light native capture](../target/shots/pr2/settings-error-light.png) |
+
+The mock keeps a project document and its diagnostic hover. The requested native
+scene instead shows the actual generated settings file, with the invalid value
+on line 8 and the real `settings.json:8:22` type error. Its temporary absolute
+path appears in the title and no project language server is started. Comments
+appear muted and italic in these captures; their readability remains a user
+observation, without relying on guaranteed JSON comment styling. The light
+capture has a dirty indicator and `1:2`, while dark has a close control and
+`1:1`; these captures do not establish a controlled physical-input comparison.
+
+| Clause | Author self-check / remaining check | User verdict |
+|---|---|---|
+| CE.1 | Error item immediately precedes line:col in both PNGs; layout uses the existing 16 px gap. The existing long-message layout test preserves the caret widget's bounds. | pending-user |
+| CE.2 | Whole `settings.json:8:22` location and an ellipsis are visible in both themes; the item is constrained by the existing 480 px token and long-message layout test. | pending-user |
+| CE.3 | Circle-x and text use the error colour on the ordinary chrome surface, without a fill or pipe. | pending-user |
+| CE.4 | Error text and line:col appear vertically centred in the same 24 px strip; precise native ±0.5 px geometry was not separately measured. | pending-user |
+| CE.5 | LIVE: fix and save the invalid settings file; the item must disappear without restart. Break both config files, confirm settings error precedence, then fix settings and confirm the keymap error appears. Automated reload/precedence tests passed; the live check is deferred. | pending-user |
+
+| Live input / observation line | User result |
+|---|---|
+| Edit and save `settings.json` in its tab with Gõ Nhanh; confirm the editor path preserves Vietnamese text and applies valid changes without restart. | pending-user |
+| Edit and save `keymap.json` in its tab with Gõ Nhanh; confirm the editor path preserves Vietnamese text and reloads the bindings. | pending-user |
+| Use a rebound key while Gõ Nhanh is composing; check the intended action and composition behaviour. | pending-user |
+| Observe how the generated files' comments render and whether they remain readable; JSON comment styling is not an acceptance assumption. | pending-user |
+| Open a project `settings.json` alongside the user configuration file; judge whether tabs, title and path affordances distinguish them. Observation only; no tab redesign is included. | pending-user |
+| Review both settings-error PNGs against the approved mocks and CE clauses; record Approve or Fix by clause. | pending-user |
+| Capture and review the formal 1× DELL-main originals. | pending-user |
+
+The user's physical-key run at a non-default editor font size and the formal
+three-batch performance record are tracked in
+[the PR-2 measurement record](performance-measurement.md#pr-2-record--pending-user).
+CP-C remains pending-user; no user verdict has been filled.
