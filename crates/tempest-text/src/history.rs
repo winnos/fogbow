@@ -103,11 +103,12 @@ impl UndoHistory {
         group.inverse.push(applied.invert());
         self.redo.clear();
         // The whitespace belongs to the preceding word, then closes that run.
-        let whitespace = applied.edits[0]
-            .inserted_text
-            .chars()
-            .chain(applied.edits[0].deleted_text.chars())
-            .any(char::is_whitespace);
+        let whitespace = applied.edits.iter().any(|edit| {
+            edit.inserted_text
+                .chars()
+                .chain(edit.deleted_text.chars())
+                .any(char::is_whitespace)
+        });
         self.run = (typing && !whitespace).then(|| Run {
             selections: selections.clone(),
             last_edit: now,
@@ -149,28 +150,56 @@ impl UndoHistory {
 }
 
 fn is_typing_edit(applied: &AppliedTransaction) -> bool {
-    let [edit] = applied.edits.as_slice() else {
-        return false;
-    };
-    let [before] = applied.selections_before.selections.as_slice() else {
-        return false;
-    };
-    let [after] = applied.selections_after.selections.as_slice() else {
-        return false;
-    };
-    if !before.is_empty() || !after.is_empty() {
+    let count = applied.edits.len();
+    if count == 0
+        || count != applied.selections_before.selections.len()
+        || count != applied.selections_after.selections.len()
+    {
         return false;
     }
-    if edit.deleted_text.is_empty() {
-        !edit.inserted_text.is_empty()
-            && before.head == edit.old_range.start
-            && after.head == edit.new_range.end
-    } else {
-        edit.inserted_text.is_empty()
-            && edit.deleted_text.graphemes(true).count() == 1
-            && (before.head == edit.old_range.start || before.head == edit.old_range.end)
-            && after.head == edit.new_range.start
+    let mut shape = None;
+    let (mut old_cursor, mut new_cursor) = (0, 0);
+    for ((index, before), edit) in applied
+        .selections_before
+        .in_document_order()
+        .zip(&applied.edits)
+    {
+        let after = applied.selections_after.selections[index];
+        if !before.is_empty() || !after.is_empty() {
+            return false;
+        }
+        // Applied edits use sequential coordinates; before selections still use
+        // the original snapshot. Account for every earlier insertion/deletion.
+        let Some(gap) = before.head.checked_sub(old_cursor) else {
+            return false;
+        };
+        let head = new_cursor + gap;
+        let current_shape = if edit.deleted_text.is_empty() {
+            if edit.inserted_text.is_empty()
+                || head != edit.old_range.start
+                || after.head != edit.new_range.end
+            {
+                return false;
+            }
+            0
+        } else {
+            if !edit.inserted_text.is_empty()
+                || edit.deleted_text.graphemes(true).count() != 1
+                || (head != edit.old_range.start && head != edit.old_range.end)
+                || after.head != edit.new_range.start
+            {
+                return false;
+            }
+            if head == edit.old_range.end { 1 } else { 2 }
+        };
+        if shape.is_some_and(|shape| shape != current_shape) {
+            return false;
+        }
+        shape = Some(current_shape);
+        old_cursor = before.head + (edit.old_range.end - head);
+        new_cursor = edit.new_range.end;
     }
+    true
 }
 
 fn replay(

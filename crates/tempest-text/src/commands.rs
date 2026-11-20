@@ -170,6 +170,126 @@ pub fn edit_transaction(
     ))
 }
 
+/// One index-aligned replacement. Selection offsets refer to the inserted,
+/// LF-normalized text, and may select a range rather than just leave a caret.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Replacement {
+    pub range: Range<usize>,
+    pub text: String,
+    pub selection_in_text: Selection,
+}
+
+/// Apply the single-selection command at every selection in one transaction.
+pub fn edit_selections(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    command: EditCommand<'_>,
+) -> Result<Transaction, TextError> {
+    let replacements = selections
+        .selections
+        .iter()
+        .map(|&selection| {
+            let transaction = edit_transaction(buffer, selection, command)?;
+            let change = transaction
+                .changes
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Change::new(selection.range(), ""));
+            Ok(Replacement {
+                range: change.range.clone(),
+                text: change.text().to_owned(),
+                selection_in_text: Selection::caret(change.text().len()),
+            })
+        })
+        .collect::<Result<Vec<_>, TextError>>()?;
+    replace_each(buffer, selections, &replacements)
+}
+
+/// Build document-ordered changes even when the primary is later in the file.
+/// Overlapping replacements share one union range and the primary's replacement
+/// (otherwise the last supplied replacement). Adjacent deletions also coalesce.
+/// The before-set is preserved exactly so transaction validation and undo retain
+/// the caller's selections. A mismatched replacement count is an invalid range
+/// in the index space of the selection set.
+pub fn replace_each(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    replacements: &[Replacement],
+) -> Result<Transaction, TextError> {
+    if replacements.len() != selections.selections.len() {
+        return Err(TextError::InvalidRange {
+            start: replacements.len(),
+            end: replacements.len(),
+            len: selections.selections.len(),
+        });
+    }
+    struct Group {
+        indices: Vec<usize>,
+        survivor: usize,
+        change: Change,
+        selection: Selection,
+    }
+    let mut ordered = Vec::with_capacity(replacements.len());
+    for (index, replacement) in replacements.iter().enumerate() {
+        buffer.validate_range(&selections.selections[index].range())?;
+        buffer.validate_range(&replacement.range)?;
+        let change = Change::new(replacement.range.clone(), &replacement.text);
+        Buffer::new(change.text()).validate_range(&replacement.selection_in_text.range())?;
+        ordered.push(Group {
+            indices: vec![index],
+            survivor: index,
+            change,
+            selection: replacement.selection_in_text,
+        });
+    }
+    ordered.sort_by_key(|group| (group.change.range.start, group.change.range.end));
+    let mut groups: Vec<Group> = Vec::with_capacity(ordered.len());
+    for group in ordered {
+        if let Some(previous) = groups.last_mut() {
+            let left = &previous.change.range;
+            let right = &group.change.range;
+            if right.start < left.end
+                || (right.start == left.end
+                    && (left.is_empty()
+                        || right.is_empty()
+                        || (previous.change.text().is_empty() && group.change.text().is_empty())))
+            {
+                let range = left.start..left.end.max(right.end);
+                if previous.survivor != 0
+                    && (group.survivor == 0 || group.survivor > previous.survivor)
+                {
+                    previous.survivor = group.survivor;
+                    previous.change = group.change;
+                    previous.selection = group.selection;
+                }
+                previous.change.range = range;
+                previous.indices.extend(group.indices);
+                continue;
+            }
+        }
+        groups.push(group);
+    }
+    let mut after = selections.clone();
+    let mut changes = Vec::with_capacity(groups.len());
+    let (mut old_cursor, mut new_cursor) = (0, 0);
+    for group in groups {
+        let start = new_cursor + (group.change.range.start - old_cursor);
+        for index in group.indices {
+            after.selections[index] = Selection {
+                anchor: start + group.selection.anchor,
+                head: start + group.selection.head,
+            };
+        }
+        old_cursor = group.change.range.end;
+        new_cursor = start + group.change.text().len();
+        if !group.change.range.is_empty() || !group.change.text().is_empty() {
+            changes.push(group.change);
+        }
+    }
+    after.normalize();
+    Ok(Transaction::new(changes, selections.clone(), after))
+}
+
 /// The run under the offset. Identifiers include Unicode letters/numbers and
 /// underscores; whitespace and punctuation form separate runs. EOF selects the
 /// preceding run, and an empty buffer returns an empty range.

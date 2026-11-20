@@ -8,8 +8,8 @@ mod transaction;
 
 pub use buffer::{Buffer, LineEnding, TextError, TextSlice};
 pub use commands::{
-    EditCommand, MovedSelection, Movement, edit_transaction, move_selection, select_all,
-    word_range_at_offset,
+    EditCommand, MovedSelection, Movement, Replacement, edit_selections, edit_transaction,
+    move_selection, replace_each, select_all, word_range_at_offset,
 };
 pub use history::{EditKind, UndoHistory};
 pub use position::{BytePoint, Utf16Point};
