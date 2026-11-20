@@ -44,6 +44,7 @@ use their defaults. For example:
 
 | `editor.autoClosingBrackets` | `true` | Boolean; automatically close typed brackets |
 | `editor.autoClosingQuotes` | `true` | Boolean; automatically close typed quotes using line text rules |
+| `editor.autoSurround` | `true` | Boolean; wrap selected text with a typed bracket or quote |
 
 <!-- /settings -->
 

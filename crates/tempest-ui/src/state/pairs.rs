@@ -119,12 +119,12 @@ impl Pairs {
         ch: char,
         brackets: bool,
         quotes: bool,
+        surround: bool,
     ) -> Option<(Transaction, Vec<usize>)> {
         self.observe(selections);
         if closer(ch).is_none() && !matches!(ch, ')' | ']' | '}') {
             return None;
         }
-        let all_empty = selections.selections.iter().all(|s| s.is_empty());
         let close = closer(ch).filter(|_| {
             if matches!(ch, '\'' | '"' | '`') {
                 quotes
@@ -134,6 +134,7 @@ impl Pairs {
         });
         let mut added = Vec::new();
         let mut consumed = Vec::new();
+        let mut wrapped = false;
         let replacements: Vec<_> = selections
             .selections
             .iter()
@@ -147,7 +148,23 @@ impl Pairs {
                         selection_in_text: Selection::caret(ch.len_utf8()),
                     };
                 }
-                let pair = all_empty && close.is_some() && may_pair(buffer, s.head, ch);
+                if surround
+                    && !s.is_empty()
+                    && let Some(close) = closer(ch)
+                {
+                    wrapped = true;
+                    let range = s.range();
+                    let source = buffer.slice(range.clone()).unwrap().to_string();
+                    return Replacement {
+                        range: range.clone(),
+                        text: format!("{ch}{source}{close}"),
+                        selection_in_text: Selection {
+                            anchor: 1 + s.anchor - range.start,
+                            head: 1 + s.head - range.start,
+                        },
+                    };
+                }
+                let pair = s.is_empty() && close.is_some() && may_pair(buffer, s.head, ch);
                 if pair {
                     added.push(index);
                 }
@@ -162,7 +179,7 @@ impl Pairs {
                 }
             })
             .collect();
-        if added.is_empty() && consumed.is_empty() {
+        if added.is_empty() && consumed.is_empty() && !wrapped {
             return None;
         }
         let mut tx = replace_each(buffer, selections, &replacements).ok()?;

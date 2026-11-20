@@ -200,3 +200,77 @@ fn nested_pairs_shift_and_backspace_at_every_caret(cx: &mut TestAppContext) {
     v.simulate_input(")");
     assert_eq!(state(&o, &v).0, "()\n()");
 }
+#[gpui::test]
+fn typing_a_quote_over_a_selection_wraps_it_and_keeps_it_selected(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word");
+    v.simulate_keystrokes("cmd-a");
+    v.simulate_input("\"");
+    assert_eq!(
+        state(&o, &v),
+        ("\"word\"".into(), Selection { anchor: 1, head: 5 })
+    );
+}
+#[gpui::test]
+fn wrap_applies_to_every_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"one two three");
+    select(
+        &o,
+        &mut v,
+        vec![
+            Selection {
+                anchor: 8,
+                head: 13,
+            },
+            Selection { anchor: 0, head: 3 },
+            Selection { anchor: 4, head: 7 },
+        ],
+    );
+    v.simulate_input("(");
+    assert_eq!(state(&o, &v).0, "(one) (two) (three)");
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![
+                Selection {
+                    anchor: 13,
+                    head: 18
+                },
+                Selection { anchor: 1, head: 4 },
+                Selection {
+                    anchor: 7,
+                    head: 10
+                }
+            ]
+        )
+    });
+}
+#[gpui::test]
+fn wrap_off_replaces_the_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word");
+    o.update(&mut v, |s, _| s.settings.auto_surround = false);
+    v.simulate_keystrokes("cmd-a");
+    v.simulate_input("(");
+    assert_eq!(state(&o, &v).0, "(");
+}
+#[gpui::test]
+fn wrap_is_one_undo_step(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word");
+    v.simulate_keystrokes("cmd-a");
+    v.simulate_input("(");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "word");
+    v.simulate_keystrokes("cmd-shift-z");
+    assert_eq!(state(&o, &v).0, "(word)");
+}
+#[gpui::test]
+fn wrapping_keeps_backward_selections_and_pairs_at_empty_carets(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"one\n");
+    select(
+        &o,
+        &mut v,
+        vec![Selection { anchor: 3, head: 0 }, Selection::caret(4)],
+    );
+    v.simulate_input("[");
+    assert_eq!(state(&o, &v).0, "[one]\n[]");
+    assert_eq!(state(&o, &v).1, Selection { anchor: 4, head: 1 });
+}

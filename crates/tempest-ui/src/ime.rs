@@ -326,6 +326,7 @@ impl EntityInputHandler for Foundation {
                     text.chars().next().unwrap(),
                     self.settings.auto_closing_brackets,
                     self.settings.auto_closing_quotes,
+                    self.settings.auto_surround,
                 )
             } else {
                 None
