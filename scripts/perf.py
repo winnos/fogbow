@@ -101,8 +101,20 @@ def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
         return value
 
 
-def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None):
+def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, carets=None):
     values = {}
+    if carets is not None:
+        phases = carets.get('caret_phases', [])
+        if not phases or len(phases[0].get('samples', [])) < 100:
+            raise RuntimeError('multi-caret gated phase requires at least 100 samples')
+        if phases[0].get('selection_count') != 100:
+            raise RuntimeError('multi-caret gated phase requires 100 live selections')
+        for index, name in enumerate(['multi_caret_keystroke_p95',
+                                     'occurrence_caret_keystroke_p95',
+                                     'capped_caret_keystroke_p95']):
+            samples = sorted(phases[index].get('samples', [])) if index < len(phases) else []
+            if samples:
+                values[name] = samples[(len(samples) * 95 + 99) // 100 - 1]
     if large and sample:
         for value in [large, sample]:
             if value['interactive'] is None or value['root_frame'] is None:
@@ -186,14 +198,18 @@ def compare(limits, values):
         met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit
         missed |= not met
         rows.append(f'{name} | {limit:g} {unit} | {value:.3f} {unit} | {"met" if met else "missed"}')
+    for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
+        if name in values:
+            note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'
+            rows.append(f'{name} | informational | {values[name]:.3f} ms | {note}')
     return rows, missed
 
 
 def main():
     if len(sys.argv) < 2:
-        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette]')
-    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette']
-    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette'}:
+        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets]')
+    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets']
+    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets'}:
         raise SystemExit('invalid label or scenario')
     destination = ROOT / 'target/perf' / label
     destination.mkdir(parents=True, exist_ok=True)
@@ -209,7 +225,7 @@ def main():
         raise SystemExit('large fixture is modified')
     limits = {name: (float(value), unit) for name, value, unit in
               (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
-    large = sample = tree = busy = palette = None
+    large = sample = tree = busy = palette = carets = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -235,10 +251,11 @@ def main():
                 elif scenario == 'perf-memory': memory[kind] = result
                 elif scenario == 'perf-busy': busy = result
                 elif scenario == 'perf-palette': palette = result
+                elif scenario == 'perf-carets': carets = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise SystemExit('large fixture changed during scenario')
-    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette))
+    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets))
     table = f'{display_name} main {hz:g} Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
     (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
     print(table, end='')

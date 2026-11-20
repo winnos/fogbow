@@ -22,3 +22,4 @@ keystroke_submitted_p95 10 ms
 palette_keystroke_p95 10 ms
 quick_open_keystroke_p95 10 ms
 quick_open_results_p95 150 ms
+multi_caret_keystroke_p95 10 ms

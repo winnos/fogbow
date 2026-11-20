@@ -147,6 +147,50 @@ class ComparatorTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'memory mark missing'):
             perf.readings(None, None, None, memory=(source, {'memory': []}))
 
+    def caret_record(self, samples=None, selections=100):
+        return {'caret_phases': [
+            {'selection_count': selections, 'samples': [2] * 100 if samples is None else samples},
+            {'selection_count': 100, 'samples': [20] * 100},
+            {'selection_count': 1000, 'samples': [60] * 50}],
+            'keystroke_samples': [999] * 100}
+
+    def test_multi_caret_keystroke_p95_uses_the_gated_phase_samples(self):
+        values = perf.readings(None, None, None, carets=self.caret_record(list(range(100, 0, -1))))
+        self.assertEqual(values['multi_caret_keystroke_p95'], 95)
+        self.assertEqual(values['occurrence_caret_keystroke_p95'], 20)
+        self.assertEqual(values['capped_caret_keystroke_p95'], 60)
+
+    def test_multi_caret_phase_with_fewer_than_100_samples_is_rejected(self):
+        for count in [0, 99]:
+            with self.subTest(count=count), self.assertRaisesRegex(RuntimeError, 'at least 100 samples'):
+                perf.readings(None, None, None, carets=self.caret_record([1] * count))
+        with self.assertRaisesRegex(RuntimeError, 'at least 100 samples'):
+            perf.readings(None, None, None, carets={})
+
+    def test_multi_caret_phase_with_fewer_than_100_selections_is_rejected(self):
+        for count in [0, 1, 99, 101]:
+            with self.subTest(count=count), self.assertRaisesRegex(RuntimeError, '100 live selections'):
+                perf.readings(None, None, None, carets=self.caret_record(selections=count))
+
+    def test_multi_caret_miss_fails_the_comparison(self):
+        targets = {name: (float(value), unit) for name, value, unit in
+                   (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        self.assertEqual(targets['multi_caret_keystroke_p95'], (10, 'ms'))
+        for value, miss in [(10, False), (10.001, True)]:
+            readings = perf.readings(None, None, None, carets=self.caret_record([value] * 100))
+            rows, missed = perf.compare({'multi_caret_keystroke_p95': targets['multi_caret_keystroke_p95']}, readings)
+            self.assertEqual(missed, miss, rows)
+
+    def test_informational_caret_phases_do_not_gate(self):
+        record = self.caret_record()
+        for phase in record['caret_phases'][1:]:
+            phase['samples'] = [999] * 100
+        readings = perf.readings(None, None, None, carets=record)
+        rows, missed = perf.compare({'multi_caret_keystroke_p95': (10, 'ms')}, readings)
+        self.assertFalse(missed, rows)
+        self.assertTrue(any('occurrence_caret_keystroke_p95 | informational | 999.000 ms' in row for row in rows))
+        self.assertTrue(any('capped_caret_keystroke_p95 | informational | 999.000 ms' in row for row in rows))
+
 
 if __name__ == '__main__':
     unittest.main()

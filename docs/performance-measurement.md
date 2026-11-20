@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -91,6 +91,31 @@ observed applied-result interval across both quick-open phases. Superseded
 results are dropped, and their match workers stop cooperatively.
 These framework-dispatched readings gate popup regressions; they do not settle
 the separate physical-key target or prove Gõ Nhanh/Telex behavior.
+
+`perf-carets` opens the pinned large fixture's `src/compiler/checker.ts` and
+runs three editor phases. Phase 1 makes 100 carets on consecutive lines with
+99 AddCaretBelow keystrokes; phase 2 makes 100 selections of the identifier
+`type` using SelectNextOccurrence; phase 3 uses SelectAllOccurrences on the
+same identifier, capped at 1000 selections. Each phase alternates `a` and
+Backspace through `window.dispatch_keystroke`, one display frame apart, for
+100, 100 and 50 text-changing keys respectively. The selected-word replacement
+and subsequent typing groups are undone before phase 3 to restore the seed.
+The JSON `caret_phases` array retains each phase's samples separately. Its
+`selection_count` is the minimum live count among that phase's sampled keys,
+so later counts cannot hide a dropped caret. The comparator requires at least
+100 phase-1 samples and exactly 100 selections, and gates only their
+nearest-rank p95 as `multi_caret_keystroke_p95` at **10 ms**. The occurrence
+and capped phase p95 values print as informational; a capped p95 above 50 ms
+is marked for investigation. `perf-carets` is part of the default scenario set.
+
+The end-of-batch informational runs use a fixed release binary. Record the
+three p95 values, load1, and once-per-second `ps -o pcpu=` samples of the
+TypeScript server process over the run. Foreground loss is recorded as
+`NOT RUN` with its reason. The later three-batch acceptance uses the existing
+no-regression and one-re-run rules. The first informational reading follows
+caret implementation; the second follows smart-key implementation. An increase
+above 2 ms in phase-1 p95 stops work on the subsequent screenshot scenes. If
+either reading is `NOT RUN`, the comparison is not evaluated.
 
 For the popup changes, run three complete warm/read batches on one frozen
 binary. All three new rows must meet their limits in all three batches. An M1 row
