@@ -168,6 +168,10 @@ def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None):
             if len(samples) < 100:
                 raise RuntimeError(f'{phase} picker phase requires at least 100 submitted keystroke samples')
             values[phase + '_keystroke_p95'] = samples[(len(samples) * 95 + 99) // 100 - 1]
+        samples = sorted(palette.get('quick_open_results_samples', []))
+        if len(samples) < 100:
+            raise RuntimeError('quick_open picker phase requires at least 100 applied result samples')
+        values['quick_open_results_p95'] = samples[(len(samples) * 95 + 99) // 100 - 1]
     return values
 
 

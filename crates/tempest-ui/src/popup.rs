@@ -10,7 +10,14 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
-use std::{cell::Cell, path::PathBuf, sync::Arc};
+use std::{
+    cell::Cell,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 pub(crate) struct Session {
     pub state: Popup,
@@ -32,6 +39,12 @@ pub(crate) struct FileSession {
     pub shown_index: Option<Arc<Files>>,
     requested_query: Option<String>,
     pub request: u64,
+    pub work_cancelled: Arc<AtomicBool>,
+}
+impl Drop for FileSession {
+    fn drop(&mut self) {
+        self.work_cancelled.store(true, Ordering::Relaxed);
+    }
 }
 impl Foundation {
     pub(crate) fn query_pointer(
@@ -203,6 +216,7 @@ impl Foundation {
                 shown_index: Some(index.clone()),
                 index: Some(index),
                 request: 0,
+                work_cancelled: Arc::new(AtomicBool::new(false)),
             }),
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
@@ -299,6 +313,7 @@ impl Foundation {
                 shown_index: index.clone(),
                 index,
                 request: 0,
+                work_cancelled: Arc::new(AtomicBool::new(false)),
             }),
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
@@ -365,6 +380,9 @@ impl Foundation {
             if files.requested_query.as_ref() != Some(&query)
                 && let Some(index) = files.index.clone()
             {
+                files.work_cancelled.store(true, Ordering::Relaxed);
+                files.work_cancelled = Arc::new(AtomicBool::new(false));
+                let cancelled = files.work_cancelled.clone();
                 files.requested_query = Some(query.clone());
                 self.popup_match_generation += 1;
                 files.request = self.popup_match_generation;
@@ -374,13 +392,16 @@ impl Foundation {
                     let (index, result) = cx
                         .background_executor()
                         .spawn(async move {
-                            let result = index.matching(&query);
+                            let result = index
+                                .matching_cancellable(&query, || cancelled.load(Ordering::Relaxed));
                             (index, result)
                         })
                         .await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.apply_file_matches(session_generation, request, index, result, cx)
-                    });
+                    if let Some(result) = result {
+                        let _ = this.update(cx, |this, cx| {
+                            this.apply_file_matches(session_generation, request, index, result, cx)
+                        });
+                    }
                 })
                 .detach();
             }

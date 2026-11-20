@@ -73,13 +73,13 @@ class ComparatorTests(unittest.TestCase):
                 perf.readings(None, None, None, busy={**busy, 'definition_requests': intervals})
 
     def test_palette_keystroke_p95_uses_palette_samples(self):
-        record = {'palette_keystroke_samples': list(range(100, 0, -1)),
+        record = {'quick_open_results_samples': [1] * 100, 'palette_keystroke_samples': list(range(100, 0, -1)),
                   'quick_open_keystroke_samples': [3] * 100, 'keystroke_samples': [999] * 100}
         values = perf.readings(None, None, None, palette=record)
         self.assertEqual(values['palette_keystroke_p95'], 95)
 
     def test_quick_open_keystroke_p95_uses_quick_open_samples(self):
-        record = {'palette_keystroke_samples': [2] * 100,
+        record = {'quick_open_results_samples': [1] * 100, 'palette_keystroke_samples': [2] * 100,
                   'quick_open_keystroke_samples': list(range(101, 0, -1)),
                   'keystroke_samples': [999] * 100}
         values = perf.readings(None, None, None, palette=record)
@@ -89,7 +89,7 @@ class ComparatorTests(unittest.TestCase):
         for phase in ['palette', 'quick_open']:
             for count in [0, 99]:
                 with self.subTest(phase=phase, count=count):
-                    record = {'palette_keystroke_samples': [2] * 100,
+                    record = {'quick_open_results_samples': [1] * 100, 'palette_keystroke_samples': [2] * 100,
                               'quick_open_keystroke_samples': [3] * 100}
                     record[phase + '_keystroke_samples'] = [1] * count
                     with self.assertRaisesRegex(RuntimeError, phase + ' picker phase requires at least 100'):
@@ -105,12 +105,35 @@ class ComparatorTests(unittest.TestCase):
             row = phase + '_keystroke_p95'
             self.assertEqual(targets[row], (10, 'ms'))
             for reading, expected_miss in [(10, False), (10.001, True)]:
-                record = {'palette_keystroke_samples': [1] * 100,
+                record = {'quick_open_results_samples': [1] * 100, 'palette_keystroke_samples': [1] * 100,
                           'quick_open_keystroke_samples': [1] * 100}
                 record[phase + '_keystroke_samples'] = [reading] * 100
                 values = perf.readings(None, None, None, palette=record)
                 rows, missed = perf.compare({row: targets[row]}, values)
                 self.assertEqual(missed, expected_miss, rows)
+
+    def test_quick_open_results_p95_is_a_gated_150ms_row(self):
+        record = {'palette_keystroke_samples': [1] * 100,
+                  'quick_open_keystroke_samples': [2] * 100,
+                  'quick_open_results_samples': list(range(101, 0, -1)),
+                  'quick_open_results_max_ms': 999}
+        values = perf.readings(None, None, None, palette=record)
+        self.assertEqual(values['quick_open_results_p95'], 96)
+        targets = {name: (float(value), unit) for name, value, unit in
+                   (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        self.assertEqual(targets['quick_open_results_p95'], (150, 'ms'))
+        for reading, miss in [(150, False), (150.001, True)]:
+            rows, missed = perf.compare({'quick_open_results_p95': targets['quick_open_results_p95']},
+                                       {'quick_open_results_p95': reading})
+            self.assertEqual(missed, miss, rows)
+
+    def test_quick_open_results_requires_100_applied_result_samples(self):
+        for samples in [None, [], [1] * 99]:
+            record = {'palette_keystroke_samples': [1] * 100, 'quick_open_keystroke_samples': [2] * 100}
+            if samples is not None:
+                record['quick_open_results_samples'] = samples
+            with self.assertRaisesRegex(RuntimeError, '100 applied result samples'):
+                perf.readings(None, None, None, palette=record)
 
     def test_memory_marks_require_all_real_scenario_points(self):
         source = {'memory': [{'name': 'interactive', 'resident_mb': 110},

@@ -1222,3 +1222,56 @@ fn query_double_click_selects_a_unicode_word_and_shift_click_extends(cx: &mut Te
         )
     });
 }
+
+#[gpui::test]
+fn superseded_file_work_is_cancelled_and_cannot_apply(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let (_temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_input("s");
+    let (session, request, index, cancelled) = owner.read_with(&v, |view, _| {
+        let files = view.popup.as_ref().unwrap().files.as_ref().unwrap();
+        (
+            view.popup_generation,
+            files.request,
+            files.index.as_ref().unwrap().clone(),
+            files.work_cancelled.clone(),
+        )
+    });
+    v.simulate_input("t");
+    assert!(
+        cancelled.load(Ordering::Relaxed),
+        "superseded file match is still running"
+    );
+    let expected = names(&owner, &v);
+    let old = index.matching("s");
+    owner.update(&mut v, |view, cx| {
+        view.apply_file_matches(session, request, index, old, cx)
+    });
+    assert_eq!(names(&owner, &v), expected);
+    assert_eq!(
+        owner.read_with(&v, |view, _| view
+            .popup
+            .as_ref()
+            .unwrap()
+            .state
+            .query()
+            .to_owned()),
+        "st"
+    );
+    let cancelled = owner.read_with(&v, |view, _| {
+        view.popup
+            .as_ref()
+            .unwrap()
+            .files
+            .as_ref()
+            .unwrap()
+            .work_cancelled
+            .clone()
+    });
+    v.simulate_keystrokes("escape");
+    assert!(
+        cancelled.load(Ordering::Relaxed),
+        "closed picker left file work running"
+    );
+}

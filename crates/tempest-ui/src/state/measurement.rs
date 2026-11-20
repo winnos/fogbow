@@ -121,6 +121,9 @@ pub struct Measurement {
     pub palette_keystroke_samples: Vec<f64>,
     pub quick_open_keystroke_samples: Vec<f64>,
     pub quick_open_results_max_ms: Option<f64>,
+    pub quick_open_results_samples: Vec<f64>,
+    #[serde(skip)]
+    pub picker_results_only: bool,
     #[serde(skip)]
     pub picker_phase: Option<PickerPhase>,
     #[serde(skip)]
@@ -173,6 +176,9 @@ impl Measurement {
                 self.pending_results.push((target, start));
             }
         }
+        if self.picker_results_only {
+            return;
+        }
         if let Some(key) = self.pending_keys.iter_mut().find(|key| key.start == start) {
             key.target = target;
             key.painted.clear();
@@ -193,10 +199,14 @@ impl Measurement {
             }
         }
     }
+    pub fn has_pending_results(&self) -> bool {
+        !self.pending_results.is_empty()
+    }
     pub fn results_applied(&mut self, target: Target, at: f64) {
         self.pending_results.retain(|(pending, start)| {
             if *pending == target {
                 let elapsed = at - start;
+                self.quick_open_results_samples.push(elapsed);
                 self.quick_open_results_max_ms =
                     Some(self.quick_open_results_max_ms.unwrap_or(0.).max(elapsed));
             }
@@ -551,5 +561,59 @@ mod picker_tests {
         assert!(m.palette_keystroke_samples.is_empty());
         assert!(m.keystroke_samples.is_empty());
         assert_eq!(m.pending_keys.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod result_latency_tests {
+    use super::*;
+    #[test]
+    fn quick_open_result_samples_keep_only_applied_query_latencies() {
+        let mut m = Measurement {
+            picker_phase: Some(PickerPhase::QuickOpen),
+            ..Default::default()
+        };
+        let target = |revision| Target::LineInput {
+            session: 1,
+            revision,
+            generation: 0,
+        };
+        m.edited(10., target(1));
+        m.edited(20., target(2));
+        m.results_applied(target(2), 23.);
+        m.edited(30., target(3));
+        m.results_applied(target(3), 35.);
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(
+            json["quick_open_results_samples"],
+            serde_json::json!([3., 5.])
+        );
+        assert_eq!(m.quick_open_results_max_ms, Some(5.));
+    }
+}
+
+#[cfg(test)]
+mod result_phase_tests {
+    use super::*;
+    #[test]
+    fn result_sampling_phase_does_not_change_the_rapid_keystroke_samples() {
+        let mut m = Measurement {
+            picker_phase: Some(PickerPhase::QuickOpen),
+            picker_results_only: true,
+            ..Default::default()
+        };
+        let target = Target::LineInput {
+            session: 1,
+            revision: 1,
+            generation: 0,
+        };
+        m.edited(10., target);
+        m.results_applied(target, 15.);
+        m.edit_painted(target, 16.);
+        m.submitted(16., 18., None, None);
+        assert_eq!(m.quick_open_results_samples, [5.]);
+        assert!(m.quick_open_keystroke_samples.is_empty());
+        assert!(m.keystroke_samples.is_empty());
+        assert!(!m.has_pending_results());
     }
 }

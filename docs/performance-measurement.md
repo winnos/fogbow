@@ -76,14 +76,20 @@ a query sample. The record keeps `palette_keystroke_samples` and
 `quick_open_keystroke_samples` separate; the comparator rejects either phase
 with fewer than 100 samples and reads its nearest-rank p95 into
 `palette_keystroke_p95` and `quick_open_keystroke_p95`, each with the approved
-10 ms limit. `quick_open_results_max_ms` is the longest observed interval from
-a quick-open key to its matching results being applied, before submission;
-superseded results are dropped. That result time is informational, not gated.
+10 ms limit. A separate quick-open results phase dispatches 100 further query-changing
+keys, each on a display frame after the previous query's results have applied.
+Those keys retain key-down → results-applied latency in `quick_open_results_samples`
+and do not enter the keystroke-submit arrays. This avoids sampling only the jobs
+that survived the rapid typing phase. The nearest-rank `quick_open_results_p95`
+is gated at **150 ms** on the same pinned 74k-file large fixture; fewer than 100
+applied samples is an error. `quick_open_results_max_ms` retains the longest
+observed applied-result interval across both quick-open phases. Superseded
+results are dropped, and their match workers stop cooperatively.
 These framework-dispatched readings gate popup regressions; they do not settle
 the separate physical-key target or prove Gõ Nhanh/Telex behavior.
 
 For the popup changes, run three complete warm/read batches on one frozen
-binary. Both new rows must meet their limits in all three batches. An M1 row
+binary. All three new rows must meet their limits in all three batches. An M1 row
 regresses only if it met the limit in all three recorded M1 batches and misses
 it in at least two of the three current batches. One re-run of the entire
 three-batch set is allowed; a second failure stops acceptance. Preserve every

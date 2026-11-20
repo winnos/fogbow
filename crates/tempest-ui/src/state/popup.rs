@@ -1,5 +1,5 @@
 //! Picker list decisions consume the caller's visible query, including marked text.
-use super::fuzzy::{RankedMatch, rank};
+use super::fuzzy::{PreparedCandidate, RankedMatch, rank, rank_cancellable};
 use std::{ops::Range, path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug)]
@@ -337,6 +337,7 @@ pub struct Files {
     pub root: PathBuf,
     pub paths: Vec<PathBuf>,
     pub initial: Popup,
+    candidates: Vec<PreparedCandidate>,
 }
 impl Files {
     pub fn new(root: PathBuf, paths: Vec<PathBuf>, max_visible: usize) -> Self {
@@ -347,17 +348,38 @@ impl Files {
                 enabled: true,
             })
             .collect();
+        let candidates = paths
+            .iter()
+            .map(|path| PreparedCandidate::new(&path.to_string_lossy()))
+            .collect();
         Self {
             skipped: 0,
             root,
             paths,
+            candidates,
             initial: Popup::new(items, max_visible),
         }
     }
     pub fn matching(&self, visible_query: &str) -> Popup {
+        self.matching_cancellable(visible_query, || false)
+            .expect("uncancelled file match")
+    }
+    pub fn matching_cancellable(
+        &self,
+        visible_query: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Popup> {
+        if cancelled() {
+            return None;
+        }
         let mut result = self.initial.clone();
-        result.filter(visible_query);
-        result
+        if !visible_query.is_empty() {
+            result.query = visible_query.to_owned();
+            result.filtered = rank_cancellable(visible_query, &self.candidates, cancelled)?.into();
+            result.selected = (!result.filtered.is_empty()).then_some(0);
+            result.visible = 0..result.filtered.len().min(result.max_visible);
+        }
+        Some(result)
     }
 }
 

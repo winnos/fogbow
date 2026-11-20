@@ -18,11 +18,29 @@ pub struct RankedMatch {
 struct Folded {
     text: String,
     positions: Vec<Range<usize>>,
+    offset: usize,
+}
+impl Folded {
+    fn position(&self, index: usize) -> Range<usize> {
+        if self.positions.is_empty() {
+            self.offset + index..self.offset + index + 1
+        } else {
+            self.positions[index].clone()
+        }
+    }
 }
 fn fold(text: &str, offset: usize) -> Folded {
+    if text.is_ascii() {
+        return Folded {
+            text: text.to_owned(),
+            positions: Vec::new(),
+            offset,
+        };
+    }
     let mut folded = Folded {
         text: String::new(),
         positions: Vec::new(),
+        offset,
     };
     for (start, grapheme) in text.grapheme_indices(true) {
         let nfc: String = grapheme.nfc().collect();
@@ -46,25 +64,30 @@ fn score(matcher: &SkimMatcherV2, query: &str, candidate: &str) -> Option<Match>
             positions: Vec::new(),
         });
     }
-    let basename = candidate.rfind(['/', '\\']).map_or(0, |i| i + 1);
-    // Prefer a complete basename match. The scorer supplies word-start,
-    // camelCase and consecutive bonuses inside either searchable segment.
-    let base = fold(&candidate[basename..], basename);
+    score_prepared(matcher, query, &PreparedCandidate::new(candidate))
+}
+fn score_prepared(
+    matcher: &SkimMatcherV2,
+    query: &str,
+    candidate: &PreparedCandidate,
+) -> Option<Match> {
+    if query.is_empty() {
+        return Some(Match {
+            score: 0,
+            positions: Vec::new(),
+        });
+    }
     let (score, indices, folded) =
-        if let Some((score, indices)) = matcher.fuzzy_indices(&base.text, query) {
-            (score, indices, base)
+        if let Some((score, indices)) = matcher.fuzzy_indices(&candidate.base.text, query) {
+            (score, indices, &candidate.base)
         } else {
-            let full = fold(candidate, 0);
-            let (score, indices) = matcher.fuzzy_indices(&full.text, query)?;
-            (score, indices, full)
+            let (score, indices) = matcher.fuzzy_indices(&candidate.full.text, query)?;
+            (score, indices, &candidate.full)
         };
-    let mut positions: Vec<_> = indices
-        .iter()
-        .map(|i| folded.positions[*i].clone())
-        .collect();
+    let mut positions: Vec<_> = indices.iter().map(|i| folded.position(*i)).collect();
     let basename_bonus = positions
         .iter()
-        .filter(|range| range.start >= basename)
+        .filter(|range| range.start >= candidate.basename)
         .count() as i64
         * 100;
     positions.dedup();
@@ -181,5 +204,69 @@ mod tests {
                 .collect::<String>(),
             "Đe\u{302}\u{301}m"
         );
+    }
+}
+
+/// Normalize each indexed path once, retaining original grapheme coordinates.
+pub struct PreparedCandidate {
+    basename: usize,
+    full: Folded,
+    base: Folded,
+}
+impl PreparedCandidate {
+    pub fn new(text: &str) -> Self {
+        let basename = text.rfind(['/', '\\']).map_or(0, |i| i + 1);
+        Self {
+            basename,
+            full: fold(text, 0),
+            base: fold(&text[basename..], basename),
+        }
+    }
+}
+
+pub fn rank_cancellable(
+    query: &str,
+    candidates: &[PreparedCandidate],
+    cancelled: impl Fn() -> bool,
+) -> Option<Vec<RankedMatch>> {
+    let matcher = SkimMatcherV2::default().ignore_case();
+    let query = fold(query, 0).text;
+    let mut results = Vec::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        // Running synchronous work must cooperate too; dropping its future alone
+        // cannot interrupt a scorer that is already executing on another thread.
+        if cancelled() {
+            return None;
+        }
+        if let Some(matched) = score_prepared(&matcher, &query, candidate) {
+            results.push(RankedMatch { index, matched });
+        }
+    }
+    if cancelled() {
+        return None;
+    }
+    results.sort_by_key(|matched| std::cmp::Reverse(matched.matched.score));
+    if cancelled() {
+        return None;
+    }
+    Some(results)
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    use std::cell::Cell;
+    #[test]
+    fn superseded_matching_stops_before_visiting_the_remaining_candidates() {
+        let candidates: Vec<_> = (0..1000)
+            .map(|n| PreparedCandidate::new(&format!("src/file-{n}.ts")))
+            .collect();
+        let visits = Cell::new(0);
+        let result = rank_cancellable("file", &candidates, || {
+            visits.set(visits.get() + 1);
+            visits.get() >= 5
+        });
+        assert!(result.is_none(), "cancelled work finished the full index");
+        assert_eq!(visits.get(), 5);
     }
 }

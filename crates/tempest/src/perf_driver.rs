@@ -142,6 +142,38 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                             }
                         }
                     }
+                    while measurement::record(|m| m.has_pending_results()).unwrap_or(false) {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(2))
+                            .await;
+                        if Instant::now() >= deadline {
+                            fail("last rapid quick-open result");
+                        }
+                    }
+                    // Preserve the rapid, one-frame-apart keystroke phases above.
+                    // Sample results separately, awaiting each applied query so
+                    // cancellation cannot bias p95 toward only the fastest jobs.
+                    measurement::record(|m| {
+                        m.picker_results_only = true;
+                        m.quick_open_results_samples.clear();
+                    });
+                    for key in 0..100 {
+                        cx.update(|window, _| picker_result_frame(window, key)).ok();
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(2))
+                                .await;
+                            if measurement::record(|m| m.quick_open_results_samples.len())
+                                .unwrap_or(0)
+                                > key
+                            {
+                                break;
+                            }
+                            if Instant::now() >= deadline {
+                                fail("100 applied quick-open results");
+                            }
+                        }
+                    }
                     cx.background_executor()
                         .timer(Duration::from_millis(100))
                         .await;
@@ -458,5 +490,17 @@ fn picker_frame(window: &mut Window, key: usize) {
         if key + 1 < 100 {
             picker_frame(window, key + 1);
         }
+    });
+}
+
+fn picker_result_frame(window: &mut Window, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let stroke = if key.is_multiple_of(2) {
+            "a"
+        } else {
+            "backspace"
+        };
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
     });
 }
