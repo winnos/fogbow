@@ -180,7 +180,6 @@ fn missing_configuration_directory_is_created_and_watched() {
 }
 
 #[test]
-#[ignore = "bug: saving a symlinked settings.json writes the link target, which the watcher never sees"]
 fn saving_through_a_symlinked_settings_json_reloads() {
     let directory = tempfile::tempdir().unwrap();
     let dotfiles = tempfile::tempdir().unwrap();
@@ -189,6 +188,8 @@ fn saving_through_a_symlinked_settings_json_reloads() {
     let link = directory.path().join("settings.json");
     std::os::unix::fs::symlink(&target, &link).unwrap();
     let (_watcher, receiver) = watch(directory.path());
+    // Drain any FSEvents setup events before testing the target save itself.
+    while receiver.recv_timeout(Duration::from_millis(600)).is_ok() {}
     // Tempest's own save resolves the link and atomically replaces the target.
     let mut opened = tempest_project::open_file(&link).unwrap();
     opened
@@ -203,4 +204,37 @@ fn saving_through_a_symlinked_settings_json_reloads() {
             Some(r#"{"theme":"dark"}"#.into())
         )
     );
+}
+
+#[test]
+fn replacing_a_keymap_symlink_watches_its_new_target_directory() {
+    let directory = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let old_target = first.path().join("keys.json");
+    let new_target = second.path().join("keys.json");
+    fs::write(&old_target, "[]").unwrap();
+    fs::write(&new_target, "[]").unwrap();
+    let link = directory.path().join("keymap.json");
+    std::os::unix::fs::symlink(&old_target, &link).unwrap();
+    let (_watcher, receiver) = watch(directory.path());
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&new_target, &link).unwrap();
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(5)).unwrap().0,
+        vec![ConfigFile::Keymap]
+    );
+    assert_quiet(&receiver);
+    let mut opened = tempest_project::open_file(&link).unwrap();
+    opened
+        .disk
+        .save(&tempest_text::Buffer::new("[ ]"), false)
+        .unwrap();
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(5)).unwrap().0,
+        vec![ConfigFile::Keymap]
+    );
+    assert_quiet(&receiver);
+    fs::write(&old_target, "[ ]").unwrap();
+    assert_quiet(&receiver);
 }

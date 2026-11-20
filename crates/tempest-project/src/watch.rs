@@ -2,7 +2,7 @@
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     collections::BTreeSet,
-    path::Path,
+    path::{Path, PathBuf},
     sync::mpsc::{self, RecvTimeoutError, Sender},
     thread::{self, JoinHandle},
     time::Duration,
@@ -26,13 +26,12 @@ impl ConfigFile {
 }
 
 enum Message {
-    Changed(ConfigFile),
+    Event(Event),
     Error(notify::Error),
     Stop,
 }
 
 pub struct ConfigWatcher {
-    watcher: Option<RecommendedWatcher>,
     sender: Sender<Message>,
     worker: Option<JoinHandle<()>>,
 }
@@ -47,30 +46,17 @@ impl ConfigWatcher {
         let directory = directory.canonicalize()?;
         let (sender, receiver) = mpsc::channel();
         let events = sender.clone();
-        let watched = directory.clone();
         let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
-            let event = match result {
-                Ok(event) => event,
-                Err(error) => {
-                    let _ = events.send(Message::Error(error));
-                    return;
-                }
+            let message = match result {
+                Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,
+                Ok(event) => Message::Event(event),
+                Err(error) => Message::Error(error),
             };
-            if matches!(event.kind, EventKind::Access(_)) {
-                return;
-            }
-            for file in [ConfigFile::Settings, ConfigFile::Keymap] {
-                if event.need_rescan()
-                    || event.paths.iter().any(|path| {
-                        path.parent() == Some(watched.as_path())
-                            && path.file_name() == Some(std::ffi::OsStr::new(file.name()))
-                    })
-                {
-                    let _ = events.send(Message::Changed(file));
-                }
-            }
+            let _ = events.send(message);
         })?;
-        watcher.watch(&directory, RecursiveMode::NonRecursive)?;
+        let mut targets = Vec::new();
+        let mut directories = BTreeSet::new();
+        refresh_targets(&directory, &mut watcher, &mut targets, &mut directories)?;
         let worker = thread::Builder::new()
             .name("config-watch".into())
             .spawn(move || {
@@ -82,8 +68,26 @@ impl ConfigWatcher {
                         receiver.recv_timeout(DEBOUNCE)
                     };
                     match message {
-                        Ok(Message::Changed(file)) => {
-                            pending.insert(file);
+                        Ok(Message::Event(event)) => {
+                            for (file, target) in &targets {
+                                if event.need_rescan()
+                                    || event.paths.iter().any(|path| {
+                                        path == target || path == &directory.join(file.name())
+                                    })
+                                {
+                                    pending.insert(*file);
+                                }
+                            }
+                            if !pending.is_empty()
+                                && let Err(error) = refresh_targets(
+                                    &directory,
+                                    &mut watcher,
+                                    &mut targets,
+                                    &mut directories,
+                                )
+                            {
+                                reload(Err(error));
+                            }
                         }
                         Ok(Message::Error(error)) => reload(Err(error)),
                         Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
@@ -94,7 +98,6 @@ impl ConfigWatcher {
                 }
             })?;
         Ok(Self {
-            watcher: Some(watcher),
             sender,
             worker: Some(worker),
         })
@@ -103,10 +106,49 @@ impl ConfigWatcher {
 
 impl Drop for ConfigWatcher {
     fn drop(&mut self) {
-        drop(self.watcher.take());
         let _ = self.sender.send(Message::Stop);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
+}
+
+// Watch containing directories so an atomic target replacement keeps working.
+// Resolve the links again on config events to follow a newly published link.
+fn refresh_targets(
+    directory: &Path,
+    watcher: &mut RecommendedWatcher,
+    targets: &mut Vec<(ConfigFile, PathBuf)>,
+    directories: &mut BTreeSet<PathBuf>,
+) -> notify::Result<()> {
+    let mut next = BTreeSet::from([directory.to_owned()]);
+    *targets = [ConfigFile::Settings, ConfigFile::Keymap]
+        .into_iter()
+        .map(|file| {
+            let path = directory.join(file.name());
+            let target = path.canonicalize().unwrap_or_else(|_| {
+                // Keep watching a missing target's parent so recreation is seen.
+                std::fs::read_link(&path).map_or(path.clone(), |link| {
+                    let target = directory.join(link);
+                    target
+                        .parent()
+                        .and_then(|parent| parent.canonicalize().ok())
+                        .and_then(|parent| target.file_name().map(|name| parent.join(name)))
+                        .unwrap_or(target)
+                })
+            });
+            if let Some(parent) = target.parent() {
+                next.insert(parent.to_owned());
+            }
+            (file, target)
+        })
+        .collect();
+    for directory in next.difference(directories) {
+        watcher.watch(directory, RecursiveMode::NonRecursive)?;
+    }
+    for directory in directories.difference(&next) {
+        watcher.unwatch(directory)?;
+    }
+    *directories = next;
+    Ok(())
 }
