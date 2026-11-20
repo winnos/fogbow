@@ -119,3 +119,45 @@ fn resolution_never_reads_above_the_project_root() {
         EditorConfig::default()
     );
 }
+
+#[test]
+fn indent_size_tab_without_tab_width_leaves_the_width_to_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    write(
+        temp.path(),
+        ".editorconfig",
+        "[*]\nindent_style=tab\nindent_size=tab\n",
+    );
+    let file = write(temp.path(), "a.ts", "");
+    assert_eq!(
+        resolve(&file, temp.path()),
+        EditorConfig {
+            insert_spaces: Some(false),
+            indent_size: Some(IndentSize::TabWidth),
+            ..EditorConfig::default()
+        }
+    );
+}
+
+#[test]
+fn root_true_in_a_subdirectory_ignores_the_project_root_file_for_that_subtree_only() {
+    let temp = tempfile::tempdir().unwrap();
+    write(
+        temp.path(),
+        ".editorconfig",
+        "root=true\n[*]\ninsert_final_newline=true\n",
+    );
+    write(
+        temp.path(),
+        "vendor/.editorconfig",
+        "root=true\n[*]\nindent_size=2\n",
+    );
+    let vendored = write(temp.path(), "vendor/lib/a.js", "");
+    let own = write(temp.path(), "src/a.js", "");
+    let resolved = resolve(&vendored, temp.path());
+    assert_eq!(resolved.indent_size, Some(IndentSize::Columns(2)));
+    assert_eq!(resolved.insert_final_newline, None);
+    let resolved = resolve(&own, temp.path());
+    assert_eq!(resolved.indent_size, None);
+    assert_eq!(resolved.insert_final_newline, Some(true));
+}

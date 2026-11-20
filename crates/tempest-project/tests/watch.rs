@@ -121,3 +121,86 @@ fn deleting_a_config_file_reports_its_name() {
     );
     assert_quiet(&receiver);
 }
+
+#[test]
+fn rapid_successive_saves_end_on_the_final_contents() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    fs::write(&path, "{}").unwrap();
+    let (_watcher, receiver) = watch(directory.path());
+    let mut opened = tempest_project::open_file(&path).unwrap();
+    for size in 10..30 {
+        opened
+            .disk
+            .save(
+                &tempest_text::Buffer::new(&format!(r#"{{"editor.fontSize":{size}}}"#)),
+                false,
+            )
+            .unwrap();
+    }
+    // Every reload reads the file at reload time; the last one must see the last save.
+    let mut last = None;
+    while let Ok(reload) = receiver.recv_timeout(Duration::from_secs(2)) {
+        assert_eq!(reload.0, vec![ConfigFile::Settings]);
+        last = reload.1;
+    }
+    assert_eq!(last.as_deref(), Some(r#"{"editor.fontSize":29}"#));
+}
+
+#[test]
+fn delete_then_recreate_within_the_quiet_period_reloads_the_new_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("settings.json");
+    fs::write(&path, "{}").unwrap();
+    let (_watcher, receiver) = watch(directory.path());
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (
+            vec![ConfigFile::Settings],
+            Some(r#"{"theme":"dark"}"#.into())
+        )
+    );
+    assert_quiet(&receiver);
+}
+
+#[test]
+fn missing_configuration_directory_is_created_and_watched() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = parent.path().join("Application Support/Tempest");
+    assert!(!directory.exists());
+    let (_watcher, receiver) = watch(&directory);
+    assert!(directory.is_dir());
+    fs::write(directory.join("settings.json"), "{}").unwrap();
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (vec![ConfigFile::Settings], Some("{}".into()))
+    );
+}
+
+#[test]
+#[ignore = "bug: saving a symlinked settings.json writes the link target, which the watcher never sees"]
+fn saving_through_a_symlinked_settings_json_reloads() {
+    let directory = tempfile::tempdir().unwrap();
+    let dotfiles = tempfile::tempdir().unwrap();
+    let target = dotfiles.path().join("tempest-settings.json");
+    fs::write(&target, "{}").unwrap();
+    let link = directory.path().join("settings.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let (_watcher, receiver) = watch(directory.path());
+    // Tempest's own save resolves the link and atomically replaces the target.
+    let mut opened = tempest_project::open_file(&link).unwrap();
+    opened
+        .disk
+        .save(&tempest_text::Buffer::new(r#"{"theme":"dark"}"#), false)
+        .unwrap();
+    assert!(link.is_symlink(), "the save keeps the link");
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (
+            vec![ConfigFile::Settings],
+            Some(r#"{"theme":"dark"}"#.into())
+        )
+    );
+}

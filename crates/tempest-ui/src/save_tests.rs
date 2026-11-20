@@ -460,3 +460,65 @@ fn save_preserves_whitespace_when_trimming_is_false(cx: &mut TestAppContext) {
     v.run_until_parked();
     assert_eq!(std::fs::read(&path).unwrap(), b"xbody \t\n");
 }
+
+#[gpui::test]
+fn final_newline_in_a_crlf_file_is_crlf(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    std::fs::write(&path, "one\r\ntwo").unwrap();
+    std::fs::write(
+        temp.path().join(".editorconfig"),
+        "[*]\ninsert_final_newline=true\n",
+    )
+    .unwrap();
+    let (_owner, mut v) = setup(cx, path.clone());
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"xone\r\ntwo\r\n");
+}
+
+#[gpui::test]
+fn removing_final_newlines_in_a_crlf_file_leaves_no_carriage_return(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    std::fs::write(&path, "one\r\ntwo\r\n\r\n").unwrap();
+    std::fs::write(
+        temp.path().join(".editorconfig"),
+        "[*]\ninsert_final_newline=false\n",
+    )
+    .unwrap();
+    let (_owner, mut v) = setup(cx, path.clone());
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"xone\r\ntwo");
+}
+
+#[gpui::test]
+fn saving_twice_after_cleanup_adds_no_second_undo_step(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    std::fs::write(&path, "one  \n").unwrap();
+    std::fs::write(
+        temp.path().join(".editorconfig"),
+        "[*]\ntrim_trailing_whitespace=true\n",
+    )
+    .unwrap();
+    let (owner, mut v) = setup(cx, path.clone());
+    v.simulate_keystrokes("cmd-s cmd-s");
+    v.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"xone\n");
+    v.simulate_keystrokes("cmd-z");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            "xone  \n",
+            "one undo reverts the only cleanup"
+        )
+    });
+}

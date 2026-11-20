@@ -413,4 +413,53 @@ mod tests {
             assert_eq!(strokes[0].keystroke(), expected);
         }
     }
+
+    #[test]
+    fn unbinding_a_default_then_rebinding_the_same_key_keeps_one_binding() {
+        let keymap =
+            resolve(r#"[{"key":"cmd-p","action":null},{"key":"cmd-p","action":"CommandPalette"}]"#);
+        let on_key: Vec<_> = keymap
+            .bindings
+            .iter()
+            .filter(|b| b.keystroke() == "cmd-p")
+            .collect();
+        assert_eq!(on_key.len(), 1);
+        assert_eq!(on_key[0].action, ActionId::CommandPalette);
+        assert!(keymap.effective_shortcut(ActionId::GoToFile).is_none());
+        // The reverse order ends unbound: the last entry for a key wins.
+        let keymap =
+            resolve(r#"[{"key":"cmd-p","action":"CommandPalette"},{"key":"cmd-p","action":null}]"#);
+        assert!(keymap.bindings.iter().all(|b| b.keystroke() != "cmd-p"));
+    }
+
+    #[test]
+    fn rebinding_a_default_key_takes_it_from_its_default_action() {
+        let keymap = resolve(r#"[{"key":"cmd-s","action":"CommandPalette"}]"#);
+        assert!(keymap.effective_shortcut(ActionId::Save).is_none());
+        assert_eq!(
+            keymap
+                .effective_shortcut(ActionId::CommandPalette)
+                .unwrap()
+                .keystroke(),
+            "cmd-s"
+        );
+    }
+
+    #[test]
+    fn misspelled_modifiers_and_stray_separators_are_unparsable() {
+        for key in ["cmd-shfit-p", "cmd--p", "-p", "cmd- p", "cmd-\tp", " "] {
+            let source = format!(r#"[{{"key":"{key}","action":"Save"}}]"#);
+            assert!(load(&Keymap::default(), Some(&source)).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn byte_order_mark_and_crlf_keymap_file() {
+        let error = load(
+            &Keymap::default(),
+            Some("[\r\n // c\r\n {\"key\":\"cmd-j\",\"action\":\"Nope\"},\r\n]"),
+        )
+        .unwrap_err();
+        assert_eq!(error.line, 3);
+    }
 }

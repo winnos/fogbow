@@ -258,3 +258,63 @@ fn menu_tooltip_and_palette_show_the_effective_shortcut(cx: &mut TestAppContext)
     assert!(v.debug_bounds("picker-shortcut-⌘J").is_some());
     assert!(v.debug_bounds("picker-shortcut-⌘C").is_none());
 }
+
+#[gpui::test]
+fn rebinding_cmd_s_to_the_palette_opens_it_and_no_longer_saves(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) =
+        setup(cx, Some(r#"[{"key":"cmd-s","action":"CommandPalette"}]"#));
+    v.simulate_keystrokes("x cmd-s");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_some());
+        assert!(view.documents.active().unwrap().dirty);
+    });
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("a.ts")).unwrap(),
+        "original"
+    );
+}
+
+#[gpui::test]
+#[ignore = "bug: a VS Code style key such as 'cmd+j' is accepted silently, binds nothing and shows no error"]
+fn plus_separated_key_in_keymap_json_is_reported(cx: &mut TestAppContext) {
+    let (_directory, owner, _v) = setup(cx, Some(r#"[{"key":"cmd+j","action":"CommandPalette"}]"#));
+    owner.read_with(cx, |view, _| {
+        assert!(
+            view.keymap_error.is_some(),
+            "a VS Code spelling must not be accepted silently"
+        )
+    });
+}
+
+#[gpui::test]
+fn when_both_files_are_invalid_only_the_settings_error_shows(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) = setup(cx, Some("[{\"key\":\"cmd-j\",\"action\":\"Nope\"}]"));
+    wait(&owner, &mut v, |view, _| view.keymap_error.is_some());
+    let keymap: &'static str = owner.read_with(&v, |view, _| {
+        let error = view.keymap_error.as_ref().unwrap();
+        format!(
+            "config-error-location:keymap.json:{}:{}",
+            error.line, error.column
+        )
+        .leak()
+    });
+    assert!(v.debug_bounds(keymap).is_some());
+    std::fs::write(
+        directory.path().join("settings.json"),
+        "{\n\"unknown\": 1\n}",
+    )
+    .unwrap();
+    wait(&owner, &mut v, |view, _| view.settings_error.is_some());
+    assert!(
+        v.debug_bounds("config-error-location:settings.json:2:1")
+            .is_some()
+    );
+    assert!(v.debug_bounds(keymap).is_none());
+    std::fs::write(directory.path().join("settings.json"), "{}").unwrap();
+    wait(&owner, &mut v, |view, _| view.settings_error.is_none());
+    assert!(
+        v.debug_bounds(keymap).is_some(),
+        "the keymap error surfaces once settings are fixed"
+    );
+}

@@ -111,3 +111,28 @@ fn zoom_writes_nothing_to_settings_json(cx: &mut TestAppContext) {
         20
     );
 }
+
+#[gpui::test]
+fn actual_size_after_a_settings_reload_restores_the_new_setting(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) = configured(cx);
+    v.simulate_keystrokes("cmd-= cmd-=");
+    assert_eq!(size(&v), 22.);
+    std::fs::write(
+        directory.path().join("settings.json"),
+        r#"{"editor.fontSize":15}"#,
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while owner.read_with(&v, |view, _| view.settings.font_size) != 15 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "settings did not reload"
+        );
+        v.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    v.simulate_keystrokes("cmd-0");
+    assert_eq!(size(&v), 15.);
+    v.simulate_keystrokes("cmd--");
+    assert_eq!(size(&v), 14.);
+}

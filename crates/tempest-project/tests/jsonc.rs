@@ -69,3 +69,32 @@ fn validation_positions_use_nodes_after_comments_and_escaped_names() {
     let error = ConfigError::at("settings.json", source, property.start(), "bad setting");
     assert_eq!((error.line, error.column), (3, 2));
 }
+
+#[test]
+#[ignore = "bug: a settings file starting with a UTF-8 byte order mark is rejected as 'Unexpected token' at 1:1"]
+fn byte_order_mark_file_parses() {
+    let value = jsonc::parse("settings.json", "\u{feff}{\"theme\": \"dark\",}\r\n").unwrap();
+    assert_eq!(
+        value
+            .as_object()
+            .unwrap()
+            .get_string("theme")
+            .unwrap()
+            .value,
+        "dark"
+    );
+}
+
+#[test]
+fn crlf_files_report_crlf_lines() {
+    assert!(jsonc::parse("settings.json", "{\r\n  \"theme\": \"dark\",\r\n}\r\n").is_ok());
+    let error = jsonc::parse("settings.json", "{\r\n  // note\r\n  \"x\": @\r\n}").unwrap_err();
+    assert_eq!((error.line, error.column), (3, 8));
+}
+
+#[test]
+fn binary_like_text_is_an_error_not_a_panic() {
+    for source in ["\0\0\0", "\u{fffd}\u{fffd}", "{\"a\": 1}\0"] {
+        assert!(jsonc::parse("settings.json", source).is_err(), "{source:?}");
+    }
+}

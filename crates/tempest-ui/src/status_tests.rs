@@ -473,3 +473,46 @@ fn deleting_settings_json_restores_defaults_without_restart(cx: &mut TestAppCont
     .unwrap();
     wait_for_settings(&owner, &mut v, |view| view.settings.font_size == 24);
 }
+
+#[gpui::test]
+fn binary_settings_file_keeps_the_running_values_and_shows_an_error(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) = settings_window(cx, Some(r#"{"editor.fontSize":18}"#));
+    std::fs::write(
+        directory.path().join("settings.json"),
+        b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\xff\xfe",
+    )
+    .unwrap();
+    wait_for_settings(&owner, &mut v, |view| view.settings_error.is_some());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.settings.font_size, 18);
+        assert_eq!(view.settings_error.as_ref().unwrap().file, "settings.json");
+    });
+    assert!(v.debug_bounds("config-error").is_some());
+}
+
+#[gpui::test]
+fn theme_switch_while_the_palette_is_open_keeps_it_open(cx: &mut TestAppContext) {
+    use crate::{
+        state::{settings::Theme, theme::Appearance},
+        theme_adapter::ThemeAdapter,
+    };
+    let (directory, owner, mut v) = settings_window(cx, Some(r#"{"theme":"dark"}"#));
+    v.simulate_keystrokes("cmd-shift-p");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
+    std::fs::write(
+        directory.path().join("settings.json"),
+        r#"{"theme":"light"}"#,
+    )
+    .unwrap();
+    wait_for_settings(&owner, &mut v, |view| view.settings.theme == Theme::Light);
+    owner.read_with(&v, |view, cx| {
+        assert!(view.popup.is_some(), "a reload must not close the palette");
+        assert_eq!(
+            cx.global::<ThemeAdapter>().theme.appearance,
+            Appearance::Light
+        );
+    });
+    v.simulate_keystrokes("escape");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_none()));
+}
