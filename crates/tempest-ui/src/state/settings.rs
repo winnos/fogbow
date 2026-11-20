@@ -225,6 +225,17 @@ mod tests {
     }
 
     #[test]
+    fn bom_settings_apply_and_keep_validation_positions() {
+        let source = "\u{feff}{\"theme\":\"dark\",\"editor.fontSize\":18}";
+        let settings = load(&previous(), Some(source)).unwrap();
+        assert_eq!(settings.theme, Theme::Dark);
+        assert_eq!(settings.font_size, 18);
+        let error = load(&settings, Some("\u{feff}{\"editor.fontSize\":false}")).unwrap_err();
+        assert_eq!((error.line, error.column), (1, 20));
+        assert!(error.message.contains("editor.fontSize"));
+    }
+
+    #[test]
     fn tab_size_is_limited_to_one_through_sixteen() {
         let previous = previous();
         let before = previous.clone();

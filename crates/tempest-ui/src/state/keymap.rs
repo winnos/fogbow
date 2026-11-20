@@ -519,6 +519,25 @@ mod tests {
     }
 
     #[test]
+    fn bom_keymap_applies_and_keeps_validation_positions() {
+        let source = "\u{feff}[{\"key\":\"cmd-j\",\"action\":\"Save\"}]";
+        assert_eq!(
+            resolve(source)
+                .effective_shortcut(ActionId::Save)
+                .unwrap()
+                .keystroke(),
+            "cmd-j"
+        );
+        let error = load(
+            &Keymap::default(),
+            Some("\u{feff}[\r\n {\"key\":\"cmd-notakey\",\"action\":\"Save\"}]"),
+        )
+        .unwrap_err();
+        assert_eq!((error.line, error.column), (2, 9));
+        assert!(error.message.contains("Unparsable keystroke"));
+    }
+
+    #[test]
     fn byte_order_mark_and_crlf_keymap_file() {
         let error = load(
             &Keymap::default(),

@@ -71,7 +71,6 @@ fn validation_positions_use_nodes_after_comments_and_escaped_names() {
 }
 
 #[test]
-#[ignore = "bug: a settings file starting with a UTF-8 byte order mark is rejected as 'Unexpected token' at 1:1"]
 fn byte_order_mark_file_parses() {
     let value = jsonc::parse("settings.json", "\u{feff}{\"theme\": \"dark\",}\r\n").unwrap();
     assert_eq!(
@@ -97,4 +96,29 @@ fn binary_like_text_is_an_error_not_a_panic() {
     for source in ["\0\0\0", "\u{fffd}\u{fffd}", "{\"a\": 1}\0"] {
         assert!(jsonc::parse("settings.json", source).is_err(), "{source:?}");
     }
+}
+
+#[test]
+fn bom_ranges_still_address_the_original_source() {
+    let source = "\u{feff}{\"a\":[1,true,null,{\"b\":\"value\"}]}";
+    let value = jsonc::parse("settings.json", source).unwrap();
+    assert_eq!(value.text(source), &source[3..]);
+    let property = &value.as_object().unwrap().properties[0];
+    assert_eq!(property.name.text(source), "\"a\"");
+    let elements = &property.value.as_array().unwrap().elements;
+    for (element, expected) in elements
+        .iter()
+        .zip(["1", "true", "null", "{\"b\":\"value\"}"])
+    {
+        assert_eq!(element.text(source), expected);
+    }
+    let nested = &elements[3].as_object().unwrap().properties[0];
+    assert_eq!(nested.text(source), "\"b\":\"value\"");
+    assert_eq!(nested.name.text(source), "\"b\"");
+    assert_eq!(nested.value.text(source), "\"value\"");
+    let error = ConfigError::at("settings.json", source, property.start(), "bad property");
+    assert_eq!((error.line, error.column), (1, 2));
+    let error = jsonc::parse("settings.json", "\u{feff}{\n\"a\": @}").unwrap_err();
+    assert_eq!((error.line, error.column), (2, 6));
+    assert!(jsonc::parse("settings.json", "\u{feff}\u{feff}{}").is_err());
 }

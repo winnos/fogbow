@@ -17,6 +17,9 @@ impl ConfigError {
         let mut line = 1;
         let mut column = 1;
         for (index, ch) in source[..offset].char_indices() {
+            if index == 0 && ch == '\u{feff}' {
+                continue;
+            }
             if ch == '\n' || ch == '\r' && source.as_bytes().get(index + 1) != Some(&b'\n') {
                 line += 1;
                 column = 1;
@@ -58,14 +61,54 @@ pub fn parse<'a>(file: &str, source: &'a str) -> Result<Value<'a>, ConfigError> 
         allow_non_finite_numbers: false,
         allow_extended_string_escapes: false,
     };
-    let parsed =
-        parse_to_ast(source, &Default::default(), &options).map_err(|error| ConfigError {
+    let parsed_source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let parsed = parse_to_ast(parsed_source, &Default::default(), &options).map_err(|error| {
+        ConfigError {
             file: file.to_owned(),
             line: error.line_display(),
             column: error.column_display(),
             message: error.kind().to_string(),
-        })?;
-    parsed
+        }
+    })?;
+    let mut value = parsed
         .value
-        .ok_or_else(|| ConfigError::at(file, source, 0, "Expected a JSON value"))
+        .ok_or_else(|| ConfigError::at(file, source, 0, "Expected a JSON value"))?;
+    if parsed_source.len() != source.len() {
+        offset_ranges(&mut value, source.len() - parsed_source.len());
+    }
+    Ok(value)
+}
+
+// Keep every AST range relative to the caller's original text, which validators
+// use for serde slices and error positions. The BOM itself has no display column.
+fn offset_ranges(value: &mut Value<'_>, offset: usize) {
+    use jsonc_parser::ast::ObjectPropName;
+    let shift = |range: &mut jsonc_parser::common::Range| {
+        range.start += offset;
+        range.end += offset;
+    };
+    let range = match value {
+        Value::Object(object) => {
+            for property in &mut object.properties {
+                shift(&mut property.range);
+                shift(match &mut property.name {
+                    ObjectPropName::String(name) => &mut name.range,
+                    ObjectPropName::Word(name) => &mut name.range,
+                });
+                offset_ranges(&mut property.value, offset);
+            }
+            &mut object.range
+        }
+        Value::Array(array) => {
+            for element in &mut array.elements {
+                offset_ranges(element, offset);
+            }
+            &mut array.range
+        }
+        Value::StringLit(value) => &mut value.range,
+        Value::NumberLit(value) => &mut value.range,
+        Value::BooleanLit(value) => &mut value.range,
+        Value::NullKeyword(value) => &mut value.range,
+    };
+    shift(range);
 }
