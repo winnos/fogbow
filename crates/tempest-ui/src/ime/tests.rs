@@ -378,3 +378,311 @@ fn closing_the_line_input_returns_typing_to_the_editor(cx: &mut TestAppContext) 
     v.simulate_input("editor");
     assert_eq!(state(&owner, &v).0, "editor");
 }
+
+fn set_many(
+    owner: &gpui::Entity<crate::foundation::Foundation>,
+    v: &mut gpui::VisualTestContext,
+    heads: &[usize],
+) {
+    let selections: Vec<_> = heads
+        .iter()
+        .copied()
+        .map(tempest_text::Selection::caret)
+        .collect();
+    crate::caret_tests::set_selections(owner, v, &selections);
+}
+fn prove_input(
+    owner: &gpui::Entity<crate::foundation::Foundation>,
+    v: &mut gpui::VisualTestContext,
+    original: &str,
+) {
+    v.simulate_input("x");
+    assert!(state(owner, v).0.starts_with('x'));
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(owner, v).0, original);
+}
+#[gpui::test]
+fn committed_text_is_inserted_at_every_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a b c");
+    set_many(&o, &mut v, &[3, 1, 5]);
+    v.simulate_input("ế");
+    assert_eq!(state(&o, &v).0, "aế bế cế");
+    assert_eq!(state(&o, &v).1.head, 9);
+}
+#[gpui::test]
+fn backspace_reconstruction_yields_tiếng_at_every_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"\n\n");
+    set_many(&o, &mut v, &[2, 0, 1]);
+    v.simulate_keystrokes("t i e backspace");
+    v.simulate_input("ê");
+    v.simulate_keystrokes("n backspace backspace");
+    v.simulate_keystrokes("e->ến");
+    v.simulate_keystrokes("g space");
+    assert_eq!(state(&o, &v).0, "tiếng \ntiếng \ntiếng ");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "\n\n");
+}
+#[gpui::test]
+fn marked_text_previews_at_the_primary_caret_only(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    prove_input(&o, &mut v, "aa aa aa");
+    set_many(&o, &mut v, &[5, 2, 8]);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "tiếng", None, w, cx);
+            let (buffer, selections) = s.visible_snapshot().unwrap();
+            assert_eq!(buffer.serialize(), "aa aatiếng aa");
+            assert_eq!(s.marked_text_range(w, cx), Some(5..10));
+            assert_eq!(
+                selections.selections,
+                vec![
+                    tempest_text::Selection::caret(12),
+                    tempest_text::Selection::caret(2),
+                    tempest_text::Selection::caret(15)
+                ]
+            );
+            assert_eq!(s.documents.active().unwrap().version, 2);
+        })
+    });
+}
+#[gpui::test]
+fn marked_text_preview_keeps_secondary_selections_in_place(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    prove_input(&o, &mut v, "aa aa aa");
+    crate::caret_tests::set_selections(
+        &o,
+        &mut v,
+        &[
+            tempest_text::Selection { anchor: 3, head: 5 },
+            tempest_text::Selection { anchor: 0, head: 2 },
+            tempest_text::Selection { anchor: 8, head: 6 },
+        ],
+    );
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "tiếng", None, w, cx);
+            let (buffer, selections) = s.visible_snapshot().unwrap();
+            assert_eq!(buffer.serialize(), "aa tiếng aa");
+            assert_eq!(s.marked_text_range(w, cx), Some(3..8));
+            assert_eq!(
+                selections.selections,
+                vec![
+                    tempest_text::Selection::caret(10),
+                    tempest_text::Selection { anchor: 0, head: 2 },
+                    tempest_text::Selection {
+                        anchor: 13,
+                        head: 11
+                    }
+                ]
+            );
+        })
+    });
+}
+#[gpui::test]
+fn committing_marked_text_inserts_it_at_every_caret_in_one_undo_step(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    prove_input(&o, &mut v, "aa aa aa");
+    set_many(&o, &mut v, &[5, 2, 8]);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "tiế", None, w, cx)
+        })
+    });
+    // One native commit carries the whole word through the registered handler.
+    v.simulate_keystrokes("t->tiếng");
+    assert_eq!(state(&o, &v).0, "aatiếng aatiếng aatiếng");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "aa aa aa");
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![
+                tempest_text::Selection::caret(5),
+                tempest_text::Selection::caret(2),
+                tempest_text::Selection::caret(8)
+            ]
+        )
+    });
+}
+#[gpui::test]
+fn commit_of_a_composition_that_replaced_text_rewrites_the_same_letters_at_every_caret(
+    cx: &mut TestAppContext,
+) {
+    let (_t, o, mut v) = setup(cx, b"tieng tieng tieng");
+    prove_input(&o, &mut v, "tieng tieng tieng");
+    set_many(&o, &mut v, &[11, 5, 17]);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(Some(6..11), "tiế", None, w, cx)
+        })
+    });
+    // One native commit carries the whole word through the registered handler.
+    v.simulate_keystrokes("t->tiếng");
+    assert_eq!(state(&o, &v).0, "tiếng tiếng tiếng");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "tieng tieng tieng");
+}
+#[gpui::test]
+fn mirrored_replacement_range_rewrites_the_same_letters_at_every_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "😀tieng 😀tieng 😀tieng".as_bytes());
+    prove_input(&o, &mut v, "😀tieng 😀tieng 😀tieng");
+    set_many(&o, &mut v, &[19, 9, 29]);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_text_in_range(Some(10..15), "tiếng", w, cx)
+        })
+    });
+    assert_eq!(state(&o, &v).0, "😀tiếng 😀tiếng 😀tiếng");
+}
+#[gpui::test]
+fn caret_with_an_invalid_mirrored_range_is_left_unchanged(cx: &mut TestAppContext) {
+    // Underflow, overflow, a grapheme split, a line break and overlapping neighbours.
+    for (text, heads, range, expected) in [
+        ("a tieng", vec![7, 1], 2..7, "a tiếng"),
+        ("abc x", vec![1, 5], 0..3, "tiếng x"),
+        ("ab e\u{301}", vec![2, 6], 1..2, "atiếng e\u{301}"),
+        ("abc\nx", vec![3, 5], 1..3, "atiếng\nx"),
+        ("ab 😀", vec![2, 7], 1..2, "atiếng 😀"),
+        ("abcdef", vec![4, 3], 1..4, "atiếngef"),
+    ] {
+        let (_t, o, mut v) = setup(cx, text.as_bytes());
+        prove_input(&o, &mut v, text);
+        set_many(&o, &mut v, &heads);
+        v.update(|w, app| {
+            o.update(app, |s, cx| {
+                s.replace_text_in_range(Some(range.clone()), "tiếng", w, cx)
+            })
+        });
+        assert_eq!(state(&o, &v).0, expected, "{text:?} {range:?}");
+    }
+}
+#[gpui::test]
+fn input_handler_selection_change_collapses_to_one_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    prove_input(&o, &mut v, "aa aa aa");
+    set_many(&o, &mut v, &[5, 2, 8]);
+    v.update(|w, app| o.update(app, |s, cx| s.set_selected_text_range(1..4, w, cx)));
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![tempest_text::Selection { anchor: 1, head: 4 }]
+        )
+    });
+}
+#[gpui::test]
+fn undo_during_composition_cancels_it_and_keeps_all_carets(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    prove_input(&o, &mut v, "aa aa aa");
+    set_many(&o, &mut v, &[5, 2, 8]);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "tiếng", None, w, cx)
+        })
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "aa aa aa");
+    o.read_with(&v, |s, _| {
+        assert!(s.composition().is_none());
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![
+                tempest_text::Selection::caret(5),
+                tempest_text::Selection::caret(2),
+                tempest_text::Selection::caret(8)
+            ]
+        );
+    });
+}
+
+#[gpui::test]
+fn composition_over_a_selection_replaces_each_secondary_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a bbbb cc");
+    prove_input(&o, &mut v, "a bbbb cc");
+    crate::caret_tests::set_selections(
+        &o,
+        &mut v,
+        &[
+            tempest_text::Selection { anchor: 2, head: 6 },
+            tempest_text::Selection { anchor: 0, head: 1 },
+            tempest_text::Selection { anchor: 9, head: 7 },
+        ],
+    );
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(Some(2..6), "tiếng", None, w, cx);
+            s.unmark_text(w, cx);
+        })
+    });
+    assert_eq!(state(&o, &v).0, "tiếng tiếng tiếng");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "a bbbb cc");
+}
+#[gpui::test]
+fn direct_range_matching_the_primary_selection_is_mirrored(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"tieng tieng tieng");
+    prove_input(&o, &mut v, "tieng tieng tieng");
+    crate::caret_tests::set_selections(
+        &o,
+        &mut v,
+        &[
+            tempest_text::Selection {
+                anchor: 6,
+                head: 11,
+            },
+            tempest_text::Selection { anchor: 3, head: 5 },
+            tempest_text::Selection {
+                anchor: 15,
+                head: 17,
+            },
+        ],
+    );
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_text_in_range(Some(6..11), "tiếng", w, cx)
+        })
+    });
+    assert_eq!(state(&o, &v).0, "tiếng tiếng tiếng");
+}
+
+#[gpui::test]
+fn composition_remembers_that_it_began_over_the_primary_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aaa bbbb cc");
+    prove_input(&o, &mut v, "aaa bbbb cc");
+    crate::caret_tests::set_selections(
+        &o,
+        &mut v,
+        &[
+            tempest_text::Selection { anchor: 4, head: 8 },
+            tempest_text::Selection { anchor: 0, head: 3 },
+            tempest_text::Selection {
+                anchor: 9,
+                head: 11,
+            },
+        ],
+    );
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "x", None, w, cx);
+            // This update also replaces the following separator in the primary preview.
+            s.replace_and_mark_text_in_range(Some(4..6), "tiếng", None, w, cx);
+        })
+    });
+    v.simulate_keystrokes("t->tiếng");
+    assert_eq!(state(&o, &v).0, "tiếng tiếngtiếng");
+}
+
+#[gpui::test]
+fn composition_mirrors_the_range_recorded_when_it_began(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"tieng tieng tieng");
+    prove_input(&o, &mut v, "tieng tieng tieng");
+    set_many(&o, &mut v, &[11, 5, 17]);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(Some(6..11), "tiế", None, w, cx);
+            s.replace_and_mark_text_in_range(Some(6..10), "tiếng", None, w, cx);
+        })
+    });
+    v.simulate_keystrokes("t->tiếng");
+    assert_eq!(state(&o, &v).0, "tiếng tiếngtiếng");
+}

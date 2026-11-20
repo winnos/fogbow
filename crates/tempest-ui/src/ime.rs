@@ -119,8 +119,10 @@ impl Foundation {
                     &doc.selections,
                 )
             {
+                let transaction = composition
+                    .committed_transaction(doc.buffer.as_ref().expect("composition buffer"), false);
                 changed = doc
-                    .apply(&composition.transaction(), EditKind::Isolated, now)
+                    .apply(&transaction, EditKind::Isolated, now)
                     .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
                 doc.viewport.borrow_mut().reveal_caret = true;
             }
@@ -304,6 +306,7 @@ impl EntityInputHandler for Foundation {
             return;
         }
         let had_composition = self.input_composition().is_some();
+        let explicit_range = range.is_some() && !had_composition;
         let Some(replacement) = self.replacement(range, text, None) else {
             return;
         };
@@ -320,8 +323,10 @@ impl EntityInputHandler for Foundation {
             .active
             .and_then(|id| self.documents.get_mut(id))
         {
+            let transaction = replacement
+                .committed_transaction(doc.buffer.as_ref().expect("input buffer"), explicit_range);
             changed = doc
-                .apply(&replacement.transaction(), kind, now)
+                .apply(&transaction, kind, now)
                 .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
             doc.viewport.borrow_mut().reveal_caret = true;
         }
