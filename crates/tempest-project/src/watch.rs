@@ -178,15 +178,15 @@ fn unresolved_target(path: &Path) -> PathBuf {
     target
 }
 
-// Register exactly once, before resolving targets. The hook pins the startup
-// retarget schedule in tests using real links and the real native watcher.
+// Register exactly once, before resolving targets. The hook retargets a real
+// link after registration so tests can detect a stale initial snapshot.
 fn watch_directory(
     directory: &Path,
     watcher: &mut RecommendedWatcher,
-    before_watch: impl FnOnce(),
+    after_watch: impl FnOnce(),
 ) -> notify::Result<[Target; 2]> {
-    before_watch();
     watcher.watch(directory, RecursiveMode::NonRecursive)?;
+    after_watch();
     Ok(snapshots(directory))
 }
 
@@ -209,7 +209,7 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn retarget_between_resolution_and_watch_is_still_observed() {
+    fn initial_snapshot_resolves_retarget_after_registration() {
         let directory = tempfile::tempdir().unwrap();
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
@@ -220,10 +220,22 @@ mod tests {
         let link = directory.path().join("settings.json");
         std::os::unix::fs::symlink(&old_target, &link).unwrap();
         let directory = directory.path().canonicalize().unwrap();
-        let mut watcher = notify::recommended_watcher(|_: notify::Result<Event>| {}).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let watched_directory = directory.clone();
+        let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
+            if let Ok(event) = result {
+                if relevant(&watched_directory, &event) {
+                    let _ = sender.send(());
+                }
+            }
+        })
+        .unwrap();
         let targets = watch_directory(&directory, &mut watcher, || {
             fs::remove_file(&link).unwrap();
             std::os::unix::fs::symlink(&new_target, &link).unwrap();
+            receiver
+                .recv_timeout(Duration::from_secs(5))
+                .expect("retarget must occur after native watch registration");
         })
         .unwrap();
         assert_eq!(
