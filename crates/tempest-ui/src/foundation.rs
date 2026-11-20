@@ -1398,6 +1398,11 @@ impl Render for Foundation {
                                             .child(text)
                                     }),
                             )
+                            .children(self.input.selection_cap.as_ref().map(|_| {
+                                div()
+                                    .debug_selector(|| "selection-cap-note".into())
+                                    .child("Stopped at 1000 selections")
+                            }))
                             .children(self.configuration_error(a))
                             .children(self.caret_position().map(|text| {
                                 div()

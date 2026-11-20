@@ -11,6 +11,7 @@ enum Command {
     Move(Movement, bool),
     Edit(EditCommand<'static>),
     Indent,
+    Carets(ActionId),
 }
 macro_rules! commands {
     ($($id:ident => $command:expr,)*) => {
@@ -26,6 +27,10 @@ macro_rules! commands {
     }
 }
 commands! {
+    CollapseSelections => Command::Carets(ActionId::CollapseSelections),
+    AddCaretAbove => Command::Carets(ActionId::AddCaretAbove),
+    AddCaretBelow => Command::Carets(ActionId::AddCaretBelow),
+    AddCaretsToLineEnds => Command::Carets(ActionId::AddCaretsToLineEnds),
     MoveLeft => Command::Move(Movement::Left, false),
     SelectLeft => Command::Move(Movement::Left, true),
     MoveRight => Command::Move(Movement::Right, false),
@@ -75,6 +80,7 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.commit_composition();
         match command {
+            Command::Carets(id) => self.change_carets(id, cx),
             Command::Move(movement, extend) => {
                 if let Some(doc) = self
                     .documents
@@ -113,5 +119,91 @@ impl Foundation {
         }
         self.input.key_started = None;
         window.notify_text_input_changed(&self.focus_handle);
+    }
+    fn change_carets(&mut self, id: ActionId, cx: &mut Context<Self>) {
+        use tempest_text::{Selection, SelectionSet, move_selection};
+        let mut capped = false;
+        let mut goal = None;
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            && let Some(buffer) = &doc.buffer
+        {
+            match id {
+                ActionId::CollapseSelections => doc.selections.collapse_to_primary(),
+                ActionId::AddCaretsToLineEnds => {
+                    let mut lines = std::collections::BTreeSet::new();
+                    for selection in &doc.selections.selections {
+                        let range = selection.range();
+                        lines.extend(
+                            buffer.byte_to_line(range.start)..=buffer.byte_to_line(range.end),
+                        );
+                    }
+                    let mut next = None;
+                    for row in lines {
+                        let end = buffer.line_to_byte(row)
+                            + buffer
+                                .line(row)
+                                .unwrap()
+                                .to_string()
+                                .trim_end_matches('\n')
+                                .len();
+                        if let Some(set) = &mut next {
+                            let set: &mut SelectionSet = set;
+                            if !set.add_primary(Selection::caret(end)) {
+                                capped = true;
+                                break;
+                            }
+                        } else {
+                            next = Some(SelectionSet::caret(end));
+                        }
+                    }
+                    if let Some(next) = next {
+                        doc.selections = next;
+                    }
+                }
+                ActionId::AddCaretAbove | ActionId::AddCaretBelow => {
+                    let down = id == ActionId::AddCaretBelow;
+                    let movement = if down { Movement::Down } else { Movement::Up };
+                    let primary = doc.selections.selections[0];
+                    goal = move_selection(
+                        buffer,
+                        primary,
+                        movement,
+                        false,
+                        self.input
+                            .goal
+                            .as_ref()
+                            .and_then(|g| g.first().copied().flatten()),
+                    )
+                    .ok()
+                    .and_then(|m| m.goal_column);
+                    let outer = doc
+                        .selections
+                        .selections
+                        .iter()
+                        .map(|s| s.head)
+                        .reduce(|a, b| if down { a.max(b) } else { a.min(b) })
+                        .unwrap();
+                    let row = buffer.byte_to_line(outer);
+                    if (down && row + 1 < buffer.line_count()) || (!down && row > 0) {
+                        if let Ok(moved) =
+                            move_selection(buffer, Selection::caret(outer), movement, false, goal)
+                        {
+                            capped = !doc.selections.add_primary(moved.selection);
+                        }
+                    }
+                }
+                _ => unreachable!(),
+            }
+            doc.history.break_group();
+            doc.viewport.borrow_mut().reveal_caret = true;
+            self.input.goal = goal.map(|g| vec![Some(g); doc.selections.selections.len()]);
+        }
+        self.reset_caret(cx);
+        if capped {
+            self.note_selection_cap();
+        }
     }
 }

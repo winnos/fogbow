@@ -44,6 +44,10 @@ macro_rules! action_table {
             DeleteToLineStart, "DeleteToLineStart", "Delete to Line Start", None, key("backspace", CMD), 1, Some(text_command), false;
             InsertNewline, "InsertNewline", "Insert Line Break", None, key("enter", 0), 1, Some(text_plain), false;
             Indent, "Indent", "Indent", None, key("tab", 0), 1, Some(text_plain), false;
+            CollapseSelections, "CollapseSelections", "Collapse to One Caret", None, key("escape", 0), 2, Some(multiple_carets), false;
+            AddCaretAbove, "AddCaretAbove", "Add Caret Above", None, key("up", ALT | CMD), 2, Some(caret_command), true;
+            AddCaretBelow, "AddCaretBelow", "Add Caret Below", None, key("down", ALT | CMD), 2, Some(caret_command), true;
+            AddCaretsToLineEnds, "AddCaretsToLineEnds", "Add Carets to Line Ends", None, key("i", ALT | SHIFT), 2, Some(caret_command), true;
             Find, "Find", "Find…", Some("Find"), key("f", CMD), 2, None, true;
             FindNext, "FindNext", "Find Next", None, key("g", CMD), 2, None, true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, None, true;

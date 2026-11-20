@@ -1090,7 +1090,20 @@ impl Element for EditorElement {
                     this.request_editor_menu(byte, event.position, cx);
                     return;
                 }
+                this.input.drag_additive = false;
+                if event.modifiers.alt {
+                    if this.alt_select_at(byte, cx) {
+                        this.input.drag_additive = true;
+                        this.input.drag = Some(document);
+                    } else {
+                        this.input.drag = None;
+                    }
+                    window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
+                this.commit_composition();
                 this.select_at(byte, event.modifiers.shift, event.click_count == 2, cx);
+                window.notify_text_input_changed(&this.focus_handle);
                 if event.modifiers.platform {
                     this.go_to_definition(cx);
                 } else {
@@ -1119,6 +1132,7 @@ impl Element for EditorElement {
                     owner.update(cx, |this, cx| {
                         if this.editor_focused() && this.documents.active == Some(document) {
                             this.select_at(byte, true, false, cx);
+                            window.notify_text_input_changed(&this.focus_handle);
                         }
                     });
                 }

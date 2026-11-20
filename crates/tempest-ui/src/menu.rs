@@ -109,8 +109,14 @@ impl Foundation {
         if byte > buffer.len_bytes() || !buffer.is_char_boundary(byte) {
             return;
         }
-        doc.selections.selections[0] =
-            crate::state::menu::editor_context_selection(doc.selections.selections[0], byte);
+        if !doc
+            .selections
+            .selections
+            .iter()
+            .any(|s| s.range().contains(&byte) || (s.is_empty() && s.head == byte))
+        {
+            doc.selections = tempest_text::SelectionSet::caret(byte);
+        }
         self.reset_caret(cx);
         self.diagnostic_hover.hide();
         self.clear_menu(cx);

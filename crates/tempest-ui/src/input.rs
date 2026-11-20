@@ -20,6 +20,8 @@ pub(crate) struct EditorInput {
     blink: CaretBlink,
     timer: Option<Task<()>>,
     pub drag: Option<DocumentId>,
+    pub drag_additive: bool,
+    pub selection_cap: Option<(DocumentId, u64, SelectionSet)>,
     pub key_started: Option<f64>,
     pub goal: Option<Vec<Option<usize>>>,
     pub composition: Option<crate::state::input::Composition>,
@@ -34,6 +36,8 @@ impl Default for EditorInput {
             blink: Default::default(),
             timer: None,
             drag: None,
+            drag_additive: false,
+            selection_cap: None,
             key_started: None,
             goal: None,
             composition: None,
@@ -88,6 +92,18 @@ impl Foundation {
     }
     pub(crate) fn reset_caret(&mut self, cx: &mut Context<Self>) {
         self.navigation.invalidate();
+        if self
+            .input
+            .selection_cap
+            .as_ref()
+            .is_some_and(|(id, version, selections)| {
+                self.documents.active().is_none_or(|doc| {
+                    doc.id != *id || doc.version != *version || doc.selections != *selections
+                })
+            })
+        {
+            self.input.selection_cap = None;
+        }
         self.input.blink.reset(self.input.epoch.elapsed());
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
         let pause = Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.);
@@ -179,14 +195,55 @@ impl Foundation {
                     head: byte,
                 }
             };
-            doc.selections = SelectionSet {
-                selections: vec![selection],
-            };
+            if self.input.drag_additive && extend {
+                doc.selections.selections[0] = selection;
+                doc.selections.normalize();
+            } else {
+                doc.selections = SelectionSet {
+                    selections: vec![selection],
+                };
+            }
             doc.history.break_group();
             doc.viewport.borrow_mut().reveal_caret = true;
         }
         self.input.goal = None;
         self.reset_caret(cx);
+    }
+    pub(crate) fn alt_select_at(&mut self, byte: usize, cx: &mut Context<Self>) -> bool {
+        self.commit_composition();
+        let mut added = false;
+        let mut capped = false;
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        {
+            if let Some(index) = doc
+                .selections
+                .selections
+                .iter()
+                .position(|s| s.is_empty() && s.head == byte)
+            {
+                doc.selections.remove(index);
+            } else {
+                added = doc.selections.add_primary(Selection::caret(byte));
+                capped = !added;
+            }
+            doc.history.break_group();
+            doc.viewport.borrow_mut().reveal_caret = true;
+        }
+        self.input.goal = None;
+        self.reset_caret(cx);
+        if capped {
+            self.note_selection_cap();
+        }
+        added
+    }
+    pub(crate) fn note_selection_cap(&mut self) {
+        self.input.selection_cap = self
+            .documents
+            .active()
+            .map(|doc| (doc.id, doc.version, doc.selections.clone()));
     }
     pub(crate) fn editor_action(&mut self, id: ActionId, cx: &mut Context<Self>) {
         if self.dialog.is_some() || self.menu.is_some() {

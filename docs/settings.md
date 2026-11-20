@@ -211,6 +211,10 @@ closed with Escape or a selection.
 | `DeleteToLineStart` | Delete to Line Start | `cmd-backspace` | Built |
 | `InsertNewline` | Insert Line Break | `enter` | Built |
 | `Indent` | Indent | `tab` | Built |
+| `CollapseSelections` | Collapse to One Caret | `escape` | Built |
+| `AddCaretAbove` | Add Caret Above | `alt-cmd-up` | Built |
+| `AddCaretBelow` | Add Caret Below | `alt-cmd-down` | Built |
+| `AddCaretsToLineEnds` | Add Carets to Line Ends | `alt-shift-i` | Built |
 | `Find` | Find… | `cmd-f` | Not built |
 | `FindNext` | Find Next | `cmd-g` | Not built |
 | `Replace` | Replace… | `alt-cmd-f` | Not built |
@@ -252,3 +256,5 @@ closed with Escape or a selection.
 | `CloseAll` | Close All | `Unbound` | Built |
 
 <!-- /actions -->
+
+`alt-shift-i` adds carets to line ends and replaces the character `ˆ` that this key types on a US layout.

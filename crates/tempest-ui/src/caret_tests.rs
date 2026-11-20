@@ -78,8 +78,6 @@ fn alt_cmd_arrows_no_longer_move_the_caret(cx: &mut TestAppContext) {
     for key in [
         "alt-cmd-left",
         "alt-cmd-right",
-        "alt-cmd-up",
-        "alt-cmd-down",
         "alt-cmd-backspace",
         "shift-cmd-backspace",
     ] {
@@ -525,4 +523,193 @@ fn vertical_movement_retains_each_carets_goal_column(cx: &mut TestAppContext) {
             vec![Selection::caret(14), Selection::caret(20)]
         )
     });
+}
+
+fn caret_set(owner: &Entity<Foundation>, v: &VisualTestContext) -> Vec<Selection> {
+    owner.read_with(v, |s, _| {
+        s.documents.active().unwrap().selections.selections.clone()
+    })
+}
+fn pointer_at(
+    owner: &Entity<Foundation>,
+    v: &mut VisualTestContext,
+    byte: usize,
+) -> gpui::Point<gpui::Pixels> {
+    v.update(|window, cx| {
+        let view = owner.read(cx);
+        let doc = view.documents.active().unwrap();
+        let offset = doc.buffer.as_ref().unwrap().byte_to_utf16_offset(byte);
+        let bounds = view
+            .input_range_bounds(offset..offset, view.input.bounds.unwrap().1, window, cx)
+            .unwrap();
+        let point = gpui::point(bounds.left(), bounds.center().y);
+        assert_eq!(view.input_index_at(point, window, cx), Some(byte));
+        point
+    })
+}
+fn click_at(owner: &Entity<Foundation>, v: &mut VisualTestContext, byte: usize, alt: bool) {
+    let p = pointer_at(owner, v, byte);
+    let modifiers = gpui::Modifiers {
+        alt,
+        ..Default::default()
+    };
+    v.simulate_mouse_down(p, gpui::MouseButton::Left, modifiers);
+    v.simulate_mouse_up(p, gpui::MouseButton::Left, modifiers);
+    v.run_until_parked();
+}
+#[gpui::test]
+fn alt_click_adds_a_caret_and_makes_it_primary(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abcd");
+    click_at(&o, &mut v, 2, true);
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![Selection::caret(2), Selection::caret(0)]
+    );
+}
+#[gpui::test]
+fn alt_click_on_a_caret_removes_it_but_not_the_last(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abcd");
+    click_at(&o, &mut v, 2, true);
+    click_at(&o, &mut v, 2, true);
+    assert_eq!(caret_set(&o, &v), vec![Selection::caret(0)]);
+    click_at(&o, &mut v, 0, true);
+    assert_eq!(caret_set(&o, &v), vec![Selection::caret(0)]);
+}
+#[gpui::test]
+fn alt_drag_adds_one_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abcdef");
+    let start = pointer_at(&o, &mut v, 2);
+    let end = pointer_at(&o, &mut v, 5);
+    let modifiers = gpui::Modifiers {
+        alt: true,
+        ..Default::default()
+    };
+    v.simulate_mouse_down(start, gpui::MouseButton::Left, modifiers);
+    v.simulate_mouse_move(end, gpui::MouseButton::Left, modifiers);
+    v.simulate_mouse_up(end, gpui::MouseButton::Left, modifiers);
+    v.run_until_parked();
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![Selection { anchor: 2, head: 5 }, Selection::caret(0)]
+    );
+}
+#[gpui::test]
+fn add_caret_below_three_times_gives_four_carets_in_one_column(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abcd\nabcd\nabcd\nabcd");
+    o.update(&mut v, |s, cx| s.select_at(2, false, false, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("alt-cmd-down alt-cmd-down alt-cmd-down");
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![
+            Selection::caret(17),
+            Selection::caret(2),
+            Selection::caret(7),
+            Selection::caret(12)
+        ]
+    );
+    v.simulate_keystrokes("escape alt-cmd-up");
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![Selection::caret(12), Selection::caret(17)]
+    );
+}
+#[gpui::test]
+fn add_caret_below_on_a_short_line_lands_at_its_end(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abcd\nx\nabcd");
+    o.update(&mut v, |s, cx| s.select_at(3, false, false, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("alt-cmd-down");
+    assert_eq!(caret_set(&o, &v)[0], Selection::caret(6));
+    v.simulate_keystrokes("alt-cmd-down");
+    assert_eq!(caret_set(&o, &v)[0], Selection::caret(10));
+}
+#[gpui::test]
+fn add_caret_below_on_the_last_line_adds_nothing(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abcd");
+    v.simulate_keystrokes("alt-cmd-down");
+    assert_eq!(caret_set(&o, &v), vec![Selection::caret(0)]);
+}
+#[gpui::test]
+fn add_carets_to_line_ends_of_a_three_line_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncde\nfghi");
+    o.update(&mut v, |s, cx| {
+        s.select_at(1, false, false, cx);
+        s.select_at(9, true, false, cx);
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("alt-shift-i");
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![
+            Selection::caret(11),
+            Selection::caret(2),
+            Selection::caret(6)
+        ]
+    );
+}
+#[gpui::test]
+fn escape_collapses_to_the_primary_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd");
+    v.simulate_keystrokes("alt-cmd-down escape");
+    assert_eq!(caret_set(&o, &v), vec![Selection::caret(3)]);
+}
+#[gpui::test]
+fn escape_with_one_caret_still_closes_the_palette(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab");
+    v.simulate_keystrokes("shift-cmd-p escape");
+    o.read_with(&v, |s, _| assert!(s.popup.is_none()));
+    assert_eq!(caret_set(&o, &v), vec![Selection::caret(0)]);
+}
+#[gpui::test]
+fn plain_click_collapses_to_one_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abcdef");
+    click_at(&o, &mut v, 2, true);
+    click_at(&o, &mut v, 4, false);
+    assert_eq!(caret_set(&o, &v), vec![Selection::caret(4)]);
+}
+#[gpui::test]
+fn right_click_inside_a_secondary_selection_keeps_the_set(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abcdef");
+    o.update(&mut v, |s, cx| {
+        s.documents.get_mut(1).unwrap().selections = tempest_text::SelectionSet {
+            selections: vec![
+                Selection { anchor: 0, head: 2 },
+                Selection { anchor: 3, head: 5 },
+            ],
+        };
+        cx.notify();
+    });
+    v.run_until_parked();
+    let before = caret_set(&o, &v);
+    let p = pointer_at(&o, &mut v, 4);
+    v.simulate_mouse_down(p, gpui::MouseButton::Right, Default::default());
+    v.run_until_parked();
+    assert_eq!(caret_set(&o, &v), before);
+}
+fn at_cap(cx: &mut TestAppContext) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    let (t, o, mut v) = setup(cx, "abcd\n".repeat(1002).as_bytes());
+    o.update(&mut v, |s, cx| {
+        let d = s.documents.get_mut(1).unwrap();
+        d.selections.selections = (0..1000).map(|i| Selection::caret(i * 5)).collect();
+        d.selections.normalize();
+        cx.notify();
+    });
+    v.run_until_parked();
+    (t, o, v)
+}
+#[gpui::test]
+fn adding_carets_stops_at_the_cap_and_reports_it(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = at_cap(cx);
+    v.simulate_keystrokes("alt-cmd-down");
+    assert_eq!(caret_set(&o, &v).len(), 1000);
+    assert!(v.debug_bounds("selection-cap-note").is_some());
+}
+#[gpui::test]
+fn cap_note_clears_on_the_next_selection_change(cx: &mut TestAppContext) {
+    let (_t, _o, mut v) = at_cap(cx);
+    v.simulate_keystrokes("alt-cmd-down");
+    assert!(v.debug_bounds("selection-cap-note").is_some());
+    v.simulate_keystrokes("escape");
+    assert!(v.debug_bounds("selection-cap-note").is_none());
 }

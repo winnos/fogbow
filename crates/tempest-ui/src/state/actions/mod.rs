@@ -240,3 +240,7 @@ fn text_plain(c: &ActionContext) -> bool {
 fn text_command(c: &ActionContext) -> bool {
     caret_command(c) && !c.read_only
 }
+
+fn multiple_carets(c: &ActionContext) -> bool {
+    caret_command(c) && c.selection_count > 1
+}
