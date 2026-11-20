@@ -224,6 +224,7 @@ tokens!(Metric {
     picker_top_fraction: f32 => "picker.top-fraction",
     switcher_width: f32 => "switcher.width",
     go_to_line_width: f32 => "go-to-line.width",
+    status_config_error_max_width: f32 => "status.config-error.max-width",
 
 });
 

@@ -88,6 +88,7 @@ impl Theme {
             ("editor.line-number", "surface.editor"),
             ("editor.line-number-active", "editor.current-line"),
             ("status.ready", "surface.chrome"),
+            ("diag.error", "surface.chrome"),
         ] {
             add(
                 foreground,

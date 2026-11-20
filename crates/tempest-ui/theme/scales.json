@@ -175,6 +175,7 @@
     "picker.max-rows": 12,
     "picker.top-fraction": 0.12,
     "switcher.width": 420,
-    "go-to-line.width": 360
+    "go-to-line.width": 360,
+    "status.config-error.max-width": 480
   }
 }
