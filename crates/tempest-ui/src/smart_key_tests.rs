@@ -274,3 +274,104 @@ fn wrapping_keeps_backward_selections_and_pairs_at_empty_carets(cx: &mut TestApp
     assert_eq!(state(&o, &v).0, "[one]\n[]");
     assert_eq!(state(&o, &v).1, Selection { anchor: 4, head: 1 });
 }
+#[gpui::test]
+fn enter_keeps_the_current_indentation(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"  value");
+    v.simulate_keystrokes("end enter");
+    assert_eq!(state(&o, &v).0, "  value\n  ");
+}
+#[gpui::test]
+fn enter_after_an_open_brace_adds_one_unit(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"  if (ok) {");
+    v.simulate_keystrokes("end enter");
+    assert_eq!(state(&o, &v).0, "  if (ok) {\n      ");
+}
+#[gpui::test]
+fn enter_between_braces_opens_a_middle_line_and_drops_the_closer(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"  {}");
+    select(&o, &mut v, vec![Selection::caret(3)]);
+    v.simulate_keystrokes("enter");
+    assert_eq!(
+        state(&o, &v),
+        ("  {\n      \n  }".into(), Selection::caret(10))
+    );
+}
+#[gpui::test]
+fn enter_uses_tabs_under_indent_style_tab(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"\t{");
+    o.update(&mut v, |s, _| {
+        s.documents.get_mut(1).unwrap().editorconfig =
+            Some(tempest_project::editorconfig::EditorConfig {
+                insert_spaces: Some(false),
+                ..Default::default()
+            })
+    });
+    v.simulate_keystrokes("end enter");
+    assert_eq!(state(&o, &v).0, "\t{\n\t\t");
+}
+#[gpui::test]
+fn closing_brace_on_a_blank_line_lines_up_with_its_opener(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"  {\n      ");
+    v.simulate_keystrokes("cmd-down");
+    v.simulate_input("}");
+    assert_eq!(state(&o, &v).0, "  {\n  }");
+}
+#[gpui::test]
+fn enter_at_three_carets_indents_each_line_by_its_own_rule(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"{\n  value\n    [");
+    select(
+        &o,
+        &mut v,
+        vec![
+            Selection::caret(15),
+            Selection::caret(1),
+            Selection::caret(9),
+        ],
+    );
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).0, "{\n    \n  value\n  \n    [\n        ");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "{\n  value\n    [");
+}
+#[gpui::test]
+fn auto_indent_off_inserts_a_bare_line_break(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"  {}");
+    o.update(&mut v, |s, _| s.settings.auto_indent = false);
+    select(&o, &mut v, vec![Selection::caret(3)]);
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).0, "  {\n}");
+}
+#[gpui::test]
+fn enter_in_a_large_file_still_indents(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"  {");
+    o.update(&mut v, |s, _| {
+        let doc = s.documents.get_mut(1).unwrap();
+        doc.mode = crate::state::file_policy::FileMode::Large {
+            size_bytes: 20_000_001,
+        };
+        doc.syntax = Default::default();
+    });
+    v.simulate_keystrokes("end enter");
+    assert_eq!(state(&o, &v).0, "  {\n      ");
+}
+#[gpui::test]
+fn closing_brackets_use_the_matching_depth_and_keep_tracked_type_over(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"  ");
+    v.simulate_keystrokes("end");
+    v.simulate_input("{");
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).0, "  {\n      \n  }");
+    v.simulate_input("}");
+    assert_eq!(state(&o, &v).0, "  {\n  }\n  }");
+    v.simulate_keystrokes("cmd-a backspace");
+    v.simulate_input("(");
+    v.simulate_input(")");
+    assert_eq!(state(&o, &v).0, "()");
+}
+#[gpui::test]
+fn closing_bracket_before_nonwhitespace_does_not_reindent(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"{\n    value");
+    select(&o, &mut v, vec![Selection::caret(6)]);
+    v.simulate_input("}");
+    assert_eq!(state(&o, &v).0, "{\n    }value");
+}

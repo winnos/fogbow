@@ -340,6 +340,20 @@ impl EntityInputHandler for Foundation {
                     Vec::new(),
                 )
             });
+            let transaction = if self.settings.auto_indent
+                && !had_composition
+                && !explicit_range
+                && text.chars().count() == 1
+            {
+                crate::state::indent::closing(
+                    doc.buffer.as_ref().expect("input buffer"),
+                    &doc.selections,
+                    text.chars().next().unwrap(),
+                    transaction,
+                )
+            } else {
+                transaction
+            };
             changed = doc
                 .apply(&transaction, kind, now)
                 .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));

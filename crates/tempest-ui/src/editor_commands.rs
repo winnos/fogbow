@@ -334,6 +334,17 @@ impl Foundation {
                 } else {
                     command
                 };
+                let newline = if command == EditCommand::Newline && self.settings.auto_indent {
+                    self.documents.active().and_then(|doc| {
+                        crate::state::indent::newline(
+                            doc.buffer.as_ref()?,
+                            &doc.selections,
+                            &doc.indentation(&self.settings),
+                        )
+                    })
+                } else {
+                    None
+                };
                 let paired = if command == EditCommand::Backspace {
                     self.documents
                         .active
@@ -342,7 +353,7 @@ impl Foundation {
                 } else {
                     None
                 };
-                if let Some(tx) = paired {
+                if let Some(tx) = newline.or(paired) {
                     self.apply_editor_transaction(tx, EditKind::Typing, cx);
                 } else {
                     self.edit(command, EditKind::Typing, cx);
