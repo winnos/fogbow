@@ -120,19 +120,15 @@ fn main() {
             },
             |window, cx| {
                 tempest_ui::measurement::mark("window callback");
-                theme_adapter::apply_appearance(
+                theme_adapter::apply_appearance_with_settings(
                     window.appearance(),
                     appearance_override.as_deref(),
+                    settings.as_ref().unwrap_or(&Default::default()),
                     cx,
                 );
-                let appearance_override = appearance_override.clone();
                 window
                     .observe_window_appearance(move |window, cx| {
-                        theme_adapter::apply_appearance(
-                            window.appearance(),
-                            appearance_override.as_deref(),
-                            cx,
-                        )
+                        theme_adapter::appearance_changed(window.appearance(), cx)
                     })
                     .detach();
                 tempest_ui::measurement::mark("appearance applied");

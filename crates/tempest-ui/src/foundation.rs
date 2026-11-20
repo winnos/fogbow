@@ -311,6 +311,7 @@ impl Foundation {
     ) {
         match result {
             Ok(settings) => {
+                crate::theme_adapter::apply_settings(&settings, cx);
                 self.settings = settings;
                 self.settings_error = None;
             }

@@ -2,6 +2,7 @@
 //! The single conversion boundary from Squall data to toolkit presentation.
 use crate::{
     assets::FONTS,
+    state::settings::{Settings, Theme as ThemeSetting},
     state::theme::{Appearance, Color, Scales, Shadow, Theme, TypeStyle},
 };
 use gpui::{
@@ -13,13 +14,22 @@ use std::borrow::Cow;
 pub struct ThemeAdapter {
     pub theme: Theme,
     pub scales: Scales,
+    settings: Settings,
+    system: Appearance,
+    appearance_override: Option<String>,
 }
 impl Global for ThemeAdapter {}
 impl ThemeAdapter {
     pub fn new(appearance: Appearance) -> Self {
+        Self::with_settings(appearance, &Settings::default())
+    }
+    pub fn with_settings(appearance: Appearance, settings: &Settings) -> Self {
         Self {
             theme: Theme::load(appearance).expect("embedded Squall theme"),
             scales: Scales::load().expect("embedded Squall scales"),
+            settings: settings.clone(),
+            system: appearance,
+            appearance_override: None,
         }
     }
     pub fn ui_family(&self) -> SharedString {
@@ -269,14 +279,59 @@ pub fn apply_to_gpui_component(adapter: &ThemeAdapter, cx: &mut App) {
     });
 }
 
-pub fn apply_appearance(system: WindowAppearance, override_value: Option<&str>, cx: &mut App) {
-    let appearance = selected_appearance(system_appearance(system), override_value)
+fn configured_appearance(system: Appearance, settings: &Settings) -> Appearance {
+    match settings.theme {
+        ThemeSetting::System => system,
+        ThemeSetting::Light => Appearance::Light,
+        ThemeSetting::Dark => Appearance::Dark,
+    }
+}
+
+fn apply(system: Appearance, override_value: Option<&str>, settings: &Settings, cx: &mut App) {
+    let appearance = selected_appearance(configured_appearance(system, settings), override_value)
         .expect("validated appearance override");
-    let adapter = ThemeAdapter::new(appearance);
+    let mut adapter = ThemeAdapter::with_settings(appearance, settings);
+    adapter.system = system;
+    adapter.appearance_override = override_value.map(str::to_owned);
     apply_to_gpui_component(&adapter, cx);
     cx.set_global(adapter);
     cx.refresh_windows();
 }
+
+pub fn apply_appearance_with_settings(
+    system: WindowAppearance,
+    override_value: Option<&str>,
+    settings: &Settings,
+    cx: &mut App,
+) {
+    apply(system_appearance(system), override_value, settings, cx);
+}
+
+pub fn apply_appearance(system: WindowAppearance, override_value: Option<&str>, cx: &mut App) {
+    let settings = cx
+        .try_global::<ThemeAdapter>()
+        .map(|adapter| adapter.settings.clone())
+        .unwrap_or_default();
+    apply_appearance_with_settings(system, override_value, &settings, cx);
+}
+
+pub fn appearance_changed(system: WindowAppearance, cx: &mut App) {
+    let adapter = cx.global::<ThemeAdapter>();
+    let settings = adapter.settings.clone();
+    let override_value = adapter.appearance_override.clone();
+    apply_appearance_with_settings(system, override_value.as_deref(), &settings, cx);
+}
+
+pub fn apply_settings(settings: &Settings, cx: &mut App) {
+    let adapter = cx.global::<ThemeAdapter>();
+    let system = adapter.system;
+    let override_value = adapter.appearance_override.clone();
+    apply(system, override_value.as_deref(), settings, cx);
+}
+
+#[cfg(test)]
+#[path = "appearance_tests.rs"]
+mod appearance_tests;
 
 #[cfg(test)]
 mod tests {
