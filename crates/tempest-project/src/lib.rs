@@ -15,3 +15,16 @@ pub use file::{
 };
 mod trust;
 pub use trust::TrustStore;
+
+/// Create a configuration file with the shared atomic writer, preserving existing files.
+pub fn create_config_file(path: &std::path::Path, defaults: &[u8]) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    atomic::write(path, defaults)
+}

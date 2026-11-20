@@ -104,7 +104,9 @@ fn settings_window(
         state::theme::Appearance,
         theme_adapter::ThemeAdapter,
     };
-    let directory = tempfile::tempdir().unwrap();
+    let directory = tempfile::Builder::new()
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
     if let Some(source) = source {
         std::fs::write(directory.path().join("settings.json"), source).unwrap();
     }
@@ -284,4 +286,80 @@ fn fixing_settings_syntax_removes_the_status_item(cx: &mut TestAppContext) {
     v.run_until_parked();
     assert!(v.debug_bounds("config-error").is_none());
     owner.read_with(&v, |view, _| assert_eq!(view.settings.font_size, 18));
+}
+
+#[gpui::test]
+fn settings_action_creates_a_commented_default_file_and_opens_it(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) = settings_window(cx, None);
+    assert!(!directory.path().join("settings.json").exists());
+    v.update(|window, cx| assert!(window.is_action_available(&crate::actions::Settings, cx)));
+    v.simulate_keystrokes("cmd-,");
+    v.run_until_parked();
+    let source = std::fs::read_to_string(directory.path().join("settings.json")).unwrap();
+    assert_eq!(source, crate::state::settings::default_file());
+    for spec in crate::state::settings::SETTINGS {
+        assert!(source.contains(spec.description));
+        assert!(source.contains(&format!("// \"{}\": {},", spec.key, (spec.default)())));
+    }
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().expect("settings tab open");
+        assert_eq!(doc.path, directory.path().join("settings.json"));
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), source);
+        assert!(!doc.dirty);
+    });
+}
+
+#[gpui::test]
+fn existing_settings_file_is_opened_unchanged(cx: &mut TestAppContext) {
+    let source = "{\n // keep my comment and invalid value\n \"editor.fontSize\": false\n}";
+    let (directory, owner, mut v) = settings_window(cx, Some(source));
+    let path = directory.path().join("settings.json");
+    let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    v.simulate_keystrokes("cmd-,");
+    v.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        modified
+    );
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.path, path);
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), source);
+    });
+    v.simulate_keystrokes("cmd-,");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| assert_eq!(view.documents.tabs.len(), 1));
+}
+
+#[test]
+fn generated_default_file_loads_without_error() {
+    let source = crate::state::settings::default_file();
+    let defaults = crate::state::settings::Settings::default();
+    assert_eq!(
+        crate::state::settings::load(&defaults, Some(&source)).unwrap(),
+        defaults
+    );
+}
+
+#[gpui::test]
+fn settings_toolbar_button_opens_the_settings_file(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) = settings_window(cx, None);
+    let bounds = v.debug_bounds("toolbar-settings").unwrap();
+    v.simulate_click(bounds.center(), gpui::Modifiers::default());
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().path,
+            directory.path().join("settings.json")
+        )
+    });
+    let lines = owner.read_with(&v, |view, _| {
+        view.tooltips
+            .content_for("toolbar-settings")
+            .unwrap()
+            .lines()
+    });
+    assert_eq!(lines, ["Settings (⌘,)"]);
+    assert!(crate::state::actions::ActionId::Settings.spec().is_built());
 }

@@ -182,6 +182,13 @@ impl Foundation {
                 _ => s.space.step_0,
             };
             right = right.child(div().w(length(gap)).flex_shrink_0());
+            let enabled = control.action == ActionId::Settings
+                && control.action.spec().enabled(&self.action_context(), true);
+            let tint = if enabled {
+                a.theme.color.text_secondary
+            } else {
+                a.theme.color.text_disabled
+            };
             let mut button = div()
                 .id(control.target)
                 .debug_selector({
@@ -194,13 +201,21 @@ impl Foundation {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(color(a.theme.color.text_disabled));
+                .text_color(color(tint))
+                .when(enabled, |el| {
+                    el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
+                        .active(|style| style.bg(color(a.theme.color.fill_active)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(actions::Settings), cx)
+                        })
+                });
             button = if let Some(icon) = control.icon {
                 button.w(length(s.metric.toolbar_button_width)).child(
                     svg()
                         .path(icon)
                         .size(length(s.metric.icon_sm))
-                        .text_color(color(a.theme.color.text_disabled)),
+                        .text_color(color(tint)),
                 )
             } else {
                 button
@@ -355,12 +370,9 @@ mod tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         for (target, expected) in [
-            ("toolbar-run", ["Run", "Coming in milestone 4"]),
-            ("toolbar-debug", ["Debug", "Coming in milestone 5"]),
-            (
-                "toolbar-settings",
-                ["Settings (⌘,)", "Coming in milestone 2"],
-            ),
+            ("toolbar-run", vec!["Run", "Coming in milestone 4"]),
+            ("toolbar-debug", vec!["Debug", "Coming in milestone 5"]),
+            ("toolbar-settings", vec!["Settings (⌘,)"]),
         ] {
             shell.read_with(cx, |shell, _| {
                 let content = shell.tooltips.content_for(target).unwrap();
@@ -457,7 +469,10 @@ mod tests {
             visual.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
             visual.run_until_parked();
             visual.update(|window, cx| {
-                assert!(!window.is_action_available(actions::action(control.action).as_ref(), cx))
+                assert_eq!(
+                    window.is_action_available(actions::action(control.action).as_ref(), cx),
+                    control.action == ActionId::Settings
+                )
             });
             shell.read_with(&visual, |shell, _| {
                 assert!(shell.menu.is_none());

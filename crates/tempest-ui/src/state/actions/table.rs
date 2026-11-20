@@ -3,7 +3,7 @@ macro_rules! action_table {
     ($consumer:ident) => {
         $consumer! {
             About, "About", "About Tempest", None, None, 1, Some(always), true;
-            Settings, "Settings", "Settings…", None, key(",", CMD), 2, None, true;
+            Settings, "Settings", "Settings…", None, key(",", CMD), 2, Some(always), true;
             Quit, "Quit", "Quit Tempest", None, key("q", CMD), 1, Some(always), true;
             NewFile, "NewFile", "New File", Some("File…"), key("n", CMD), 2, None, true;
             OpenFolder, "OpenFolder", "Open Folder…", None, key("o", CMD), 2, None, true;

@@ -66,6 +66,22 @@ settings_schema! {
     insert_spaces: bool, "editor.insertSpaces", Boolean, true, None, "Insert spaces instead of a tab when indenting.";
 }
 
+/// A new user's file documents every registered default without overriding it.
+pub fn default_file() -> String {
+    let mut source =
+        String::from("// User settings. Uncomment a setting to override its default.\n{\n");
+    for spec in SETTINGS {
+        source.push_str(&format!(
+            "  // {}\n  // \"{}\": {},\n",
+            spec.description,
+            spec.key,
+            (spec.default)()
+        ));
+    }
+    source.push_str("}\n");
+    source
+}
+
 /// Each valid file is resolved over defaults so removing a key restores its default.
 /// Publish only `Ok`: the borrowed previous settings are never modified on error.
 /// `None` represents a missing or deleted file; empty text is a syntax error.

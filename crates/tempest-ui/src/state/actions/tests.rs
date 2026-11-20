@@ -106,6 +106,7 @@ fn enabled_rule_table() {
     use ActionId::*;
     let live: HashSet<_> = [
         About,
+        Settings,
         Quit,
         Save,
         SaveAll,
@@ -141,6 +142,7 @@ fn enabled_rule_table() {
     .collect();
     let always: HashSet<_> = [
         About,
+        Settings,
         Quit,
         CloseWindow,
         Project,
@@ -369,7 +371,7 @@ fn tooltip_lines_for_live_and_future_actions() {
     );
     assert_eq!(
         ActionId::Settings.spec().tooltip_lines(),
-        ["Settings… (⌘,)", "Coming in milestone 2"]
+        ["Settings… (⌘,)"]
     );
     assert_eq!(
         ActionId::RunConfigurations.spec().tooltip_lines(),

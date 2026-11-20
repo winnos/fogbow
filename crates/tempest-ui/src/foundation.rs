@@ -208,6 +208,35 @@ impl Foundation {
         cx.notify();
     }
 
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(directory) = self.config_directory.clone() else {
+            return;
+        };
+        let path = directory.join("settings.json");
+        let defaults = crate::state::settings::default_file();
+        let task = cx.background_executor().spawn(async move {
+            tempest_project::create_config_file(&path, defaults.as_bytes()).map(|()| path)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(path) => this.open_document(path, cx),
+                    Err(error) => {
+                        this.settings_error = Some(tempest_project::jsonc::ConfigError::at(
+                            "settings.json",
+                            "",
+                            0,
+                            error.to_string(),
+                        ))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn configuration_error(&self, a: &ThemeAdapter) -> Option<AnyElement> {
         let error = self
             .settings_error
@@ -751,6 +780,11 @@ impl Render for Foundation {
                 el.on_action(cx.listener(|this, _: &actions::GoToFile, window, cx| {
                     this.open_quick_open(window, cx)
                 }))
+            })
+            .when(ActionId::Settings.spec().enabled(&context, true), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &actions::Settings, _, cx| this.open_settings(cx)),
+                )
             })
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| this.request_quit(cx)))
