@@ -655,3 +655,104 @@ fn comment_tokens_follow_the_configured_symlink_target(cx: &mut TestAppContext) 
     v.simulate_keystrokes("cmd-/");
     assert_eq!(state(&o, &v).0, "// {}");
 }
+
+#[gpui::test]
+fn selection_is_wrapped_in_a_block_comment(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"alpha");
+    select(&o, &mut v, &[(0, 5)]);
+    v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(
+        state(&o, &v),
+        ("/* alpha */".into(), Selection { anchor: 3, head: 8 })
+    );
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "alpha");
+}
+#[gpui::test]
+fn wrapped_selection_is_unwrapped(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"/* alpha */");
+    select(&o, &mut v, &[(0, 11)]);
+    v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(
+        state(&o, &v),
+        ("alpha".into(), Selection { anchor: 0, head: 5 })
+    );
+}
+#[gpui::test]
+fn empty_selection_gets_an_empty_pair_with_the_caret_inside(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"alpha");
+    v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&o, &v), ("/*  */alpha".into(), Selection::caret(3)));
+    v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&o, &v), ("alpha".into(), Selection::caret(0)));
+}
+#[gpui::test]
+fn block_comment_among_jsx_children_uses_braces(cx: &mut TestAppContext) {
+    let source = "const v = <div>hello</div>;";
+    let (t, o, mut v) = setup(cx, source.as_bytes());
+    file_type(&t, &o, &mut v, "a.tsx");
+    select(&o, &mut v, &[(15, 20)]);
+    v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&o, &v).0, "const v = <div>{/* hello */}</div>;");
+    v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&o, &v).0, source);
+}
+#[gpui::test]
+fn block_comment_is_disabled_in_other_json_files(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"{}");
+    file_type(&t, &o, &mut v, "package.json");
+    o.read_with(&v, |s, _| {
+        assert!(
+            !ActionId::ToggleBlockComment
+                .spec()
+                .enabled(&s.action_context(), true)
+        )
+    });
+    v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&o, &v).0, "{}");
+}
+#[gpui::test]
+fn block_comment_without_a_tree_uses_plain_tokens_at_every_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a b");
+    o.update(&mut v, |s, cx| {
+        let doc = s
+            .documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap();
+        doc.mode = crate::state::file_policy::FileMode::Large {
+            size_bytes: 20_000_001,
+        };
+        doc.syntax = Default::default();
+        cx.notify();
+    });
+    select(&o, &mut v, &[(2, 3), (0, 1)]);
+    v.simulate_keystrokes("alt-shift-a");
+    assert_eq!(state(&o, &v).0, "/* a */ /* b */");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().version, 1)
+    });
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "a b");
+}
+#[gpui::test]
+fn block_comment_waits_for_a_fresh_jsx_tree(cx: &mut TestAppContext) {
+    let source = "const v = <div>hello</div>;";
+    let (t, o, mut v) = setup(cx, source.as_bytes());
+    file_type(&t, &o, &mut v, "a.tsx");
+    select(&o, &mut v, &[(17, 17)]);
+    let held = hold_job(&o, &mut v);
+    v.simulate_keystrokes("x alt-shift-a");
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_some()
+        )
+    });
+    finish_job(&o, &mut v, held);
+    assert_eq!(state(&o, &v).0, "const v = <div>hex{/*  */}llo</div>;");
+}

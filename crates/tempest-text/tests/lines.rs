@@ -226,3 +226,42 @@ fn blank_lines_are_skipped() {
     };
     assert_eq!(comments(source, &set).0, "// a\n \n\n// b");
 }
+
+fn block_comments(text: &str, selection: Selection) -> (String, SelectionSet) {
+    let mut buffer = Buffer::new(text);
+    let mut set = SelectionSet {
+        selections: vec![selection],
+    };
+    tempest_text::lines::toggle_block_comments(&buffer, &set, "/*", "*/", |_| false)
+        .unwrap()
+        .apply(&mut buffer, &mut set)
+        .unwrap();
+    (buffer.to_string(), set)
+}
+#[test]
+fn block_comment_wrap_preserves_backward_selection_and_unwraps_from_inside() {
+    let original = Selection { anchor: 3, head: 0 };
+    let (text, set) = block_comments("abc", original);
+    assert_eq!(text, "/* abc */");
+    assert_eq!(set.selections[0], Selection { anchor: 6, head: 3 });
+    assert_eq!(
+        block_comments(&text, set.selections[0]),
+        (
+            "abc".into(),
+            SelectionSet {
+                selections: vec![original]
+            }
+        )
+    );
+}
+#[test]
+fn block_comment_unwraps_exact_unspaced_wrappers() {
+    assert_eq!(
+        block_comments("/*abc*/", Selection { anchor: 0, head: 7 }).0,
+        "abc"
+    );
+    assert_eq!(
+        block_comments("{/*abc*/}", Selection { anchor: 0, head: 9 }).0,
+        "abc"
+    );
+}

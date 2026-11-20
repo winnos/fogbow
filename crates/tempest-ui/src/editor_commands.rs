@@ -12,7 +12,7 @@ enum Command {
     Move(Movement, bool),
     Expand(bool),
     Bracket(ActionId),
-    Comment,
+    Comment(bool),
     Edit(EditCommand<'static>),
     Indent(bool),
     CopyReference,
@@ -34,7 +34,8 @@ macro_rules! commands {
     }
 }
 commands! {
-    ToggleComment => Command::Comment,
+    ToggleComment => Command::Comment(false),
+    ToggleBlockComment => Command::Comment(true),
     MoveToMatchingBracket => Command::Bracket(ActionId::MoveToMatchingBracket),
     MoveToBlockStart => Command::Bracket(ActionId::MoveToBlockStart),
     MoveToBlockEnd => Command::Bracket(ActionId::MoveToBlockEnd),
@@ -99,8 +100,10 @@ impl Foundation {
             self.flush_pending_syntax(cx);
         }
         self.commit_composition();
-        if !matches!(id, ActionId::ExpandSelection | ActionId::ToggleComment)
-            || !self.defer_syntax_command(id, cx)
+        if !matches!(
+            id,
+            ActionId::ExpandSelection | ActionId::ToggleComment | ActionId::ToggleBlockComment
+        ) || !self.defer_syntax_command(id, cx)
         {
             self.run_editor_command(id, cx);
         }
@@ -123,27 +126,42 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.commit_composition();
         match command {
-            Command::Comment => {
+            Command::Comment(block) => {
                 if let Some(tx) = self.documents.active().and_then(|doc| {
                     let buffer = doc.buffer.as_ref()?;
                     let tokens = tempest_syntax::comment_tokens_for_path(
                         &doc.path,
                         self.config_directory.as_deref(),
                     )?;
-                    tempest_text::lines::toggle_line_comments(
-                        buffer,
-                        &doc.selections,
-                        tokens.line,
-                        |row| {
-                            let line = buffer.line(row).unwrap().to_string();
-                            let point = buffer.line_to_byte(row) + line.len()
-                                - line.trim_start_matches([' ', '\t']).len();
-                            doc.syntax.tree(doc.version).is_some_and(|tree| {
-                                tempest_syntax::structure::among_jsx_children(tree, point)
-                            })
-                        },
-                    )
-                    .ok()
+                    if block {
+                        tempest_text::lines::toggle_block_comments(
+                            buffer,
+                            &doc.selections,
+                            tokens.block_open,
+                            tokens.block_close,
+                            |byte| {
+                                doc.syntax.tree(doc.version).is_some_and(|tree| {
+                                    tempest_syntax::structure::among_jsx_children(tree, byte)
+                                })
+                            },
+                        )
+                        .ok()
+                    } else {
+                        tempest_text::lines::toggle_line_comments(
+                            buffer,
+                            &doc.selections,
+                            tokens.line,
+                            |row| {
+                                let line = buffer.line(row).unwrap().to_string();
+                                let point = buffer.line_to_byte(row) + line.len()
+                                    - line.trim_start_matches([' ', '\t']).len();
+                                doc.syntax.tree(doc.version).is_some_and(|tree| {
+                                    tempest_syntax::structure::among_jsx_children(tree, point)
+                                })
+                            },
+                        )
+                        .ok()
+                    }
                 }) {
                     self.apply_editor_transaction(tx, EditKind::Isolated, cx);
                 }

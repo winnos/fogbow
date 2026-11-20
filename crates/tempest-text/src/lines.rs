@@ -345,3 +345,86 @@ pub fn toggle_line_comments(
     after.normalize();
     Ok(Transaction::new(changes, selections.clone(), after))
 }
+
+/// Wrap each range or remove a wrapper that exactly surrounds it.
+pub fn toggle_block_comments(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    open: &str,
+    close: &str,
+    jsx: impl Fn(usize) -> bool,
+) -> Result<Transaction, TextError> {
+    use crate::{Replacement, replace_each};
+    let replacements = selections
+        .selections
+        .iter()
+        .map(|selection| {
+            let range = selection.range();
+            let source = buffer.slice(range.clone())?.to_string();
+            let directed = |start, end| {
+                if selection.head < selection.anchor {
+                    Selection {
+                        anchor: end,
+                        head: start,
+                    }
+                } else {
+                    Selection {
+                        anchor: start,
+                        head: end,
+                    }
+                }
+            };
+            for (prefix, suffix) in [
+                (format!("{{{open}"), format!("{close}}}")),
+                (open.to_owned(), close.to_owned()),
+            ] {
+                if source.len() >= prefix.len() + suffix.len()
+                    && source.starts_with(&prefix)
+                    && source.ends_with(&suffix)
+                {
+                    let mut inner = &source[prefix.len()..source.len() - suffix.len()];
+                    inner = inner.strip_prefix(' ').unwrap_or(inner);
+                    inner = inner.strip_suffix(' ').unwrap_or(inner);
+                    return Ok(Replacement {
+                        range,
+                        text: inner.into(),
+                        selection_in_text: directed(0, inner.len()),
+                    });
+                }
+                for before in [format!("{prefix} "), prefix.clone()] {
+                    for after in [format!(" {suffix}"), suffix.clone()] {
+                        let Some(start) = range.start.checked_sub(before.len()) else {
+                            continue;
+                        };
+                        let end = range.end.saturating_add(after.len());
+                        if buffer
+                            .slice(start..range.start)
+                            .is_ok_and(|s| s.to_string() == before)
+                            && buffer
+                                .slice(range.end..end)
+                                .is_ok_and(|s| s.to_string() == after)
+                        {
+                            return Ok(Replacement {
+                                range: start..end,
+                                text: source.clone(),
+                                selection_in_text: directed(0, source.len()),
+                            });
+                        }
+                    }
+                }
+            }
+            let (prefix, suffix) = if jsx(range.start) {
+                (format!("{{{open} "), format!(" {close}}}"))
+            } else {
+                (format!("{open} "), format!(" {close}"))
+            };
+            let selection_in_text = directed(prefix.len(), prefix.len() + source.len());
+            Ok(Replacement {
+                range,
+                text: format!("{prefix}{source}{suffix}"),
+                selection_in_text,
+            })
+        })
+        .collect::<Result<Vec<_>, TextError>>()?;
+    replace_each(buffer, selections, &replacements)
+}
