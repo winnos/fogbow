@@ -33,5 +33,6 @@ pub mod lsp;
 pub mod navigation;
 pub mod popup;
 pub mod recent;
+pub mod settings;
 pub mod syntax;
 pub mod trust;
