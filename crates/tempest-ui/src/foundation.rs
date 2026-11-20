@@ -38,6 +38,8 @@ pub fn read_settings(
 
 pub struct Foundation {
     pub(crate) config_directory: Option<PathBuf>,
+    config_watcher: Option<tempest_project::watch::ConfigWatcher>,
+    _config_watch_task: Option<Task<()>>,
     pub(crate) settings: crate::state::settings::Settings,
     pub(crate) settings_error: Option<tempest_project::jsonc::ConfigError>,
     pub(crate) keymap_error: Option<tempest_project::jsonc::ConfigError>,
@@ -112,6 +114,8 @@ impl Foundation {
         window.focus(&focus_handle, cx);
         let mut shell = Self {
             config_directory: None,
+            config_watcher: None,
+            _config_watch_task: None,
             settings: Default::default(),
             settings_error: None,
             keymap_error: None,
@@ -190,7 +194,67 @@ impl Foundation {
         let mut view = Self::new(window, cx);
         view.config_directory = Some(directory);
         view.apply_settings(settings, cx);
+        view.watch_settings(cx);
         view
+    }
+
+    fn watch_settings(&mut self, cx: &mut Context<Self>) {
+        use futures::StreamExt;
+        use tempest_project::watch::{ConfigFile, ConfigWatcher};
+        let Some(directory) = self.config_directory.clone() else {
+            return;
+        };
+        let (sender, mut receiver) = futures::channel::mpsc::unbounded();
+        let watched_directory = directory.clone();
+        let watcher = ConfigWatcher::new(&directory, move |event| {
+            let result = match event {
+                Ok(files) if files.contains(&ConfigFile::Settings) => {
+                    read_settings(&watched_directory)
+                }
+                Ok(_) => return,
+                Err(error) => Err(tempest_project::jsonc::ConfigError::at(
+                    "settings.json",
+                    "",
+                    0,
+                    format!("Could not watch configuration: {error}"),
+                )),
+            };
+            let _ = sender.unbounded_send(result);
+        });
+        match watcher {
+            Ok(watcher) => self.config_watcher = Some(watcher),
+            Err(error) => {
+                self.settings_error = Some(tempest_project::jsonc::ConfigError::at(
+                    "settings.json",
+                    "",
+                    0,
+                    format!("Could not watch configuration: {error}"),
+                ));
+                cx.notify();
+                return;
+            }
+        }
+        // Close the startup read/watch gap after the directory watch is active.
+        let initial = cx
+            .background_executor()
+            .spawn(async move { read_settings(&directory) });
+        self._config_watch_task = Some(cx.spawn(async move |this, cx| {
+            let result = initial.await;
+            if this
+                .update(cx, |this, cx| this.apply_settings(result, cx))
+                .is_err()
+            {
+                return;
+            }
+            while let Some(result) = receiver.next().await {
+                if this
+                    .update(cx, |this, cx| this.apply_settings(result, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
     }
 
     pub(crate) fn apply_settings(
@@ -256,6 +320,7 @@ impl Foundation {
                     svg()
                         .path("icons/circle-x.svg")
                         .debug_selector(|| "config-error-icon".into())
+                        .text_color(color(a.theme.color.diag_error))
                         .size(length(a.scales.metric.icon_sm))
                         .flex_shrink_0(),
                 )
