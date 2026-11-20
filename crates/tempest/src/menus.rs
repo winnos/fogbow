@@ -5,6 +5,7 @@ use tempest_ui::{
     actions,
     state::{
         actions::{ActionContext, ActionId, ActionSpec},
+        keymap::Keymap,
         menus::{MENUS, Row, SystemItem},
     },
 };
@@ -35,10 +36,11 @@ pub fn install(cx: &mut App) {
 
 pub fn refresh(cx: &mut App) {
     with_native_menu_bindings(cx, |cx| {
+        let keymap = actions::effective_keymap(cx);
         cx.set_menus(
             MENUS
                 .iter()
-                .map(|menu| Menu::new(menu.title).items(rows(menu.rows))),
+                .map(|menu| Menu::new(menu.title).items(rows(menu.rows, &keymap))),
         );
     });
 }
@@ -53,7 +55,7 @@ fn with_native_menu_bindings(cx: &App, set_menus: impl FnOnce(&App)) {
     keys.replace(dispatch_keys);
 }
 
-fn rows(model: &[Row]) -> Vec<MenuItem> {
+fn rows(model: &[Row], keymap: &Keymap) -> Vec<MenuItem> {
     // AppKit appends its automatic groups with their own leading separator.
     // Keep the specification's system rows, but do not hand AppKit a trailing
     // separator after those rows have been omitted from the native model.
@@ -74,13 +76,13 @@ fn rows(model: &[Row]) -> Vec<MenuItem> {
         .filter(|row| !matches!(row, Row::System(item) if item.automatic()))
         .map(|row| match row {
             Row::Separator => MenuItem::separator(),
-            Row::Action(id) => action_row(id.spec()),
+            Row::Action(id) => action_row(id.spec(), keymap),
             Row::Submenu {
                 title,
                 rows: children,
             } => MenuItem::submenu(
                 Menu::new(title.title())
-                    .items(rows(children))
+                    .items(rows(children, keymap))
                     .disabled(!title.enabled(&ActionContext::default())),
             ),
             Row::System(item) => match item {
@@ -101,9 +103,18 @@ fn rows(model: &[Row]) -> Vec<MenuItem> {
         .collect()
 }
 
-fn action_row(spec: &ActionSpec) -> MenuItem {
+fn action_row(spec: &ActionSpec, keymap: &Keymap) -> MenuItem {
+    // AppKit can register only one stroke. Keep the complete chord in the title
+    // while its multi-stroke binding supplies an empty native key equivalent.
+    let name = keymap
+        .effective_shortcut(spec.id)
+        .filter(|binding| binding.keystrokes.len() > 1)
+        .map_or_else(
+            || spec.title.into(),
+            |binding| format!("{}    {}", spec.title, binding.text()).into(),
+        );
     MenuItem::Action {
-        name: spec.title.into(),
+        name,
         action: actions::action(spec.id),
         os_action: match spec.id {
             ActionId::Undo => Some(OsAction::Undo),
@@ -126,14 +137,14 @@ mod tests {
     #[test]
     fn view_keeps_separator_before_automatic_full_screen() {
         assert!(matches!(
-            rows(MENUS[3].rows).last(),
+            rows(MENUS[3].rows, &Keymap::default()).last(),
             Some(MenuItem::Separator)
         ));
     }
     #[test]
     fn automatic_system_menu_groups_supply_their_own_separator() {
         for menu in MENUS {
-            let native = rows(menu.rows);
+            let native = rows(menu.rows, &Keymap::default());
             assert!(
                 menu.title == "View" || !matches!(native.last(), Some(MenuItem::Separator)),
                 "{} must not leave a separator before AppKit's automatic items",
@@ -155,7 +166,7 @@ mod tests {
             };
             let MenuItem::Action {
                 disabled, action, ..
-            } = action_row(&spec)
+            } = action_row(&spec, &Keymap::default())
             else {
                 panic!("expected a native action row");
             };
@@ -166,7 +177,7 @@ mod tests {
                 ..spec
             };
             assert!(matches!(
-                action_row(&unbuilt),
+                action_row(&unbuilt, &Keymap::default()),
                 MenuItem::Action { disabled: true, .. }
             ));
         }
@@ -212,7 +223,7 @@ mod tests {
             }
         }
         for menu in MENUS {
-            check(menu.rows, &rows(menu.rows));
+            check(menu.rows, &rows(menu.rows, &Keymap::default()));
         }
     }
 }
@@ -238,6 +249,66 @@ mod keymap_tests {
                 )
             })
             .collect()
+    }
+
+    #[gpui::test]
+    fn chord_shortcut_is_in_native_menu_title_without_a_prefix_accelerator(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(cx);
+            actions::install_keymap(Ok(Default::default()), refresh, cx);
+            let keymap = tempest_ui::state::keymap::load(
+                &Default::default(),
+                Some(r#"[{"key":"cmd-k cmd-s","action":"Save"}]"#),
+            )
+            .unwrap();
+            actions::reload_keymap(Ok(keymap), cx).unwrap();
+            let native = rows(
+                &[Row::Action(ActionId::Save)],
+                &actions::effective_keymap(cx),
+            );
+            let MenuItem::Action {
+                name,
+                action,
+                disabled,
+                ..
+            } = &native[0]
+            else {
+                panic!("expected native Save row");
+            };
+            assert_eq!(name.as_ref(), "Save    ⌘K ⌘S");
+            assert!(!disabled);
+            assert!(action.partial_eq(&actions::Save));
+            let before = binding_list(cx);
+            with_native_menu_bindings(cx, |cx| {
+                let keys = cx.key_bindings();
+                let keys = keys.borrow();
+                let selected = keys.bindings_for_action(&actions::Save).next().unwrap();
+                // The native adapter supplies an accelerator only for one stroke.
+                assert_eq!(selected.keystrokes().len(), 2);
+                assert!(!keys.bindings_for_action(&actions::Save).any(|binding| {
+                    binding.keystrokes().len() == 1
+                        && binding.keystrokes()[0]
+                            .as_keystroke()
+                            .unparse(gpui::OperatingSystem::Mac)
+                            == "cmd-k"
+                }));
+            });
+            assert_eq!(binding_list(cx), before);
+            let single = tempest_ui::state::keymap::load(
+                &Default::default(),
+                Some(r#"[{"key":"cmd-j","action":"Save"}]"#),
+            )
+            .unwrap();
+            actions::reload_keymap(Ok(single), cx).unwrap();
+            let native = rows(
+                &[Row::Action(ActionId::Save)],
+                &actions::effective_keymap(cx),
+            );
+            assert!(matches!(&native[0], MenuItem::Action { name, .. } if name.as_ref() == "Save"));
+        });
     }
 
     #[gpui::test]
