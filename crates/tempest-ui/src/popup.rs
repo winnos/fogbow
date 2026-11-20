@@ -12,12 +12,19 @@ use gpui::{prelude::*, *};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use std::{
     cell::Cell,
+    collections::HashSet,
     path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
+
+// Walks outlive picker sessions. Key by owner and root so closing a picker or
+// switching projects cannot start a duplicate refresh of the same root.
+#[derive(Default)]
+struct IndexWalks(HashSet<(EntityId, PathBuf)>);
+impl Global for IndexWalks {}
 
 pub(crate) struct Session {
     pub state: Popup,
@@ -311,7 +318,7 @@ impl Foundation {
                 root: root.clone(),
                 requested_query: index.as_ref().map(|_| String::new()),
                 shown_index: index.clone(),
-                index,
+                index: index.clone(),
                 request: 0,
                 work_cancelled: Arc::new(AtomicBool::new(false)),
             }),
@@ -319,47 +326,61 @@ impl Foundation {
             query_scroll: Cell::default(),
             query_dragging: false,
         });
+        cx.notify();
+        let walk = (cx.entity_id(), root.clone());
+        if !cx.default_global::<IndexWalks>().0.insert(walk.clone()) {
+            return;
+        }
         self.file_index_generation += 1;
-        let index_generation = self.file_index_generation;
-        let session_generation = self.popup_generation;
         cx.spawn(async move |this, cx| {
             let indexed = cx
                 .background_executor()
                 .spawn(async move {
                     tempest_project::index_files_with_skipped(&root).map(|(paths, skipped)| {
+                        if let Some(index) = index
+                            && index.paths == paths
+                            && index.skipped == skipped
+                        {
+                            return index;
+                        }
                         let mut files = Files::new(root, paths, max);
                         files.skipped = skipped;
                         Arc::new(files)
                     })
                 })
                 .await;
+            cx.update(|cx| {
+                cx.global_mut::<IndexWalks>().0.remove(&walk);
+            });
             let _ = this.update(cx, |this, cx| {
-                if this.file_index_generation != index_generation {
+                if this.project_root.as_ref() != Some(&walk.1) {
                     return;
                 }
                 match indexed {
                     Ok(index) => {
-                        if this.project_root.as_ref() != Some(&index.root) {
-                            return;
-                        }
                         this.quick_open_index = Some(index.clone());
-                        if this.popup_generation == session_generation
-                            && let Some(files) = this.popup.as_mut().and_then(|p| p.files.as_mut())
+                        if let Some(files) = this.popup.as_mut().and_then(|p| p.files.as_mut())
+                            && !files.recent
+                            && files.root == index.root
                         {
+                            let changed = files
+                                .index
+                                .as_ref()
+                                .is_none_or(|old| old.paths != index.paths);
                             files.index = Some(index);
-                            files.requested_query = None;
-                            this.popup_match_generation += 1;
-                            files.request = this.popup_match_generation;
+                            if changed {
+                                files.requested_query = None;
+                                this.popup_match_generation += 1;
+                                files.request = this.popup_match_generation;
+                            }
                         }
                     }
                     Err(error) => {
                         eprintln!("quick open index: {error}");
-                        if this.popup_generation == session_generation
-                            && let Some(popup) = &mut this.popup
-                            && popup
-                                .files
-                                .as_ref()
-                                .is_some_and(|files| files.index.is_none())
+                        if let Some(popup) = &mut this.popup
+                            && popup.files.as_ref().is_some_and(|files| {
+                                !files.recent && files.root == walk.1 && files.index.is_none()
+                            })
                         {
                             popup.state = Popup::new(Vec::new(), max);
                         }

@@ -1136,6 +1136,99 @@ fn refreshed_index_for_unchanged_query_keeps_the_selected_file(cx: &mut TestAppC
     });
 }
 
+#[gpui::test]
+fn uncached_reopens_share_the_pending_walk(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = quick_setup(cx);
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            for _ in 0..8 {
+                view.open_quick_open(window, cx);
+                view.close_popup(window, cx);
+            }
+            view.open_quick_open(window, cx);
+            assert_eq!(view.file_index_generation, 1);
+        })
+    });
+    v.run_until_parked();
+    assert!(names(&owner, &v).contains(&"src/store.ts".into()));
+}
+
+#[gpui::test]
+fn cached_reopen_uses_one_walk_and_unchanged_results(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+    let (_temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_keystrokes("escape");
+    let (cached, walks) = owner.read_with(&v, |view, _| {
+        (
+            view.quick_open_index.clone().unwrap(),
+            view.file_index_generation,
+        )
+    });
+    let filtered = v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            // Do not yield to the executor: every reopen occurs while the first
+            // refresh is still pending, through the real open/close entry points.
+            for _ in 0..8 {
+                view.open_quick_open(window, cx);
+                let popup = view.popup.as_ref().unwrap();
+                assert!(Arc::ptr_eq(&popup.state.filtered, &cached.initial.filtered));
+                assert_eq!(popup.state.state(), crate::state::popup::ListState::Results);
+                view.close_popup(window, cx);
+            }
+            view.open_quick_open(window, cx);
+            assert_eq!(view.file_index_generation, walks + 1, "one in-flight walk");
+            let popup = view.popup.as_mut().unwrap();
+            popup.state.select(2);
+            popup.state.filtered.clone()
+        })
+    });
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        let popup = view.popup.as_ref().unwrap();
+        assert!(Arc::ptr_eq(
+            view.quick_open_index.as_ref().unwrap(),
+            &cached
+        ));
+        assert!(Arc::ptr_eq(&popup.state.filtered, &filtered));
+        assert_eq!(popup.state.selected, Some(2));
+        assert_eq!(
+            popup.files.as_ref().unwrap().request,
+            0,
+            "no redundant match"
+        );
+    });
+}
+
+#[gpui::test]
+fn refresh_started_before_close_updates_the_reopened_session(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_keystrokes("escape");
+    std::fs::write(temp.path().join("a-new-file.ts"), "export {};").unwrap();
+    let selected = v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.open_quick_open(window, cx);
+            view.close_popup(window, cx);
+            view.open_quick_open(window, cx);
+            let popup = view.popup.as_mut().unwrap();
+            popup.state.select(2);
+            popup.state.items[popup.state.filtered[2].index]
+                .text
+                .clone()
+        })
+    });
+    v.run_until_parked();
+    assert!(names(&owner, &v).contains(&"a-new-file.ts".into()));
+    owner.read_with(&v, |view, _| {
+        let popup = &view.popup.as_ref().unwrap().state;
+        assert_eq!(
+            popup.items[popup.filtered[popup.selected.unwrap()].index].text,
+            selected
+        );
+    });
+}
+
 fn query_point(
     owner: &Entity<Foundation>,
     v: &mut VisualTestContext,
