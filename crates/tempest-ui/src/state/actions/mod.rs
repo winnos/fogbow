@@ -84,6 +84,7 @@ pub struct ActionContext {
     pub can_undo: bool,
     pub can_redo: bool,
     pub can_go_back: bool,
+    pub can_go_to_edit: bool,
     pub can_go_forward: bool,
     pub server_ready: bool,
     pub dirty_count: usize,
@@ -248,4 +249,8 @@ fn multiple_carets(c: &ActionContext) -> bool {
 
 fn comment(c: &ActionContext) -> bool {
     text_command(c) && c.has_comment_token
+}
+
+fn last_edit(c: &ActionContext) -> bool {
+    c.can_go_to_edit
 }

@@ -18,9 +18,13 @@ impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
         Self::Transaction(tx)
     }
 }
-type HistoryEdits = std::rc::Rc<
-    std::cell::RefCell<Vec<(DocumentKey, std::ops::Range<usize>, std::ops::Range<usize>)>>,
->;
+pub(crate) struct HistoryEdit {
+    pub key: DocumentKey,
+    pub shifts: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    pub buffer: Buffer,
+    pub byte: usize,
+}
+type HistoryEdits = std::rc::Rc<std::cell::RefCell<Vec<HistoryEdit>>>;
 pub struct Document {
     history_edits: HistoryEdits,
     pub id: DocumentId,
@@ -122,12 +126,26 @@ impl Document {
             self.version += changes as u64;
             self.diagnostics.edited(&records);
             if let Some(key) = self.key() {
-                self.history_edits.borrow_mut().extend(
-                    records
-                        .iter()
-                        .flat_map(|record| record.edits.iter())
-                        .map(|edit| (key.clone(), edit.old_range.clone(), edit.new_range.clone())),
-                );
+                let mut pending = self.history_edits.borrow_mut();
+                for (index, record) in records
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| !r.edits.is_empty())
+                {
+                    pending.push(HistoryEdit {
+                        key: key.clone(),
+                        shifts: record
+                            .edits
+                            .iter()
+                            .map(|edit| (edit.old_range.clone(), edit.new_range.clone()))
+                            .collect(),
+                        buffer: records
+                            .get(index + 1)
+                            .map(|r| r.before.snapshot())
+                            .unwrap_or_else(|| self.buffer.as_ref().unwrap().snapshot()),
+                        byte: record.selections_after.selections[0].head,
+                    });
+                }
             }
             if let Some(pending) = &mut self.lsp_edits {
                 pending.extend(records.iter().filter(|r| !r.edits.is_empty()).cloned());

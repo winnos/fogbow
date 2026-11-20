@@ -832,6 +832,9 @@ impl Foundation {
                 .documents
                 .active()
                 .is_some_and(|d| d.history.can_redo()),
+            can_go_to_edit: !self.history_pending
+                && (self.history.edit_target().is_some()
+                    || !self.documents.history_edits.borrow().is_empty()),
             can_go_back: !self.history_pending
                 && self
                     .history

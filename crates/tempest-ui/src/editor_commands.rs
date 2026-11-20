@@ -14,6 +14,7 @@ enum Command {
     Bracket(ActionId),
     Comment(bool),
     Reindent,
+    LastEdit,
     Edit(EditCommand<'static>),
     Indent(bool),
     CopyReference,
@@ -35,6 +36,7 @@ macro_rules! commands {
     }
 }
 commands! {
+    LastEditLocation => Command::LastEdit,
     ReindentLines => Command::Reindent,
     ToggleComment => Command::Comment(false),
     ToggleBlockComment => Command::Comment(true),
@@ -102,6 +104,9 @@ impl Foundation {
             self.flush_pending_syntax(cx);
         }
         self.commit_composition();
+        if id == ActionId::LastEditLocation {
+            self.focus_editor(window, cx);
+        }
         if !matches!(
             id,
             ActionId::ExpandSelection
@@ -131,6 +136,7 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.commit_composition();
         match command {
+            Command::LastEdit => self.navigate_location(None, cx),
             Command::Reindent => {
                 if let Some(tx) = self.documents.active().and_then(|doc| {
                     let buffer = doc.buffer.as_ref()?;

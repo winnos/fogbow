@@ -82,6 +82,7 @@ macro_rules! action_table {
             ZoomIn, "ZoomIn", "Zoom In", None, key("=", CMD), 2, Some(active), true;
             ZoomOut, "ZoomOut", "Zoom Out", None, key("-", CMD), 2, Some(active), true;
             ActualSize, "ActualSize", "Actual Size", None, key("0", CMD), 2, Some(active), true;
+            LastEditLocation, "LastEditLocation", "Last Edit Location", None, key("backspace", SHIFT | CMD), 2, Some(last_edit), true;
             Back, "Back", "Back", None, key("[", CMD), 1, Some(back), true;
             Forward, "Forward", "Forward", None, key("]", CMD), 1, Some(forward), true;
             GoToDefinition, "GoToDefinition", "Go to Definition", None, key("f12", 0), 1, Some(definition), true;

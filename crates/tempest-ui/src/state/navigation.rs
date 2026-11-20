@@ -80,6 +80,8 @@ pub enum Direction {
 pub struct History {
     locations: Vec<Location>,
     cursor: usize,
+    edit_locations: Vec<Location>,
+    edit_cursor: Option<usize>,
 }
 impl History {
     pub fn edited(
@@ -91,6 +93,7 @@ impl History {
         for location in self
             .locations
             .iter_mut()
+            .chain(self.edit_locations.iter_mut())
             .filter(|location| &location.key == key)
         {
             location.byte = if location.byte < old.start {
@@ -101,6 +104,35 @@ impl History {
                 new.start
             };
         }
+    }
+
+    pub fn record_edit(&mut self, location: Location, buffer: &tempest_text::Buffer) {
+        if self.edit_locations.last().is_some_and(|last| {
+            last.key == location.key
+                && buffer
+                    .byte_to_line(last.byte)
+                    .abs_diff(buffer.byte_to_line(location.byte))
+                    <= 5
+        }) {
+            *self.edit_locations.last_mut().unwrap() = location;
+        } else {
+            self.edit_locations.push(location);
+            if self.edit_locations.len() > 50 {
+                self.edit_locations.remove(0);
+            }
+        }
+        self.edit_cursor = None;
+    }
+    fn edit_index(&self) -> Option<usize> {
+        self.edit_cursor
+            .map(|i| i.saturating_sub(1))
+            .or_else(|| self.edit_locations.len().checked_sub(1))
+    }
+    pub fn edit_target(&self) -> Option<&Location> {
+        self.edit_locations.get(self.edit_index()?)
+    }
+    pub fn visited_edit(&mut self) {
+        self.edit_cursor = self.edit_index();
     }
 
     pub fn jumped(&mut self, origin: Location, target: Location) {

@@ -254,6 +254,7 @@ closed with Escape or a selection.
 | `ZoomIn` | Zoom In | `cmd-=` | Built |
 | `ZoomOut` | Zoom Out | `cmd--` | Built |
 | `ActualSize` | Actual Size | `cmd-0` | Built |
+| `LastEditLocation` | Last Edit Location | `shift-cmd-backspace` | Built |
 | `Back` | Back | `cmd-[` | Built |
 | `Forward` | Forward | `cmd-]` | Built |
 | `GoToDefinition` | Go to Definition | `f12` | Built |
