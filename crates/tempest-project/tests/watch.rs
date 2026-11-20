@@ -418,3 +418,36 @@ fn sustained_unrelated_writes_do_not_delay_a_pending_settings_change() {
     writer.join().unwrap();
     assert_eq!(reload.unwrap().1.as_deref(), Some("{ }"));
 }
+
+#[test]
+fn in_directory_alias_saved_in_place_reloads() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("settings.real.json");
+    fs::write(&target, "{}").unwrap();
+    std::os::unix::fs::symlink("settings.real.json", directory.path().join("settings.json"))
+        .unwrap();
+    let (_watcher, receiver) = watch(directory.path());
+    while receiver.recv_timeout(Duration::from_millis(600)).is_ok() {}
+    fs::write(&target, r#"{"editor.fontSize":22}"#).unwrap();
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(5)).unwrap().1,
+        Some(r#"{"editor.fontSize":22}"#.into())
+    );
+}
+
+#[test]
+fn in_directory_alias_saved_by_atomic_rename_reloads() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("keys.real.json");
+    fs::write(&target, "[]").unwrap();
+    // A second hop ending inside the watched directory must also be polled.
+    std::os::unix::fs::symlink("keys.real.json", directory.path().join("current.json")).unwrap();
+    std::os::unix::fs::symlink("current.json", directory.path().join("keymap.json")).unwrap();
+    let (_watcher, receiver) = watch_results(directory.path());
+    await_snapshot(&receiver, ("", "[]"));
+    while receiver.recv_timeout(Duration::from_millis(600)).is_ok() {}
+    let staged = directory.path().join("keys.stage");
+    fs::write(&staged, "[ ]").unwrap();
+    fs::rename(staged, target).unwrap();
+    await_snapshot(&receiver, ("", "[ ]"));
+}

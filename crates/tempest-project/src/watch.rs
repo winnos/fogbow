@@ -82,9 +82,11 @@ impl ConfigWatcher {
                     let now = Instant::now();
                     if now >= next_poll {
                         let next = snapshots(&directory);
-                        if targets.iter().zip(&next).any(|(old, new)| {
-                            (old.external(&directory) || new.external(&directory)) && old != new
-                        }) {
+                        if targets
+                            .iter()
+                            .zip(&next)
+                            .any(|(old, new)| (old.symlink || new.symlink) && old != new)
+                        {
                             pending.get_or_insert(now + DEBOUNCE);
                         }
                         next_poll = now + POLL;
@@ -126,16 +128,11 @@ fn relevant(directory: &Path, event: &Event) -> bool {
 
 #[derive(Eq, PartialEq)]
 struct Target {
+    symlink: bool,
     target: PathBuf,
     modified: Option<SystemTime>,
     size: Option<u64>,
     missing_directory: bool,
-}
-
-impl Target {
-    fn external(&self, directory: &Path) -> bool {
-        self.target.parent() != Some(directory)
-    }
 }
 
 fn snapshots(directory: &Path) -> [Target; 2] {
@@ -147,6 +144,7 @@ fn snapshots(directory: &Path) -> [Target; 2] {
         let metadata = std::fs::metadata(&path).ok();
         let missing_directory = target.parent().is_some_and(|parent| !parent.is_dir());
         Target {
+            symlink: path.is_symlink(),
             target,
             modified: metadata
                 .as_ref()
