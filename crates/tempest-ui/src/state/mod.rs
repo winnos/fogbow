@@ -37,3 +37,5 @@ pub mod recent;
 pub mod settings;
 pub mod syntax;
 pub mod trust;
+
+pub mod occurrences;

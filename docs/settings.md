@@ -215,6 +215,10 @@ closed with Escape or a selection.
 | `AddCaretAbove` | Add Caret Above | `alt-cmd-up` | Built |
 | `AddCaretBelow` | Add Caret Below | `alt-cmd-down` | Built |
 | `AddCaretsToLineEnds` | Add Carets to Line Ends | `alt-shift-i` | Built |
+| `SelectNextOccurrence` | Select Next Occurrence | `cmd-d` | Built |
+| `SelectAllOccurrences` | Select All Occurrences | `shift-cmd-l` | Built |
+| `UnselectLastOccurrence` | Unselect Last Occurrence | `cmd-u` | Built |
+| `SkipOccurrence` | Skip Occurrence | `Unbound` | Built |
 | `Find` | Find… | `cmd-f` | Not built |
 | `FindNext` | Find Next | `cmd-g` | Not built |
 | `Replace` | Replace… | `alt-cmd-f` | Not built |

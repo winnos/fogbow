@@ -713,3 +713,218 @@ fn cap_note_clears_on_the_next_selection_change(cx: &mut TestAppContext) {
     v.simulate_keystrokes("escape");
     assert!(v.debug_bounds("selection-cap-note").is_none());
 }
+
+#[gpui::test]
+fn first_cmd_d_selects_the_word_under_the_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id id xid");
+    v.simulate_keystrokes("cmd-d");
+    assert_eq!(caret_set(&o, &v), vec![Selection { anchor: 0, head: 2 }]);
+}
+#[gpui::test]
+fn second_cmd_d_adds_the_next_whole_word_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id xid id");
+    v.simulate_keystrokes("cmd-d cmd-d");
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![
+            Selection { anchor: 7, head: 9 },
+            Selection { anchor: 0, head: 2 }
+        ]
+    );
+}
+#[gpui::test]
+fn cmd_d_from_a_selection_matches_inside_words(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id xid id");
+    o.update(&mut v, |s, cx| {
+        s.select_at(0, false, false, cx);
+        s.select_at(2, true, false, cx);
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-d");
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![
+            Selection { anchor: 4, head: 6 },
+            Selection { anchor: 0, head: 2 }
+        ]
+    );
+}
+#[gpui::test]
+fn cmd_d_wraps_and_stops_when_every_match_is_selected(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id id id");
+    o.update(&mut v, |s, cx| s.select_at(3, false, false, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-d cmd-d cmd-d");
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![
+            Selection { anchor: 0, head: 2 },
+            Selection { anchor: 3, head: 5 },
+            Selection { anchor: 6, head: 8 }
+        ]
+    );
+    let before = caret_set(&o, &v);
+    v.simulate_keystrokes("cmd-d");
+    assert_eq!(caret_set(&o, &v), before);
+}
+#[gpui::test]
+fn skip_moves_the_newest_selection_to_the_next_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id id id");
+    v.simulate_keystrokes("cmd-d cmd-d");
+    v.dispatch_action(actions::SkipOccurrence);
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![
+            Selection { anchor: 6, head: 8 },
+            Selection { anchor: 0, head: 2 }
+        ]
+    );
+}
+#[gpui::test]
+fn unselect_last_removes_the_newest_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id id id");
+    o.update(&mut v, |s, cx| s.select_at(3, false, false, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-d cmd-d cmd-d cmd-u");
+    assert_eq!(
+        caret_set(&o, &v),
+        vec![
+            Selection { anchor: 6, head: 8 },
+            Selection { anchor: 3, head: 5 }
+        ]
+    );
+}
+#[gpui::test]
+fn select_all_occurrences_at_the_cap_reports_it(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "id ".repeat(1002).as_bytes());
+    v.simulate_keystrokes("shift-cmd-l");
+    assert_eq!(caret_set(&o, &v).len(), 1000);
+    assert!(v.debug_bounds("selection-cap-note").is_some());
+}
+#[gpui::test]
+fn typing_after_three_cmd_d_renames_all_three(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id id id");
+    v.simulate_keystrokes("cmd-d cmd-d cmd-d");
+    v.simulate_input("name");
+    assert_eq!(state(&o, &v).0, "name name name");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "n n n");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "id id id");
+}
+#[test]
+fn match_across_a_rope_chunk_border_is_found() {
+    let buffer = tempest_text::Buffer::new(&"a".repeat(5000));
+    let seam = buffer
+        .chunks(0..buffer.len_bytes())
+        .unwrap()
+        .next()
+        .unwrap()
+        .len();
+    assert!(seam < buffer.len_bytes());
+    let mut set = tempest_text::SelectionSet {
+        selections: vec![Selection {
+            anchor: 0,
+            head: seam + 1,
+        }],
+    };
+    let session = crate::state::occurrences::Session::start(&buffer, &mut set).unwrap();
+    let first = session
+        .matches(&buffer, 0..buffer.len_bytes())
+        .next()
+        .unwrap();
+    assert!(first.start < seam && first.end > seam);
+    assert_eq!(first, 0..seam + 1);
+}
+#[test]
+fn vietnamese_word_tiếng_is_matched_by_grapheme() {
+    let text = "tiếng tiếngViệt tiếng tiếng tiếng";
+    let buffer = tempest_text::Buffer::new(text);
+    let mut set = tempest_text::SelectionSet::caret(0);
+    let session = crate::state::occurrences::Session::start(&buffer, &mut set).unwrap();
+    let matches: Vec<_> = session.matches(&buffer, 0..buffer.len_bytes()).collect();
+    assert_eq!(
+        matches,
+        vec![
+            0.."tiếng".len(),
+            "tiếng tiếngViệt ".len().."tiếng tiếngViệt tiếng".len()
+        ]
+    );
+    let mut set = tempest_text::SelectionSet::caret("tiếng tiếngViệt tiếng ".len());
+    let session = crate::state::occurrences::Session::start(&buffer, &mut set).unwrap();
+    assert_eq!(session.matches(&buffer, 0..buffer.len_bytes()).count(), 2);
+}
+#[gpui::test]
+fn occurrence_highlight_covers_unselected_matches_in_view_only(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(
+        cx,
+        format!("id xid id\n{}id", "other\n".repeat(1000)).as_bytes(),
+    );
+    v.simulate_keystrokes("cmd-d");
+    v.update(|window, app| {
+        let ink =
+            crate::theme_adapter::color(app.global::<ThemeAdapter>().theme.color.editor_occurrence);
+        assert_eq!(
+            window
+                .painted_quads()
+                .iter()
+                .filter(|q| q.background == ink.into())
+                .count(),
+            1
+        );
+    });
+    o.read_with(&v, |s, _| assert!(s.occurrence_session().is_some()));
+}
+#[gpui::test]
+fn occurrence_box_uses_the_fill_and_border_tokens(cx: &mut TestAppContext) {
+    let (_t, _o, mut v) = setup(cx, b"id id");
+    v.simulate_keystrokes("cmd-d");
+    v.update(|window, app| {
+        let a = app.global::<ThemeAdapter>();
+        let ink = crate::theme_adapter::color(a.theme.color.editor_occurrence);
+        let boxes: Vec<_> = window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| q.background == ink.into())
+            .collect();
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(
+            boxes[0].border_color,
+            crate::theme_adapter::color(a.theme.color.editor_occurrence_border)
+        );
+        assert_eq!(
+            boxes[0].border_widths.top,
+            (a.scales.border.hairline * window.scale_factor()).into()
+        );
+        assert_eq!(
+            boxes[0].corner_radii.top_left,
+            (a.scales.radius.xs * window.scale_factor()).into()
+        );
+    });
+}
+#[gpui::test]
+fn moving_the_caret_ends_the_occurrence_session(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id id");
+    v.simulate_keystrokes("cmd-d left right");
+    o.read_with(&v, |s, _| assert!(s.occurrence_session().is_none()));
+    v.update(|window, app| {
+        let ink =
+            crate::theme_adapter::color(app.global::<ThemeAdapter>().theme.color.editor_occurrence);
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .all(|q| q.background != ink.into())
+        );
+    });
+}
+#[gpui::test]
+fn typing_ends_the_occurrence_session(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"id id");
+    v.simulate_keystrokes("cmd-d");
+    v.simulate_input("name");
+    o.read_with(&v, |s, _| {
+        assert!(s.occurrences.is_none());
+        assert!(s.occurrence_session().is_none());
+    });
+}

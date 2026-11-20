@@ -55,6 +55,12 @@ pub fn read_keymap(
 }
 
 pub struct Foundation {
+    pub(crate) occurrences: Option<(
+        u64,
+        u64,
+        tempest_text::SelectionSet,
+        crate::state::occurrences::Session,
+    )>,
     pub(crate) config_directory: Option<PathBuf>,
     config_watcher: Option<tempest_project::watch::ConfigWatcher>,
     _config_watch_task: Option<Task<()>>,
@@ -136,6 +142,7 @@ impl Foundation {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut shell = Self {
+            occurrences: None,
             config_directory: None,
             config_watcher: None,
             _config_watch_task: None,

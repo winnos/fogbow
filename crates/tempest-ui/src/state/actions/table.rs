@@ -48,6 +48,10 @@ macro_rules! action_table {
             AddCaretAbove, "AddCaretAbove", "Add Caret Above", None, key("up", ALT | CMD), 2, Some(caret_command), true;
             AddCaretBelow, "AddCaretBelow", "Add Caret Below", None, key("down", ALT | CMD), 2, Some(caret_command), true;
             AddCaretsToLineEnds, "AddCaretsToLineEnds", "Add Carets to Line Ends", None, key("i", ALT | SHIFT), 2, Some(caret_command), true;
+            SelectNextOccurrence, "SelectNextOccurrence", "Select Next Occurrence", None, key("d", CMD), 2, Some(caret_command), true;
+            SelectAllOccurrences, "SelectAllOccurrences", "Select All Occurrences", None, key("l", SHIFT | CMD), 2, Some(caret_command), true;
+            UnselectLastOccurrence, "UnselectLastOccurrence", "Unselect Last Occurrence", None, key("u", CMD), 2, Some(multiple_carets), true;
+            SkipOccurrence, "SkipOccurrence", "Skip Occurrence", None, None, 2, Some(caret_command), true;
             Find, "Find", "Find…", Some("Find"), key("f", CMD), 2, None, true;
             FindNext, "FindNext", "Find Next", None, key("g", CMD), 2, None, true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, None, true;

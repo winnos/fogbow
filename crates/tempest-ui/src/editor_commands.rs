@@ -12,6 +12,7 @@ enum Command {
     Edit(EditCommand<'static>),
     Indent,
     Carets(ActionId),
+    Occurrences(ActionId),
 }
 macro_rules! commands {
     ($($id:ident => $command:expr,)*) => {
@@ -27,6 +28,10 @@ macro_rules! commands {
     }
 }
 commands! {
+    SelectNextOccurrence => Command::Occurrences(ActionId::SelectNextOccurrence),
+    SelectAllOccurrences => Command::Occurrences(ActionId::SelectAllOccurrences),
+    UnselectLastOccurrence => Command::Occurrences(ActionId::UnselectLastOccurrence),
+    SkipOccurrence => Command::Occurrences(ActionId::SkipOccurrence),
     CollapseSelections => Command::Carets(ActionId::CollapseSelections),
     AddCaretAbove => Command::Carets(ActionId::AddCaretAbove),
     AddCaretBelow => Command::Carets(ActionId::AddCaretBelow),
@@ -80,6 +85,7 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.commit_composition();
         match command {
+            Command::Occurrences(id) => self.select_occurrences(id, cx),
             Command::Carets(id) => self.change_carets(id, cx),
             Command::Move(movement, extend) => {
                 if let Some(doc) = self
@@ -202,6 +208,58 @@ impl Foundation {
             self.input.goal = goal.map(|g| vec![Some(g); doc.selections.selections.len()]);
         }
         self.reset_caret(cx);
+        if capped {
+            self.note_selection_cap();
+        }
+    }
+    pub(crate) fn occurrence_session(&self) -> Option<&crate::state::occurrences::Session> {
+        let (id, version, selections, session) = self.occurrences.as_ref()?;
+        let doc = self.documents.active()?;
+        (doc.id == *id
+            && doc.version == *version
+            && doc.selections == *selections
+            && self.composition().is_none())
+        .then_some(session)
+    }
+    fn select_occurrences(&mut self, id: ActionId, cx: &mut Context<Self>) {
+        use crate::state::occurrences::{Command, Session};
+        let mut session = self.occurrence_session().cloned();
+        let mut capped = false;
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            && let Some(buffer) = &doc.buffer
+        {
+            let first_word = session.is_none() && doc.selections.selections[0].is_empty();
+            if session.is_none() {
+                session = Session::start(buffer, &mut doc.selections);
+            }
+            if let Some(session) = &mut session {
+                if id == ActionId::SelectNextOccurrence {
+                    session.highlight = true;
+                }
+                let command = match id {
+                    ActionId::SelectNextOccurrence => Command::Next,
+                    ActionId::SelectAllOccurrences => Command::All,
+                    ActionId::SkipOccurrence => Command::Skip,
+                    ActionId::UnselectLastOccurrence => Command::Unselect,
+                    _ => unreachable!(),
+                };
+                if !(first_word && id == ActionId::SelectNextOccurrence) {
+                    capped = session.run(buffer, &mut doc.selections, command);
+                }
+            }
+            doc.history.break_group();
+            doc.viewport.borrow_mut().reveal_caret = true;
+        }
+        self.input.goal = None;
+        self.reset_caret(cx);
+        self.occurrences = session.and_then(|session| {
+            self.documents
+                .active()
+                .map(|doc| (doc.id, doc.version, doc.selections.clone(), session))
+        });
         if capped {
             self.note_selection_cap();
         }

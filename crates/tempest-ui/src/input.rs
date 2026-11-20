@@ -92,6 +92,9 @@ impl Foundation {
     }
     pub(crate) fn reset_caret(&mut self, cx: &mut Context<Self>) {
         self.navigation.invalidate();
+        if self.occurrences.is_some() && self.occurrence_session().is_none() {
+            self.occurrences = None;
+        }
         if self
             .input
             .selection_cap

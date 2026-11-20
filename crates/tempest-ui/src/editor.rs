@@ -22,6 +22,7 @@ pub(crate) struct EditorElement {
     document: DocumentId,
     buffer: Buffer,
     selections: SelectionSet,
+    occurrences: Option<crate::state::occurrences::Session>,
     viewport: Rc<RefCell<Viewport>>,
     focused: bool,
     caret_visible: bool,
@@ -149,6 +150,10 @@ impl Foundation {
             document: doc.id,
             buffer,
             selections,
+            occurrences: self
+                .occurrence_session()
+                .filter(|session| session.highlight)
+                .cloned(),
             viewport: doc.viewport.clone(),
             focused,
             caret_visible: self.caret_visible(cx),
@@ -802,8 +807,35 @@ impl Element for EditorElement {
                     |window| {
                         let bytes = layout.rows.first().map_or(0, |r| r.start)
                             ..layout.rows.last().map_or(0, |r| r.start + r.len + 1);
-                        let visible = visible_selections(&self.selections, bytes);
-                        for &(primary, selected) in &visible {
+                        let visible = visible_selections(&self.selections, bytes.clone());
+                        let occurrences =
+                            self.occurrences.as_ref().map_or_else(Vec::new, |session| {
+                                session.visible_matches(&self.buffer, bytes, &self.selections)
+                            });
+                        let boxes = occurrences.into_iter().map(|range| {
+                            (
+                                range,
+                                c.editor_occurrence,
+                                s.border.hairline,
+                                c.editor_occurrence_border,
+                            )
+                        });
+                        let selections = visible.iter().map(|&(primary, selected)| {
+                            (
+                                selected.range(),
+                                match (primary, self.focused) {
+                                    (true, true) => c.editor_selection,
+                                    (true, false) => c.editor_selection_inactive,
+                                    (false, true) => c.editor_selection_secondary,
+                                    (false, false) => c.editor_selection_secondary_inactive,
+                                },
+                                s.space.step_0,
+                                c.editor_selection,
+                            )
+                        });
+                        for (range, background, border_width, border_color) in
+                            boxes.chain(selections)
+                        {
                             for row in &layout.rows {
                                 let y = origin.y
                                     + length(
@@ -812,7 +844,6 @@ impl Element for EditorElement {
                                     );
                                 let x = text_left - length(scroll_x);
                                 let end = self.buffer.line_to_byte(row.index + 1);
-                                let range = selected.range();
                                 if range.start < end && range.end > row.start {
                                     let left = length(row.x_for_byte(
                                         range.start.saturating_sub(row.start).min(row.len),
@@ -835,14 +866,9 @@ impl Element for EditorElement {
                                             ),
                                         ),
                                         length(s.radius.xs),
-                                        color(match (primary, self.focused) {
-                                            (true, true) => c.editor_selection,
-                                            (true, false) => c.editor_selection_inactive,
-                                            (false, true) => c.editor_selection_secondary,
-                                            (false, false) => c.editor_selection_secondary_inactive,
-                                        }),
-                                        length(s.space.step_0),
-                                        color(c.editor_selection),
+                                        color(background),
+                                        length(border_width),
+                                        color(border_color),
                                         BorderStyle::Solid,
                                     ));
                                 }
