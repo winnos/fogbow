@@ -1135,3 +1135,90 @@ fn refreshed_index_for_unchanged_query_keeps_the_selected_file(cx: &mut TestAppC
         );
     });
 }
+
+fn query_point(
+    owner: &Entity<Foundation>,
+    v: &mut VisualTestContext,
+    utf16: usize,
+) -> gpui::Point<gpui::Pixels> {
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.bounds_for_range(utf16..utf16, view.input.line_bounds.unwrap(), window, cx)
+                .unwrap()
+                .origin
+        })
+    })
+}
+#[gpui::test]
+fn query_mouse_click_and_drag_select_unicode_after_horizontal_scroll(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton};
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("😀tie\u{302}\u{301}ng abc");
+    let start = query_point(&owner, &mut v, 2);
+    let end = query_point(&owner, &mut v, 7);
+    v.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.line_input.as_ref().unwrap().selections.selections[0].head,
+            "😀".len()
+        )
+    });
+    v.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.line_input.as_ref().unwrap().selections.selections[0].range(),
+            "😀".len().."😀tie\u{302}\u{301}".len()
+        );
+    });
+    v.simulate_keystrokes("cmd-a");
+    let text = format!("{}😀tiếng", "wide ".repeat(100));
+    v.simulate_input(&text);
+    let at = query_point(&owner, &mut v, text.encode_utf16().count() - 3);
+    v.simulate_click(at, Modifiers::default());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.line_input.as_ref().unwrap().selections.selections[0].head,
+            text.len() - "ếng".len()
+        );
+        assert_eq!(view.documents.active().unwrap().version, 0);
+    });
+}
+
+#[gpui::test]
+fn query_double_click_selects_a_unicode_word_and_shift_click_extends(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent};
+    let (_temp, owner, mut v) = setup(cx, b"original");
+    palette(&mut v);
+    v.simulate_input("😀 tiếng Việt");
+    let at = query_point(&owner, &mut v, 5);
+    v.simulate_event(MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    v.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.line_input.as_ref().unwrap().selections.selections[0].range(),
+            "😀 ".len().."😀 tiếng".len()
+        )
+    });
+    let at = query_point(&owner, &mut v, "😀 tiếng Việt".encode_utf16().count());
+    v.simulate_click(
+        at,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.line_input.as_ref().unwrap().selections.selections[0].range(),
+            "😀 ".len().."😀 tiếng Việt".len()
+        )
+    });
+}

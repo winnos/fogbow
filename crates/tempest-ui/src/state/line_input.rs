@@ -72,6 +72,43 @@ impl LineInput {
         };
         self.history.break_group();
     }
+    pub fn select_pointer(&mut self, byte: usize, extend: bool, clicks: usize) {
+        use unicode_segmentation::UnicodeSegmentation;
+        let text = self.buffer.serialize();
+        let byte = text
+            .grapheme_indices(true)
+            .map(|(start, _)| start)
+            .chain(std::iter::once(text.len()))
+            .take_while(|start| *start <= byte)
+            .last()
+            .unwrap_or(0);
+        let selection = if clicks >= 3 {
+            tempest_text::Selection {
+                anchor: 0,
+                head: text.len(),
+            }
+        } else if clicks == 2 {
+            let range =
+                tempest_text::word_range_at_offset(&self.buffer, byte).expect("valid query hit");
+            tempest_text::Selection {
+                anchor: range.start,
+                head: range.end,
+            }
+        } else {
+            tempest_text::Selection {
+                anchor: if extend {
+                    self.selections.selections[0].anchor
+                } else {
+                    byte
+                },
+                head: byte,
+            }
+        };
+        self.selections = SelectionSet {
+            selections: vec![selection],
+        };
+        self.history.break_group();
+    }
     pub fn replay(&mut self, redo: bool) -> bool {
         let records = if redo {
             self.history.redo(&mut self.buffer, &mut self.selections)

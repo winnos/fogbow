@@ -19,6 +19,7 @@ pub(crate) struct Session {
     pub tabs: Option<TabSession>,
     scroll: UniformListScrollHandle,
     query_scroll: Cell<f32>,
+    pub query_dragging: bool,
 }
 pub(crate) struct TabSession {
     pub ids: Vec<crate::state::documents::DocumentId>,
@@ -33,6 +34,25 @@ pub(crate) struct FileSession {
     pub request: u64,
 }
 impl Foundation {
+    pub(crate) fn query_pointer(
+        &mut self,
+        position: Point<Pixels>,
+        extend: bool,
+        clicks: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(utf16) = self.character_index_for_point(position, window, cx) else {
+            return;
+        };
+        self.commit_composition();
+        if let Some(input) = &mut self.line_input {
+            let byte = input.buffer.utf16_offset_to_byte(utf16);
+            input.select_pointer(byte, extend, clicks);
+        }
+        self.reset_caret(cx);
+    }
+
     pub fn picker_ready(&self) -> bool {
         self.popup.as_ref().is_some_and(|popup| {
             popup
@@ -60,6 +80,7 @@ impl Foundation {
             files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
+            query_dragging: false,
         });
         cx.notify();
     }
@@ -129,6 +150,7 @@ impl Foundation {
             }),
             scroll,
             query_scroll: Cell::default(),
+            query_dragging: false,
         });
         cx.notify();
     }
@@ -184,6 +206,7 @@ impl Foundation {
             }),
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
+            query_dragging: false,
         });
         cx.notify();
     }
@@ -199,6 +222,7 @@ impl Foundation {
             files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
+            query_dragging: false,
         });
         cx.notify();
     }
@@ -278,6 +302,7 @@ impl Foundation {
             }),
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
+            query_dragging: false,
         });
         self.file_index_generation += 1;
         let index_generation = self.file_index_generation;
@@ -643,6 +668,22 @@ impl Foundation {
                     .border_b(length(s.border.hairline))
                     .border_color(color(c.border_default))
                     .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.query_pointer(
+                                event.position,
+                                event.modifiers.shift,
+                                event.click_count,
+                                window,
+                                cx,
+                            );
+                            if let Some(popup) = &mut this.popup {
+                                popup.query_dragging = true;
+                            }
+                        }),
+                    )
                     .child(self.line_input_element(cx))
             }))
             .child(

@@ -828,8 +828,17 @@ impl Render for Foundation {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if this.dialog.is_some() {
+                    return;
+                }
+                if event.pressed_button == Some(MouseButton::Left)
+                    && this
+                        .popup
+                        .as_ref()
+                        .is_some_and(|popup| popup.query_dragging)
+                {
+                    this.query_pointer(event.position, true, 1, window, cx);
                     return;
                 }
                 if event.pressed_button.is_some() {
@@ -845,6 +854,14 @@ impl Render for Foundation {
                     .target_at(event.position.x.into(), event.position.y.into());
                 this.hover_tooltip(id.as_deref(), cx);
             }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if let Some(popup) = &mut this.popup {
+                        popup.query_dragging = false;
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
