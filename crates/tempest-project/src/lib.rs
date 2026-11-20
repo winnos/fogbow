@@ -5,7 +5,7 @@ mod directory;
 
 pub use directory::{DirectoryEntry, DirectoryProfile, list_dir, list_dir_profiled};
 mod index;
-pub use index::index_files;
+pub use index::{index_files, index_files_with_skipped};
 
 mod file;
 

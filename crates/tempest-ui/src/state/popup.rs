@@ -333,6 +333,7 @@ pub fn palette(
 
 /// Built off-thread. The empty-query result is retained for immediate reopen.
 pub struct Files {
+    pub skipped: usize,
     pub root: PathBuf,
     pub paths: Vec<PathBuf>,
     pub initial: Popup,
@@ -347,6 +348,7 @@ impl Files {
             })
             .collect();
         Self {
+            skipped: 0,
             root,
             paths,
             initial: Popup::new(items, max_visible),

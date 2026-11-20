@@ -107,7 +107,6 @@ fn index_keeps_a_decomposed_filename_byte_for_byte() {
 }
 
 #[test]
-#[ignore = "bug: one unreadable subdirectory makes index_files fail for the whole project"]
 fn index_skips_an_unreadable_directory_and_lists_the_rest() {
     use std::os::unix::fs::PermissionsExt;
     let root = TestDirectory::new();
@@ -118,4 +117,17 @@ fn index_skips_an_unreadable_directory_and_lists_the_rest() {
     let result = index_files(&root.0);
     fs::set_permissions(root.0.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(result.unwrap(), [PathBuf::from("kept.ts")]);
+}
+
+#[test]
+fn index_reports_skipped_entries_but_root_open_failure_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = TestDirectory::new();
+    fs::create_dir(root.0.join("locked")).unwrap();
+    fs::set_permissions(root.0.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    let result = tempest_project::index_files_with_skipped(&root.0);
+    let root_result = index_files(root.0.join("locked"));
+    fs::set_permissions(root.0.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(result.unwrap(), (vec![], 1));
+    assert!(root_result.is_err());
 }

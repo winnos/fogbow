@@ -1093,3 +1093,16 @@ fn closing_the_selected_tab_while_the_switcher_is_open_keeps_a_live_tab_active(
         assert_ne!(active.name(), "store.ts");
     });
 }
+
+#[gpui::test]
+fn quick_open_shows_one_muted_unreadable_note_and_keeps_readable_files(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let (temp, owner, mut v) = quick_setup(cx);
+    let locked = temp.path().join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    quick(&mut v);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(names(&owner, &v).contains(&"src/store.ts".into()));
+    assert!(v.debug_bounds("picker-unreadable-note").is_some());
+}

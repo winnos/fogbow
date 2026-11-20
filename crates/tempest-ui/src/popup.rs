@@ -286,8 +286,11 @@ impl Foundation {
             let indexed = cx
                 .background_executor()
                 .spawn(async move {
-                    tempest_project::index_files(&root)
-                        .map(|paths| Arc::new(Files::new(root, paths, max)))
+                    tempest_project::index_files_with_skipped(&root).map(|(paths, skipped)| {
+                        let mut files = Files::new(root, paths, max);
+                        files.skipped = skipped;
+                        Arc::new(files)
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -758,6 +761,23 @@ impl Foundation {
                             ),
                     ),
             );
+        let panel = panel.children(popup.files.as_ref().and_then(|files| {
+            let skipped = files.index.as_ref()?.skipped;
+            (skipped > 0).then(|| {
+                div()
+                    .id("picker-unreadable-note")
+                    .debug_selector(|| "picker-unreadable-note".into())
+                    .px(length(s.metric.menu_row_padding_x))
+                    .h(length(s.metric.picker_row_height))
+                    .flex()
+                    .items_center()
+                    .text_color(color(c.text_muted))
+                    .child(format!(
+                        "{skipped} {} could not be read",
+                        if skipped == 1 { "entry" } else { "entries" }
+                    ))
+            })
+        }));
         Some(
             div()
                 .id("picker-overlay")
