@@ -367,3 +367,105 @@ in `readings-informational-subset.json`. The runner and its complete failure
 output are preserved as `run-functional-perf.py` and `221-functional.log` in the
 evidence directory. The interrupted command returned 1; it is not a completed
 full-batch result.
+
+## PR-3 record — 2026-11-21, formal batches NOT RUN
+
+The formal three-batch record remains deferred under the standing manual-session
+decision. The required **DELL P2425H main at 100 Hz is unavailable**: the actual
+main display is **GIGABYTE G24F, 1920×1080 at 60 Hz, scale 1×**; the other online
+display is DELL P2419H at 60 Hz. No display setting, target or fixture pin was
+changed. The controlled protocol above requires the 100 Hz display; functional
+runs on this 60 Hz display cannot establish formal target acceptance.
+
+Release source: `c92387c5bebafbc1bbc276a03d08de0bd912eb19`. Frozen binary
+identity for this evidence set, SHA-256:
+`9f1c706cd077f61b4db16c30b78d2ceefc61cc7a509c31b0dc13246abc5ee3c6`.
+The same unchanged `target/release/tempest` produced the PR-3 screenshots and
+the informational caret run below. Native scripts built no application binary.
+Its hash was checked before and after the native work. The evidence and display
+inventory are preserved under
+`<plans>/reports/cook-b20-evidence/`.
+
+| Formal batch | Required command | Preflight load1 | Status / reason |
+|---|---|---:|---|
+| pr3-a | `scripts/perf.sh pr3-a` | 87.83 | NOT RUN — required 100 Hz main display unavailable; not launched |
+| pr3-b | `scripts/perf.sh pr3-b` | 87.83 | NOT RUN — required 100 Hz main display unavailable; not launched |
+| pr3-c | `scripts/perf.sh pr3-c` | 87.83 | NOT RUN — required 100 Hz main display unavailable; not launched |
+
+These are preflight machine snapshots, not attempted-batch readings. HID idle
+was 1089.43–1089.57 seconds, so idle eligibility alone did not supply the required
+display. `formal-perf-preflight.json` retains each slot, reason, time, load and
+the binary hash. No comparator table exists for these unlaunched slots. The
+one complete three-batch re-run allowance remains unused.
+
+### PR-3 formal measurement slots
+
+All limits are unchanged. No measurement or verdict is inferred for an
+unlaunched slot, including the two informational phases.
+
+| Metric | Limit / role | pr3-a | pr3-b | pr3-c |
+|---|---|---|---|---|
+| folder_interactive | 400 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_over_sample | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_listings_before_interactive | 1 count | NOT RUN | NOT RUN | NOT RUN |
+| huge_directory_expand | 250 ms | NOT RUN | NOT RUN | NOT RUN |
+| input_frame_max | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_open | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| minified_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| huge_open | 800 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_coloured | 3000 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_coloured | 10000 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_max | 20 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_ticks_missed | 1 percent | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident | 300 MB | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident_over_sample | 30 MB | NOT RUN | NOT RUN | NOT RUN |
+| source_tabs_resident | 700 MB | NOT RUN | NOT RUN | NOT RUN |
+| performance_tabs_resident | 1200 MB | NOT RUN | NOT RUN | NOT RUN |
+| closed_tabs_resident_over_idle | 100 MB | NOT RUN | NOT RUN | NOT RUN |
+| tsserver_memory_default | 4096 MB | NOT RUN | NOT RUN | NOT RUN |
+| keystroke_submitted_p95 | 10 ms; physical-key evidence separate | NOT RUN | NOT RUN | NOT RUN |
+| palette_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_results_p95 | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| multi_caret_keystroke_p95 | 10 ms; phase 1 | NOT RUN | NOT RUN | NOT RUN |
+| occurrence_caret_keystroke_p95 | Informational; phase 2 | NOT RUN | NOT RUN | NOT RUN |
+| capped_caret_keystroke_p95 | Informational; investigate above 50 ms; phase 3 | NOT RUN | NOT RUN | NOT RUN |
+
+The 100-caret row's required 3/3 decision, all three picker-row decisions and
+M1 no-regression are **not evaluated**. When the formal set runs, phase 1 must
+retain 100 live selections and at least 100 submitted samples in each batch;
+its p95 and the picker rows must meet their limits in all three. A row met in
+all three M1 batches must not miss in at least two current batches. Report the
+existing M1 misses (`input_frame_max`, all three scroll rows and
+`closed_tabs_resident_over_idle`) without gating them as new regressions.
+Preserve all attempts and comparator tables; if a gated row still fails after
+the one full re-run, stop and hand back all six tables. No target is relaxed.
+
+### PR-3 informational caret run on the available display
+
+`scripts/perf.sh pr3-b20-info perf-carets` exited 0 on the same binary, using
+the clean large fixture at `c63de15a992d37f0d6cec03ac7631872838602cb` and isolated
+scene configuration. Both native launches reported **16.666667 ms** refresh,
+consistent with the actual 60 Hz main display, and completed without a runner
+foreground-loss, submission or sample-integrity error. Warm/read starting
+load1 was **66.04 / 83.85**. This is an informational scenario-only run;
+it supplies none of the three formal slots above.
+
+| Phase | Live selection count | Submitted samples | Warm-second p95 |
+|---|---:|---:|---:|
+| 100 consecutive carets | 100 | 100 | 6.036583 ms |
+| Occurrence selections | 100 | 100 | 2.900583 ms |
+| Select all occurrences, capped | 1000 | 50 | 7.366292 ms |
+
+The capped informational value is below the 50 ms investigation threshold.
+The native raw logs, LSP traces, machine snapshots and original comparator
+table remain in `target/perf/pr3-b20-info/` and `target/perf/pr3-b20-info.txt`,
+with byte-for-byte evidence copies and `perf-info-audit.json` in the evidence
+directory. The comparator's generic `not built yet` cells mean those scenarios
+were not selected for this run; they provide no picker or M1 measurement.
+
+Physical-key p95, Gõ Nhanh/Telex behavior, formal performance acceptance and the
+CP-3B user verdict remain **pending-user**. The visual/input checklist and the
+separate gate before PR-4 are in [the PR-3 visual record](visual-review.md#pr-3-multi-caret-review--2026-11-21).
