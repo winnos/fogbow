@@ -4,7 +4,7 @@ use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
     sync::mpsc::{self, RecvTimeoutError, Sender},
-    thread::{self, JoinHandle},
+    thread,
     time::Duration,
 };
 
@@ -33,33 +33,47 @@ enum Message {
 
 pub struct ConfigWatcher {
     sender: Sender<Message>,
-    worker: Option<JoinHandle<()>>,
 }
 
 impl ConfigWatcher {
-    /// The callback runs off the UI thread after a quiet period, once per changed file.
+    /// Setup, callbacks and teardown run on a worker; dropping only requests stop.
+    /// The first callback reports setup errors or both files after registration,
+    /// closing the startup read/watch gap. Later changes follow a quiet period.
     pub fn new(
         directory: &Path,
         mut reload: impl FnMut(notify::Result<Vec<ConfigFile>>) + Send + 'static,
     ) -> notify::Result<Self> {
-        std::fs::create_dir_all(directory)?;
-        let directory = directory.canonicalize()?;
+        let directory = directory.to_owned();
         let (sender, receiver) = mpsc::channel();
         let events = sender.clone();
-        let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
-            let message = match result {
-                Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,
-                Ok(event) => Message::Event(event),
-                Err(error) => Message::Error(error),
-            };
-            let _ = events.send(message);
-        })?;
-        let mut targets = Vec::new();
-        let mut directories = BTreeSet::new();
-        refresh_targets(&directory, &mut watcher, &mut targets, &mut directories)?;
-        let worker = thread::Builder::new()
+        thread::Builder::new()
             .name("config-watch".into())
             .spawn(move || {
+                let setup = (|| -> notify::Result<_> {
+                    std::fs::create_dir_all(&directory)?;
+                    let directory = directory.canonicalize()?;
+                    let mut watcher =
+                        notify::recommended_watcher(move |result: notify::Result<Event>| {
+                            let message = match result {
+                                Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,
+                                Ok(event) => Message::Event(event),
+                                Err(error) => Message::Error(error),
+                            };
+                            let _ = events.send(message);
+                        })?;
+                    let mut targets = Vec::new();
+                    let mut directories = BTreeSet::new();
+                    refresh_targets(&directory, &mut watcher, &mut targets, &mut directories)?;
+                    Ok((directory, watcher, targets, directories))
+                })();
+                let (directory, mut watcher, mut targets, mut directories) = match setup {
+                    Ok(watched) => watched,
+                    Err(error) => {
+                        reload(Err(error));
+                        return;
+                    }
+                };
+                reload(Ok(vec![ConfigFile::Settings, ConfigFile::Keymap]));
                 let mut pending = BTreeSet::new();
                 loop {
                     let message = if pending.is_empty() {
@@ -97,19 +111,13 @@ impl ConfigWatcher {
                     }
                 }
             })?;
-        Ok(Self {
-            sender,
-            worker: Some(worker),
-        })
+        Ok(Self { sender })
     }
 }
 
 impl Drop for ConfigWatcher {
     fn drop(&mut self) {
         let _ = self.sender.send(Message::Stop);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
     }
 }
 

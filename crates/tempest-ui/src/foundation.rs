@@ -262,21 +262,8 @@ impl Foundation {
                 return;
             }
         }
-        // Close the startup read/watch gap after the directory watch is active.
-        let initial = cx.background_executor().spawn(async move {
-            (
-                Some(read_settings(&directory)),
-                Some(read_keymap(&directory)),
-            )
-        });
+        // The worker sends an initial snapshot only after registration succeeds.
         self._config_watch_task = Some(cx.spawn(async move |this, cx| {
-            let result = initial.await;
-            if this
-                .update(cx, |this, cx| this.apply_configuration(result, cx))
-                .is_err()
-            {
-                return;
-            }
             while let Some(result) = receiver.next().await {
                 if this
                     .update(cx, |this, cx| this.apply_configuration(result, cx))

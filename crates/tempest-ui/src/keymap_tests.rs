@@ -340,3 +340,28 @@ fn unknown_key_rejects_reload_and_keeps_previous_shortcut(cx: &mut TestAppContex
     v.simulate_keystrokes("cmd-j");
     owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
 }
+
+#[gpui::test]
+fn watcher_setup_failure_remains_visible_in_the_status_bar(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) = setup(cx, None);
+    let path = directory.path().join("not-a-directory");
+    std::fs::write(&path, "occupied").unwrap();
+    owner.update(&mut v, |view, cx| {
+        view.config_directory = Some(path);
+        view.watch_settings(cx);
+    });
+    wait(&owner, &mut v, |view, _| {
+        view.settings_error
+            .as_ref()
+            .is_some_and(|error| error.message.contains("Could not watch configuration"))
+    });
+    assert!(
+        v.debug_bounds("config-error-location:settings.json:1:1")
+            .is_some()
+    );
+    v.simulate_keystrokes("x");
+    owner.read_with(&v, |view, _| {
+        assert!(view.documents.active().unwrap().dirty);
+        assert!(view.settings_error.is_some());
+    });
+}

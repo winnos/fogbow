@@ -17,6 +17,11 @@ fn watch(
         sender.send((files, text)).unwrap();
     })
     .unwrap();
+    // The initial callback acknowledges setup and closes the read/watch gap.
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(5)).unwrap().0,
+        vec![ConfigFile::Settings, ConfigFile::Keymap]
+    );
     (watcher, receiver)
 }
 
@@ -237,4 +242,55 @@ fn replacing_a_keymap_symlink_watches_its_new_target_directory() {
     assert_quiet(&receiver);
     fs::write(&old_target, "[ ]").unwrap();
     assert_quiet(&receiver);
+}
+
+#[test]
+fn watcher_setup_errors_are_reported_off_the_caller_thread() {
+    let parent = tempfile::tempdir().unwrap();
+    let directory = parent.path().join("file-not-directory");
+    fs::write(&directory, "occupied").unwrap();
+    let caller = std::thread::current().id();
+    let (sender, receiver) = mpsc::channel();
+    let watcher = ConfigWatcher::new(&directory, move |result| {
+        sender
+            .send((std::thread::current().id(), result.unwrap_err().to_string()))
+            .unwrap();
+    });
+    assert!(
+        watcher.is_ok(),
+        "filesystem setup must run in the watcher worker"
+    );
+    let (worker, error) = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_ne!(caller, worker);
+    assert!(!error.is_empty());
+}
+
+#[test]
+fn dropping_a_watcher_does_not_wait_for_a_slow_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    let (entered, started) = mpsc::channel();
+    let (release, blocked) = mpsc::channel();
+    let mut blocked = Some(blocked);
+    let watcher = ConfigWatcher::new(directory.path(), move |result| {
+        result.unwrap();
+        if let Some(blocked) = blocked.take() {
+            entered.send(()).unwrap();
+            blocked.recv().unwrap();
+        }
+    })
+    .unwrap();
+    fs::write(directory.path().join("settings.json"), "{}").unwrap();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let (finished, dropped) = mpsc::channel();
+    let caller = std::thread::spawn(move || {
+        drop(watcher);
+        finished.send(()).unwrap();
+    });
+    let returned = dropped.recv_timeout(Duration::from_secs(1)).is_ok();
+    release.send(()).unwrap();
+    caller.join().unwrap();
+    assert!(
+        returned,
+        "dropping on the UI thread must not join a slow reader"
+    );
 }
