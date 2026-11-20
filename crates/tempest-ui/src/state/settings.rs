@@ -63,6 +63,8 @@ settings_schema! {
     font_size: u32, "editor.fontSize", Integer, 13, Some((10.0, 32.0)), "Editor font size in pixels.";
     line_height: f64, "editor.lineHeight", Number, 1.54, Some((1.0, 2.0)), "Editor line height as a multiple of font size.";
     tab_size: u32, "editor.tabSize", Integer, 4, Some((1.0, 16.0)), "Number of columns in an indentation tab stop (1–16).";
+    auto_closing_brackets: bool, "editor.autoClosingBrackets", Boolean, true, None, "Automatically close typed brackets.";
+    auto_closing_quotes: bool, "editor.autoClosingQuotes", Boolean, true, None, "Automatically close typed quotes using line text rules.";
     camel_humps: bool, "editor.camelHumps", Boolean, false, None, "Word movement, deletion and selection stop inside camelCase and snake_case names.";
     insert_spaces: bool, "editor.insertSpaces", Boolean, true, None, "Insert spaces instead of a tab when indenting.";
 }
@@ -262,6 +264,8 @@ mod tests {
             "editor.tabSize",
             "editor.insertSpaces",
             "editor.camelHumps",
+            "editor.autoClosingBrackets",
+            "editor.autoClosingQuotes",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),

@@ -42,6 +42,9 @@ use their defaults. For example:
 | `editor.insertSpaces` | `true` | Boolean; Tab inserts indentation spaces when true, a literal tab when false |
 | `editor.camelHumps` | `false` | Boolean; word movement, word deletion and double-click stop inside camelCase, acronym, underscore and letter/digit runs |
 
+| `editor.autoClosingBrackets` | `true` | Boolean; automatically close typed brackets |
+| `editor.autoClosingQuotes` | `true` | Boolean; automatically close typed quotes using line text rules |
+
 <!-- /settings -->
 
 `theme` follows macOS appearance by default, including live appearance changes.

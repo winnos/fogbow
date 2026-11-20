@@ -57,3 +57,6 @@ mod line_tests;
 
 #[cfg(test)]
 mod syntax_command_tests;
+
+#[cfg(test)]
+mod smart_key_tests;

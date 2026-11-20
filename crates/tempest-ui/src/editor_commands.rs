@@ -334,20 +334,47 @@ impl Foundation {
                 } else {
                     command
                 };
-                self.edit(command, EditKind::Typing, cx);
+                let paired = if command == EditCommand::Backspace {
+                    self.documents
+                        .active
+                        .and_then(|id| self.documents.get_mut(id))
+                        .and_then(|doc| doc.pairs.backspace(doc.buffer.as_ref()?, &doc.selections))
+                } else {
+                    None
+                };
+                if let Some(tx) = paired {
+                    self.apply_editor_transaction(tx, EditKind::Typing, cx);
+                } else {
+                    self.edit(command, EditKind::Typing, cx);
+                }
             }
             Command::Indent(outdent) => {
-                if let Some(tx) = self.documents.active().and_then(|doc| {
-                    let indentation = doc.indentation(&self.settings);
-                    indent_transaction(
-                        doc.buffer.as_ref()?,
-                        &doc.selections,
-                        indentation.size,
-                        indentation.insert_spaces,
-                        outdent,
-                    )
-                    .ok()
-                }) {
+                if let Some(tx) = self
+                    .documents
+                    .active
+                    .and_then(|id| self.documents.get_mut(id))
+                    .and_then(|doc| {
+                        let indentation = doc.indentation(&self.settings);
+                        if !outdent
+                            && let Some(tx) = doc.pairs.tab(
+                                doc.buffer.as_ref()?,
+                                &doc.selections,
+                                indentation.size,
+                                indentation.insert_spaces,
+                            )
+                        {
+                            return Some(tx);
+                        }
+                        indent_transaction(
+                            doc.buffer.as_ref()?,
+                            &doc.selections,
+                            indentation.size,
+                            indentation.insert_spaces,
+                            outdent,
+                        )
+                        .ok()
+                    })
+                {
                     self.apply_editor_transaction(
                         tx,
                         if outdent {

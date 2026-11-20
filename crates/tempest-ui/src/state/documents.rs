@@ -30,6 +30,7 @@ pub struct Document {
     canonical: Option<DocumentKey>,
     pub buffer: Option<Buffer>,
     pub selections: SelectionSet,
+    pub pairs: super::pairs::Pairs,
     pub viewport: std::rc::Rc<std::cell::RefCell<super::editor::Viewport>>,
     pub history: UndoHistory,
     pub dirty: bool,
@@ -100,7 +101,12 @@ impl Document {
             return Err(reason.clone());
         }
         let buffer = self.buffer.as_mut().ok_or("The file is still loading")?;
-        let records = match edit.into() {
+        let edit = edit.into();
+        self.pairs.observe(&self.selections);
+        if !matches!(edit, DocumentEdit::Transaction(_)) {
+            self.pairs.clear();
+        }
+        let records = match edit {
             DocumentEdit::Transaction(tx) => self
                 .history
                 .apply(tx, buffer, &mut self.selections, kind, now)
@@ -109,6 +115,7 @@ impl Document {
             DocumentEdit::Redo => self.history.redo(buffer, &mut self.selections),
         }
         .map_err(|e| e.to_string())?;
+        self.pairs.edited(&records);
         let changes = records.iter().filter(|r| !r.edits.is_empty()).count();
         if changes != 0 {
             self.dirty = self.history.version() != self.saved_history_version;
@@ -201,6 +208,7 @@ impl Documents {
             canonical: None,
             buffer: None,
             selections: SelectionSet::default(),
+            pairs: Default::default(),
             viewport: Default::default(),
             history: UndoHistory::new(Duration::from_millis(500)),
             dirty: false,

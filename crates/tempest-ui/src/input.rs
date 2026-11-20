@@ -91,6 +91,13 @@ impl Foundation {
         self.input.drag = None;
     }
     pub(crate) fn reset_caret(&mut self, cx: &mut Context<Self>) {
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        {
+            doc.pairs.observe(&doc.selections);
+        }
         self.navigation.invalidate();
         if self.occurrences.is_some() && self.occurrence_session().is_none() {
             self.occurrences = None;

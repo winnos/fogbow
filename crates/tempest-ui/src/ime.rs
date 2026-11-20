@@ -319,11 +319,30 @@ impl EntityInputHandler for Foundation {
             .active
             .and_then(|id| self.documents.get_mut(id))
         {
-            let transaction = replacement
-                .committed_transaction(doc.buffer.as_ref().expect("input buffer"), explicit_range);
+            let smart = if !had_composition && !explicit_range && text.chars().count() == 1 {
+                doc.pairs.typed(
+                    doc.buffer.as_ref().expect("input buffer"),
+                    &doc.selections,
+                    text.chars().next().unwrap(),
+                    self.settings.auto_closing_brackets,
+                    self.settings.auto_closing_quotes,
+                )
+            } else {
+                None
+            };
+            let (transaction, added) = smart.unwrap_or_else(|| {
+                (
+                    replacement.committed_transaction(
+                        doc.buffer.as_ref().expect("input buffer"),
+                        explicit_range,
+                    ),
+                    Vec::new(),
+                )
+            });
             changed = doc
                 .apply(&transaction, kind, now)
                 .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+            doc.pairs.inserted(&doc.selections, added);
             doc.viewport.borrow_mut().reveal_caret = true;
         }
         if changed {
