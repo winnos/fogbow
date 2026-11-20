@@ -288,3 +288,16 @@ fn shift_alt_down_duplicates_at_every_caret_in_one_undo_step(cx: &mut TestAppCon
         )
     });
 }
+
+#[gpui::test]
+fn alt_down_then_alt_up_restores_the_text(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc\ndef\nx");
+    selections(&o, &mut v, &[Selection { anchor: 2, head: 0 }]);
+    v.simulate_keystrokes("alt-down");
+    assert_eq!(state(&o, &v).0, "def\nabc\nx");
+    v.simulate_keystrokes("alt-up");
+    assert_eq!(
+        state(&o, &v),
+        ("abc\ndef\nx".into(), Selection { anchor: 2, head: 0 })
+    );
+}

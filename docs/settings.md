@@ -219,6 +219,8 @@ closed with Escape or a selection.
 | `SelectAllOccurrences` | Select All Occurrences | `shift-cmd-l` | Built |
 | `UnselectLastOccurrence` | Unselect Last Occurrence | `cmd-u` | Built |
 | `SkipOccurrence` | Skip Occurrence | `Unbound` | Built |
+| `MoveLineUp` | Move Line Up | `alt-up` | Built |
+| `MoveLineDown` | Move Line Down | `alt-down` | Built |
 | `DuplicateLine` | Duplicate Line | `alt-shift-down` | Built |
 | `DeleteLine` | Delete Line | `shift-cmd-k` | Built |
 | `NewLineBelow` | New Line Below | `cmd-enter` | Built |

@@ -99,3 +99,50 @@ fn duplicate_overlapping_line_blocks_only_once_and_preserve_reversed_selections(
         }
     );
 }
+
+#[test]
+fn move_down_swaps_with_the_next_line_and_keeps_the_selection() {
+    let (text, set) = run(
+        "abc\ndef\nx",
+        &[Selection { anchor: 2, head: 0 }],
+        LineCommand::MoveDown,
+    );
+    assert_eq!(text, "def\nabc\nx");
+    assert_eq!(set.selections, [Selection { anchor: 6, head: 4 }]);
+}
+#[test]
+fn move_up_at_the_first_line_changes_nothing() {
+    let (text, set) = run("abc\ndef", &[Selection::caret(1)], LineCommand::MoveUp);
+    assert_eq!(text, "abc\ndef");
+    assert_eq!(set, SelectionSet::caret(1));
+}
+#[test]
+fn two_carets_on_adjacent_lines_move_as_one_block() {
+    let (text, set) = run(
+        "a\nb\nc\nd",
+        &[Selection::caret(2), Selection::caret(0)],
+        LineCommand::MoveDown,
+    );
+    assert_eq!(text, "c\na\nb\nd");
+    assert_eq!(set.selections, [Selection::caret(4), Selection::caret(2)]);
+}
+#[test]
+fn move_down_into_a_last_line_without_a_final_newline() {
+    let (text, set) = run(
+        "abc\nx",
+        &[Selection { anchor: 0, head: 3 }],
+        LineCommand::MoveDown,
+    );
+    assert_eq!(text, "x\nabc");
+    assert_eq!(set.selections, [Selection { anchor: 2, head: 5 }]);
+}
+#[test]
+fn move_separate_blocks_preserves_blank_lines_and_the_final_line_break() {
+    let (text, set) = run(
+        "a\n\nb\nccc\nd\n",
+        &[Selection::caret(3), Selection::caret(0)],
+        LineCommand::MoveDown,
+    );
+    assert_eq!(text, "\na\nccc\nb\nd\n");
+    assert_eq!(set.selections, [Selection::caret(7), Selection::caret(1)]);
+}

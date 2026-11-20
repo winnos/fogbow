@@ -52,6 +52,8 @@ macro_rules! action_table {
             SelectAllOccurrences, "SelectAllOccurrences", "Select All Occurrences", None, key("l", SHIFT | CMD), 2, Some(caret_command), true;
             UnselectLastOccurrence, "UnselectLastOccurrence", "Unselect Last Occurrence", None, key("u", CMD), 2, Some(multiple_carets), true;
             SkipOccurrence, "SkipOccurrence", "Skip Occurrence", None, None, 2, Some(caret_command), true;
+            MoveLineUp, "MoveLineUp", "Move Line Up", None, key("up", ALT), 2, Some(text_command), true;
+            MoveLineDown, "MoveLineDown", "Move Line Down", None, key("down", ALT), 2, Some(text_command), true;
             DuplicateLine, "DuplicateLine", "Duplicate Line", None, key("down", ALT | SHIFT), 2, Some(text_command), true;
             DeleteLine, "DeleteLine", "Delete Line", None, key("k", SHIFT | CMD), 2, Some(text_command), true;
             NewLineBelow, "NewLineBelow", "New Line Below", None, key("enter", CMD), 2, Some(text_command), true;

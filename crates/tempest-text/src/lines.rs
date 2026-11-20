@@ -7,6 +7,8 @@ pub enum LineCommand {
     Delete,
     NewBelow,
     NewAbove,
+    MoveUp,
+    MoveDown,
 }
 
 struct Block {
@@ -54,7 +56,14 @@ pub fn line_transaction(
     let mut after = selections.clone();
     let mut delta = 0isize;
     let mut deleted = Vec::new();
-    for block in blocks(buffer, selections, command == LineCommand::Delete)? {
+    for block in blocks(
+        buffer,
+        selections,
+        matches!(
+            command,
+            LineCommand::Delete | LineCommand::MoveUp | LineCommand::MoveDown
+        ),
+    )? {
         let start = buffer.line_to_byte(block.first);
         let end = buffer.line_to_byte(block.last + 1);
         let source = buffer.slice(start..end)?.to_string();
@@ -88,6 +97,55 @@ pub fn line_transaction(
                     deleted.push((index, target, column));
                 }
                 Change::new(from..end, "")
+            }
+            LineCommand::MoveUp | LineCommand::MoveDown => {
+                let down = command == LineCommand::MoveDown;
+                // A final LF terminates the last content line; its virtual
+                // empty row is not a neighbouring line to swap with.
+                let last = buffer.line_count() - 1;
+                let last = if last > 0 && buffer.line_to_byte(last) == buffer.len_bytes() {
+                    last - 1
+                } else {
+                    last
+                };
+                if block.last > last || (!down && block.first == 0) || (down && block.last == last)
+                {
+                    continue;
+                }
+                let row = if down {
+                    block.last + 1
+                } else {
+                    block.first - 1
+                };
+                let neighbour_start = buffer.line_to_byte(row);
+                let neighbour = buffer.line(row).unwrap().to_string();
+                let neighbour_body = neighbour.strip_suffix('\n').unwrap_or(&neighbour);
+                let source_body = source.strip_suffix('\n').unwrap_or(&source);
+                let (range, text, target, moved_len) = if down {
+                    let suffix = if neighbour.ends_with('\n') { "\n" } else { "" };
+                    (
+                        start..buffer.line_to_byte(row + 1),
+                        format!("{neighbour_body}\n{source_body}{suffix}"),
+                        start + neighbour_body.len() + 1,
+                        source_body.len() + suffix.len(),
+                    )
+                } else {
+                    let suffix = if source.ends_with('\n') { "\n" } else { "" };
+                    (
+                        neighbour_start..end,
+                        format!("{source_body}\n{neighbour_body}{suffix}"),
+                        neighbour_start,
+                        source_body.len() + 1,
+                    )
+                };
+                for index in block.indices {
+                    let selection = selections.selections[index];
+                    after.selections[index] = Selection {
+                        anchor: target + (selection.anchor - start).min(moved_len),
+                        head: target + (selection.head - start).min(moved_len),
+                    };
+                }
+                Change::new(range, text)
             }
             LineCommand::NewAbove | LineCommand::NewBelow => {
                 let below = command == LineCommand::NewBelow;

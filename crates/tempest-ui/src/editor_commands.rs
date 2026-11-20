@@ -31,6 +31,8 @@ macro_rules! commands {
     }
 }
 commands! {
+    MoveLineUp => Command::Lines(LineCommand::MoveUp),
+    MoveLineDown => Command::Lines(LineCommand::MoveDown),
     DuplicateLine => Command::Lines(LineCommand::Duplicate),
     DeleteLine => Command::Lines(LineCommand::Delete),
     NewLineBelow => Command::Lines(LineCommand::NewBelow),
