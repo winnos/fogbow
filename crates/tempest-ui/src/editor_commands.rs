@@ -5,7 +5,7 @@ use crate::{
     state::actions::{ActionContext, ActionId},
 };
 use gpui::*;
-use tempest_text::{EditCommand, EditKind, Movement, SelectionSet, move_selection};
+use tempest_text::{EditCommand, EditKind, Movement, move_selections};
 
 enum Command {
     Move(Movement, bool),
@@ -81,20 +81,20 @@ impl Foundation {
                     .active
                     .and_then(|id| self.documents.get_mut(id))
                     && let Some(buffer) = &doc.buffer
-                    && let Ok(moved) = move_selection(
-                        buffer,
-                        doc.selections.selections[0],
-                        movement,
-                        extend,
-                        self.input.goal,
-                    )
                 {
-                    doc.selections = SelectionSet {
-                        selections: vec![moved.selection],
-                    };
-                    self.input.goal = moved.goal_column;
-                    doc.history.break_group();
-                    doc.viewport.borrow_mut().reveal_caret = true;
+                    let count = doc.selections.selections.len();
+                    let goals = self.input.goal.get_or_insert_with(|| vec![None; count]);
+                    if goals.len() != count {
+                        *goals = vec![None; count];
+                    }
+                    if let Ok((selections, goals)) =
+                        move_selections(buffer, &doc.selections, movement, extend, goals)
+                    {
+                        doc.selections = selections;
+                        self.input.goal = Some(goals);
+                        doc.history.break_group();
+                        doc.viewport.borrow_mut().reveal_caret = true;
+                    }
                 }
                 self.reset_caret(cx);
             }

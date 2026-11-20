@@ -11,7 +11,7 @@ use crate::{
 use gpui::*;
 use std::time::{Duration, Instant};
 use tempest_text::{
-    EditCommand, EditKind, Movement, Selection, SelectionSet, edit_transaction, select_all,
+    EditCommand, EditKind, Movement, Selection, SelectionSet, edit_selections, select_all,
     word_range_at_offset,
 };
 
@@ -21,7 +21,7 @@ pub(crate) struct EditorInput {
     timer: Option<Task<()>>,
     pub drag: Option<DocumentId>,
     pub key_started: Option<f64>,
-    pub goal: Option<usize>,
+    pub goal: Option<Vec<Option<usize>>>,
     pub composition: Option<crate::state::input::Composition>,
     pub composition_generation: u64,
     pub bounds: Option<(DocumentId, Bounds<Pixels>)>,
@@ -138,7 +138,7 @@ impl Foundation {
             .active
             .and_then(|id| self.documents.get_mut(id))
             && let Some(buffer) = &doc.buffer
-            && let Ok(tx) = edit_transaction(buffer, doc.selections.selections[0], command)
+            && let Ok(tx) = edit_selections(buffer, &doc.selections, command)
         {
             changed = doc
                 .apply(&tx, kind, now)

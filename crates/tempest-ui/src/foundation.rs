@@ -805,7 +805,7 @@ impl Foundation {
                 .is_some_and(|d| d.read_only_reason.is_some()),
             has_selection: self
                 .visible_snapshot()
-                .is_some_and(|(_, s)| !s.selections[0].is_empty()),
+                .is_some_and(|(_, s)| s.selections.iter().any(|selection| !selection.is_empty())),
             can_undo: self
                 .documents
                 .active()

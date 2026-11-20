@@ -380,3 +380,149 @@ fn arrow_keys_reach_the_palette_the_tree_and_an_open_context_menu_unchanged(
     });
     assert_eq!(state(&o, &v).1.head, 0);
 }
+
+pub(crate) fn set_selections(
+    o: &Entity<Foundation>,
+    v: &mut VisualTestContext,
+    selections: &[Selection],
+) {
+    o.update(v, |s, cx| {
+        let id = s.documents.active.unwrap();
+        s.documents.get_mut(id).unwrap().selections = tempest_text::SelectionSet {
+            selections: selections.to_vec(),
+        };
+        s.input.goal = None;
+        cx.notify();
+    });
+    v.run_until_parked();
+}
+fn three(o: &Entity<Foundation>, v: &mut VisualTestContext) {
+    set_selections(
+        o,
+        v,
+        &[
+            Selection::caret(1),
+            Selection::caret(4),
+            Selection::caret(7),
+        ],
+    );
+}
+#[gpui::test]
+fn backspace_deletes_at_every_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd\nef");
+    three(&o, &mut v);
+    v.simulate_keystrokes("backspace");
+    assert_eq!(state(&o, &v).0, "b\nd\nf");
+}
+#[gpui::test]
+fn backspace_with_the_primary_last_in_document_order_deletes_at_every_caret(
+    cx: &mut TestAppContext,
+) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd\nef");
+    set_selections(
+        &o,
+        &mut v,
+        &[
+            Selection::caret(7),
+            Selection::caret(1),
+            Selection::caret(4),
+        ],
+    );
+    v.simulate_keystrokes("backspace");
+    assert_eq!(state(&o, &v).0, "b\nd\nf");
+    assert_eq!(state(&o, &v).1.head, 4);
+}
+#[gpui::test]
+fn enter_breaks_the_line_at_every_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd\nef");
+    three(&o, &mut v);
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).0, "a\nb\nc\nd\ne\nf");
+}
+#[gpui::test]
+fn paste_action_inserts_at_every_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd\nef");
+    three(&o, &mut v);
+    v.update(|_, app| app.write_to_clipboard(gpui::ClipboardItem::new_string("X".into())));
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(state(&o, &v).0, "aXb\ncXd\neXf");
+}
+#[gpui::test]
+fn shift_right_extends_every_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd\nef");
+    three(&o, &mut v);
+    v.simulate_keystrokes("shift-right");
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![
+                Selection { anchor: 1, head: 2 },
+                Selection { anchor: 4, head: 5 },
+                Selection { anchor: 7, head: 8 }
+            ]
+        )
+    });
+}
+#[gpui::test]
+fn one_undo_reverts_a_multi_caret_edit(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd\nef");
+    three(&o, &mut v);
+    let before = o.read_with(&v, |s, _| s.documents.active().unwrap().selections.clone());
+    v.simulate_keystrokes("backspace cmd-z");
+    assert_eq!(state(&o, &v).0, "ab\ncd\nef");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().selections, before)
+    });
+}
+#[gpui::test]
+fn read_only_document_rejects_a_multi_caret_edit(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd\nef");
+    three(&o, &mut v);
+    o.update(&mut v, |s, cx| {
+        s.documents.get_mut(1).unwrap().read_only_reason = Some("read only".into());
+        cx.notify();
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("backspace enter cmd-v cmd-x");
+    assert_eq!(state(&o, &v).0, "ab\ncd\nef");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().version, 0)
+    });
+}
+#[gpui::test]
+fn multi_caret_edit_is_one_document_version_step(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd\nef");
+    three(&o, &mut v);
+    v.simulate_keystrokes("backspace");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().version, 1)
+    });
+}
+#[gpui::test]
+fn cut_removes_every_selection_when_the_primary_is_empty(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd\nef");
+    set_selections(
+        &o,
+        &mut v,
+        &[
+            Selection::caret(1),
+            Selection { anchor: 3, head: 4 },
+            Selection { anchor: 6, head: 7 },
+        ],
+    );
+    o.read_with(&v, |s, _| assert!(s.action_context().has_selection));
+    v.simulate_keystrokes("cmd-x");
+    assert_eq!(state(&o, &v).0, "ab\nd\nf");
+}
+#[gpui::test]
+fn vertical_movement_retains_each_carets_goal_column(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abcdef\nx\nabcdef\ny\nabcdef");
+    set_selections(&o, &mut v, &[Selection::caret(5), Selection::caret(11)]);
+    v.simulate_keystrokes("down down");
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![Selection::caret(14), Selection::caret(20)]
+        )
+    });
+}
