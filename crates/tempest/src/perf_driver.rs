@@ -43,12 +43,17 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
             }
             measurement::memory("interactive");
-            if scene == "perf-file" || scene == "perf-busy" || scene == "perf-palette" {
-                let path = if scene == "perf-busy" || scene == "perf-palette" {
-                    "src/compiler/checker.ts".into()
-                } else {
-                    std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path")
-                };
+            if scene == "perf-file"
+                || scene == "perf-busy"
+                || scene == "perf-palette"
+                || scene == "perf-carets"
+            {
+                let path =
+                    if scene == "perf-busy" || scene == "perf-palette" || scene == "perf-carets" {
+                        "src/compiler/checker.ts".into()
+                    } else {
+                        std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path")
+                    };
                 cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
                         view.open_document(
@@ -88,6 +93,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     if Instant::now() >= deadline {
                         fail("first submitted file text");
                     }
+                }
+                if scene == "perf-carets" {
+                    run_carets(view.clone(), cx, deadline).await;
+                    return;
                 }
                 if scene == "perf-palette" {
                     for (binding, phase) in [
@@ -570,4 +579,88 @@ mod tests {
                 .any(|queries| queries == ["t", "ts", "tsc"])
         );
     }
+}
+
+async fn run_carets(
+    view: Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+) {
+    let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("perf fixture root"));
+    let source = std::fs::read_to_string(root.join("src/compiler/checker.ts"))
+        .expect("pinned checker source")
+        .replace("\r\n", "\n");
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let seed = source
+        .match_indices("type")
+        .find(|(i, _)| {
+            !source[..*i].chars().next_back().is_some_and(word)
+                && !source[*i + "type".len()..].chars().next().is_some_and(word)
+        })
+        .map(|(i, _)| i)
+        .expect("common identifier in pinned checker");
+    for phase in 0..3 {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            if phase == 2 {
+                // Replacement of the selected word is isolated from subsequent
+                // typing. Restore both groups before the capped phase.
+                for _ in 0..2 {
+                    window.dispatch_keystroke(gpui::Keystroke::parse("cmd-z").unwrap(), cx);
+                }
+            }
+            window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+            view.update(cx, |view, cx| {
+                view.focus_editor(window, cx);
+                view.select_at(if phase == 0 { 0 } else { seed }, false, false, cx);
+            });
+            if phase == 0 {
+                for _ in 0..99 {
+                    window.dispatch_keystroke(gpui::Keystroke::parse("alt-cmd-down").unwrap(), cx);
+                }
+            } else if phase == 1 {
+                for _ in 0..100 {
+                    window.dispatch_keystroke(gpui::Keystroke::parse("cmd-d").unwrap(), cx);
+                }
+            } else {
+                window.dispatch_keystroke(gpui::Keystroke::parse("shift-cmd-l").unwrap(), cx);
+            }
+            let count = view.read(cx).editor_selection_count();
+            if count != if phase == 2 { 1000 } else { 100 } {
+                fail("live selection count for caret phase");
+            }
+            caret_frame(window, view.clone(), phase, 0);
+        })
+        .expect("caret phase window");
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(2))
+                .await;
+            let count = measurement::record(|m| m.caret_phases[phase].samples.len()).unwrap_or(0);
+            if count >= if phase == 2 { 50 } else { 100 } {
+                break;
+            }
+            if Instant::now() >= deadline {
+                fail("submitted keys in each caret phase");
+            }
+        }
+        measurement::record(|m| m.caret_phase = None);
+    }
+    cx.update(|_, cx| cx.quit()).ok();
+}
+fn caret_frame(window: &mut Window, view: Entity<Foundation>, phase: usize, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let count = view.read(cx).editor_selection_count();
+        measurement::record(|m| m.caret_phase = Some((phase, count)));
+        let stroke = if key.is_multiple_of(2) {
+            "a"
+        } else {
+            "backspace"
+        };
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        if key + 1 < if phase == 2 { 50 } else { 100 } {
+            caret_frame(window, view, phase, key + 1);
+        }
+    });
 }

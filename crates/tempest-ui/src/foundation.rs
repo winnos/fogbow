@@ -647,6 +647,11 @@ impl Foundation {
             && self.dialog.is_none()
             && self.menu.is_none()
     }
+    pub fn editor_selection_count(&self) -> usize {
+        self.documents
+            .active()
+            .map_or(0, |doc| doc.selections.selections.len())
+    }
     pub fn tooltip_visible(&self) -> bool {
         self.tooltips.visible()
     }

@@ -88,11 +88,18 @@ pub enum PickerPhase {
     Palette,
     QuickOpen,
 }
+#[derive(Debug, Default, Serialize)]
+pub struct CaretPhase {
+    /// Minimum live selection count among this phase's sampled keys.
+    pub selection_count: usize,
+    pub samples: Vec<f64>,
+}
 #[derive(Debug)]
 struct PendingKey {
     start: f64,
     target: Target,
     phase: Option<PickerPhase>,
+    caret_phase: Option<(usize, usize)>,
     painted: Vec<f64>,
 }
 #[derive(Debug, Default, Serialize)]
@@ -118,6 +125,9 @@ pub struct Measurement {
     pub refresh_ms: Option<f64>,
     pub input_samples: Vec<f64>,
     pub keystroke_samples: Vec<f64>,
+    pub caret_phases: [CaretPhase; 3],
+    #[serde(skip)]
+    pub caret_phase: Option<(usize, usize)>,
     pub palette_keystroke_samples: Vec<f64>,
     pub quick_open_keystroke_samples: Vec<f64>,
     pub quick_open_results_max_ms: Option<f64>,
@@ -187,6 +197,9 @@ impl Measurement {
                 start,
                 target,
                 phase,
+                caret_phase: matches!(target, Target::Document(..))
+                    .then_some(self.caret_phase)
+                    .flatten(),
                 painted: Vec::new(),
             });
         }
@@ -252,10 +265,22 @@ impl Measurement {
                 .any(|at| *at >= draw_start && *at <= submitted)
             {
                 let elapsed = submitted - key.start;
-                match key.phase {
-                    Some(PickerPhase::Palette) => self.palette_keystroke_samples.push(elapsed),
-                    Some(PickerPhase::QuickOpen) => self.quick_open_keystroke_samples.push(elapsed),
-                    None => self.keystroke_samples.push(elapsed),
+                if let Some((phase, count)) = key.caret_phase {
+                    let record = &mut self.caret_phases[phase];
+                    record.selection_count = if record.samples.is_empty() {
+                        count
+                    } else {
+                        record.selection_count.min(count)
+                    };
+                    record.samples.push(elapsed);
+                } else {
+                    match key.phase {
+                        Some(PickerPhase::Palette) => self.palette_keystroke_samples.push(elapsed),
+                        Some(PickerPhase::QuickOpen) => {
+                            self.quick_open_keystroke_samples.push(elapsed)
+                        }
+                        None => self.keystroke_samples.push(elapsed),
+                    }
                 }
                 false
             } else {
@@ -615,5 +640,37 @@ mod result_phase_tests {
         assert!(m.quick_open_keystroke_samples.is_empty());
         assert!(m.keystroke_samples.is_empty());
         assert!(!m.has_pending_results());
+    }
+}
+
+#[cfg(test)]
+mod caret_tests {
+    use super::*;
+    #[test]
+    fn multi_caret_phase_records_its_selection_count() {
+        let mut m = Measurement::default();
+        for (phase, count) in [(0, 100), (1, 100), (2, 1000)] {
+            m.caret_phase = Some((phase, count));
+            m.edited(10., (1, phase as u64 + 1, 0));
+            // Attribution belongs to the input even if the active phase changes
+            // before its submitted frame arrives.
+            m.caret_phase = None;
+            m.edit_painted((1, phase as u64 + 1, 0), 12.);
+            m.submitted(11., 14., None, None);
+            assert_eq!(m.caret_phases[phase].selection_count, count);
+            assert_eq!(m.caret_phases[phase].samples, [4.]);
+        }
+        assert!(m.keystroke_samples.is_empty());
+        m.caret_phase = Some((0, 99));
+        m.edited(20., (1, 4, 0));
+        m.edit_painted((1, 4, 0), 22.);
+        m.submitted(21., 24., None, None);
+        let record = serde_json::to_value(m).unwrap();
+        assert_eq!(record["caret_phases"][0]["selection_count"], 99);
+        assert_eq!(
+            record["caret_phases"][0]["samples"],
+            serde_json::json!([4., 4.])
+        );
+        assert_eq!(record["caret_phases"][2]["selection_count"], 1000);
     }
 }
