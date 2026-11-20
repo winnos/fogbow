@@ -452,6 +452,10 @@ impl Foundation {
     }
 
     pub fn arrange_settings_error(&mut self, cx: &mut Context<Self>) {
+        // Discard any queued pre-scene snapshot before changing the file. The
+        // replacement subscription can only read the arranged invalid source.
+        self._config_watch_task = None;
+        self.config_watcher = None;
         let directory = self
             .config_directory
             .as_ref()
@@ -462,6 +466,7 @@ impl Foundation {
         );
         std::fs::write(directory.join("settings.json"), source).expect("scene settings file");
         self.apply_settings(read_settings(directory), cx);
+        self.watch_settings(cx);
         self.open_settings(cx);
     }
 
