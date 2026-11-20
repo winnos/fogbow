@@ -1,14 +1,15 @@
-//! Debounced directory watching survives atomic saves and filters unrelated writes.
+//! Debounced local watching and polling of external configuration targets.
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
-    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::mpsc::{self, RecvTimeoutError, Sender},
     thread,
-    time::Duration,
+    time::{Duration, Instant, SystemTime},
 };
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
+const POLL: Duration = Duration::from_secs(1);
+const FILES: [ConfigFile; 2] = [ConfigFile::Settings, ConfigFile::Keymap];
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ConfigFile {
@@ -26,7 +27,7 @@ impl ConfigFile {
 }
 
 enum Message {
-    Event(Event),
+    Changed,
     Error(notify::Error),
     Stop,
 }
@@ -37,8 +38,8 @@ pub struct ConfigWatcher {
 
 impl ConfigWatcher {
     /// Setup, callbacks and teardown run on a worker; dropping only requests stop.
-    /// The first callback reports setup errors or both files after registration,
-    /// closing the startup read/watch gap. Later changes follow a quiet period.
+    /// Each snapshot rereads both files. A missing external directory reports a
+    /// status note after that snapshot, so defaults apply without hiding the note.
     pub fn new(
         directory: &Path,
         mut reload: impl FnMut(notify::Result<Vec<ConfigFile>>) + Send + 'static,
@@ -52,62 +53,54 @@ impl ConfigWatcher {
                 let setup = (|| -> notify::Result<_> {
                     std::fs::create_dir_all(&directory)?;
                     let directory = directory.canonicalize()?;
+                    let watched_directory = directory.clone();
                     let mut watcher =
                         notify::recommended_watcher(move |result: notify::Result<Event>| {
                             let message = match result {
-                                Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,
-                                Ok(event) => Message::Event(event),
+                                Ok(event) if relevant(&watched_directory, &event) => {
+                                    Message::Changed
+                                }
+                                Ok(_) => return,
                                 Err(error) => Message::Error(error),
                             };
                             let _ = events.send(message);
                         })?;
-                    let mut targets = Vec::new();
-                    let mut directories = BTreeSet::new();
-                    refresh_targets(&directory, &mut watcher, &mut targets, &mut directories)?;
-                    Ok((directory, watcher, targets, directories))
+                    let targets = watch_directory(&directory, &mut watcher, || {})?;
+                    Ok((directory, watcher, targets))
                 })();
-                let (directory, mut watcher, mut targets, mut directories) = match setup {
+                let (directory, _watcher, mut targets) = match setup {
                     Ok(watched) => watched,
                     Err(error) => {
                         reload(Err(error));
                         return;
                     }
                 };
-                reload(Ok(vec![ConfigFile::Settings, ConfigFile::Keymap]));
-                let mut pending = BTreeSet::new();
+                publish(&targets, &mut reload);
+                let mut pending = None;
+                let mut next_poll = Instant::now() + POLL;
                 loop {
-                    let message = if pending.is_empty() {
-                        receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
-                    } else {
-                        receiver.recv_timeout(DEBOUNCE)
-                    };
-                    match message {
-                        Ok(Message::Event(event)) => {
-                            for (file, target) in &targets {
-                                if event.need_rescan()
-                                    || event.paths.iter().any(|path| {
-                                        path == target || path == &directory.join(file.name())
-                                    })
-                                {
-                                    pending.insert(*file);
-                                }
-                            }
-                            if !pending.is_empty()
-                                && let Err(error) = refresh_targets(
-                                    &directory,
-                                    &mut watcher,
-                                    &mut targets,
-                                    &mut directories,
-                                )
-                            {
-                                reload(Err(error));
-                            }
+                    let now = Instant::now();
+                    if now >= next_poll {
+                        let next = snapshots(&directory);
+                        if targets.iter().zip(&next).any(|(old, new)| {
+                            (old.external(&directory) || new.external(&directory)) && old != new
+                        }) {
+                            pending.get_or_insert(now + DEBOUNCE);
                         }
+                        next_poll = now + POLL;
+                    }
+                    if pending.is_some_and(|deadline| now >= deadline) {
+                        targets = snapshots(&directory);
+                        publish(&targets, &mut reload);
+                        pending = None;
+                    }
+                    let deadline = pending.map_or(next_poll, |deadline| deadline.min(next_poll));
+                    match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    {
+                        Ok(Message::Changed) => pending = Some(Instant::now() + DEBOUNCE),
                         Ok(Message::Error(error)) => reload(Err(error)),
                         Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-                        Err(RecvTimeoutError::Timeout) => {
-                            reload(Ok(std::mem::take(&mut pending).into_iter().collect()))
-                        }
+                        Err(RecvTimeoutError::Timeout) => (),
                     }
                 }
             })?;
@@ -121,42 +114,100 @@ impl Drop for ConfigWatcher {
     }
 }
 
-// Watch containing directories so an atomic target replacement keeps working.
-// Resolve the links again on config events to follow a newly published link.
-fn refresh_targets(
+fn relevant(directory: &Path, event: &Event) -> bool {
+    !matches!(event.kind, EventKind::Access(_))
+        && (event.need_rescan()
+            || event.paths.iter().any(|path| {
+                FILES
+                    .iter()
+                    .any(|file| path == &directory.join(file.name()))
+            }))
+}
+
+#[derive(Eq, PartialEq)]
+struct Target {
+    target: PathBuf,
+    modified: Option<SystemTime>,
+    size: Option<u64>,
+    missing_directory: bool,
+}
+
+impl Target {
+    fn external(&self, directory: &Path) -> bool {
+        self.target.parent() != Some(directory)
+    }
+}
+
+fn snapshots(directory: &Path) -> [Target; 2] {
+    FILES.map(|file| {
+        let path = directory.join(file.name());
+        let target = path.canonicalize().unwrap_or_else(|_| {
+            std::fs::read_link(&path).map_or(path.clone(), |link| directory.join(link))
+        });
+        let metadata = std::fs::metadata(&path).ok();
+        let missing_directory = target.parent().is_some_and(|parent| !parent.is_dir());
+        Target {
+            target,
+            modified: metadata
+                .as_ref()
+                .and_then(|metadata| metadata.modified().ok()),
+            size: metadata.as_ref().map(|metadata| metadata.len()),
+            missing_directory,
+        }
+    })
+}
+
+// Register exactly once, before resolving targets. The hook pins the startup
+// retarget schedule in tests using real links and the real native watcher.
+fn watch_directory(
     directory: &Path,
     watcher: &mut RecommendedWatcher,
-    targets: &mut Vec<(ConfigFile, PathBuf)>,
-    directories: &mut BTreeSet<PathBuf>,
-) -> notify::Result<()> {
-    let mut next = BTreeSet::from([directory.to_owned()]);
-    *targets = [ConfigFile::Settings, ConfigFile::Keymap]
-        .into_iter()
-        .map(|file| {
-            let path = directory.join(file.name());
-            let target = path.canonicalize().unwrap_or_else(|_| {
-                // Keep watching a missing target's parent so recreation is seen.
-                std::fs::read_link(&path).map_or(path.clone(), |link| {
-                    let target = directory.join(link);
-                    target
-                        .parent()
-                        .and_then(|parent| parent.canonicalize().ok())
-                        .and_then(|parent| target.file_name().map(|name| parent.join(name)))
-                        .unwrap_or(target)
-                })
-            });
-            if let Some(parent) = target.parent() {
-                next.insert(parent.to_owned());
-            }
-            (file, target)
+    before_watch: impl FnOnce(),
+) -> notify::Result<[Target; 2]> {
+    before_watch();
+    watcher.watch(directory, RecursiveMode::NonRecursive)?;
+    Ok(snapshots(directory))
+}
+
+fn publish(targets: &[Target; 2], reload: &mut impl FnMut(notify::Result<Vec<ConfigFile>>)) {
+    reload(Ok(FILES.to_vec()));
+    for (file, target) in FILES.iter().zip(targets) {
+        if target.missing_directory {
+            reload(Err(notify::Error::generic(&format!(
+                "{} target directory is missing: {}; using defaults and retrying every second",
+                file.name(),
+                target.target.parent().unwrap().display(),
+            ))));
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn retarget_between_resolution_and_watch_is_still_observed() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let old_target = first.path().join("settings.json");
+        let new_target = second.path().join("settings.json");
+        fs::write(&old_target, "{}").unwrap();
+        fs::write(&new_target, "{ }").unwrap();
+        let link = directory.path().join("settings.json");
+        std::os::unix::fs::symlink(&old_target, &link).unwrap();
+        let directory = directory.path().canonicalize().unwrap();
+        let mut watcher = notify::recommended_watcher(|_: notify::Result<Event>| {}).unwrap();
+        let targets = watch_directory(&directory, &mut watcher, || {
+            fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&new_target, &link).unwrap();
         })
-        .collect();
-    for directory in next.difference(directories) {
-        watcher.watch(directory, RecursiveMode::NonRecursive)?;
+        .unwrap();
+        assert_eq!(
+            targets[0].target,
+            new_target.canonicalize().unwrap(),
+            "the initial poll state must resolve the target after registration"
+        );
     }
-    for directory in directories.difference(&next) {
-        watcher.unwatch(directory)?;
-    }
-    *directories = next;
-    Ok(())
 }

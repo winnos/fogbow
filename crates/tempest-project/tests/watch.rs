@@ -52,7 +52,7 @@ fn atomic_replace_of_settings_json_triggers_one_reload() {
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
         (
-            vec![ConfigFile::Settings],
+            vec![ConfigFile::Settings, ConfigFile::Keymap],
             Some(r#"{"editor.fontSize":18}"#.into())
         )
     );
@@ -64,7 +64,10 @@ fn atomic_replace_of_settings_json_triggers_one_reload() {
         .unwrap();
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
-        (vec![ConfigFile::Settings], Some("{}".into()))
+        (
+            vec![ConfigFile::Settings, ConfigFile::Keymap],
+            Some("{}".into())
+        )
     );
     assert_quiet(&receiver);
 }
@@ -86,7 +89,7 @@ fn trust_json_write_triggers_no_reload() {
     fs::write(directory.path().join("keymap.json"), "[]").unwrap();
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
-        (vec![ConfigFile::Keymap], None)
+        (vec![ConfigFile::Settings, ConfigFile::Keymap], None)
     );
     assert_quiet(&receiver);
 }
@@ -106,7 +109,7 @@ fn truncate_then_write_applies_the_final_contents_once() {
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
         (
-            vec![ConfigFile::Settings],
+            vec![ConfigFile::Settings, ConfigFile::Keymap],
             Some("{\n\"editor.fontSize\":18\n}".into())
         )
     );
@@ -122,7 +125,7 @@ fn deleting_a_config_file_reports_its_name() {
     fs::remove_file(path).unwrap();
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
-        (vec![ConfigFile::Settings], None)
+        (vec![ConfigFile::Settings, ConfigFile::Keymap], None)
     );
     assert_quiet(&receiver);
 }
@@ -146,7 +149,7 @@ fn rapid_successive_saves_end_on_the_final_contents() {
     // Every reload reads the file at reload time; the last one must see the last save.
     let mut last = None;
     while let Ok(reload) = receiver.recv_timeout(Duration::from_secs(2)) {
-        assert_eq!(reload.0, vec![ConfigFile::Settings]);
+        assert_eq!(reload.0, vec![ConfigFile::Settings, ConfigFile::Keymap]);
         last = reload.1;
     }
     assert_eq!(last.as_deref(), Some(r#"{"editor.fontSize":29}"#));
@@ -163,7 +166,7 @@ fn delete_then_recreate_within_the_quiet_period_reloads_the_new_file() {
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
         (
-            vec![ConfigFile::Settings],
+            vec![ConfigFile::Settings, ConfigFile::Keymap],
             Some(r#"{"theme":"dark"}"#.into())
         )
     );
@@ -180,7 +183,10 @@ fn missing_configuration_directory_is_created_and_watched() {
     fs::write(directory.join("settings.json"), "{}").unwrap();
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
-        (vec![ConfigFile::Settings], Some("{}".into()))
+        (
+            vec![ConfigFile::Settings, ConfigFile::Keymap],
+            Some("{}".into())
+        )
     );
 }
 
@@ -205,7 +211,7 @@ fn saving_through_a_symlinked_settings_json_reloads() {
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
         (
-            vec![ConfigFile::Settings],
+            vec![ConfigFile::Settings, ConfigFile::Keymap],
             Some(r#"{"theme":"dark"}"#.into())
         )
     );
@@ -227,7 +233,7 @@ fn replacing_a_keymap_symlink_watches_its_new_target_directory() {
     std::os::unix::fs::symlink(&new_target, &link).unwrap();
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap().0,
-        vec![ConfigFile::Keymap]
+        vec![ConfigFile::Settings, ConfigFile::Keymap]
     );
     assert_quiet(&receiver);
     let mut opened = tempest_project::open_file(&link).unwrap();
@@ -237,7 +243,7 @@ fn replacing_a_keymap_symlink_watches_its_new_target_directory() {
         .unwrap();
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap().0,
-        vec![ConfigFile::Keymap]
+        vec![ConfigFile::Settings, ConfigFile::Keymap]
     );
     assert_quiet(&receiver);
     fs::write(&old_target, "[ ]").unwrap();
@@ -293,4 +299,122 @@ fn dropping_a_watcher_does_not_wait_for_a_slow_reload() {
         returned,
         "dropping on the UI thread must not join a slow reader"
     );
+}
+
+// Keep errors as observations: an unavailable external directory must not stop
+// successful snapshots or the independent local keymap.
+fn watch_results(
+    directory: &std::path::Path,
+) -> (ConfigWatcher, Receiver<Result<(String, String), String>>) {
+    let path = directory.to_owned();
+    let (sender, receiver) = mpsc::channel();
+    let watcher = ConfigWatcher::new(directory, move |result| {
+        let snapshot = result
+            .map(|_| {
+                (
+                    fs::read_to_string(path.join("settings.json")).unwrap_or_default(),
+                    fs::read_to_string(path.join("keymap.json")).unwrap_or_default(),
+                )
+            })
+            .map_err(|error| error.to_string());
+        let _ = sender.send(snapshot);
+    })
+    .unwrap();
+    (watcher, receiver)
+}
+
+fn await_snapshot(receiver: &Receiver<Result<(String, String), String>>, expected: (&str, &str)) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let snapshot = receiver
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .expect("watcher stopped or did not reload both files");
+        if snapshot
+            .as_ref()
+            .is_ok_and(|(settings, keymap)| (settings.as_str(), keymap.as_str()) == expected)
+        {
+            return;
+        }
+    }
+}
+
+#[test]
+fn dangling_symlink_parent_at_startup_does_not_stop_keymap_reload() {
+    let directory = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        directory.path().join("absent/settings.json"),
+        directory.path().join("settings.json"),
+    )
+    .unwrap();
+    let (_watcher, receiver) = watch_results(directory.path());
+    let first = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    // Even an initial watch error must leave local monitoring operational.
+    assert!(first.is_ok() || first.unwrap_err().contains("absent"));
+    fs::write(directory.path().join("keymap.json"), "[ ]").unwrap();
+    await_snapshot(&receiver, ("", "[ ]"));
+    let note = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap_err();
+    assert!(note.contains("settings.json") && note.contains("absent"));
+}
+
+#[test]
+fn target_directory_appearing_later_is_picked_up_by_the_poll() {
+    let directory = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let target = external.path().join("absent/settings.json");
+    std::os::unix::fs::symlink(&target, directory.path().join("settings.json")).unwrap();
+    let (_watcher, receiver) = watch_results(directory.path());
+    let _ = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    fs::create_dir(target.parent().unwrap()).unwrap();
+    fs::write(&target, "{ }").unwrap();
+    await_snapshot(&receiver, ("{ }", ""));
+}
+
+#[test]
+fn disappearing_target_directory_reports_a_note_and_recovers() {
+    let directory = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let parent = external.path().join("dotfiles");
+    fs::create_dir(&parent).unwrap();
+    let target = parent.join("settings.json");
+    fs::write(&target, "{}").unwrap();
+    std::os::unix::fs::symlink(&target, directory.path().join("settings.json")).unwrap();
+    let (_watcher, receiver) = watch_results(directory.path());
+    await_snapshot(&receiver, ("{}", ""));
+    fs::remove_dir_all(&parent).unwrap();
+    await_snapshot(&receiver, ("", ""));
+    let note = receiver
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap_err();
+    assert!(note.contains("settings.json") && note.contains("dotfiles"));
+    fs::create_dir(&parent).unwrap();
+    fs::write(&target, "{ }").unwrap();
+    await_snapshot(&receiver, ("{ }", ""));
+}
+
+#[test]
+fn sustained_unrelated_writes_do_not_delay_a_pending_settings_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let (_watcher, receiver) = watch(directory.path());
+    let noise = directory.path().join("sync-metadata");
+    let (stop, stopped) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        loop {
+            fs::write(&noise, "updated").unwrap();
+            if !matches!(
+                stopped.recv_timeout(Duration::from_millis(25)),
+                Err(RecvTimeoutError::Timeout)
+            ) {
+                break;
+            }
+        }
+    });
+    fs::write(directory.path().join("settings.json"), "{ }").unwrap();
+    let reload = receiver.recv_timeout(Duration::from_secs(3));
+    stop.send(()).unwrap();
+    writer.join().unwrap();
+    assert_eq!(reload.unwrap().1.as_deref(), Some("{ }"));
 }

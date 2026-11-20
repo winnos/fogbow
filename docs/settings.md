@@ -85,8 +85,13 @@ cannot be rebound through this registry yet.
 
 Startup reads both files before the first window. Saving either file applies
 it without a restart after a 200 ms quiet period, including saves made by an
-external editor using atomic replacement. Settings and keymaps reload
-independently. Deleting a file while Tempest is running restores that file's
+external editor using atomic replacement. Only `settings.json` and `keymap.json`
+events in the app-support directory enter that debounce. Symlink targets outside
+that directory are checked every second for a changed resolved target,
+modification time, or size. Any detected change rereads both files; each valid
+file applies independently. A missing target directory uses defaults and shows
+a status note until the directory returns; polling continues and local reloads
+remain active. Deleting a file while Tempest is running restores that file's
 defaults; a file missing at startup also uses defaults. `{}` is a valid default
 settings file and `[]` is a valid default keymap.
 
