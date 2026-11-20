@@ -247,3 +247,98 @@ Physical-key p95/PT8, real scrolling feel, Gõ Nhanh/Telex and user visual verdi
 remain unmeasured here. [The visual record](visual-review.md) tracks the final
 36 PNGs and live checks. Full raw logs and machine/binary audits remain under
 `target/perf/final-{a,b,c}/`; tables are `target/perf/final-{a,b,c}.txt`.
+
+## PR-2 record — pending-user
+
+The formal record and all physical-key evidence are **pending-user**, deferred
+to the user session. No PR-2 performance acceptance or no-regression decision
+has been made. Keep one frozen release binary for the whole formal set, with
+no user settings or keymap, DELL P2425H main at 100 Hz, the controlled idle
+protocol above, and load1 recorded for every batch.
+
+| Formal batch | Required command | Load1 / raw record / target decision |
+|---|---|---|
+| pr2-a | `scripts/perf.sh pr2-a` | pending-user |
+| pr2-b | `scripts/perf.sh pr2-b` | pending-user |
+| pr2-c | `scripts/perf.sh pr2-c` | pending-user |
+
+| Formal check / physical-key slot | Record |
+|---|---|
+| Both picker keystroke rows for palette and quick open at their approved limits, plus the separately documented quick-open results row | pending-user |
+| `folder_interactive` and `folder_over_sample` no-regression decision, covering synchronous configuration reads | pending-user |
+| Remaining M1 rows under the existing 3/3 baseline versus ≥2/3 current-miss rule; one complete three-batch re-run allowed, preserving every attempt | pending-user |
+| Existing M1 misses (`input_frame_max`, three scroll rows, `closed_tabs_resident_over_idle`) reported without gating that no-regression decision | pending-user |
+| Physical-key ABC runs: input source, ≥100 edits per run, block-1 p95 and sample count, original/final fixture hashes, raw records | pending-user |
+| Physical-key `checker.ts` block-1 maximum | pending-user |
+| Physical-key run at a non-default editor font size: actual font size, input source, edit count, block-1 p95/max, fixture hashes and raw record | pending-user |
+| CP-C user performance verdict | pending-user |
+
+The two keystroke rows and the results row each require all three formal batches
+to meet their limits. The comparator exit alone cannot decide acceptance because
+M1 already recorded misses. No physical-key value or user verdict is pre-filled.
+
+### Informational native subset — 2026-11-20
+
+Source `f75175c`, release SHA-256:
+`8a9020e98cfaca63aa6f1b13dc1648ad99362f99aac4fe357751a6731056964f`.
+The same binary produced the PR-2 screenshots and remained byte-identical before
+and after the native attempts. A preserved copy is
+`<plans>/reports/cook-b11-evidence/pr2-release-tempest`.
+Every launch used the application's temporary scene configuration directory;
+no user settings or keymap was loaded. The large fixture stayed clean at pin
+`c63de15a992d37f0d6cec03ac7631872838602cb`.
+
+Actual main display: **Color LCD / Built-in Retina Display, 3024×1964 pixels,
+scale 2×, 120 Hz mode**. CoreGraphics supplied its current main-display mode and
+AppKit reported 120 maximum FPS; `system_profiler` omits the built-in cadence.
+All 18 completed native records reported **8.333333 ms** refresh intervals.
+The evidence-only runner reused `scripts/perf.py`'s native `run` and `readings`
+functions, including refresh/integrity checks, without running the target
+comparator or changing the display, limits or fixtures.
+
+Completed **18 launches**: warm/read pairs for large and sample startup, tree,
+`checker.ts`, `typescript.js`, `min.js`, `huge.js`, and large/sample memory.
+Load1 was 22.79 at start and ranged 17.94–24.87 in the retained machine samples.
+These are warm-second functional readings on the available display, with no
+quiet-machine or formal target claim. Scroll/input figures below cover only the
+completed tree/file cases; they exclude busy scrolling.
+
+| Metric | Informational warm-second value |
+|---|---:|
+| folder_interactive | 699.387 ms |
+| folder_over_sample | -193.873 ms |
+| folder_listings_before_interactive | 1.000 count |
+| idle_resident | 119.112 MB |
+| idle_resident_over_sample | -0.573 MB |
+| huge_directory_expand | 67.363 ms |
+| input_frame_max | 47.288 ms |
+| scroll_frame_p95 | 7.026 ms |
+| scroll_frame_max | 30.130 ms |
+| scroll_ticks_missed | 5.399 percent |
+| checker_open | 31.875 ms |
+| checker_coloured | 281.480 ms |
+| typescript_open | 41.660 ms |
+| typescript_coloured | 1172.757 ms |
+| minified_open | 66.381 ms |
+| huge_open | 55.712 ms |
+| source_tabs_resident | 261.390 MB |
+| performance_tabs_resident | 327.680 MB |
+| closed_tabs_resident_over_idle | 113.918 MB |
+
+| Uncompleted scenario / input evidence | Status |
+|---|---|
+| `perf-busy`, including busy scroll, definition overlap and server-memory readings | **NOT RUN to completion** — first attempt interrupted: `tempest-perf-failed: foreground lost before scripted input` while the user was active; HID idle 0.065 s. Attempt preserved. |
+| `perf-palette`: palette and quick-open submitted-key phases, result phase, their p95 rows and sample counts | **NOT RUN** — skipped after the foreground interruption while the user was active. No picker measurements are inferred. |
+| Physical-key readings, including the non-default font-size run | pending-user |
+
+The smaller informational subset was explicitly accepted after the interruption;
+no retry was made while the user was using the machine. It does not replace any
+`pr2-a`/`pr2-b`/`pr2-c` slot. Full default `scripts/perf.sh` batches and the picker
+readings remain unmeasured here. Raw completed launches and the interrupted
+busy attempt remain under `target/perf/pr2-functional/`, with copied evidence in
+`<plans>/reports/cook-b11-evidence/pr2-functional/`.
+`audit.json` records the display, binary and interruption; the subset values are
+in `readings-informational-subset.json`. The runner and its complete failure
+output are preserved as `run-functional-perf.py` and `221-functional.log` in the
+evidence directory. The interrupted command returned 1; it is not a completed
+full-batch result.
