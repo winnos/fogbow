@@ -1105,3 +1105,33 @@ fn quick_open_shows_one_muted_unreadable_note_and_keeps_readable_files(cx: &mut 
     assert!(names(&owner, &v).contains(&"src/store.ts".into()));
     assert!(v.debug_bounds("picker-unreadable-note").is_some());
 }
+
+#[gpui::test]
+fn refreshed_index_for_unchanged_query_keeps_the_selected_file(cx: &mut TestAppContext) {
+    use crate::state::popup::Files;
+    use std::sync::Arc;
+    let (_temp, owner, mut v) = quick_setup(cx);
+    quick(&mut v);
+    v.simulate_input("s");
+    v.simulate_keystrokes("down");
+    let selected = owner.read_with(&v, |view, _| {
+        let p = &view.popup.as_ref().unwrap().state;
+        p.items[p.filtered[p.selected.unwrap()].index].text.clone()
+    });
+    owner.update(&mut v, |view, cx| {
+        let files = view.popup.as_ref().unwrap().files.as_ref().unwrap();
+        let old = files.index.as_ref().unwrap();
+        let mut paths = old.paths.clone();
+        paths.reverse();
+        let refreshed = Arc::new(Files::new(old.root.clone(), paths, 10));
+        let result = refreshed.matching("s");
+        view.apply_file_matches(view.popup_generation, files.request, refreshed, result, cx);
+    });
+    owner.read_with(&v, |view, _| {
+        let p = &view.popup.as_ref().unwrap().state;
+        assert_eq!(
+            p.items[p.filtered[p.selected.unwrap()].index].text,
+            selected
+        );
+    });
+}

@@ -371,7 +371,7 @@ impl Foundation {
         session: u64,
         request: u64,
         index: Arc<Files>,
-        result: Popup,
+        mut result: Popup,
         cx: &mut Context<Self>,
     ) {
         if self.popup_generation != session {
@@ -402,6 +402,18 @@ impl Foundation {
                     crate::measurement::now(),
                 )
             });
+        }
+        if popup.state.query() == result.query()
+            && let Some(row) = popup.state.selected
+        {
+            let selected = &popup.state.items[popup.state.filtered[row].index].text;
+            if let Some(row) = result
+                .filtered
+                .iter()
+                .position(|matched| &result.items[matched.index].text == selected)
+            {
+                result.select(row);
+            }
         }
         files.shown_index = Some(index);
         popup.state = result;
