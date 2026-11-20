@@ -50,6 +50,17 @@ impl Foundation {
 
     /// Ordinary input flushes the slot before changing the document or selection.
     pub(crate) fn flush_pending_syntax(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_command(cx);
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        {
+            doc.syntax.expansion.clear();
+        }
+    }
+
+    pub(crate) fn flush_pending_command(&mut self, cx: &mut Context<Self>) {
         let now = self.input_now();
         let pending = self
             .documents

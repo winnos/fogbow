@@ -109,3 +109,247 @@ fn large_file_has_no_tree(cx: &mut TestAppContext) {
         assert!(s.documents.active().unwrap().syntax.tree(0).is_none());
     });
 }
+
+fn select(owner: &Entity<Foundation>, v: &mut VisualTestContext, ranges: &[(usize, usize)]) {
+    owner.update(v, |s, cx| {
+        s.flush_pending_syntax(cx);
+        s.documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap()
+            .selections = tempest_text::SelectionSet {
+            selections: ranges
+                .iter()
+                .map(|(anchor, head)| Selection {
+                    anchor: *anchor,
+                    head: *head,
+                })
+                .collect(),
+        };
+        s.reset_caret(cx);
+    });
+    v.run_until_parked();
+}
+fn selected(owner: &Entity<Foundation>, v: &VisualTestContext) -> String {
+    owner.read_with(v, |s, _| {
+        let doc = s.documents.active().unwrap();
+        doc.buffer
+            .as_ref()
+            .unwrap()
+            .slice(doc.selections.selections[0].range())
+            .unwrap()
+            .to_string()
+    })
+}
+fn file_type(
+    temp: &tempfile::TempDir,
+    owner: &Entity<Foundation>,
+    v: &mut VisualTestContext,
+    name: &str,
+) {
+    let source = state(owner, v).0;
+    let path = temp.path().join(name);
+    std::fs::write(&path, source).unwrap();
+    owner.update(v, |s, cx| s.open_document(path, cx));
+    v.run_until_parked();
+}
+fn hold_job(
+    owner: &Entity<Foundation>,
+    v: &mut VisualTestContext,
+) -> crate::state::syntax::SyntaxJob {
+    owner.update(v, |s, _| {
+        let doc = s
+            .documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap();
+        doc.syntax
+            .request(
+                tempest_syntax::language_for_path(&doc.path).unwrap(),
+                doc.buffer.as_ref().unwrap().snapshot(),
+                doc.version,
+                vec![0..0],
+            )
+            .unwrap()
+    })
+}
+fn finish_job(
+    owner: &Entity<Foundation>,
+    v: &mut VisualTestContext,
+    job: crate::state::syntax::SyntaxJob,
+) {
+    let result = std::thread::spawn(move || job.run()).join().unwrap();
+    owner.update(v, |s, cx| {
+        let doc = s
+            .documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap();
+        doc.syntax.finish(result, doc.version);
+        let id = doc.id;
+        let ranges = doc.syntax.desired();
+        s.request_syntax(id, ranges, cx);
+    });
+    v.run_until_parked();
+}
+#[gpui::test]
+fn expand_goes_argument_arguments_call_statement_block(cx: &mut TestAppContext) {
+    let source = "function f() {\n  g(alpha);\n}\n";
+    let (_t, o, mut v) = setup(cx, source.as_bytes());
+    let caret = source.find("alpha").unwrap() + 2;
+    select(&o, &mut v, &[(caret, caret)]);
+    for expected in [
+        "alpha",
+        "(alpha)",
+        "g(alpha)",
+        "g(alpha);",
+        "{\n  g(alpha);\n}",
+    ] {
+        v.simulate_keystrokes("ctrl-shift-right");
+        assert_eq!(selected(&o, &v), expected);
+    }
+}
+#[gpui::test]
+fn shrink_returns_through_the_same_steps(cx: &mut TestAppContext) {
+    let source = "function f() {\n  g(alpha);\n}\n";
+    let (_t, o, mut v) = setup(cx, source.as_bytes());
+    let caret = source.find("alpha").unwrap() + 2;
+    select(&o, &mut v, &[(caret, caret)]);
+    v.simulate_keystrokes(
+        "ctrl-shift-right ctrl-shift-right ctrl-shift-right ctrl-shift-right ctrl-shift-right",
+    );
+    for expected in ["g(alpha);", "g(alpha)", "(alpha)", "alpha", ""] {
+        v.simulate_keystrokes("ctrl-shift-left");
+        assert_eq!(selected(&o, &v), expected);
+    }
+    assert_eq!(state(&o, &v).1, Selection::caret(caret));
+}
+#[gpui::test]
+fn expand_from_three_carets_grows_each_and_merges_overlaps(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"g(alpha, beta);");
+    select(&o, &mut v, &[(3, 3), (5, 5), (10, 10)]);
+    v.simulate_keystrokes("ctrl-shift-right");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().selections.selections.len(), 2)
+    });
+    v.simulate_keystrokes("ctrl-shift-right");
+    assert_eq!(selected(&o, &v), "(alpha, beta)");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().selections.selections.len(), 1)
+    });
+    v.simulate_keystrokes("ctrl-shift-left ctrl-shift-left");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().selections.selections.len(), 3)
+    });
+}
+#[gpui::test]
+fn first_step_is_one_hump_when_camel_humps_is_on(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"getElementById");
+    o.update(&mut v, |s, cx| {
+        s.apply_settings(
+            Ok(crate::state::settings::Settings {
+                camel_humps: true,
+                ..Default::default()
+            }),
+            cx,
+        )
+    });
+    select(&o, &mut v, &[(5, 5)]);
+    v.simulate_keystrokes("ctrl-shift-right");
+    assert_eq!(selected(&o, &v), "Element");
+    v.simulate_keystrokes("ctrl-shift-right");
+    assert_eq!(selected(&o, &v), "getElementById");
+}
+#[gpui::test]
+fn expand_without_a_tree_goes_word_line_document(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"one two\nnext");
+    file_type(&t, &o, &mut v, "a.txt");
+    select(&o, &mut v, &[(1, 1)]);
+    for expected in ["one", "one two\n", "one two\nnext"] {
+        v.simulate_keystrokes("ctrl-shift-right");
+        assert_eq!(selected(&o, &v), expected);
+        o.read_with(&v, |s, _| {
+            assert!(
+                s.documents
+                    .active()
+                    .unwrap()
+                    .syntax
+                    .pending_command
+                    .is_none()
+            )
+        });
+    }
+}
+#[gpui::test]
+fn expand_right_after_typing_waits_for_the_tree(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"g(alpha);");
+    select(&o, &mut v, &[(4, 4)]);
+    let held = hold_job(&o, &mut v);
+    v.simulate_keystrokes("x ctrl-shift-right");
+    assert_eq!(state(&o, &v).1, Selection::caret(5));
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_some()
+        )
+    });
+    finish_job(&o, &mut v, held);
+    assert_eq!(selected(&o, &v), "alxpha");
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        )
+    });
+}
+#[gpui::test]
+fn moving_the_caret_clears_the_shrink_stack(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"g(alpha);");
+    select(&o, &mut v, &[(4, 4)]);
+    v.simulate_keystrokes("ctrl-shift-right right left ctrl-shift-left");
+    assert_eq!(state(&o, &v).1, Selection::caret(6));
+}
+#[gpui::test]
+fn expand_inside_jsx_selects_the_element(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"const x = <div>hello</div>;");
+    file_type(&t, &o, &mut v, "a.tsx");
+    select(&o, &mut v, &[(16, 16)]);
+    v.simulate_keystrokes("ctrl-shift-right ctrl-shift-right");
+    assert_eq!(selected(&o, &v), "<div>hello</div>");
+}
+
+#[gpui::test]
+fn system_paste_flushes_the_pending_command_before_inserting(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    v.simulate_input("Q");
+    assert_eq!(state(&o, &v).0, "Qabc");
+    pending(&o, &mut v);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.paste(gpui::ClipboardItem::new_string("X".into()), w, cx);
+        })
+    });
+    assert_eq!(state(&o, &v).0, "Qabc\nQXabc");
+}
+#[gpui::test]
+fn system_selection_flushes_the_pending_command_before_setting_the_range(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    pending(&o, &mut v);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.set_selected_text_range(1..2, w, cx);
+        })
+    });
+    assert_eq!(
+        state(&o, &v),
+        ("abc\nabc".into(), Selection { anchor: 1, head: 2 })
+    );
+}

@@ -10,6 +10,7 @@ use tempest_text::{EditCommand, EditKind, Movement, move_selections};
 
 enum Command {
     Move(Movement, bool),
+    Expand(bool),
     Edit(EditCommand<'static>),
     Indent(bool),
     CopyReference,
@@ -31,6 +32,8 @@ macro_rules! commands {
     }
 }
 commands! {
+    ExpandSelection => Command::Expand(false),
+    ShrinkSelection => Command::Expand(true),
     MoveLineUp => Command::Lines(LineCommand::MoveUp),
     MoveLineDown => Command::Lines(LineCommand::MoveDown),
     DuplicateLine => Command::Lines(LineCommand::Duplicate),
@@ -81,8 +84,18 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.flush_pending_syntax(cx);
-        self.run_editor_command(id, cx);
+        if !id.spec().enabled(&self.action_context(), true) {
+            return;
+        }
+        if matches!(id, ActionId::ExpandSelection | ActionId::ShrinkSelection) {
+            self.flush_pending_command(cx);
+        } else {
+            self.flush_pending_syntax(cx);
+        }
+        self.commit_composition();
+        if id != ActionId::ExpandSelection || !self.defer_syntax_command(id, cx) {
+            self.run_editor_command(id, cx);
+        }
         window.notify_text_input_changed(&self.focus_handle);
     }
 
@@ -102,6 +115,33 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.commit_composition();
         match command {
+            Command::Expand(shrink) => {
+                if let Some(doc) = self
+                    .documents
+                    .active
+                    .and_then(|id| self.documents.get_mut(id))
+                    && let Some(buffer) = &doc.buffer
+                {
+                    let tree = doc.syntax.tree(doc.version).cloned();
+                    if shrink {
+                        doc.syntax
+                            .expansion
+                            .shrink(&mut doc.selections, doc.version);
+                    } else {
+                        doc.syntax.expansion.expand(
+                            buffer,
+                            &mut doc.selections,
+                            doc.version,
+                            tree.as_ref(),
+                            self.settings.camel_humps,
+                        );
+                    }
+                    doc.history.break_group();
+                    doc.viewport.borrow_mut().reveal_caret = true;
+                }
+                self.input.goal = None;
+                self.reset_caret(cx);
+            }
             Command::Lines(command) => {
                 if let Some(tx) = self.documents.active().and_then(|doc| {
                     line_transaction(doc.buffer.as_ref()?, &doc.selections, command).ok()

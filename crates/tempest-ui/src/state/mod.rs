@@ -41,3 +41,5 @@ pub mod trust;
 pub mod occurrences;
 
 pub mod clipboard;
+
+pub mod expand;

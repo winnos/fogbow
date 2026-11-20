@@ -170,6 +170,7 @@ impl EntityInputHandler for Foundation {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_pending_syntax(cx);
         log(format_args!("set_selected_text_range {range:?}"));
         self.commit_composition();
         if let Some(input) = &mut self.line_input {
@@ -214,6 +215,7 @@ impl EntityInputHandler for Foundation {
             .collect()
     }
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_syntax(cx);
         log(format_args!("paste"));
         if self.line_input.is_some() || self.editor_focused() {
             self.commit_composition();

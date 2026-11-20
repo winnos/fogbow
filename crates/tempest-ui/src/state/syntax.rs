@@ -27,6 +27,7 @@ pub struct DocumentSyntax {
     completed: Option<(u64, Vec<Range<usize>>)>,
     published: Option<(u64, TreeSnapshot)>,
     pub pending_command: Option<PendingCommand>,
+    pub expansion: super::expand::Expansion,
     pub spans: Arc<Vec<Span>>,
     pub generation: u64,
     pub error: Option<String>,

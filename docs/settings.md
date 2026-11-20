@@ -226,6 +226,8 @@ closed with Escape or a selection.
 | `DeleteLine` | Delete Line | `shift-cmd-k` | Built |
 | `NewLineBelow` | New Line Below | `cmd-enter` | Built |
 | `NewLineAbove` | New Line Above | `shift-cmd-enter` | Built |
+| `ExpandSelection` | Expand Selection | `ctrl-shift-right` | Built |
+| `ShrinkSelection` | Shrink Selection | `ctrl-shift-left` | Built |
 | `CopyReference` | Copy Reference | `alt-shift-cmd-c` | Built |
 | `Find` | Find… | `cmd-f` | Not built |
 | `FindNext` | Find Next | `cmd-g` | Not built |
