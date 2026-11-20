@@ -90,3 +90,198 @@ fn ready_status_dot_matches_mock_inset(cx: &mut TestAppContext) {
     assert_eq!(f32::from(dot.origin.x), 18.);
     assert_eq!(f32::from(dot.size.width), 7.);
 }
+
+fn settings_window(
+    cx: &mut TestAppContext,
+    source: Option<&str>,
+) -> (
+    tempfile::TempDir,
+    gpui::Entity<crate::foundation::Foundation>,
+    gpui::VisualTestContext,
+) {
+    use crate::{
+        foundation::{Foundation, read_settings},
+        state::theme::Appearance,
+        theme_adapter::ThemeAdapter,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    if let Some(source) = source {
+        std::fs::write(directory.path().join("settings.json"), source).unwrap();
+    }
+    let settings = read_settings(directory.path());
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_global(ThemeAdapter::new(Appearance::Dark));
+        crate::theme_adapter::register_fonts(cx);
+        cx.bind_keys(crate::actions::key_bindings(cx));
+    });
+    let window = cx.add_window(|window, cx| {
+        Foundation::with_settings(window, cx, directory.path().into(), settings)
+    });
+    let owner = window.root(cx).unwrap();
+    cx.run_until_parked();
+    (
+        directory,
+        owner,
+        gpui::VisualTestContext::from_window(window.into(), cx),
+    )
+}
+
+#[gpui::test]
+fn invalid_settings_file_shows_file_and_line_in_the_status_bar(cx: &mut TestAppContext) {
+    let (_directory, owner, mut v) =
+        settings_window(cx, Some("{\n // config\n \"unknown\": true\n}"));
+    let error = owner.read_with(&v, |view, _| view.settings_error.clone().unwrap());
+    assert_eq!(
+        (error.file.as_str(), error.line, error.column),
+        ("settings.json", 3, 2)
+    );
+    let item = v
+        .debug_bounds("config-error")
+        .expect("visible configuration error");
+    let bar = v.debug_bounds("statusbar").unwrap();
+    assert!(item.left() >= bar.left() && item.right() <= bar.right());
+    assert!(
+        v.debug_bounds("config-error-location:settings.json:3:2")
+            .is_some()
+    );
+    assert!(v.debug_bounds("config-error-message").is_some());
+}
+
+#[gpui::test]
+fn invalid_settings_file_leaves_defaults_in_force(cx: &mut TestAppContext) {
+    let (_directory, owner, v) =
+        settings_window(cx, Some(r#"{"editor.fontSize":18,"theme":"unknown"}"#));
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.settings, crate::state::settings::Settings::default())
+    });
+}
+
+#[gpui::test]
+fn valid_settings_file_shows_no_error_item(cx: &mut TestAppContext) {
+    let (_directory, owner, mut v) = settings_window(cx, Some(r#"{"editor.fontSize":18}"#));
+    assert!(v.debug_bounds("config-error").is_none());
+    owner.read_with(&v, |view, _| {
+        assert!(view.settings_error.is_none());
+        assert_eq!(view.settings.font_size, 18);
+    });
+}
+
+#[gpui::test]
+fn settings_are_in_force_on_the_first_render(cx: &mut TestAppContext) {
+    use crate::{
+        foundation::{Foundation, read_settings},
+        state::{settings::Settings, theme::Appearance},
+        theme_adapter::ThemeAdapter,
+    };
+    use gpui::{AppContext, IntoElement, ParentElement, Render, Styled};
+    struct Probe {
+        view: gpui::Entity<Foundation>,
+        first: std::rc::Rc<std::cell::RefCell<Option<Settings>>>,
+    }
+    impl Render for Probe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            if self.first.borrow().is_none() {
+                *self.first.borrow_mut() = Some(self.view.read(cx).settings.clone());
+            }
+            gpui::div().size_full().child(self.view.clone())
+        }
+    }
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(
+        directory.path().join("settings.json"),
+        r#"{"editor.fontSize":23,"theme":"light"}"#,
+    )
+    .unwrap();
+    let settings = read_settings(directory.path());
+    let first = std::rc::Rc::new(std::cell::RefCell::new(None));
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_global(ThemeAdapter::new(Appearance::Dark));
+        crate::theme_adapter::register_fonts(cx);
+    });
+    cx.add_window(|window, cx| {
+        let view =
+            cx.new(|cx| Foundation::with_settings(window, cx, directory.path().into(), settings));
+        Probe {
+            view,
+            first: first.clone(),
+        }
+    });
+    cx.run_until_parked();
+    let first = first.borrow();
+    let first = first.as_ref().expect("first render recorded");
+    assert_eq!(first.font_size, 23);
+    assert_eq!(first.theme, crate::state::settings::Theme::Light);
+}
+
+#[gpui::test]
+fn configuration_error_preserves_location_and_caret_when_message_is_truncated(
+    cx: &mut TestAppContext,
+) {
+    let (directory, owner, mut v) = settings_window(cx, Some("{}"));
+    let path = directory.path().join("a.ts");
+    std::fs::write(&path, "x").unwrap();
+    owner.update(&mut v, |view, cx| view.open_document(path, cx));
+    v.run_until_parked();
+    let caret = v.debug_bounds("caret-position").unwrap();
+    owner.update(&mut v, |view, cx| {
+        view.settings_error = Some(tempest_project::jsonc::ConfigError::at(
+            "settings.json",
+            "",
+            0,
+            "Long error message ".repeat(100),
+        ));
+        view.keymap_error = Some(tempest_project::jsonc::ConfigError::at(
+            "keymap.json",
+            "",
+            0,
+            "Other error",
+        ));
+        cx.notify();
+    });
+    v.run_until_parked();
+    let item = v.debug_bounds("config-error").unwrap();
+    let location = v
+        .debug_bounds("config-error-location:settings.json:1:1")
+        .unwrap();
+    let server = v.debug_bounds("language-server-status").unwrap();
+    assert!(f32::from(item.size.width) <= 480.);
+    assert!(location.left() >= item.left() && location.right() <= item.right());
+    assert!(f32::from(item.left() - server.right()) >= 16.);
+    assert!(item.right() < caret.left());
+    assert_eq!(v.debug_bounds("caret-position").unwrap(), caret);
+    assert!(
+        v.debug_bounds("config-error-location:keymap.json:1:1")
+            .is_none()
+    );
+    owner.update(&mut v, |view, cx| {
+        view.settings_error = None;
+        cx.notify();
+    });
+    v.run_until_parked();
+    assert!(
+        v.debug_bounds("config-error-location:keymap.json:1:1")
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn fixing_settings_syntax_removes_the_status_item(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) = settings_window(cx, Some("{\n\"editor.fontSize\": }"));
+    assert!(v.debug_bounds("config-error").is_some());
+    std::fs::write(
+        directory.path().join("settings.json"),
+        "{\n\"editor.fontSize\": 18}",
+    )
+    .unwrap();
+    let result = crate::foundation::read_settings(directory.path());
+    owner.update(&mut v, |view, cx| view.apply_settings(result, cx));
+    v.run_until_parked();
+    assert!(v.debug_bounds("config-error").is_none());
+    owner.read_with(&v, |view, _| assert_eq!(view.settings.font_size, 18));
+}

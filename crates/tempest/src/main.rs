@@ -57,6 +57,7 @@ fn main() {
             )
             .join("Library/Application Support/Tempest")
         });
+    let settings = tempest_ui::foundation::read_settings(&trust_directory);
     let appearance_override = std::env::var("TEMPEST_APPEARANCE").ok();
     if let Err(error) = theme_adapter::selected_appearance(
         tempest_ui::state::theme::Appearance::Light,
@@ -135,7 +136,8 @@ fn main() {
                     .detach();
                 tempest_ui::measurement::mark("appearance applied");
                 let view = cx.new(|cx| {
-                    let mut view = Foundation::new(window, cx);
+                    let mut view =
+                        Foundation::with_settings(window, cx, trust_directory.clone(), settings);
                     view.attach_project(project.clone(), project_tree.clone(), cx);
                     view.begin_folder_trust(trust_directory.clone(), cx);
                     view

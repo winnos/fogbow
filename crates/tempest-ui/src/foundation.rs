@@ -14,7 +14,33 @@ use gpui::{prelude::*, *};
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Startup and live reload use the same whole-file validation path.
+pub fn read_settings(
+    directory: &std::path::Path,
+) -> Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError> {
+    let source = match std::fs::read_to_string(directory.join("settings.json")) {
+        Ok(source) => Some(source),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(tempest_project::jsonc::ConfigError::at(
+                "settings.json",
+                "",
+                0,
+                error.to_string(),
+            ));
+        }
+    };
+    crate::state::settings::load(
+        &crate::state::settings::Settings::default(),
+        source.as_deref(),
+    )
+}
+
 pub struct Foundation {
+    pub(crate) config_directory: Option<PathBuf>,
+    pub(crate) settings: crate::state::settings::Settings,
+    pub(crate) settings_error: Option<tempest_project::jsonc::ConfigError>,
+    pub(crate) keymap_error: Option<tempest_project::jsonc::ConfigError>,
     focus: FocusState,
     pub(crate) input: crate::input::EditorInput,
     pub(crate) line_input: Option<crate::state::line_input::LineInput>,
@@ -85,6 +111,10 @@ impl Foundation {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut shell = Self {
+            config_directory: None,
+            settings: Default::default(),
+            settings_error: None,
+            keymap_error: None,
             focus: FocusState::default(),
             input: Default::default(),
             line_input: None,
@@ -149,6 +179,75 @@ impl Foundation {
         .detach();
         shell.show_shell(cx);
         shell
+    }
+
+    pub fn with_settings(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        directory: PathBuf,
+        settings: Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError>,
+    ) -> Self {
+        let mut view = Self::new(window, cx);
+        view.config_directory = Some(directory);
+        view.apply_settings(settings, cx);
+        view
+    }
+
+    pub(crate) fn apply_settings(
+        &mut self,
+        result: Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(settings) => {
+                self.settings = settings;
+                self.settings_error = None;
+            }
+            Err(error) => self.settings_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn configuration_error(&self, a: &ThemeAdapter) -> Option<AnyElement> {
+        let error = self
+            .settings_error
+            .as_ref()
+            .or(self.keymap_error.as_ref())?;
+        let location = format!("{}:{}:{}", error.file, error.line, error.column);
+        Some(
+            div()
+                .debug_selector(|| "config-error".into())
+                .flex()
+                .items_center()
+                .min_w(length(a.scales.space.step_0))
+                .max_w(length(a.scales.metric.status_config_error_max_width))
+                .gap(length(a.scales.space.step_1_5))
+                .text_color(color(a.theme.color.diag_error))
+                .child(
+                    svg()
+                        .path("icons/circle-x.svg")
+                        .debug_selector(|| "config-error-icon".into())
+                        .size(length(a.scales.metric.icon_sm))
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .debug_selector({
+                            let location = location.clone();
+                            move || format!("config-error-location:{location}")
+                        })
+                        .flex_shrink_0()
+                        .child(location),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "config-error-message".into())
+                        .min_w(length(a.scales.space.step_0))
+                        .text_ellipsis()
+                        .child(error.message.clone()),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn show_shell(&mut self, cx: &mut Context<Self>) {
@@ -1025,9 +1124,10 @@ impl Render for Foundation {
                     .text_size(length(a.scales.typography.ui_xs.size))
                     .line_height(length(a.scales.typography.ui_xs.line))
                     .text_color(color(a.theme.color.text_secondary))
-                    .child(self.server_status(a))
+                    .child(div().flex_shrink_0().child(self.server_status(a)))
                     .child(
                         div()
+                            .min_w(length(a.scales.space.step_0))
                             .flex()
                             .items_center()
                             .gap(length(a.scales.space.step_4))
@@ -1041,9 +1141,11 @@ impl Render for Foundation {
                                             .child(text)
                                     }),
                             )
+                            .children(self.configuration_error(a))
                             .children(self.caret_position().map(|text| {
                                 div()
                                     .debug_selector(|| "caret-position".into())
+                                    .flex_shrink_0()
                                     .font_features(crate::theme_adapter::tabular_figures())
                                     .child(text)
                             })),
