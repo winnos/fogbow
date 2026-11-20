@@ -13,6 +13,7 @@ enum Command {
     Expand(bool),
     Bracket(ActionId),
     Comment(bool),
+    Reindent,
     Edit(EditCommand<'static>),
     Indent(bool),
     CopyReference,
@@ -34,6 +35,7 @@ macro_rules! commands {
     }
 }
 commands! {
+    ReindentLines => Command::Reindent,
     ToggleComment => Command::Comment(false),
     ToggleBlockComment => Command::Comment(true),
     MoveToMatchingBracket => Command::Bracket(ActionId::MoveToMatchingBracket),
@@ -102,7 +104,10 @@ impl Foundation {
         self.commit_composition();
         if !matches!(
             id,
-            ActionId::ExpandSelection | ActionId::ToggleComment | ActionId::ToggleBlockComment
+            ActionId::ExpandSelection
+                | ActionId::ToggleComment
+                | ActionId::ToggleBlockComment
+                | ActionId::ReindentLines
         ) || !self.defer_syntax_command(id, cx)
         {
             self.run_editor_command(id, cx);
@@ -126,6 +131,41 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.commit_composition();
         match command {
+            Command::Reindent => {
+                if let Some(tx) = self.documents.active().and_then(|doc| {
+                    let buffer = doc.buffer.as_ref()?;
+                    let indentation = doc.indentation(&self.settings);
+                    let tree = doc.syntax.tree(doc.version);
+                    let fallback = tree
+                        .is_none()
+                        .then(|| tempest_text::lines::fallback_indent_levels(buffer));
+                    tempest_text::lines::reindent_transaction(
+                        buffer,
+                        &doc.selections,
+                        indentation.size,
+                        indentation.insert_spaces,
+                        |row| {
+                            if let Some(tree) = tree {
+                                let language = tempest_syntax::language_for_path(&doc.path)?;
+                                tempest_syntax::structure::indentation_level(
+                                    tree,
+                                    buffer,
+                                    row,
+                                    language.id,
+                                )
+                            } else {
+                                fallback
+                                    .as_ref()
+                                    .and_then(|levels| levels.get(row))
+                                    .copied()
+                            }
+                        },
+                    )
+                    .ok()
+                }) {
+                    self.apply_editor_transaction(tx, EditKind::Isolated, cx);
+                }
+            }
             Command::Comment(block) => {
                 if let Some(tx) = self.documents.active().and_then(|doc| {
                     let buffer = doc.buffer.as_ref()?;

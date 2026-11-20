@@ -240,6 +240,7 @@ impl Foundation {
         byte: usize,
         cx: &mut Context<Self>,
     ) {
+        self.flush_pending_syntax(cx);
         let doc = self.documents.get_mut(id).unwrap();
         let buffer = doc.buffer.as_ref().unwrap();
         let byte = buffer.utf8_position_to_byte(buffer.byte_to_utf8_position(byte));

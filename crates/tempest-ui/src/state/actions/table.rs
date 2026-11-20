@@ -68,6 +68,7 @@ macro_rules! action_table {
             Find, "Find", "Find…", Some("Find"), key("f", CMD), 2, None, true;
             FindNext, "FindNext", "Find Next", None, key("g", CMD), 2, None, true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, None, true;
+            ReindentLines, "ReindentLines", "Reindent Lines", None, key("i", CTRL | ALT), 2, Some(text_command), true;
             ToggleBlockComment, "ToggleBlockComment", "Toggle Block Comment", None, key("a", ALT | SHIFT), 2, Some(comment), true;
             ToggleComment, "ToggleComment", "Toggle Comment", None, key("/", CMD), 2, Some(comment), true;
             Project, "Project", "Project", None, key("1", CMD), 1, Some(always), true;

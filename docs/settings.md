@@ -235,6 +235,7 @@ closed with Escape or a selection.
 | `Find` | Find… | `cmd-f` | Not built |
 | `FindNext` | Find Next | `cmd-g` | Not built |
 | `Replace` | Replace… | `alt-cmd-f` | Not built |
+| `ReindentLines` | Reindent Lines | `ctrl-alt-i` | Built |
 | `ToggleBlockComment` | Toggle Block Comment | `alt-shift-a` | Built |
 | `ToggleComment` | Toggle Comment | `cmd-/` | Built |
 | `Project` | Project | `cmd-1` | Built |
@@ -282,3 +283,5 @@ Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS report
 Toggle Comment uses `//` in TypeScript/JavaScript and approved JSONC files (`tsconfig.json`, `jsconfig.json`, their dotted variants, and the settings/keymap paths loaded by Tempest). Other JSON files have no comment action. Among JSX children, a current syntax tree selects `{/* … */}`; a command waits at most 100 ms for a fresh tree before using the text fallback.
 
 Toggle Block Comment uses `alt-shift-a`; this binding replaces the character `Å` that the key types on a US layout. It wraps selections with `/* … */` (or `{/* … */}` among JSX children), and toggles an exact enclosing wrapper off.
+
+Reindent Lines rewrites the leading whitespace of the selected lines (or each caret’s line) in one undo step, using the document’s indentation settings. A current tree supplies nesting levels and protects template-string and block-comment contents; without one, bracket depth supplies the level.

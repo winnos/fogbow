@@ -605,6 +605,7 @@ impl Foundation {
     }
 
     pub(crate) fn open_line_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_syntax(cx);
         self.break_edit_run();
         self.line_input = Some(Default::default());
         self.input.line_bounds = None;

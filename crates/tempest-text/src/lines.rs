@@ -428,3 +428,66 @@ pub fn toggle_block_comments(
         .collect::<Result<Vec<_>, TextError>>()?;
     replace_each(buffer, selections, &replacements)
 }
+
+/// Carry bracket depth across nonblank lines for documents without a fresh tree.
+pub fn fallback_indent_levels(buffer: &Buffer) -> Vec<usize> {
+    let mut depth = 0usize;
+    (0..buffer.line_count())
+        .map(|row| {
+            let line = buffer.line(row).unwrap().to_string();
+            let body = line.trim_start_matches([' ', '\t']);
+            let closing = body
+                .bytes()
+                .take_while(|byte| matches!(byte, b')' | b']' | b'}'))
+                .count();
+            let level = depth.saturating_sub(closing);
+            for byte in body.bytes() {
+                match byte {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                    _ => (),
+                }
+            }
+            level
+        })
+        .collect()
+}
+
+pub fn reindent_transaction(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    size: usize,
+    insert_spaces: bool,
+    level: impl Fn(usize) -> Option<usize>,
+) -> Result<Transaction, TextError> {
+    let unit = if insert_spaces {
+        " ".repeat(size)
+    } else {
+        "\t".into()
+    };
+    let mut changes = Vec::new();
+    for block in blocks(buffer, selections, false)? {
+        for row in block.first..=block.last {
+            let line = buffer.line(row).unwrap().to_string();
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Some(level) = level(row) else {
+                continue;
+            };
+            let leading = line.len() - line.trim_start_matches([' ', '\t']).len();
+            let indent = unit.repeat(level);
+            if line[..leading] != indent {
+                let start = buffer.line_to_byte(row);
+                changes.push(Change::new(start..start + leading, indent));
+            }
+        }
+    }
+    let mut after = selections.clone();
+    for selection in &mut after.selections {
+        selection.anchor = map_point(selection.anchor, &changes);
+        selection.head = map_point(selection.head, &changes);
+    }
+    after.normalize();
+    Ok(Transaction::new(changes, selections.clone(), after))
+}

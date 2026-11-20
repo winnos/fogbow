@@ -756,3 +756,182 @@ fn block_comment_waits_for_a_fresh_jsx_tree(cx: &mut TestAppContext) {
     finish_job(&o, &mut v, held);
     assert_eq!(state(&o, &v).0, "const v = <div>hex{/*  */}llo</div>;");
 }
+
+#[gpui::test]
+fn misindented_function_body_is_fixed_and_no_other_byte_changes(cx: &mut TestAppContext) {
+    let source = "function f() {\n x(); \n      }\nconst untouched = 42;";
+    let (_t, o, mut v) = setup(cx, source.as_bytes());
+    let start = source.find(" x").unwrap();
+    let end = source.find("const untouched").unwrap();
+    select(&o, &mut v, &[(start, end)]);
+    v.simulate_keystrokes("ctrl-alt-i");
+    assert_eq!(
+        state(&o, &v).0,
+        "function f() {\n    x(); \n}\nconst untouched = 42;"
+    );
+}
+#[gpui::test]
+fn closing_brace_lines_up_with_its_opener_line(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"function f() {\n if (x) {\n y();\n          }\n   }\n");
+    v.simulate_keystrokes("cmd-a ctrl-alt-i");
+    assert_eq!(
+        state(&o, &v).0,
+        "function f() {\n    if (x) {\n        y();\n    }\n}\n"
+    );
+}
+#[gpui::test]
+fn template_string_lines_are_left_alone(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(
+        cx,
+        b"function f() {\nconst s = `one\n   two\n weird`;\nx();\n}",
+    );
+    v.simulate_keystrokes("cmd-a ctrl-alt-i");
+    assert_eq!(
+        state(&o, &v).0,
+        "function f() {\n    const s = `one\n   two\n weird`;\n    x();\n}"
+    );
+}
+#[gpui::test]
+fn jsx_children_are_indented_one_level(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"const v = <div>\n<span/>\n</div>;");
+    file_type(&t, &o, &mut v, "a.tsx");
+    v.simulate_keystrokes("cmd-a ctrl-alt-i");
+    assert_eq!(state(&o, &v).0, "const v = <div>\n    <span/>\n</div>;");
+}
+#[gpui::test]
+fn reindent_without_a_tree_uses_bracket_depth(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"function f() {\n\n x();\n     }\n");
+    o.update(&mut v, |s, cx| {
+        let doc = s
+            .documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap();
+        doc.mode = crate::state::file_policy::FileMode::Large {
+            size_bytes: 20_000_001,
+        };
+        doc.syntax = Default::default();
+        cx.notify();
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-a ctrl-alt-i");
+    assert_eq!(state(&o, &v).0, "function f() {\n\n    x();\n}\n");
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        )
+    });
+}
+#[gpui::test]
+fn reindent_uses_tabs_under_indent_style_tab(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"function f() {\nx();\n}");
+    o.update(&mut v, |s, cx| {
+        s.apply_settings(
+            Ok(crate::state::settings::Settings {
+                insert_spaces: false,
+                ..Default::default()
+            }),
+            cx,
+        )
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-a ctrl-alt-i");
+    assert_eq!(state(&o, &v).0, "function f() {\n\tx();\n}");
+}
+#[gpui::test]
+fn reindent_is_one_undo_step(cx: &mut TestAppContext) {
+    let source = "function f() {\nx();\ny();\n}";
+    let (_t, o, mut v) = setup(cx, source.as_bytes());
+    v.simulate_keystrokes("cmd-a ctrl-alt-i");
+    assert_eq!(state(&o, &v).0, "function f() {\n    x();\n    y();\n}");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().version, 1)
+    });
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(
+        state(&o, &v),
+        (
+            source.into(),
+            Selection {
+                anchor: 0,
+                head: source.len()
+            }
+        )
+    );
+}
+#[gpui::test]
+fn reindent_preserves_block_comment_lines(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"function f() {\n /* hi\n   there\n */\nx();\n}");
+    v.simulate_keystrokes("cmd-a ctrl-alt-i");
+    assert_eq!(
+        state(&o, &v).0,
+        "function f() {\n /* hi\n   there\n */\n    x();\n}"
+    );
+}
+#[gpui::test]
+fn reindent_waits_for_the_tree_or_uses_its_deadline_fallback(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"function f() {\nx();\n}");
+    select(&o, &mut v, &[(16, 16)]);
+    let held = hold_job(&o, &mut v);
+    v.simulate_keystrokes("y ctrl-alt-i");
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_some()
+        )
+    });
+    finish_job(&o, &mut v, held);
+    assert_eq!(state(&o, &v).0, "function f() {\n    xy();\n}");
+    let held = hold_job(&o, &mut v);
+    v.simulate_keystrokes("cmd-left delete ctrl-alt-i");
+    assert_eq!(state(&o, &v).0, "function f() {\n   xy();\n}");
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_some()
+        )
+    });
+    v.executor().advance_clock(Duration::from_millis(100));
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        let doc = s.documents.active().unwrap();
+        assert!(doc.syntax.tree(doc.version).is_none());
+        assert!(doc.syntax.pending_command.is_none());
+    });
+    assert_eq!(state(&o, &v).0, "function f() {\n    xy();\n}");
+    finish_job(&o, &mut v, held);
+}
+
+#[gpui::test]
+fn navigation_flushes_pending_syntax_before_placing_the_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    pending(&o, &mut v);
+    o.update(&mut v, |s, cx| {
+        let id = s.documents.active.unwrap();
+        s.place_navigation(id, 1, cx);
+    });
+    assert_eq!(state(&o, &v), ("abc\nabc".into(), Selection::caret(1)));
+}
+#[gpui::test]
+fn opening_a_picker_flushes_pending_syntax_before_query_input(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    pending(&o, &mut v);
+    v.simulate_keystrokes("shift-cmd-p x");
+    assert_eq!(state(&o, &v).0, "abc\nabc");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.line_input.as_ref().unwrap().text(), "x")
+    });
+}

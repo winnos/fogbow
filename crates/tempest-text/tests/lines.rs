@@ -265,3 +265,17 @@ fn block_comment_unwraps_exact_unspaced_wrappers() {
         "abc"
     );
 }
+
+#[test]
+fn reindent_changes_only_touched_line_prefixes() {
+    let source = "  {\n x(); \n      }\n";
+    let mut buffer = Buffer::new(source);
+    let mut set = SelectionSet::caret(5);
+    let levels = tempest_text::lines::fallback_indent_levels(&buffer);
+    tempest_text::lines::reindent_transaction(&buffer, &set, 4, true, |row| Some(levels[row]))
+        .unwrap()
+        .apply(&mut buffer, &mut set)
+        .unwrap();
+    assert_eq!(buffer.to_string(), "  {\n    x(); \n      }\n");
+    assert_eq!(set, SelectionSet::caret(8));
+}

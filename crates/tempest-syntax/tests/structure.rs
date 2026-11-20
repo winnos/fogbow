@@ -56,3 +56,27 @@ fn jsx_children_are_distinct_from_attributes_and_expression_code() {
         );
     }
 }
+
+#[test]
+fn indentation_queries_count_containers_and_skip_multiline_literals() {
+    let source = "function f() {\n if (x) {\n y();\n }\n}\n";
+    let buffer = Buffer::new(source);
+    let snapshot = tree(source);
+    let levels: Vec<_> = (0..5)
+        .map(|row| {
+            tempest_syntax::structure::indentation_level(&snapshot, &buffer, row, "typescript")
+        })
+        .collect();
+    assert_eq!(levels, vec![Some(0), Some(1), Some(2), Some(1), Some(0)]);
+    for source in ["const s = `hello\n   world\n`;", "/* hello\n   world\n*/"] {
+        assert_eq!(
+            tempest_syntax::structure::indentation_level(
+                &tree(source),
+                &Buffer::new(source),
+                1,
+                "typescript"
+            ),
+            None
+        );
+    }
+}
