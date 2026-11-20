@@ -1,0 +1,205 @@
+# Settings and key bindings
+
+Tempest reads two user-level files on macOS:
+
+- `~/Library/Application Support/Tempest/settings.json`
+- `~/Library/Application Support/Tempest/keymap.json`
+
+Open **Settings…** with ⌘, to edit `settings.json`. Run **Keyboard Shortcuts**
+from the Command Palette (⇧⌘P) to edit `keymap.json`; that action has no default
+binding. Each action creates a commented default file if it is missing, then
+opens it in a tab. An existing file is preserved.
+
+Both files use JSONC: JSON with `//` and `/* … */` comments and trailing commas.
+Property names and string values require double quotes. Settings use flat keys
+such as `"editor.fontSize"`, rather than a nested `editor` object. There are no
+project-level settings or keymap files.
+
+## Settings
+
+Only the keys below are accepted. A file may contain any subset; omitted keys
+use their defaults. For example:
+
+```jsonc
+{
+  "theme": "system",
+  "editor.fontSize": 16,
+  "editor.lineHeight": 1.6,
+  "editor.tabSize": 2,
+  "editor.insertSpaces": true,
+}
+```
+
+<!-- settings -->
+
+| Setting | Default | Allowed values |
+|---|---|---|
+| `theme` | `"system"` | `"system"`, `"light"`, or `"dark"` |
+| `editor.fontFamily` | `"IBM Plex Mono"` | Font family string; unavailable fonts fall back to bundled IBM Plex Mono |
+| `editor.fontSize` | `13` | Integer from 10 through 32, in pixels |
+| `editor.lineHeight` | `1.54` | Number from 1.0 through 2.0, multiplied by the editor font size |
+| `editor.tabSize` | `4` | Integer from 1 through 4294967295; indentation size and displayed tab width |
+| `editor.insertSpaces` | `true` | Boolean; Tab inserts indentation spaces when true, a literal tab when false |
+
+<!-- /settings -->
+
+`theme` follows macOS appearance by default, including live appearance changes.
+`light` and `dark` select the corresponding Squall theme. The diagnostic
+`TEMPEST_APPEARANCE` override still takes precedence. Font preferences affect
+editor text; the rest of the interface keeps its normal typography.
+
+Zoom In (⌘=) and Zoom Out (⌘-) change only the editor font size, one pixel at a
+time within 10–32. Actual Size (⌘0) restores the current `editor.fontSize` setting.
+Zoom is session-only and writes nothing to `settings.json`; it does not zoom
+the entire interface. EditorConfig may override indentation for an individual
+file, as described below.
+
+## Keymap
+
+`keymap.json` is an array of entries containing exactly `key` and `action`:
+
+```jsonc
+[
+  // Add a new binding; other keys for the action remain bound.
+  { "key": "cmd-j", "action": "GoToFile" },
+  // Remove every registry binding of this complete key sequence.
+  { "key": "cmd-p", "action": null },
+  // Two keystrokes separated by a space form a chord.
+  { "key": "cmd-k cmd-s", "action": "KeyboardShortcuts" },
+]
+```
+
+Use toolkit keystroke spelling: `cmd`, `ctrl`, `alt`, and `shift`, followed by
+the key with hyphens, for example `cmd-shift-p`. A space separates chord strokes.
+There are no chords in the defaults. Entries apply in order over the defaults;
+the last entry for a complete key sequence wins. An additional key for an
+action keeps its original default unless that key is removed with `null`.
+Removing a user entry from the file restores the corresponding default on reload.
+
+Action identifiers are case-sensitive and are listed in full below. There is
+no `context` field: adding one rejects the file. Editing and movement keys
+handled directly by the editor (including Tab, Backspace and arrow keys)
+cannot be rebound through this registry yet.
+
+## Reload and errors
+
+Startup reads both files before the first window. Saving either file applies
+it without a restart after a 200 ms quiet period, including saves made by an
+external editor using atomic replacement. Settings and keymaps reload
+independently. Deleting a file while Tempest is running restores that file's
+defaults; a file missing at startup also uses defaults. `{}` is a valid default
+settings file and `[]` is a valid default keymap.
+
+An invalid, empty, comments-only, or partially written file is rejected as a
+whole. Syntax errors, wrong types, out-of-range values, unknown settings keys,
+unknown or duplicate keymap-entry fields, missing fields, unknown action names,
+unparsable keystrokes, and keystrokes rejected by the toolkit all keep the
+previous configuration. At startup, **previous means the defaults**. The status
+bar reports the file, line, and message; fixing and saving the file applies it
+and clears its error. If both files are invalid, the settings error is shown
+first. Unrelated files such as `trust.json`, `trust.lock` and staging files do
+not trigger a configuration reload.
+
+## EditorConfig
+
+For each opened file, Tempest reads matching `.editorconfig` sections from its
+directory up to the project root or a file with `root = true`. Nearer files and
+later matching sections override earlier values. Section globs support `*`,
+`**`, `?`, character classes such as `[ab]`, and alternatives such as `{ts,tsx}`.
+Resolution uses the canonical file path, stays within the project root, and
+applies in **untrusted folders too**. Properties are resolved at open time;
+close and reopen the tab after editing `.editorconfig`.
+
+The five applied keys are:
+
+| EditorConfig key | Effect |
+|---|---|
+| `indent_style` | `space` inserts indentation spaces; `tab` inserts a literal tab |
+| `indent_size` | Positive integer indentation size, or `tab` to use the displayed tab width |
+| `tab_width` | Positive integer number of display columns per tab stop; defaults to numeric `indent_size` when supplied |
+| `trim_trailing_whitespace` | `true` removes trailing whitespace on save; `false` preserves it |
+| `insert_final_newline` | `true` adds a missing final newline to nonempty text; `false` removes terminal newlines |
+
+Indentation precedence is EditorConfig, then `editor.tabSize` /
+`editor.insertSpaces`, then their defaults. A tab-width change rebuilds cached
+long-line segments. Unknown keys and invalid values are ignored.
+`end_of_line`, `charset` and `max_line_length` are parsed and ignored. Cleanup is
+one undo step and is skipped for read-only, invalid-UTF-8 and large-file
+buffers. See [file saving](file-saving.md) for empty-file, newline and encoding
+behavior.
+
+## Action identifiers and default bindings
+
+These are all identifiers recognized by the keymap, including contextual and
+future actions. **Not built** actions remain unavailable even if assigned a
+key. Built actions are enabled only when their current context permits them;
+some require a selected file, a writable tab, history, or a ready server.
+`Unbound` means there is no default key. ⌃ is Control, ⌥ is Option, ⇧ is Shift,
+and ⌘ is Command; the table uses the JSON spelling accepted by `keymap.json`.
+
+While a query picker is open, edit/clipboard actions target its query and
+⌘P / ⇧⌘P can switch providers. Tab-switcher navigation remains live in its own popup.
+Other commands, including Save, Close Tab and Quit, wait until the popup is
+closed with Escape or a selection.
+
+<!-- actions -->
+
+| Identifier | Title | Default key | Availability |
+|---|---|---|---|
+| `About` | About Tempest | `Unbound` | Built |
+| `Settings` | Settings… | `cmd-,` | Built |
+| `Quit` | Quit Tempest | `cmd-q` | Built |
+| `NewFile` | New File | `cmd-n` | Not built |
+| `OpenFolder` | Open Folder… | `cmd-o` | Not built |
+| `OpenRecent` | Open Recent | `Unbound` | Not built |
+| `Save` | Save | `cmd-s` | Built |
+| `SaveAll` | Save All | `alt-cmd-s` | Built |
+| `CloseTab` | Close Tab | `cmd-w` | Built |
+| `CloseWindow` | Close Window | `shift-cmd-w` | Built |
+| `Undo` | Undo | `cmd-z` | Built |
+| `Redo` | Redo | `shift-cmd-z` | Built |
+| `Cut` | Cut | `cmd-x` | Built |
+| `Copy` | Copy | `cmd-c` | Built |
+| `Paste` | Paste | `cmd-v` | Built |
+| `SelectAll` | Select All | `cmd-a` | Built |
+| `Find` | Find… | `cmd-f` | Not built |
+| `FindNext` | Find Next | `cmd-g` | Not built |
+| `Replace` | Replace… | `alt-cmd-f` | Not built |
+| `ToggleComment` | Toggle Comment | `cmd-/` | Not built |
+| `Project` | Project | `cmd-1` | Built |
+| `Structure` | Structure | `cmd-7` | Not built |
+| `Git` | Git | `cmd-9` | Not built |
+| `Problems` | Problems | `cmd-6` | Not built |
+| `Terminal` | Terminal | `alt-f12` | Not built |
+| `Run` | Run | `cmd-4` | Not built |
+| `Debug` | Debug | `cmd-5` | Not built |
+| `CommandPalette` | Command Palette… | `shift-cmd-p` | Built |
+| `ZoomIn` | Zoom In | `cmd-=` | Built |
+| `ZoomOut` | Zoom Out | `cmd--` | Built |
+| `ActualSize` | Actual Size | `cmd-0` | Built |
+| `Back` | Back | `cmd-[` | Built |
+| `Forward` | Forward | `cmd-]` | Built |
+| `GoToDefinition` | Go to Definition | `f12` | Built |
+| `GoToFile` | Go to File… | `cmd-p` | Built |
+| `GoToLine` | Go to Line… | `ctrl-g` | Built |
+| `RecentFiles` | Recent Files | `ctrl-r` | Built |
+| `NextRecentTab` | Next Recent Tab | `ctrl-tab` | Built |
+| `PreviousRecentTab` | Previous Recent Tab | `ctrl-shift-tab` | Built |
+| `NextProblem` | Next Problem | `Unbound` | Not built |
+| `KeyboardShortcuts` | Keyboard Shortcuts | `Unbound` | Built |
+| `ProjectMenu` | Project menu | `Unbound` | Built |
+| `RunConfigurations` | Run configurations | `Unbound` | Not built |
+| `Open` | Open | `Unbound` | Built |
+| `Expand` | Expand | `Unbound` | Built |
+| `Collapse` | Collapse | `Unbound` | Built |
+| `New` | New | `Unbound` | Not built |
+| `NewFolder` | New Folder | `Unbound` | Not built |
+| `CopyPath` | Copy Path | `Unbound` | Built |
+| `CopyRelativePath` | Copy Relative Path | `Unbound` | Built |
+| `RevealInFinder` | Reveal in Finder | `Unbound` | Built |
+| `Rename` | Rename… | `Unbound` | Not built |
+| `MoveToTrash` | Move to Trash | `Unbound` | Not built |
+| `CloseOthers` | Close Others | `Unbound` | Built |
+| `CloseAll` | Close All | `Unbound` | Built |
+
+<!-- /actions -->

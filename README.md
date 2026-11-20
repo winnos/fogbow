@@ -9,8 +9,11 @@ TypeScript language-server support includes diagnostics, diagnostic hover,
 go to definition (F12 or ⌘-click), and Back/Forward (⌘[ / ⌘]). Definition
 jumps into `node_modules` open read-only tabs. Save checks disk modification
 time and offers Overwrite/Reload; closing dirty tabs or quitting offers
-Save/Don't Save/Cancel. Save All is ⌥⌘S. Dark/light appearance follows macOS.
+Save/Don't Save/Cancel. Save All is ⌥⌘S. Dark/light appearance follows macOS
+by default.
 See [file saving and line-ending policy](docs/file-saving.md) for mixed LF/CRLF files.
+See [settings, key bindings and EditorConfig](docs/settings.md) for configuration,
+the full action list, and default bindings.
 
 ## Build and run
 
@@ -142,9 +145,9 @@ The five diagnostic environment variables are:
 leave it unset for acceptance batches. The runner owns the internal
 `TEMPEST_PROCESS_START_NS` timestamp. None of these adds an in-app settings UI.
 
-Future menu rows remain disabled: New/Open Folder/Open Recent, Settings,
-Find/Replace, Command Palette, Zoom, and navigation tools beyond definition
-and Back/Forward. Toolbar run configuration/Run/Debug/Settings and the stripe's
+Future menu rows remain disabled: New File/Open Folder/Open Recent,
+Find/Replace, commenting, Next Problem, and unimplemented tool windows.
+Toolbar run configuration/Run/Debug and the stripe's
 Structure/Git/Problems/Terminal/Run/Debug are placeholders. Tempest-drawn future
 controls explain their milestone in a tooltip; native disabled menu rows follow
 macOS and have no tooltip. M1 has no completion, project search, git integration,
