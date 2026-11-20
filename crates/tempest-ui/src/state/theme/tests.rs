@@ -124,3 +124,47 @@ fn shadow_strings_parse_to_offset_blur_colour_ring() {
         assert!(Shadow::parse(invalid).is_err());
     }
 }
+
+#[test]
+fn secondary_caret_and_occurrence_pairs_are_listed() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let pairs = Theme::load(appearance).unwrap().contrast_pairs();
+        let has = |fg, bg, minimum| {
+            pairs
+                .iter()
+                .any(|p| p.foreground == fg && p.background == bg && p.minimum == minimum)
+        };
+        for foreground in ["editor.caret", "editor.caret-secondary"] {
+            for background in [
+                "surface.editor",
+                "editor.current-line",
+                "editor.selection",
+                "editor.selection-secondary",
+                "editor.occurrence",
+            ] {
+                assert!(
+                    has(foreground, background, 3.),
+                    "{foreground} on {background}"
+                );
+            }
+        }
+        for (foreground, background) in [
+            ("editor.occurrence-border", "surface.editor"),
+            ("editor.occurrence-border", "editor.current-line"),
+            ("editor.caret-secondary", "editor.caret"),
+        ] {
+            assert!(
+                has(foreground, background, 1.5),
+                "{foreground} on {background}"
+            );
+        }
+        let comment = pairs
+            .iter()
+            .find(|p| p.foreground == "comment" && p.background == "editor.selection-secondary")
+            .unwrap();
+        eprintln!(
+            "{appearance:?} comment on secondary selection: {:.6}",
+            comment.ratio
+        );
+    }
+}

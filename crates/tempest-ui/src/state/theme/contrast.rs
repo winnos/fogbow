@@ -129,13 +129,43 @@ impl Theme {
                 3.,
             );
         }
-        for background in ["surface.editor", "editor.current-line", "editor.selection"] {
+        for foreground in ["editor.caret", "editor.caret-secondary"] {
+            for background in [
+                "surface.editor",
+                "editor.current-line",
+                "editor.selection",
+                "editor.selection-secondary",
+                "editor.occurrence",
+            ] {
+                add(
+                    foreground,
+                    color(foreground),
+                    background,
+                    color(background),
+                    3.,
+                );
+            }
+        }
+        for (foreground, background) in [
+            ("editor.occurrence-border", "surface.editor"),
+            ("editor.occurrence-border", "editor.current-line"),
+            ("editor.caret-secondary", "editor.caret"),
+        ] {
             add(
-                "editor.caret",
-                color("editor.caret"),
+                foreground,
+                color(foreground),
                 background,
                 color(background),
-                3.,
+                1.5,
+            );
+        }
+        for background in ["editor.selection-secondary", "editor.occurrence"] {
+            add(
+                "text.primary",
+                color("text.primary"),
+                background,
+                color(background),
+                4.5,
             );
         }
         add(
@@ -169,7 +199,13 @@ impl Theme {
             3.,
         );
         for (name, foreground) in self.syntax.entries() {
-            for background in ["surface.editor", "editor.current-line", "editor.selection"] {
+            for background in [
+                "surface.editor",
+                "editor.current-line",
+                "editor.selection",
+                "editor.selection-secondary",
+                "editor.occurrence",
+            ] {
                 add(name, foreground, background, color(background), 4.5);
             }
         }

@@ -36,6 +36,11 @@ tokens!(Colors {
     editor_selection: Color => "editor.selection",
     editor_selection_inactive: Color => "editor.selection-inactive",
     editor_caret: Color => "editor.caret",
+    editor_caret_secondary: Color => "editor.caret-secondary",
+    editor_selection_secondary: Color => "editor.selection-secondary",
+    editor_selection_secondary_inactive: Color => "editor.selection-secondary-inactive",
+    editor_occurrence: Color => "editor.occurrence",
+    editor_occurrence_border: Color => "editor.occurrence-border",
     editor_line_number: Color => "editor.line-number",
     editor_line_number_active: Color => "editor.line-number-active",
     diag_error: Color => "diag.error",
@@ -297,7 +302,7 @@ impl Syntax {
 }
 
 impl Colors {
-    pub fn entries(&self) -> [(&'static str, Color); 45] {
+    pub fn entries(&self) -> [(&'static str, Color); 50] {
         [
             ("surface.chrome", self.surface_chrome),
             ("surface.editor", self.surface_editor),
@@ -325,6 +330,17 @@ impl Colors {
             ("editor.selection", self.editor_selection),
             ("editor.selection-inactive", self.editor_selection_inactive),
             ("editor.caret", self.editor_caret),
+            ("editor.caret-secondary", self.editor_caret_secondary),
+            (
+                "editor.selection-secondary",
+                self.editor_selection_secondary,
+            ),
+            (
+                "editor.selection-secondary-inactive",
+                self.editor_selection_secondary_inactive,
+            ),
+            ("editor.occurrence", self.editor_occurrence),
+            ("editor.occurrence-border", self.editor_occurrence_border),
             ("editor.line-number", self.editor_line_number),
             ("editor.line-number-active", self.editor_line_number_active),
             ("diag.error", self.diag_error),
