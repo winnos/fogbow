@@ -1,0 +1,137 @@
+//! Whole-line edits build one ordered transaction for the selection set.
+use crate::{Buffer, Change, Selection, SelectionSet, TextError, Transaction};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LineCommand {
+    Duplicate,
+    Delete,
+    NewBelow,
+    NewAbove,
+}
+
+struct Block {
+    first: usize,
+    last: usize,
+    indices: Vec<usize>,
+}
+
+fn blocks(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    adjacent: bool,
+) -> Result<Vec<Block>, TextError> {
+    let mut blocks = Vec::<Block>::new();
+    for (index, selection) in selections.in_document_order() {
+        let range = selection.range();
+        buffer.validate_range(&range)?;
+        let first = buffer.byte_to_line(range.start);
+        let mut last = buffer.byte_to_line(range.end);
+        if !range.is_empty() && range.end == buffer.line_to_byte(last) {
+            last = last.saturating_sub(1);
+        }
+        if let Some(previous) = blocks.last_mut()
+            && first <= previous.last + usize::from(adjacent)
+        {
+            previous.last = previous.last.max(last);
+            previous.indices.push(index);
+        } else {
+            blocks.push(Block {
+                first,
+                last,
+                indices: vec![index],
+            });
+        }
+    }
+    Ok(blocks)
+}
+
+pub fn line_transaction(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    command: LineCommand,
+) -> Result<Transaction, TextError> {
+    let mut changes = Vec::new();
+    let mut after = selections.clone();
+    let mut delta = 0isize;
+    let mut deleted = Vec::new();
+    for block in blocks(buffer, selections, command == LineCommand::Delete)? {
+        let start = buffer.line_to_byte(block.first);
+        let end = buffer.line_to_byte(block.last + 1);
+        let source = buffer.slice(start..end)?.to_string();
+        let change = match command {
+            LineCommand::Duplicate => {
+                let prefix = usize::from(!source.ends_with('\n'));
+                let text = if prefix == 1 {
+                    format!("\n{source}")
+                } else {
+                    source.clone()
+                };
+                let target = (end as isize + delta) as usize + prefix;
+                for index in block.indices {
+                    let selection = selections.selections[index];
+                    after.selections[index] = Selection {
+                        anchor: target + selection.anchor - start,
+                        head: target + selection.head - start,
+                    };
+                }
+                Change::new(end..end, text)
+            }
+            LineCommand::Delete => {
+                let from = if end == buffer.len_bytes() && !source.ends_with('\n') && start > 0 {
+                    start - 1
+                } else {
+                    start
+                };
+                let target = (from as isize + delta) as usize;
+                for index in block.indices {
+                    let column = buffer.line_col(selections.selections[index].head).1 - 1;
+                    deleted.push((index, target, column));
+                }
+                Change::new(from..end, "")
+            }
+            LineCommand::NewAbove | LineCommand::NewBelow => {
+                let below = command == LineCommand::NewBelow;
+                let row = if below { block.last } else { block.first };
+                let line = buffer.line(row).unwrap().to_string();
+                let indent: String = line
+                    .chars()
+                    .take_while(|c| matches!(c, ' ' | '\t'))
+                    .collect();
+                let prefix = below && !line.ends_with('\n');
+                let at = if below { end } else { start };
+                let text = if prefix {
+                    format!("\n{indent}")
+                } else {
+                    format!("{indent}\n")
+                };
+                let target = (at as isize + delta) as usize + usize::from(prefix) + indent.len();
+                for index in block.indices {
+                    after.selections[index] = Selection::caret(target);
+                }
+                Change::new(at..at, text)
+            }
+        };
+        delta += change.text().len() as isize - change.range.len() as isize;
+        if !change.range.is_empty() || !change.text().is_empty() {
+            changes.push(change);
+        }
+    }
+    if !deleted.is_empty() {
+        let mut staged = buffer.clone();
+        for change in changes.iter().rev() {
+            staged.delete(change.range.clone())?;
+        }
+        for (index, point, column) in deleted {
+            let row = staged.byte_to_line(point.min(staged.len_bytes()));
+            let line = staged.line(row).unwrap().to_string();
+            let content = line.trim_end_matches('\n');
+            let column = content
+                .char_indices()
+                .nth(column)
+                .map_or(content.len(), |(byte, _)| byte);
+            after.selections[index] = Selection::caret(staged.line_to_byte(row) + column);
+        }
+    }
+    after.normalize();
+    Ok(Transaction::new(changes, selections.clone(), after))
+}

@@ -264,3 +264,27 @@ fn copy_reference_with_three_carets_writes_three_lines(cx: &mut TestAppContext) 
     v.simulate_keystrokes("alt-shift-cmd-c");
     assert_eq!(clipboard(&mut v), "a.ts:1\na.ts:2");
 }
+
+#[gpui::test]
+fn shift_alt_down_duplicates_at_every_caret_in_one_undo_step(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a\nb\nc");
+    carets(&o, &mut v, &[4, 0, 2]);
+    v.simulate_keystrokes("alt-shift-down");
+    assert_eq!(state(&o, &v).0, "a\na\nb\nb\nc\nc");
+    assert_eq!(state(&o, &v).1.head, 10);
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().version, 1)
+    });
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "a\nb\nc");
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![
+                Selection::caret(4),
+                Selection::caret(0),
+                Selection::caret(2)
+            ]
+        )
+    });
+}

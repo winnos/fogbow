@@ -5,6 +5,7 @@ use crate::{
     state::actions::{ActionContext, ActionId},
 };
 use gpui::*;
+use tempest_text::lines::{LineCommand, line_transaction};
 use tempest_text::{EditCommand, EditKind, Movement, move_selections};
 
 enum Command {
@@ -12,6 +13,7 @@ enum Command {
     Edit(EditCommand<'static>),
     Indent,
     CopyReference,
+    Lines(LineCommand),
     Carets(ActionId),
     Occurrences(ActionId),
 }
@@ -29,6 +31,10 @@ macro_rules! commands {
     }
 }
 commands! {
+    DuplicateLine => Command::Lines(LineCommand::Duplicate),
+    DeleteLine => Command::Lines(LineCommand::Delete),
+    NewLineBelow => Command::Lines(LineCommand::NewBelow),
+    NewLineAbove => Command::Lines(LineCommand::NewAbove),
     CopyReference => Command::CopyReference,
     SelectNextOccurrence => Command::Occurrences(ActionId::SelectNextOccurrence),
     SelectAllOccurrences => Command::Occurrences(ActionId::SelectAllOccurrences),
@@ -87,6 +93,13 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.commit_composition();
         match command {
+            Command::Lines(command) => {
+                if let Some(tx) = self.documents.active().and_then(|doc| {
+                    line_transaction(doc.buffer.as_ref()?, &doc.selections, command).ok()
+                }) {
+                    self.apply_editor_transaction(tx, EditKind::Isolated, cx);
+                }
+            }
             Command::CopyReference => {
                 if let Some(doc) = self.documents.active()
                     && let Some(buffer) = &doc.buffer

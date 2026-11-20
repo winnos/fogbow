@@ -3,6 +3,7 @@
 mod buffer;
 mod commands;
 mod history;
+pub mod lines;
 mod position;
 mod transaction;
 

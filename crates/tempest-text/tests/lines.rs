@@ -1,0 +1,101 @@
+use tempest_text::lines::{LineCommand, line_transaction};
+use tempest_text::{Buffer, Selection, SelectionSet};
+
+fn run(text: &str, selections: &[Selection], command: LineCommand) -> (String, SelectionSet) {
+    let mut buffer = Buffer::new(text);
+    let mut set = SelectionSet {
+        selections: selections.to_vec(),
+    };
+    line_transaction(&buffer, &set, command)
+        .unwrap()
+        .apply(&mut buffer, &mut set)
+        .unwrap();
+    (buffer.to_string(), set)
+}
+#[test]
+fn deleting_an_empty_only_line_has_no_changes() {
+    let buffer = Buffer::new("");
+    let set = SelectionSet::caret(0);
+    let tx = line_transaction(&buffer, &set, LineCommand::Delete).unwrap();
+    assert!(tx.changes.is_empty());
+    assert_eq!(tx.selections_after, set);
+}
+#[test]
+fn duplicate_puts_the_copy_below_and_moves_the_caret_into_it() {
+    let (text, set) = run("abc\nx", &[Selection::caret(1)], LineCommand::Duplicate);
+    assert_eq!(text, "abc\nabc\nx");
+    assert_eq!(set, SelectionSet::caret(5));
+}
+#[test]
+fn duplicate_of_a_multi_line_selection_copies_all_its_lines() {
+    let selection = Selection { anchor: 1, head: 5 };
+    let (text, set) = run("abc\ndef\nx", &[selection], LineCommand::Duplicate);
+    assert_eq!(text, "abc\ndef\nabc\ndef\nx");
+    assert_eq!(
+        set.selections,
+        [Selection {
+            anchor: 9,
+            head: 13
+        }]
+    );
+}
+#[test]
+fn duplicate_on_the_last_line_without_a_final_newline() {
+    let (text, set) = run("a\nbc", &[Selection::caret(3)], LineCommand::Duplicate);
+    assert_eq!(text, "a\nbc\nbc");
+    assert_eq!(set, SelectionSet::caret(6));
+}
+#[test]
+fn delete_line_at_two_carets_on_one_line_removes_it_once() {
+    let (text, set) = run(
+        "abcd\nwxyz",
+        &[Selection::caret(3), Selection::caret(1)],
+        LineCommand::Delete,
+    );
+    assert_eq!(text, "wxyz");
+    assert_eq!(set.selections, [Selection::caret(3), Selection::caret(1)]);
+}
+#[test]
+fn delete_the_only_line_leaves_an_empty_buffer() {
+    let (text, set) = run("abc", &[Selection::caret(2)], LineCommand::Delete);
+    assert_eq!(text, "");
+    assert_eq!(set, SelectionSet::caret(0));
+}
+#[test]
+fn new_line_below_does_not_split_the_line_and_keeps_indent() {
+    let (text, set) = run("  abc\nx", &[Selection::caret(3)], LineCommand::NewBelow);
+    assert_eq!(text, "  abc\n  \nx");
+    assert_eq!(set, SelectionSet::caret(8));
+}
+#[test]
+fn new_line_above_the_first_line() {
+    let (text, set) = run("\tabc", &[Selection::caret(2)], LineCommand::NewAbove);
+    assert_eq!(text, "\t\n\tabc");
+    assert_eq!(set, SelectionSet::caret(1));
+}
+#[test]
+fn delete_adjacent_lines_including_the_unterminated_last_line() {
+    let (text, set) = run(
+        "a\nb",
+        &[Selection::caret(0), Selection::caret(2)],
+        LineCommand::Delete,
+    );
+    assert_eq!(text, "");
+    assert_eq!(set, SelectionSet::caret(0));
+}
+#[test]
+fn duplicate_overlapping_line_blocks_only_once_and_preserve_reversed_selections() {
+    let (text, set) = run(
+        "abc\ndef\nx",
+        &[Selection { anchor: 6, head: 2 }, Selection::caret(7)],
+        LineCommand::Duplicate,
+    );
+    assert_eq!(text, "abc\ndef\nabc\ndef\nx");
+    assert_eq!(
+        set.selections[0],
+        Selection {
+            anchor: 14,
+            head: 10
+        }
+    );
+}

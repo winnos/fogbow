@@ -219,6 +219,10 @@ closed with Escape or a selection.
 | `SelectAllOccurrences` | Select All Occurrences | `shift-cmd-l` | Built |
 | `UnselectLastOccurrence` | Unselect Last Occurrence | `cmd-u` | Built |
 | `SkipOccurrence` | Skip Occurrence | `Unbound` | Built |
+| `DuplicateLine` | Duplicate Line | `alt-shift-down` | Built |
+| `DeleteLine` | Delete Line | `shift-cmd-k` | Built |
+| `NewLineBelow` | New Line Below | `cmd-enter` | Built |
+| `NewLineAbove` | New Line Above | `shift-cmd-enter` | Built |
 | `CopyReference` | Copy Reference | `alt-shift-cmd-c` | Built |
 | `Find` | Find… | `cmd-f` | Not built |
 | `FindNext` | Find Next | `cmd-g` | Not built |
