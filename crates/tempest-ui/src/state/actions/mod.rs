@@ -195,10 +195,10 @@ fn writable(c: &ActionContext) -> bool {
     active(c) && !c.read_only
 }
 fn selected(c: &ActionContext) -> bool {
-    active(c) && c.has_selection
+    active(c) && (c.has_selection || c.editor_focused)
 }
 fn cut(c: &ActionContext) -> bool {
-    writable(c) && c.has_selection
+    writable(c) && (c.has_selection || c.editor_focused)
 }
 fn undo(c: &ActionContext) -> bool {
     writable(c) && c.can_undo

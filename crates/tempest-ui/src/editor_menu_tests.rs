@@ -83,7 +83,7 @@ fn right_click_outside_the_selection_moves_the_caret(cx: &mut TestAppContext) {
         );
         assert_eq!(
             rows.iter().map(|row| row.enabled).collect::<Vec<_>>(),
-            [false, false, false, false, true]
+            [false, false, true, true, true]
         );
     });
     dismiss(&mut v);
@@ -109,7 +109,7 @@ fn editor_context_cut_and_paste_use_the_shared_transaction_actions(cx: &mut Test
     let point = at(&owner, &mut v, 11);
     v.simulate_mouse_down(point, MouseButton::Right, Modifiers::default());
     v.run_until_parked();
-    v.simulate_keystrokes("down enter"); // Only Paste enabled after moving outside selection.
+    v.simulate_keystrokes("down down down enter"); // Cut, Copy, then Paste.
     assert_eq!(state(&owner, &v).0, "hello worldhello world");
     v.simulate_keystrokes("cmd-z");
     assert_eq!(state(&owner, &v).0, "hello world");

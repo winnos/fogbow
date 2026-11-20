@@ -39,3 +39,5 @@ pub mod syntax;
 pub mod trust;
 
 pub mod occurrences;
+
+pub mod clipboard;

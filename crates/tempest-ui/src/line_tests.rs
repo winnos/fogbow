@@ -1,0 +1,229 @@
+use crate::{
+    foundation::Foundation,
+    input::tests::{setup, state},
+    state::actions::ActionId,
+};
+use gpui::{ClipboardItem, Entity, EntityInputHandler, TestAppContext, VisualTestContext};
+use tempest_text::{Selection, SelectionSet};
+
+fn selections(owner: &Entity<Foundation>, v: &mut VisualTestContext, selections: &[Selection]) {
+    owner.update(v, |s, cx| {
+        s.documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap()
+            .selections = SelectionSet {
+            selections: selections.to_vec(),
+        };
+        s.reset_caret(cx);
+    });
+    v.run_until_parked();
+}
+fn carets(owner: &Entity<Foundation>, v: &mut VisualTestContext, offsets: &[usize]) {
+    selections(
+        owner,
+        v,
+        &offsets
+            .iter()
+            .map(|p| Selection::caret(*p))
+            .collect::<Vec<_>>(),
+    );
+}
+fn clipboard(v: &mut VisualTestContext) -> String {
+    v.update(|_, cx| {
+        cx.read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default()
+    })
+}
+fn put(v: &mut VisualTestContext, text: &str) {
+    v.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.into())));
+}
+#[gpui::test]
+fn cutting_an_empty_only_line_keeps_the_document_clean(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"");
+    v.simulate_keystrokes("cmd-x");
+    o.read_with(&v, |s, _| {
+        let doc = s.documents.active().unwrap();
+        assert_eq!(doc.version, 0);
+        assert!(!doc.dirty);
+        assert!(!doc.history.can_undo());
+    });
+}
+#[gpui::test]
+fn copy_with_no_selection_copies_the_whole_line(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"one\ntwo");
+    carets(&o, &mut v, &[1]);
+    v.simulate_keystrokes("cmd-c");
+    assert_eq!(clipboard(&mut v), "one\n");
+    assert_eq!(state(&o, &v).0, "one\ntwo");
+}
+#[gpui::test]
+fn cut_with_no_selection_removes_the_line(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"one\ntwo");
+    v.simulate_keystrokes("cmd-x");
+    assert_eq!(clipboard(&mut v), "one\n");
+    assert_eq!(state(&o, &v).0, "two");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "one\ntwo");
+}
+#[gpui::test]
+fn pasting_a_copied_line_inserts_it_above_the_current_line(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"one\ntwo");
+    v.simulate_keystrokes("cmd-c");
+    carets(&o, &mut v, &[5]);
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(state(&o, &v), ("one\none\ntwo".into(), Selection::caret(9)));
+}
+#[gpui::test]
+fn line_wise_copy_at_three_carets_pastes_one_line_above_each(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a\nb\nc");
+    carets(&o, &mut v, &[4, 0, 2]);
+    v.simulate_keystrokes("cmd-c cmd-v");
+    assert_eq!(clipboard(&mut v), "a\nb\nc\n");
+    assert_eq!(state(&o, &v).0, "a\na\nb\nb\nc\nc");
+    assert_eq!(state(&o, &v).1.head, 10);
+}
+#[gpui::test]
+fn line_wise_copy_of_two_lines_pasted_at_three_carets_inserts_the_block_above_each(
+    cx: &mut TestAppContext,
+) {
+    let (_t, o, mut v) = setup(cx, b"a\nb\nc");
+    carets(&o, &mut v, &[0, 2]);
+    v.simulate_keystrokes("cmd-c");
+    carets(&o, &mut v, &[4, 0, 2]);
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(state(&o, &v).0, "a\nb\na\na\nb\nb\na\nb\nc");
+}
+#[gpui::test]
+fn two_carets_on_one_line_copy_it_once(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc\nx");
+    carets(&o, &mut v, &[2, 0]);
+    v.simulate_keystrokes("cmd-c");
+    assert_eq!(clipboard(&mut v), "abc\n");
+}
+#[gpui::test]
+fn line_wise_paste_is_ignored_when_another_app_changed_the_clipboard(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    v.simulate_keystrokes("cmd-c");
+    let metadata = v.update(|_, cx| {
+        cx.read_from_clipboard()
+            .unwrap()
+            .metadata()
+            .unwrap()
+            .clone()
+    });
+    v.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string_with_metadata(
+            "X".into(),
+            metadata,
+        ))
+    });
+    carets(&o, &mut v, &[1]);
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(state(&o, &v).0, "aXbc");
+}
+#[gpui::test]
+fn copy_with_three_selections_writes_three_lines(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a b c");
+    selections(
+        &o,
+        &mut v,
+        &[
+            Selection { anchor: 4, head: 5 },
+            Selection { anchor: 0, head: 1 },
+            Selection { anchor: 2, head: 3 },
+        ],
+    );
+    v.simulate_keystrokes("cmd-c");
+    assert_eq!(clipboard(&mut v), "a\nb\nc");
+}
+#[gpui::test]
+fn paste_of_three_lines_at_three_carets_distributes_them(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a b c");
+    carets(&o, &mut v, &[4, 0, 2]);
+    put(&mut v, "X\nY\nZ");
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(state(&o, &v).0, "Xa Yb Zc");
+}
+#[gpui::test]
+fn paste_of_two_lines_at_three_carets_repeats_the_whole_text(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a b c");
+    carets(&o, &mut v, &[4, 0, 2]);
+    put(&mut v, "X\nY");
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(state(&o, &v).0, "X\nYa X\nYb X\nYc");
+}
+#[gpui::test]
+fn multi_caret_paste_is_one_undo_step(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a b c");
+    carets(&o, &mut v, &[4, 0, 2]);
+    put(&mut v, "X\nY\nZ");
+    v.simulate_keystrokes("cmd-v cmd-z");
+    assert_eq!(state(&o, &v).0, "a b c");
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![
+                Selection::caret(4),
+                Selection::caret(0),
+                Selection::caret(2)
+            ]
+        )
+    });
+}
+#[gpui::test]
+fn cut_is_disabled_on_a_read_only_document_and_copy_still_works(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    o.update(&mut v, |s, cx| {
+        s.documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap()
+            .read_only_reason = Some("read only".into());
+        cx.notify();
+    });
+    v.run_until_parked();
+    put(&mut v, "sentinel");
+    v.simulate_keystrokes("cmd-x");
+    assert_eq!(state(&o, &v).0, "abc");
+    assert_eq!(clipboard(&mut v), "sentinel");
+    v.simulate_keystrokes("cmd-c");
+    assert_eq!(clipboard(&mut v), "abc\n");
+}
+#[gpui::test]
+fn copy_in_an_empty_palette_query_stays_disabled(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    put(&mut v, "sentinel");
+    v.simulate_keystrokes("shift-cmd-p cmd-c cmd-x");
+    o.read_with(&v, |s, _| {
+        assert!(!ActionId::Copy.spec().enabled(&s.action_context(), true));
+        assert!(!ActionId::Cut.spec().enabled(&s.action_context(), true));
+    });
+    assert_eq!(clipboard(&mut v), "sentinel");
+    assert_eq!(state(&o, &v).0, "abc");
+}
+#[gpui::test]
+fn system_paste_uses_the_same_line_wise_rules(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    v.simulate_keystrokes("cmd-c");
+    let item = v.update(|_, cx| cx.read_from_clipboard().unwrap());
+    v.update(|w, cx| o.update(cx, |s, cx| s.paste(item, w, cx)));
+    assert_eq!(state(&o, &v).0, "abc\nabc");
+}
+
+#[gpui::test]
+fn ordinary_paste_at_one_caret_keeps_a_trailing_line_break(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"x");
+    put(&mut v, "a\n");
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(state(&o, &v).0, "a\nx");
+}
+#[gpui::test]
+fn ordinary_multi_caret_paste_normalizes_crlf_before_mapping_carets(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"x y");
+    carets(&o, &mut v, &[2, 0]);
+    put(&mut v, "a\r\nb\r\nc");
+    v.simulate_keystrokes("cmd-v");
+    assert_eq!(state(&o, &v).0, "a\nb\ncx a\nb\ncy");
+}

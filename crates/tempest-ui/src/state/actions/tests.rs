@@ -338,9 +338,7 @@ fn enabled_rule_table() {
                 has_selection: false,
                 ..ready()
             },
-            live.difference(&[Cut, Copy].into_iter().collect())
-                .copied()
-                .collect(),
+            live.clone(),
         ),
         (
             ActionContext {

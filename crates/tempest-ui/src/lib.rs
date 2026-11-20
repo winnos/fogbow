@@ -51,3 +51,6 @@ mod popup_tests;
 #[cfg(test)]
 mod caret_tests;
 mod editor_commands;
+
+#[cfg(test)]
+mod line_tests;

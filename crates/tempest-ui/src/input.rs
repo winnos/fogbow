@@ -170,6 +170,51 @@ impl Foundation {
         self.input.goal = None;
         self.reset_caret(cx);
     }
+    pub(crate) fn apply_editor_transaction(
+        &mut self,
+        tx: tempest_text::Transaction,
+        kind: EditKind,
+        cx: &mut Context<Self>,
+    ) {
+        let start = self.input_started();
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        {
+            let changed = doc
+                .apply(&tx, kind, self.input.epoch.elapsed())
+                .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+            doc.viewport.borrow_mut().reveal_caret = true;
+            if changed {
+                self.record_edit(start);
+            }
+        }
+        self.input.goal = None;
+        self.reset_caret(cx);
+    }
+    pub(crate) fn paste_item(&mut self, item: ClipboardItem, cx: &mut Context<Self>) {
+        let Some(text) = item.text() else {
+            return;
+        };
+        if self.line_input.is_some() {
+            self.edit(
+                EditCommand::Insert(&crate::state::line_input::pasted_text(&text)),
+                EditKind::Isolated,
+                cx,
+            );
+        } else if let Some(tx) = self.documents.active().and_then(|doc| {
+            crate::state::clipboard::paste(
+                doc.buffer.as_ref()?,
+                &doc.selections,
+                &text,
+                item.metadata().map(String::as_str),
+            )
+            .ok()
+        }) {
+            self.apply_editor_transaction(tx, EditKind::Isolated, cx);
+        }
+    }
     pub fn select_at(&mut self, byte: usize, extend: bool, word: bool, cx: &mut Context<Self>) {
         if let Some(doc) = self
             .documents
@@ -274,25 +319,22 @@ impl Foundation {
         }
         match id {
             ActionId::Paste => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.edit(EditCommand::Insert(&text), EditKind::Isolated, cx);
+                if let Some(item) = cx.read_from_clipboard() {
+                    self.paste_item(item, cx);
                 }
             }
             ActionId::Copy | ActionId::Cut => {
-                let text = self
-                    .documents
-                    .active()
-                    .and_then(|doc| {
-                        doc.buffer
-                            .as_ref()
-                            .and_then(|b| b.slice(doc.selections.selections[0].range()).ok())
-                    })
-                    .map(|s| s.to_string());
-                if let Some(text) = text {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
-                if id == ActionId::Cut {
-                    self.edit(EditCommand::Insert(""), EditKind::Isolated, cx);
+                let copied = self.documents.active().and_then(|doc| {
+                    crate::state::clipboard::copy(doc.buffer.as_ref()?, &doc.selections).ok()
+                });
+                if let Some((text, metadata, tx)) = copied {
+                    cx.write_to_clipboard(match metadata {
+                        Some(metadata) => ClipboardItem::new_string_with_metadata(text, metadata),
+                        None => ClipboardItem::new_string(text),
+                    });
+                    if id == ActionId::Cut {
+                        self.apply_editor_transaction(tx, EditKind::Isolated, cx);
+                    }
                 }
             }
             ActionId::Undo | ActionId::Redo => {

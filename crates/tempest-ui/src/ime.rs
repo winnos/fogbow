@@ -6,7 +6,7 @@ use gpui::{
     TextInputConfiguration, UTF16Selection, Window,
 };
 use std::{fmt, ops::Range, sync::OnceLock};
-use tempest_text::{Buffer, EditCommand, EditKind, SelectionSet};
+use tempest_text::{Buffer, EditKind, SelectionSet};
 
 pub(crate) fn logging() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -215,16 +215,9 @@ impl EntityInputHandler for Foundation {
     }
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         log(format_args!("paste"));
-        if (self.line_input.is_some() || self.editor_focused())
-            && let Some(text) = item.text()
-        {
+        if self.line_input.is_some() || self.editor_focused() {
             self.commit_composition();
-            let text = if self.line_input.is_some() {
-                crate::state::line_input::pasted_text(&text)
-            } else {
-                text
-            };
-            self.edit(EditCommand::Insert(&text), EditKind::Isolated, cx);
+            self.paste_item(item, cx);
             window.notify_text_input_changed(&self.focus_handle);
         }
     }
