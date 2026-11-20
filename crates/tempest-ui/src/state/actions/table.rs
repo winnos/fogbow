@@ -43,6 +43,7 @@ macro_rules! action_table {
             DeleteWordLeft, "DeleteWordLeft", "Delete Word Left", None, key("backspace", ALT), 1, Some(text_plain), false;
             DeleteToLineStart, "DeleteToLineStart", "Delete to Line Start", None, key("backspace", CMD), 1, Some(text_command), false;
             InsertNewline, "InsertNewline", "Insert Line Break", None, key("enter", 0), 1, Some(text_plain), false;
+            Outdent, "Outdent", "Outdent", None, key("tab", SHIFT), 2, Some(text_plain), true;
             Indent, "Indent", "Indent", None, key("tab", 0), 1, Some(text_plain), false;
             CollapseSelections, "CollapseSelections", "Collapse to One Caret", None, key("escape", 0), 2, Some(multiple_carets), false;
             AddCaretAbove, "AddCaretAbove", "Add Caret Above", None, key("up", ALT | CMD), 2, Some(caret_command), true;

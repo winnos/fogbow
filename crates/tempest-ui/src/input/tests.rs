@@ -302,7 +302,7 @@ fn tab_and_shift_tab_reach_editor_inside_the_application_root(cx: &mut TestAppCo
     let owner = owner.unwrap();
     let mut v = VisualTestContext::from_window(window.into(), cx);
     v.simulate_keystrokes("tab Q shift-tab R");
-    assert_eq!(state(&owner, &v).0, "    Q    R");
+    assert_eq!(state(&owner, &v).0, "QR");
     owner.update(&mut v, |view, cx| {
         view.close_document(view.documents.active.unwrap(), cx);
     });

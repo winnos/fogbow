@@ -146,3 +146,28 @@ fn move_separate_blocks_preserves_blank_lines_and_the_final_line_break() {
     assert_eq!(text, "\na\nccc\nb\nd\n");
     assert_eq!(set.selections, [Selection::caret(7), Selection::caret(1)]);
 }
+
+#[test]
+fn indent_and_outdent_shared_lines_only_once() {
+    use tempest_text::lines::indent_transaction;
+    let mut buffer = Buffer::new("abc\ndef\nghi");
+    let mut set = SelectionSet {
+        selections: vec![
+            Selection { anchor: 0, head: 5 },
+            Selection {
+                anchor: 6,
+                head: 10,
+            },
+        ],
+    };
+    indent_transaction(&buffer, &set, 4, true, false)
+        .unwrap()
+        .apply(&mut buffer, &mut set)
+        .unwrap();
+    assert_eq!(buffer.to_string(), "    abc\n    def\n    ghi");
+    indent_transaction(&buffer, &set, 4, true, true)
+        .unwrap()
+        .apply(&mut buffer, &mut set)
+        .unwrap();
+    assert_eq!(buffer.to_string(), "abc\ndef\nghi");
+}

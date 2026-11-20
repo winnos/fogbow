@@ -91,13 +91,6 @@ pub const EXTRA_DEFAULTS: &[(ActionId, Shortcut<&str>)] = &[
             modifiers: SHIFT,
         },
     ),
-    (
-        ActionId::Indent,
-        Shortcut {
-            key: "tab",
-            modifiers: SHIFT,
-        },
-    ),
 ];
 
 impl Default for Keymap {

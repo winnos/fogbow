@@ -96,7 +96,6 @@ Extra default bindings (the action table below shows the primary default):
 | `DeleteRight` | `shift-delete` |
 | `DeleteWordLeft` | `alt-shift-backspace` |
 | `InsertNewline` | `shift-enter` |
-| `Indent` | `shift-tab` |
 
 ## Reload and errors
 
@@ -211,6 +210,7 @@ closed with Escape or a selection.
 | `DeleteToLineStart` | Delete to Line Start | `cmd-backspace` | Built |
 | `InsertNewline` | Insert Line Break | `enter` | Built |
 | `Indent` | Indent | `tab` | Built |
+| `Outdent` | Outdent | `shift-tab` | Built |
 | `CollapseSelections` | Collapse to One Caret | `escape` | Built |
 | `AddCaretAbove` | Add Caret Above | `alt-cmd-up` | Built |
 | `AddCaretBelow` | Add Caret Below | `alt-cmd-down` | Built |

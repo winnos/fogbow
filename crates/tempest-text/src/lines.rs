@@ -193,3 +193,75 @@ pub fn line_transaction(
     after.normalize();
     Ok(Transaction::new(changes, selections.clone(), after))
 }
+
+/// Multiline selections edit line starts, while individual carets and
+/// single-line selections keep the ordinary insertion/replacement behavior.
+pub fn indent_transaction(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    size: usize,
+    insert_spaces: bool,
+    outdent: bool,
+) -> Result<Transaction, TextError> {
+    let unit = if insert_spaces {
+        " ".repeat(size)
+    } else {
+        "\t".into()
+    };
+    let mut rows = std::collections::BTreeSet::new();
+    let mut changes = Vec::new();
+    for selection in &selections.selections {
+        let range = selection.range();
+        buffer.validate_range(&range)?;
+        let first = buffer.byte_to_line(range.start);
+        let last = buffer.byte_to_line(range.end);
+        if outdent || first != last {
+            let last = if !range.is_empty() && range.end == buffer.line_to_byte(last) {
+                last.saturating_sub(1)
+            } else {
+                last
+            };
+            rows.extend(first..=last);
+        } else {
+            changes.push(Change::new(range, &unit));
+        }
+    }
+    for row in rows {
+        let start = buffer.line_to_byte(row);
+        let line = buffer.line(row).unwrap().to_string();
+        if outdent {
+            let count = if line.starts_with('\t') {
+                1
+            } else {
+                line.bytes().take_while(|b| *b == b' ').count().min(size)
+            };
+            if count > 0 {
+                changes.push(Change::new(start..start + count, ""));
+            }
+        } else if !line.trim().is_empty() {
+            changes.push(Change::new(start..start, &unit));
+        }
+    }
+    changes.sort_by_key(|c| (c.range.start, c.range.end));
+    let mut after = selections.clone();
+    for selection in &mut after.selections {
+        selection.anchor = map_point(selection.anchor, &changes);
+        selection.head = map_point(selection.head, &changes);
+    }
+    after.normalize();
+    Ok(Transaction::new(changes, selections.clone(), after))
+}
+
+fn map_point(point: usize, changes: &[Change]) -> usize {
+    let mut delta = 0isize;
+    for change in changes {
+        if point < change.range.start {
+            break;
+        }
+        if point < change.range.end {
+            return (change.range.start as isize + delta) as usize + change.text().len();
+        }
+        delta += change.text().len() as isize - change.range.len() as isize;
+    }
+    (point as isize + delta) as usize
+}

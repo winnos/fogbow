@@ -53,7 +53,7 @@ fn every_former_editor_key_keeps_its_effect(cx: &mut TestAppContext) {
         ("tab", "one two    \nabc\nx"),
     ] {
         for shift in [false, true] {
-            if shift && key == "cmd-backspace" {
+            if shift && matches!(key, "cmd-backspace" | "tab") {
                 continue;
             }
             owner.update(&mut v, |view, cx| view.select_at(7, false, false, cx));

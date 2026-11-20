@@ -301,3 +301,87 @@ fn alt_down_then_alt_up_restores_the_text(cx: &mut TestAppContext) {
         ("abc\ndef\nx".into(), Selection { anchor: 2, head: 0 })
     );
 }
+
+#[gpui::test]
+fn tab_on_a_three_line_selection_indents_three_lines(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a\nb\nc");
+    v.simulate_keystrokes("cmd-a tab");
+    assert_eq!(state(&o, &v).0, "    a\n    b\n    c");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "a\nb\nc");
+}
+#[gpui::test]
+fn shift_tab_removes_one_unit_and_stops_at_column_zero(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"      a\n  b");
+    v.simulate_keystrokes("cmd-a shift-tab");
+    assert_eq!(state(&o, &v).0, "  a\nb");
+    v.simulate_keystrokes("shift-tab shift-tab");
+    assert_eq!(state(&o, &v).0, "a\nb");
+}
+#[gpui::test]
+fn shift_tab_with_a_caret_outdents_its_line(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"    abc");
+    carets(&o, &mut v, &[6]);
+    v.simulate_keystrokes("shift-tab");
+    assert_eq!(state(&o, &v), ("abc".into(), Selection::caret(2)));
+}
+#[gpui::test]
+fn indent_uses_a_tab_under_indent_style_tab(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a\nb");
+    o.update(&mut v, |s, cx| {
+        s.apply_settings(
+            Ok(crate::state::settings::Settings {
+                insert_spaces: false,
+                ..Default::default()
+            }),
+            cx,
+        )
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-a tab");
+    assert_eq!(state(&o, &v).0, "\ta\n\tb");
+}
+#[gpui::test]
+fn outdent_removes_a_partial_unit_of_spaces(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"  abc");
+    v.simulate_keystrokes("shift-tab");
+    assert_eq!(state(&o, &v).0, "abc");
+}
+#[gpui::test]
+fn blank_lines_are_not_indented(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a\n\n  \nb");
+    v.simulate_keystrokes("cmd-a tab");
+    assert_eq!(state(&o, &v).0, "    a\n\n  \n    b");
+}
+#[gpui::test]
+fn indent_at_two_carets_on_one_line_inserts_twice(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    carets(&o, &mut v, &[2, 0]);
+    v.simulate_keystrokes("tab");
+    assert_eq!(state(&o, &v).0, "    ab    c");
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![Selection::caret(10), Selection::caret(4)]
+        )
+    });
+}
+#[gpui::test]
+fn indent_on_a_caret_and_a_multi_line_selection_treats_each_by_its_own_rule(
+    cx: &mut TestAppContext,
+) {
+    let (_t, o, mut v) = setup(cx, b"abc\ndef\nghi");
+    selections(
+        &o,
+        &mut v,
+        &[
+            Selection {
+                anchor: 5,
+                head: 10,
+            },
+            Selection::caret(1),
+        ],
+    );
+    v.simulate_keystrokes("tab");
+    assert_eq!(state(&o, &v).0, "a    bc\n    def\n    ghi");
+}

@@ -5,13 +5,13 @@ use crate::{
     state::actions::{ActionContext, ActionId},
 };
 use gpui::*;
-use tempest_text::lines::{LineCommand, line_transaction};
+use tempest_text::lines::{LineCommand, indent_transaction, line_transaction};
 use tempest_text::{EditCommand, EditKind, Movement, move_selections};
 
 enum Command {
     Move(Movement, bool),
     Edit(EditCommand<'static>),
-    Indent,
+    Indent(bool),
     CopyReference,
     Lines(LineCommand),
     Carets(ActionId),
@@ -71,7 +71,8 @@ commands! {
     DeleteWordLeft => Command::Edit(EditCommand::DeleteWordLeft),
     DeleteToLineStart => Command::Edit(EditCommand::DeleteToLineStart),
     InsertNewline => Command::Edit(EditCommand::Newline),
-    Indent => Command::Indent,
+    Indent => Command::Indent(false),
+    Outdent => Command::Indent(true),
 }
 impl Foundation {
     pub(crate) fn editor_command(
@@ -149,15 +150,27 @@ impl Foundation {
                 self.reset_caret(cx);
             }
             Command::Edit(command) => self.edit(command, EditKind::Typing, cx),
-            Command::Indent => {
-                if let Some(doc) = self.documents.active() {
+            Command::Indent(outdent) => {
+                if let Some(tx) = self.documents.active().and_then(|doc| {
                     let indentation = doc.indentation(&self.settings);
-                    let text = if indentation.insert_spaces {
-                        " ".repeat(indentation.size)
-                    } else {
-                        "\t".into()
-                    };
-                    self.edit(EditCommand::Insert(&text), EditKind::Typing, cx);
+                    indent_transaction(
+                        doc.buffer.as_ref()?,
+                        &doc.selections,
+                        indentation.size,
+                        indentation.insert_spaces,
+                        outdent,
+                    )
+                    .ok()
+                }) {
+                    self.apply_editor_transaction(
+                        tx,
+                        if outdent {
+                            EditKind::Isolated
+                        } else {
+                            EditKind::Typing
+                        },
+                        cx,
+                    );
                 }
             }
         }

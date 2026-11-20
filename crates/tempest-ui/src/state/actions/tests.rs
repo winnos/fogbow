@@ -134,6 +134,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
 fn enabled_rule_table() {
     use ActionId::*;
     let live: HashSet<_> = [
+        Outdent,
         MoveLineUp,
         MoveLineDown,
         DuplicateLine,
@@ -251,6 +252,7 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    Outdent,
                     MoveLineUp,
                     MoveLineDown,
                     DuplicateLine,
@@ -282,6 +284,7 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    Outdent,
                     MoveLineUp,
                     MoveLineDown,
                     DuplicateLine,
@@ -523,6 +526,7 @@ fn tooltip_lines_for_live_and_future_actions() {
 fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
     use ActionId::*;
     let expected: HashSet<_> = [
+        Outdent,
         MoveLineUp,
         MoveLineDown,
         DuplicateLine,
