@@ -34,11 +34,23 @@ pub fn install(cx: &mut App) {
 }
 
 pub fn refresh(cx: &mut App) {
-    cx.set_menus(
-        MENUS
-            .iter()
-            .map(|menu| Menu::new(menu.title).items(rows(menu.rows))),
-    );
+    with_native_menu_bindings(cx, |cx| {
+        cx.set_menus(
+            MENUS
+                .iter()
+                .map(|menu| Menu::new(menu.title).items(rows(menu.rows))),
+        );
+    });
+}
+
+// AppKit selects the earliest binding. Supply display order only while building
+// its menu, then restore the dispatch keymap (including chord precedence/version).
+fn with_native_menu_bindings(cx: &App, set_menus: impl FnOnce(&App)) {
+    let keys = cx.key_bindings();
+    let menu_keys = gpui::Keymap::new(keys.borrow().bindings().rev().cloned().collect());
+    let dispatch_keys = keys.replace(menu_keys);
+    set_menus(cx);
+    keys.replace(dispatch_keys);
 }
 
 fn rows(model: &[Row]) -> Vec<MenuItem> {
@@ -226,6 +238,48 @@ mod keymap_tests {
                 )
             })
             .collect()
+    }
+
+    #[gpui::test]
+    fn native_menu_binding_order_matches_the_drawn_effective_shortcut(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(cx);
+            actions::install_keymap(Ok(Default::default()), refresh, cx);
+            for source in [
+                r#"[{"key":"cmd-j","action":"GoToFile"}]"#,
+                r#"[{"key":"cmd-j","action":"GoToFile"},{"key":"alt-j","action":"GoToFile"}]"#,
+                r#"[{"key":"cmd-p","action":null}]"#,
+                "[]",
+            ] {
+                let keymap =
+                    tempest_ui::state::keymap::load(&Default::default(), Some(source)).unwrap();
+                actions::reload_keymap(Ok(keymap), cx).unwrap();
+                let drawn = actions::effective_keymap(cx)
+                    .effective_shortcut(ActionId::GoToFile)
+                    .map(|binding| binding.keystroke());
+                // The macOS adapter selects the earliest unconditional binding from
+                // the same keymap passed by App::set_menus.
+                let before = binding_list(cx);
+                with_native_menu_bindings(cx, |cx| {
+                    let keys = cx.key_bindings();
+                    let keys = keys.borrow();
+                    let native = keys
+                        .bindings_for_action(&actions::GoToFile)
+                        .find(|binding| binding.predicate().is_none())
+                        .map(|binding| {
+                            binding
+                                .keystrokes()
+                                .iter()
+                                .map(|key| key.as_keystroke().unparse(gpui::OperatingSystem::Mac))
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        });
+                    assert_eq!(native, drawn, "{source}");
+                });
+                assert_eq!(binding_list(cx), before);
+            }
+        });
     }
 
     #[gpui::test]
