@@ -38,6 +38,7 @@ fn shell_exposes_quit_and_keeps_unbuilt_actions_disabled(cx: &mut TestAppContext
                     ActionId::Quit
                         | ActionId::CloseWindow
                         | ActionId::Settings
+                        | ActionId::KeyboardShortcuts
                         | ActionId::About
                         | ActionId::Project
                         | ActionId::CommandPalette

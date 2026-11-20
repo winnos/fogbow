@@ -592,11 +592,11 @@ impl Foundation {
             .as_ref()
             .map(|files| files.root.join(&item.text))
             .or_else(|| tab.map(|doc| doc.path.clone()));
-        let shortcut = popup
-            .actions
-            .get(matched.index)
-            .and_then(|id| id.spec().shortcut)
-            .map(|key| key.text());
+        let shortcut = popup.actions.get(matched.index).and_then(|id| {
+            crate::actions::effective_keymap(cx)
+                .effective_shortcut(*id)
+                .map(|key| key.text())
+        });
         div()
             .id(("picker-row", row))
             .debug_selector(move || format!("picker-row-{row}"))

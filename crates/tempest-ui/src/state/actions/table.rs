@@ -42,7 +42,7 @@ macro_rules! action_table {
             NextRecentTab, "NextRecentTab", "Next Recent Tab", None, key("tab", CTRL), 2, Some(tabs), true;
             PreviousRecentTab, "PreviousRecentTab", "Previous Recent Tab", None, key("tab", CTRL | SHIFT), 2, Some(tabs), true;
             NextProblem, "NextProblem", "Next Problem", None, None, 2, None, true;
-            KeyboardShortcuts, "KeyboardShortcuts", "Keyboard Shortcuts", None, None, 2, None, true;
+            KeyboardShortcuts, "KeyboardShortcuts", "Keyboard Shortcuts", None, None, 2, Some(always), true;
             ProjectMenu, "ProjectMenu", "Project menu", None, None, 1, Some(always), false;
             RunConfigurations, "RunConfigurations", "Run configurations", None, None, 4, None, false;
             Open, "Open", "Open", None, None, 1, Some(always), false;

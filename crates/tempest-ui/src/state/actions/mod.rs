@@ -121,6 +121,21 @@ impl ActionSpec {
             && self.enabled_rule.is_some_and(|rule| rule(context))
     }
 
+    pub fn effective_tooltip_shortcut(&self, keymap: &super::keymap::Keymap) -> Option<String> {
+        keymap
+            .effective_shortcut(self.id)
+            .map(|binding| format!("({})", binding.text()))
+    }
+
+    pub fn effective_tooltip_lines(&self, keymap: &super::keymap::Keymap) -> Vec<String> {
+        let mut lines = self.tooltip_lines();
+        lines[0] = match self.effective_tooltip_shortcut(keymap) {
+            Some(shortcut) => format!("{} {}", self.title, shortcut),
+            None => self.title.to_owned(),
+        };
+        lines
+    }
+
     pub fn tooltip_shortcut(&self) -> Option<String> {
         self.shortcut
             .map(|shortcut| format!("({})", shortcut.text()))

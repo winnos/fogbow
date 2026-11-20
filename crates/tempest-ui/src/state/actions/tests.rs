@@ -107,6 +107,7 @@ fn enabled_rule_table() {
     let live: HashSet<_> = [
         About,
         Settings,
+        KeyboardShortcuts,
         Quit,
         Save,
         SaveAll,
@@ -143,6 +144,7 @@ fn enabled_rule_table() {
     let always: HashSet<_> = [
         About,
         Settings,
+        KeyboardShortcuts,
         Quit,
         CloseWindow,
         Project,

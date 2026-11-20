@@ -36,6 +36,24 @@ pub fn read_settings(
     )
 }
 
+pub fn read_keymap(
+    directory: &std::path::Path,
+) -> Result<crate::state::keymap::Keymap, tempest_project::jsonc::ConfigError> {
+    let source = match std::fs::read_to_string(directory.join("keymap.json")) {
+        Ok(source) => Some(source),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(tempest_project::jsonc::ConfigError::at(
+                "keymap.json",
+                "",
+                0,
+                error.to_string(),
+            ));
+        }
+    };
+    crate::state::keymap::load(&Default::default(), source.as_deref())
+}
+
 pub struct Foundation {
     pub(crate) config_directory: Option<PathBuf>,
     config_watcher: Option<tempest_project::watch::ConfigWatcher>,
@@ -193,6 +211,7 @@ impl Foundation {
     ) -> Self {
         let mut view = Self::new(window, cx);
         view.config_directory = Some(directory);
+        view.keymap_error = actions::keymap_error(cx);
         view.apply_settings(settings, cx);
         view.watch_settings(cx);
         view
@@ -206,20 +225,27 @@ impl Foundation {
         };
         let (sender, mut receiver) = futures::channel::mpsc::unbounded();
         let watched_directory = directory.clone();
-        let watcher = ConfigWatcher::new(&directory, move |event| {
-            let result = match event {
-                Ok(files) if files.contains(&ConfigFile::Settings) => {
-                    read_settings(&watched_directory)
-                }
-                Ok(_) => return,
-                Err(error) => Err(tempest_project::jsonc::ConfigError::at(
-                    "settings.json",
-                    "",
-                    0,
-                    format!("Could not watch configuration: {error}"),
-                )),
-            };
-            let _ = sender.unbounded_send(result);
+        let watcher = ConfigWatcher::new(&directory, move |event| match event {
+            Ok(files) => {
+                let settings = files
+                    .contains(&ConfigFile::Settings)
+                    .then(|| read_settings(&watched_directory));
+                let keymap = files
+                    .contains(&ConfigFile::Keymap)
+                    .then(|| read_keymap(&watched_directory));
+                let _ = sender.unbounded_send((settings, keymap));
+            }
+            Err(error) => {
+                let _ = sender.unbounded_send((
+                    Some(Err(tempest_project::jsonc::ConfigError::at(
+                        "settings.json",
+                        "",
+                        0,
+                        format!("Could not watch configuration: {error}"),
+                    ))),
+                    None,
+                ));
+            }
         });
         match watcher {
             Ok(watcher) => self.config_watcher = Some(watcher),
@@ -235,26 +261,47 @@ impl Foundation {
             }
         }
         // Close the startup read/watch gap after the directory watch is active.
-        let initial = cx
-            .background_executor()
-            .spawn(async move { read_settings(&directory) });
+        let initial = cx.background_executor().spawn(async move {
+            (
+                Some(read_settings(&directory)),
+                Some(read_keymap(&directory)),
+            )
+        });
         self._config_watch_task = Some(cx.spawn(async move |this, cx| {
             let result = initial.await;
             if this
-                .update(cx, |this, cx| this.apply_settings(result, cx))
+                .update(cx, |this, cx| this.apply_configuration(result, cx))
                 .is_err()
             {
                 return;
             }
             while let Some(result) = receiver.next().await {
                 if this
-                    .update(cx, |this, cx| this.apply_settings(result, cx))
+                    .update(cx, |this, cx| this.apply_configuration(result, cx))
                     .is_err()
                 {
                     break;
                 }
             }
         }));
+    }
+
+    fn apply_configuration(
+        &mut self,
+        (settings, keymap): (
+            Option<Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError>>,
+            Option<Result<crate::state::keymap::Keymap, tempest_project::jsonc::ConfigError>>,
+        ),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(settings) = settings {
+            self.apply_settings(settings, cx);
+        }
+        if let Some(keymap) = keymap {
+            self.keymap_error = actions::reload_keymap(keymap, cx).err();
+            self.tooltips.hide_on_input();
+            cx.notify();
+        }
     }
 
     pub(crate) fn apply_settings(
@@ -273,11 +320,20 @@ impl Foundation {
     }
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_configuration("settings.json", crate::state::settings::default_file(), cx);
+    }
+
+    fn open_keymap(&mut self, cx: &mut Context<Self>) {
+        self.open_configuration("keymap.json", String::from(
+            "// User key bindings, applied over the defaults.\n// Actions use table identifiers; null removes a key.\n// Example: {\"key\":\"cmd-j\",\"action\":\"GoToFile\"}\n// Chord example: {\"key\":\"cmd-k cmd-s\",\"action\":\"Save\"}\n[\n]\n"
+        ), cx);
+    }
+
+    fn open_configuration(&mut self, file: &'static str, defaults: String, cx: &mut Context<Self>) {
         let Some(directory) = self.config_directory.clone() else {
             return;
         };
-        let path = directory.join("settings.json");
-        let defaults = crate::state::settings::default_file();
+        let path = directory.join(file);
         let task = cx.background_executor().spawn(async move {
             tempest_project::create_config_file(&path, defaults.as_bytes()).map(|()| path)
         });
@@ -287,12 +343,17 @@ impl Foundation {
                 match result {
                     Ok(path) => this.open_document(path, cx),
                     Err(error) => {
-                        this.settings_error = Some(tempest_project::jsonc::ConfigError::at(
-                            "settings.json",
+                        let error = Some(tempest_project::jsonc::ConfigError::at(
+                            file,
                             "",
                             0,
                             error.to_string(),
-                        ))
+                        ));
+                        if file == "settings.json" {
+                            this.settings_error = error;
+                        } else {
+                            this.keymap_error = error;
+                        }
                     }
                 }
                 cx.notify();
@@ -851,6 +912,14 @@ impl Render for Foundation {
                     cx.listener(|this, _: &actions::Settings, _, cx| this.open_settings(cx)),
                 )
             })
+            .when(
+                ActionId::KeyboardShortcuts.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::KeyboardShortcuts, _, cx| {
+                        this.open_keymap(cx)
+                    }))
+                },
+            )
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| this.request_quit(cx)))
             })
@@ -1256,7 +1325,10 @@ impl Render for Foundation {
             .children(self.render_diagnostic_hover(a, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_menu(a, cx))
-            .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))
+            .when_some(
+                self.tooltips.render(a, &actions::effective_keymap(cx)),
+                |el, tooltip| el.child(tooltip),
+            )
             .when_some(self.dialog.as_ref(), |el, dialog| {
                 let weak = cx.entity().downgrade();
                 el.child(crate::dialog::render(dialog, a, move |choice, _, cx| {
@@ -1633,3 +1705,7 @@ mod large_file_tests {
         assert!(visual.debug_bounds("large-file-status").is_some());
     }
 }
+
+#[cfg(test)]
+#[path = "keymap_tests.rs"]
+mod keymap_tests;

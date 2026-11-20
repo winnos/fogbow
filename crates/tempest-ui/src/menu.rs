@@ -551,9 +551,12 @@ impl Foundation {
                         a.theme.color.text_disabled
                     })),
             );
-        } else if let Some(shortcut) = id.spec().shortcut {
+        } else if let Some(shortcut) = crate::actions::effective_keymap(cx).effective_shortcut(id) {
+            let text = shortcut.text();
+            let selector = format!("menu-shortcut-{text}");
             el = el.child(
                 div()
+                    .debug_selector(move || selector.clone())
                     .flex_shrink_0()
                     .font_features(tabular_figures())
                     .text_color(color(if !row.enabled {
@@ -563,7 +566,7 @@ impl Foundation {
                     } else {
                         a.theme.color.text_muted
                     }))
-                    .child(shortcut.text()),
+                    .child(text),
             );
         }
         if row.enabled {

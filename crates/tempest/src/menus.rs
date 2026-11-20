@@ -30,6 +30,10 @@ pub fn install(cx: &mut App) {
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-m", Minimize, None),
     ]);
+    refresh(cx);
+}
+
+pub fn refresh(cx: &mut App) {
     cx.set_menus(
         MENUS
             .iter()
@@ -198,5 +202,61 @@ mod tests {
         for menu in MENUS {
             check(menu.rows, &rows(menu.rows));
         }
+    }
+}
+
+#[cfg(test)]
+mod keymap_tests {
+    use super::*;
+    use gpui::{Action, AsKeystroke, TestAppContext};
+
+    fn binding_list(cx: &App) -> Vec<(String, Vec<String>, Option<String>)> {
+        cx.key_bindings()
+            .borrow()
+            .bindings()
+            .map(|binding| {
+                (
+                    binding.action().name().to_owned(),
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .map(|key| key.as_keystroke().unparse(gpui::OperatingSystem::Mac))
+                        .collect(),
+                    binding.predicate().map(|predicate| predicate.to_string()),
+                )
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn no_op_reload_leaves_the_binding_list_unchanged(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            install(cx);
+            actions::install_keymap(Ok(Default::default()), refresh, cx);
+            let before = binding_list(cx);
+            assert!(
+                before
+                    .iter()
+                    .any(|(action, keys, _)| action == Hide.name() && keys == &["cmd-h"])
+            );
+            assert!(
+                before
+                    .iter()
+                    .any(|(action, keys, _)| action == Minimize.name() && keys == &["cmd-m"])
+            );
+            assert!(before.iter().any(|(_, _, context)| {
+                context
+                    .as_deref()
+                    .is_some_and(|context| context.contains("Input"))
+            }));
+            gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+            actions::reload_keymap(Ok(Default::default()), cx).unwrap();
+            assert_eq!(before, binding_list(cx));
+            assert_eq!(
+                gpui_component::Theme::global(cx).mode,
+                gpui_component::ThemeMode::Dark
+            );
+        });
     }
 }

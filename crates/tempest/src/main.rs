@@ -58,6 +58,7 @@ fn main() {
             .join("Library/Application Support/Tempest")
         });
     let settings = tempest_ui::foundation::read_settings(&trust_directory);
+    let keymap = tempest_ui::foundation::read_keymap(&trust_directory);
     let appearance_override = std::env::var("TEMPEST_APPEARANCE").ok();
     if let Err(error) = theme_adapter::selected_appearance(
         tempest_ui::state::theme::Appearance::Light,
@@ -89,12 +90,12 @@ fn main() {
             gpui_component::init(cx);
         }
         tempest_ui::measurement::mark("component init");
-        cx.bind_keys(tempest_ui::actions::key_bindings(cx));
         {
             let _span = tempest_ui::measurement::WorkSpan::new("startup.menus");
             menus::install(cx);
         }
         tempest_ui::measurement::mark("menus installed");
+        tempest_ui::actions::install_keymap(keymap, menus::refresh, cx);
         theme_adapter::register_fonts(cx);
         tempest_ui::measurement::mark("fonts registered");
         cx.on_window_closed(|cx, _| {

@@ -1,0 +1,260 @@
+use super::{Foundation, read_keymap, read_settings};
+use crate::{
+    actions,
+    state::{actions::ActionId, keymap::Keymap, theme::Appearance},
+    theme_adapter::ThemeAdapter,
+};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use std::time::{Duration, Instant};
+
+fn setup(
+    cx: &mut TestAppContext,
+    source: Option<&str>,
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    cx.executor().allow_parking();
+    let directory = tempfile::Builder::new()
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
+    if let Some(source) = source {
+        std::fs::write(directory.path().join("keymap.json"), source).unwrap();
+    }
+    std::fs::write(directory.path().join("a.ts"), "original").unwrap();
+    let keymap = read_keymap(directory.path());
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        cx.set_global(ThemeAdapter::new(Appearance::Dark));
+        crate::theme_adapter::register_fonts(cx);
+        actions::install_keymap(keymap, |_| {}, cx);
+    });
+    let window = cx.add_window(|window, cx| {
+        let mut view = Foundation::with_settings(
+            window,
+            cx,
+            directory.path().into(),
+            read_settings(directory.path()),
+        );
+        view.project_root = Some(directory.path().into());
+        view.open_document(directory.path().join("a.ts"), cx);
+        view.focus_editor(window, cx);
+        view
+    });
+    let owner = window.root(cx).unwrap();
+    cx.run_until_parked();
+    (
+        directory,
+        owner,
+        VisualTestContext::from_window(window.into(), cx),
+    )
+}
+
+fn wait(
+    owner: &Entity<Foundation>,
+    v: &mut VisualTestContext,
+    ready: impl Fn(&Foundation, &gpui::App) -> bool,
+) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let observed = owner.clone();
+    let _subscription = owner.update(v, |_, cx| {
+        cx.observe(&observed, move |_, _, _| {
+            let _ = sender.send(());
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        v.run_until_parked();
+        if owner.read_with(v, |view, cx| ready(view, cx)) {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(
+            !remaining.is_zero(),
+            "keymap reload did not reach the expected state"
+        );
+        let _ = receiver.recv_timeout(remaining.min(Duration::from_millis(10)));
+    }
+}
+
+#[gpui::test]
+fn user_binding_runs_its_action(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) =
+        setup(cx, Some(r#"[{"key":"cmd-j","action":"CommandPalette"}]"#));
+    v.simulate_keystrokes("cmd-j");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
+    v.simulate_keystrokes("escape");
+    std::fs::write(
+        directory.path().join("keymap.json"),
+        r#"[{"key":"cmd-k","action":"CommandPalette"}]"#,
+    )
+    .unwrap();
+    wait(&owner, &mut v, |_, cx| {
+        actions::effective_keymap(cx)
+            .effective_shortcut(ActionId::CommandPalette)
+            .unwrap()
+            .keystroke()
+            == "cmd-k"
+    });
+    v.simulate_keystrokes("cmd-j");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_none()));
+    v.simulate_keystrokes("cmd-k");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
+}
+
+#[gpui::test]
+fn null_unbinds_cmd_p_so_quick_open_does_not_open(cx: &mut TestAppContext) {
+    let (_directory, owner, mut v) = setup(cx, Some(r#"[{"key":"cmd-p","action":null}]"#));
+    v.simulate_keystrokes("cmd-p");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_none()));
+    v.update(|_, cx| {
+        actions::reload_keymap(Ok(Keymap::default()), cx).unwrap();
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-p");
+    owner.read_with(&v, |view, _| {
+        assert!(
+            view.popup.is_some(),
+            "without the null entry the control opens"
+        )
+    });
+}
+
+#[gpui::test]
+fn invalid_keymap_keeps_previous_bindings_and_shows_the_error(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) =
+        setup(cx, Some(r#"[{"key":"cmd-j","action":"CommandPalette"}]"#));
+    let before = v.read(|cx| actions::effective_keymap(cx).into_owned());
+    std::fs::write(
+        directory.path().join("keymap.json"),
+        "[\n{\"key\":\"cmd-j\",\"action\":null},\n{\"key\":\"cmd-p\",\"action\":\"Unknown\"}]",
+    )
+    .unwrap();
+    wait(&owner, &mut v, |view, _| view.keymap_error.is_some());
+    assert_eq!(
+        v.read(|cx| actions::effective_keymap(cx).into_owned()),
+        before
+    );
+    assert!(
+        v.debug_bounds("config-error-location:keymap.json:3:25")
+            .is_some()
+    );
+    v.simulate_keystrokes("cmd-j");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_some()));
+}
+
+#[gpui::test]
+fn key_rejected_by_the_toolkit_keeps_previous_bindings(cx: &mut TestAppContext) {
+    let (_directory, _owner, mut v) =
+        setup(cx, Some(r#"[{"key":"cmd-j","action":"CommandPalette"}]"#));
+    v.update(|_, cx| {
+        let before = actions::effective_keymap(cx).into_owned();
+        let bindings = format!(
+            "{:?}",
+            cx.key_bindings().borrow().bindings().collect::<Vec<_>>()
+        );
+        // The pure parser is stricter today. Exercise final toolkit validation with
+        // a candidate containing a spelling the toolkit itself rejects.
+        let mut candidate = before.clone();
+        let binding = candidate.bindings.last_mut().unwrap();
+        binding.keystrokes[0].key = "bad-key".into();
+        let error = actions::reload_keymap(Ok(candidate), cx).unwrap_err();
+        assert_eq!(error.file, "keymap.json");
+        assert_eq!(actions::effective_keymap(cx).as_ref(), &before);
+        assert_eq!(
+            format!(
+                "{:?}",
+                cx.key_bindings().borrow().bindings().collect::<Vec<_>>()
+            ),
+            bindings
+        );
+        assert_eq!(actions::keymap_error(cx), Some(error));
+    });
+}
+
+#[gpui::test]
+fn deleting_keymap_json_restores_default_bindings(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) = setup(cx, Some(r#"[{"key":"cmd-p","action":null}]"#));
+    v.simulate_keystrokes("cmd-p");
+    owner.read_with(&v, |view, _| assert!(view.popup.is_none()));
+    std::fs::remove_file(directory.path().join("keymap.json")).unwrap();
+    wait(&owner, &mut v, |_, cx| {
+        actions::effective_keymap(cx).as_ref() == &Keymap::default()
+    });
+    v.simulate_keystrokes("cmd-p");
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_some() && view.keymap_error.is_none())
+    });
+}
+
+#[gpui::test]
+fn chord_prefix_does_not_swallow_the_next_typed_character(cx: &mut TestAppContext) {
+    let (_directory, owner, mut v) = setup(cx, Some(r#"[{"key":"cmd-k cmd-s","action":"Save"}]"#));
+    v.simulate_keystrokes("cmd-k x");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            "xoriginal"
+        )
+    });
+}
+
+#[gpui::test]
+fn keyboard_shortcuts_creates_a_commented_file_and_opens_it(cx: &mut TestAppContext) {
+    let (directory, owner, mut v) = setup(cx, None);
+    v.update(|window, cx| window.dispatch_action(Box::new(actions::KeyboardShortcuts), cx));
+    wait(&owner, &mut v, |view, _| {
+        view.documents
+            .active()
+            .is_some_and(|doc| doc.path.file_name().unwrap() == "keymap.json")
+    });
+    let source = std::fs::read_to_string(directory.path().join("keymap.json")).unwrap();
+    assert!(source.starts_with("//"));
+    assert_eq!(
+        crate::state::keymap::load(&Default::default(), Some(&source)).unwrap(),
+        Keymap::default()
+    );
+}
+
+#[gpui::test]
+fn menu_tooltip_and_palette_show_the_effective_shortcut(cx: &mut TestAppContext) {
+    let (_directory, owner, mut v) = setup(
+        cx,
+        Some(r#"[{"key":"cmd-j","action":"Copy"},{"key":"cmd-u","action":"Settings"}]"#),
+    );
+    owner.update(&mut v, |view, cx| {
+        view.tooltips = crate::tooltip::TooltipHost::new(0.);
+        cx.notify();
+    });
+    v.run_until_parked();
+    owner.update(&mut v, |view, cx| {
+        view.hover_tooltip(Some("toolbar-settings"), cx)
+    });
+    v.executor().advance_clock(Duration::from_secs(1));
+    v.run_until_parked();
+    assert!(v.debug_bounds("tooltip-shortcut-(⌘U)").is_some());
+    assert!(v.debug_bounds("tooltip-shortcut-(⌘,)").is_none());
+    owner.update(&mut v, |view, cx| {
+        view.request_editor_menu(
+            0,
+            gpui::point(
+                crate::theme_adapter::length(100.),
+                crate::theme_adapter::length(100.),
+            ),
+            cx,
+        )
+    });
+    v.run_until_parked();
+    assert!(v.debug_bounds("menu-shortcut-⌘J").is_some());
+    assert!(v.debug_bounds("menu-shortcut-⌘C").is_none());
+    v.simulate_keystrokes("escape");
+    v.executor().advance_clock(Duration::from_secs(1));
+    v.simulate_keystrokes("cmd-shift-p");
+    v.run_until_parked();
+    assert!(v.debug_bounds("picker-shortcut-⌘J").is_some());
+    assert!(v.debug_bounds("picker-shortcut-⌘C").is_none());
+}
