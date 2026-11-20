@@ -43,3 +43,5 @@ pub mod occurrences;
 pub mod clipboard;
 
 pub mod expand;
+
+pub mod brackets;

@@ -226,6 +226,9 @@ closed with Escape or a selection.
 | `DeleteLine` | Delete Line | `shift-cmd-k` | Built |
 | `NewLineBelow` | New Line Below | `cmd-enter` | Built |
 | `NewLineAbove` | New Line Above | `shift-cmd-enter` | Built |
+| `MoveToMatchingBracket` | Go to Matching Bracket | `cmd-\|` | Built |
+| `MoveToBlockStart` | Go to Block Start | `ctrl-alt-[` | Built |
+| `MoveToBlockEnd` | Go to Block End | `ctrl-alt-]` | Built |
 | `ExpandSelection` | Expand Selection | `ctrl-shift-right` | Built |
 | `ShrinkSelection` | Shrink Selection | `ctrl-shift-left` | Built |
 | `CopyReference` | Copy Reference | `alt-shift-cmd-c` | Built |
@@ -272,3 +275,5 @@ closed with Escape or a selection.
 <!-- /actions -->
 
 `alt-shift-i` adds carets to line ends and replaces the character `ˆ` that this key types on a US layout.
+
+Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS reports the shifted symbol without Shift. For symbol keys, write the shifted character in `keymap.json` instead of adding `shift-` to the unshifted symbol.

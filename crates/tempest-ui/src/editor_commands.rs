@@ -11,6 +11,7 @@ use tempest_text::{EditCommand, EditKind, Movement, move_selections};
 enum Command {
     Move(Movement, bool),
     Expand(bool),
+    Bracket(ActionId),
     Edit(EditCommand<'static>),
     Indent(bool),
     CopyReference,
@@ -32,6 +33,9 @@ macro_rules! commands {
     }
 }
 commands! {
+    MoveToMatchingBracket => Command::Bracket(ActionId::MoveToMatchingBracket),
+    MoveToBlockStart => Command::Bracket(ActionId::MoveToBlockStart),
+    MoveToBlockEnd => Command::Bracket(ActionId::MoveToBlockEnd),
     ExpandSelection => Command::Expand(false),
     ShrinkSelection => Command::Expand(true),
     MoveLineUp => Command::Lines(LineCommand::MoveUp),
@@ -115,6 +119,42 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.commit_composition();
         match command {
+            Command::Bracket(id) => {
+                if let Some(doc) = self
+                    .documents
+                    .active
+                    .and_then(|id| self.documents.get_mut(id))
+                    && let Some(buffer) = &doc.buffer
+                {
+                    let tree = doc.syntax.tree(doc.version);
+                    let braces_only = id != ActionId::MoveToMatchingBracket;
+                    for selection in &mut doc.selections.selections {
+                        let pair = if let Some(tree) = tree {
+                            tempest_syntax::structure::bracket_pair(
+                                tree,
+                                selection.head,
+                                braces_only,
+                            )
+                        } else {
+                            crate::state::brackets::scan_pair(buffer, selection.head, braces_only)
+                        };
+                        if let Some(pair) = pair {
+                            let target = match id {
+                                ActionId::MoveToBlockStart => pair.start,
+                                ActionId::MoveToBlockEnd => pair.end - 1,
+                                _ if selection.head >= pair.end - 1 => pair.start,
+                                _ => pair.end - 1,
+                            };
+                            *selection = tempest_text::Selection::caret(target);
+                        }
+                    }
+                    doc.selections.normalize();
+                    doc.history.break_group();
+                    doc.viewport.borrow_mut().reveal_caret = true;
+                }
+                self.input.goal = None;
+                self.reset_caret(cx);
+            }
             Command::Expand(shrink) => {
                 if let Some(doc) = self
                     .documents

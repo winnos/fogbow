@@ -353,3 +353,114 @@ fn system_selection_flushes_the_pending_command_before_setting_the_range(cx: &mu
         ("abc\nabc".into(), Selection { anchor: 1, head: 2 })
     );
 }
+
+#[gpui::test]
+fn matching_bracket_jumps_between_the_parens_of_a_call(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"g(alpha);");
+    select(&o, &mut v, &[(1, 1)]);
+    v.simulate_keystrokes("cmd-|");
+    assert_eq!(state(&o, &v).1, Selection::caret(7));
+    v.simulate_keystrokes("cmd-|");
+    assert_eq!(state(&o, &v).1, Selection::caret(1));
+}
+#[gpui::test]
+fn bracket_inside_a_string_is_not_matched_with_a_tree(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"const s = '(x)';");
+    select(&o, &mut v, &[(11, 11)]);
+    v.simulate_keystrokes("cmd-|");
+    assert_eq!(state(&o, &v).1, Selection::caret(11));
+}
+#[gpui::test]
+fn caret_with_no_enclosing_bracket_stays(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"g(a); plain");
+    for plain in [false, true] {
+        if plain {
+            file_type(&t, &o, &mut v, "a.txt");
+        }
+        select(&o, &mut v, &[(11, 11)]);
+        v.simulate_keystrokes("cmd-| ctrl-alt-[ ctrl-alt-]");
+        assert_eq!(state(&o, &v).1, Selection::caret(11));
+    }
+}
+#[gpui::test]
+fn block_start_and_end_go_to_the_enclosing_braces(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"function f() {\n g(a);\n}");
+    for plain in [false, true] {
+        if plain {
+            file_type(&t, &o, &mut v, "a.txt");
+        }
+        select(&o, &mut v, &[(17, 17)]);
+        v.simulate_keystrokes("ctrl-alt-[");
+        assert_eq!(state(&o, &v).1, Selection::caret(13));
+        select(&o, &mut v, &[(17, 17)]);
+        v.simulate_keystrokes("ctrl-alt-]");
+        assert_eq!(state(&o, &v).1, Selection::caret(22));
+    }
+}
+#[gpui::test]
+fn matching_bracket_without_a_tree_uses_the_depth_scan(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"f(a[0], (b));");
+    file_type(&t, &o, &mut v, "a.txt");
+    select(&o, &mut v, &[(1, 1)]);
+    v.simulate_keystrokes("cmd-|");
+    assert_eq!(state(&o, &v).1, Selection::caret(11));
+    v.simulate_keystrokes("cmd-|");
+    assert_eq!(state(&o, &v).1, Selection::caret(1));
+    select(&o, &mut v, &[(4, 4)]);
+    v.simulate_keystrokes("cmd-|");
+    assert_eq!(state(&o, &v).1, Selection::caret(5));
+}
+#[test]
+fn depth_scan_gives_up_past_its_byte_limit() {
+    let text = format!("({})", "x".repeat(100_001));
+    let buffer = tempest_text::Buffer::new(&text);
+    assert!(crate::state::brackets::scan_pair(&buffer, 0, false).is_none());
+    assert!(crate::state::brackets::scan_pair(&buffer, text.len() - 1, false).is_none());
+}
+#[gpui::test]
+fn matching_bracket_moves_every_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"g(a); h(b);");
+    select(&o, &mut v, &[(7, 7), (1, 1)]);
+    v.simulate_keystrokes("cmd-|");
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections,
+            vec![Selection::caret(9), Selection::caret(3)]
+        )
+    });
+}
+#[gpui::test]
+fn matching_bracket_default_matches_the_keystroke_macos_reports(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"g(a);");
+    select(&o, &mut v, &[(1, 1)]);
+    v.simulate_keystrokes("cmd-|");
+    assert_eq!(state(&o, &v).1, Selection::caret(3));
+    assert_eq!(
+        ActionId::MoveToMatchingBracket
+            .spec()
+            .shortcut
+            .unwrap()
+            .keystroke(),
+        "cmd-|"
+    );
+}
+
+#[gpui::test]
+fn matching_bracket_with_a_stale_tree_scans_without_waiting(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"g(a);");
+    select(&o, &mut v, &[(2, 2)]);
+    let held = hold_job(&o, &mut v);
+    v.simulate_keystrokes("x cmd-|");
+    assert_eq!(state(&o, &v).1, Selection::caret(4));
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        )
+    });
+    finish_job(&o, &mut v, held);
+}

@@ -3,7 +3,7 @@ use tempest_ui::state::{actions::ACTIONS, settings::SETTINGS};
 
 const GUIDE: &str = include_str!("../../../docs/settings.md");
 
-fn rows(section: &str) -> Vec<Vec<&str>> {
+fn rows(section: &str) -> Vec<Vec<String>> {
     let start = format!("<!-- {section} -->");
     let end = format!("<!-- /{section} -->");
     GUIDE
@@ -15,19 +15,48 @@ fn rows(section: &str) -> Vec<Vec<&str>> {
         .0
         .lines()
         .filter(|line| line.starts_with("| `"))
-        .map(|line| {
-            line.trim_matches('|')
-                .split('|')
-                .map(|cell| cell.trim().trim_matches('`'))
-                .collect()
-        })
+        .map(cells)
         .collect()
+}
+
+fn cells(line: &str) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut chars = line.trim_matches('|').chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' if chars.peek() == Some(&'|') => cell.push(chars.next().unwrap()),
+            '|' => {
+                cells.push(cell.trim().trim_matches('`').to_owned());
+                cell.clear();
+            }
+            _ => cell.push(ch),
+        }
+    }
+    cells.push(cell.trim().trim_matches('`').to_owned());
+    cells
+}
+
+#[test]
+fn escaped_pipe_in_a_shortcut_is_one_table_cell() {
+    assert_eq!(
+        cells(r"| `MoveToMatchingBracket` | Go to Matching Bracket | `cmd-\|` | Built |"),
+        [
+            "MoveToMatchingBracket",
+            "Go to Matching Bracket",
+            "cmd-|",
+            "Built"
+        ]
+    );
 }
 
 #[test]
 fn documented_setting_keys_equal_the_registry() {
     let rows = rows("settings");
-    let documented = rows.iter().map(|row| row[0]).collect::<BTreeSet<_>>();
+    let documented = rows
+        .iter()
+        .map(|row| row[0].as_str())
+        .collect::<BTreeSet<_>>();
     let registered = SETTINGS
         .iter()
         .map(|spec| spec.key)
@@ -47,7 +76,10 @@ fn documented_setting_keys_equal_the_registry() {
 #[test]
 fn documented_action_identifiers_equal_the_table() {
     let rows = rows("actions");
-    let documented = rows.iter().map(|row| row[0]).collect::<BTreeSet<_>>();
+    let documented = rows
+        .iter()
+        .map(|row| row[0].as_str())
+        .collect::<BTreeSet<_>>();
     let registered = ACTIONS
         .iter()
         .map(|spec| spec.identifier)

@@ -59,6 +59,9 @@ macro_rules! action_table {
             DeleteLine, "DeleteLine", "Delete Line", None, key("k", SHIFT | CMD), 2, Some(text_command), true;
             NewLineBelow, "NewLineBelow", "New Line Below", None, key("enter", CMD), 2, Some(text_command), true;
             NewLineAbove, "NewLineAbove", "New Line Above", None, key("enter", SHIFT | CMD), 2, Some(text_command), true;
+            MoveToMatchingBracket, "MoveToMatchingBracket", "Go to Matching Bracket", None, key("|", CMD), 2, Some(caret_command), true;
+            MoveToBlockStart, "MoveToBlockStart", "Go to Block Start", None, key("[", CTRL | ALT), 2, Some(caret_command), true;
+            MoveToBlockEnd, "MoveToBlockEnd", "Go to Block End", None, key("]", CTRL | ALT), 2, Some(caret_command), true;
             ExpandSelection, "ExpandSelection", "Expand Selection", None, key("right", CTRL | SHIFT), 2, Some(caret_command), true;
             ShrinkSelection, "ShrinkSelection", "Shrink Selection", None, key("left", CTRL | SHIFT), 2, Some(caret_command), true;
             CopyReference, "CopyReference", "Copy Reference", None, key("c", ALT | SHIFT | CMD), 2, Some(caret_command), true;
