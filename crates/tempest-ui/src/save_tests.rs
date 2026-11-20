@@ -267,3 +267,196 @@ fn failed_overwrite_never_closes_the_dirty_tab(cx: &mut TestAppContext) {
         assert_eq!(view.dialog.as_ref().unwrap().title, "Could not save file");
     });
 }
+
+#[gpui::test]
+fn save_trims_trailing_whitespace_when_configured(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    std::fs::write(&path, "tiếng \t\r\nsecond\t \u{2003}").unwrap();
+    std::fs::write(
+        temp.path().join(".editorconfig"),
+        "[*]\ntrim_trailing_whitespace=true\nend_of_line=lf\ncharset=latin1\n",
+    )
+    .unwrap();
+    let (_owner, mut v) = setup(cx, path.clone());
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), "xtiếng\r\nsecond".as_bytes());
+}
+
+#[gpui::test]
+fn save_adds_one_final_newline_when_configured(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    std::fs::write(&path, "body").unwrap();
+    std::fs::write(
+        temp.path().join(".editorconfig"),
+        "[*]\ninsert_final_newline=true\n",
+    )
+    .unwrap();
+    let (owner, mut v) = setup(cx, path.clone());
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"xbody\n");
+    let version = owner.read_with(&v, |view, _| view.documents.active().unwrap().version);
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"xbody\n");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().version, version)
+    });
+}
+
+#[gpui::test]
+fn one_undo_reverts_the_save_cleanup(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    let original = "one \t\ntwo  ";
+    std::fs::write(&path, original).unwrap();
+    std::fs::write(
+        temp.path().join(".editorconfig"),
+        "[*]\ntrim_trailing_whitespace=true\ninsert_final_newline=true\n",
+    )
+    .unwrap();
+    let (owner, mut v) = setup(cx, path.clone());
+    let before = owner.update(&mut v, |view, cx| {
+        let end = view
+            .documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .len_bytes();
+        view.select_at(end, false, false, cx);
+        let doc = view.documents.active().unwrap();
+        (doc.version, doc.selections.clone())
+    });
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "xone\ntwo\n");
+        assert_eq!(doc.version, before.0 + 1, "all cleanup is one transaction");
+        assert_eq!(doc.selections, SelectionSet::caret("xone\ntwo".len()));
+    });
+    v.simulate_keystrokes("cmd-z");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(
+            doc.buffer.as_ref().unwrap().to_string(),
+            format!("x{original}")
+        );
+        assert_eq!(doc.selections, before.1);
+        assert!(doc.dirty);
+    });
+    assert_eq!(std::fs::read(&path).unwrap(), b"xone\ntwo\n");
+    v.simulate_keystrokes("cmd-z");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            original
+        );
+    });
+}
+
+#[gpui::test]
+fn save_without_editorconfig_changes_no_bytes(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    let original = "tiếng \t\r\nlast \t";
+    std::fs::write(&path, original).unwrap();
+    let (owner, mut v) = setup(cx, path.clone());
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        format!("x{original}").as_bytes()
+    );
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().version, 1)
+    });
+    v.simulate_keystrokes("cmd-z");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize(),
+            original
+        );
+    });
+}
+
+#[gpui::test]
+fn save_final_newline_false_removes_terminal_newlines(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    std::fs::write(&path, "body \t\n  \n\n").unwrap();
+    std::fs::write(
+        temp.path().join(".editorconfig"),
+        "[*]\ntrim_trailing_whitespace=true\ninsert_final_newline=false\n",
+    )
+    .unwrap();
+    let (_owner, mut v) = setup(cx, path.clone());
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"xbody");
+}
+
+#[gpui::test]
+fn save_final_newline_true_leaves_an_empty_file_empty(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    std::fs::write(&path, "").unwrap();
+    std::fs::write(
+        temp.path().join(".editorconfig"),
+        "[*]\ninsert_final_newline=true\n",
+    )
+    .unwrap();
+    let (_owner, mut v) = setup(cx, path.clone());
+    v.simulate_keystrokes("cmd-z cmd-s");
+    v.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"");
+}
+
+#[gpui::test]
+fn save_cleanup_keeps_a_whitespace_only_file_empty_after_trimming(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    std::fs::write(&path, " \t").unwrap();
+    std::fs::write(
+        temp.path().join(".editorconfig"),
+        "[*]\ntrim_trailing_whitespace=true\ninsert_final_newline=true\n",
+    )
+    .unwrap();
+    let (_owner, mut v) = setup(cx, path.clone());
+    v.simulate_keystrokes("home delete cmd-s");
+    v.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"");
+}
+
+#[gpui::test]
+fn save_preserves_whitespace_when_trimming_is_false(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("a.ts");
+    std::fs::write(&path, "body \t\n").unwrap();
+    std::fs::write(
+        temp.path().join(".editorconfig"),
+        "[*]\ntrim_trailing_whitespace=false\ninsert_final_newline=true\n",
+    )
+    .unwrap();
+    let (_owner, mut v) = setup(cx, path.clone());
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), b"xbody \t\n");
+}

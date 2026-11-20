@@ -8,6 +8,82 @@ use crate::{
 };
 use gpui::Context;
 use std::path::PathBuf;
+use tempest_text::{Change, Selection, SelectionSet, Transaction};
+
+fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> {
+    if doc.read_only_reason.is_some() || !doc.valid_utf8 || !doc.mode.language_features_enabled() {
+        return None;
+    }
+    let config = doc.editorconfig.as_ref()?;
+    let trim = config.trim_trailing_whitespace == Some(true);
+    if !trim && config.insert_final_newline.is_none() {
+        return None;
+    }
+    let source = doc.buffer.as_ref()?.to_string();
+    let end = if config.insert_final_newline == Some(false) {
+        source
+            .trim_end_matches(|ch: char| ch == '\n' || trim && ch.is_whitespace())
+            .len()
+    } else {
+        source.len()
+    };
+    let mut changes = Vec::new();
+    if trim {
+        let mut offset = 0;
+        for line in source[..end].split_inclusive('\n') {
+            let content = line.strip_suffix('\n').unwrap_or(line);
+            let trimmed = content.trim_end().len();
+            if trimmed < content.len() {
+                changes.push(Change::new(offset + trimmed..offset + content.len(), ""));
+            }
+            offset += line.len();
+        }
+    }
+    if end < source.len() {
+        changes.push(Change::new(end..source.len(), ""));
+    }
+    let final_content = if trim {
+        source.trim_end_matches(|ch: char| ch != '\n' && ch.is_whitespace())
+    } else {
+        &source
+    };
+    if config.insert_final_newline == Some(true)
+        && !final_content.is_empty()
+        && !final_content.ends_with('\n')
+    {
+        changes.push(Change::new(source.len()..source.len(), "\n"));
+    }
+    if changes.is_empty() {
+        return None;
+    }
+    // Deletions collapse positions inside removed whitespace to its start.
+    // The optional appended newline leaves a caret at EOF before that newline.
+    let position = |byte: usize| {
+        let mut removed = 0;
+        for change in &changes {
+            if byte < change.range.start {
+                break;
+            }
+            if byte <= change.range.end {
+                return change.range.start - removed;
+            }
+            removed += change.range.len();
+        }
+        byte - removed
+    };
+    let after = SelectionSet {
+        selections: doc
+            .selections
+            .selections
+            .iter()
+            .map(|selection| Selection {
+                anchor: position(selection.anchor),
+                head: position(selection.head),
+            })
+            .collect(),
+    };
+    Some(Transaction::new(changes, doc.selections.clone(), after))
+}
 
 /// Blocking reads share the same configuration boundary on every opening route.
 pub(crate) fn read_document(
@@ -170,12 +246,24 @@ impl Foundation {
         force: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        let now = self.input_now();
         let Some(doc) = self.documents.get_mut(id) else {
             return false;
         };
-        if doc.read_only_reason.is_some() {
+        if doc.read_only_reason.is_some() || doc.file.is_none() {
             return false;
         }
+        let records = if let Some(cleanup) = save_cleanup(doc) {
+            match doc.apply(&cleanup, tempest_text::EditKind::Isolated, now) {
+                Ok(records) => records,
+                Err(error) => {
+                    self.dialog = Some(Dialog::notice("Could not save file".into(), error));
+                    return false;
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
             return false;
         };
@@ -184,6 +272,10 @@ impl Foundation {
         };
         let version = doc.history.version();
         doc.history.break_group();
+        if !records.is_empty() {
+            doc.viewport.borrow_mut().reveal_caret = true;
+            self.request_syntax(id, Vec::new(), cx);
+        }
         if let Some(dialog) = &mut self.dialog {
             dialog.busy = true;
         }
@@ -397,6 +489,45 @@ impl Foundation {
 mod tests {
     use crate::{foundation::Foundation, state::theme::Appearance, theme_adapter::ThemeAdapter};
     use gpui::TestAppContext;
+    #[test]
+    fn save_cleanup_skips_read_only_large_and_invalid_utf8_documents() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join(".editorconfig"),
+            "[*]\ntrim_trailing_whitespace=true\ninsert_final_newline=true\n",
+        )
+        .unwrap();
+        for (name, bytes, reason) in [
+            (
+                "readonly.txt",
+                b"body \t".as_slice(),
+                Some("Read-only definition target".into()),
+            ),
+            ("invalid.txt", b"\xff \t".as_slice(), None),
+            ("large.txt", b"body \t".as_slice(), None),
+        ] {
+            let path = temp.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            if name == "large.txt" {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_len(crate::state::file_policy::FILE_THRESHOLDS.large_file_bytes + 1)
+                    .unwrap();
+            }
+            let mut docs = crate::state::documents::Documents::default();
+            let request = docs.request_open(path.clone(), reason).unwrap();
+            docs.complete_configured_open(
+                request.id,
+                super::read_document(path, Some(temp.path().into())).map_err(|e| e.to_string()),
+            );
+            let doc = docs.active().unwrap();
+            assert!(super::save_cleanup(doc).is_none(), "{name}");
+            assert_eq!(doc.version, 0);
+            assert!(!doc.history.can_undo());
+        }
+    }
     #[gpui::test]
     fn main_scene_selects_session_on_line_28_through_the_document_transaction(
         cx: &mut TestAppContext,
