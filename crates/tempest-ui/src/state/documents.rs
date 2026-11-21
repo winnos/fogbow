@@ -202,16 +202,16 @@ impl Documents {
     /// The shared precondition for leaving, removing, saving or replacing a document.
     /// Commands use their dispatch policy and the freshest available tree, without I/O.
     pub(crate) fn prepare_document(&mut self, id: DocumentId) {
-        if let Some(doc) = self.get_mut(id) {
-            if let Some(command) = doc.syntax.take_pending(doc.version, Duration::ZERO, true) {
-                let context = std::mem::take(&mut doc.syntax.command_context);
-                doc.run_syntax_command(
-                    command,
-                    &context.settings,
-                    context.paths.as_ref(),
-                    context.epoch.elapsed(),
-                );
-            }
+        if let Some(doc) = self.get_mut(id)
+            && let Some(command) = doc.syntax.take_pending(doc.version, Duration::ZERO, true)
+        {
+            let context = std::mem::take(&mut doc.syntax.command_context);
+            doc.run_syntax_command(
+                command,
+                &context.settings,
+                context.paths.as_ref(),
+                context.epoch.elapsed(),
+            );
         }
     }
 
