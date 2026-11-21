@@ -181,7 +181,8 @@ fn find_bounds(
     text_left: Pixels,
 ) -> Option<Bounds<Pixels>> {
     let end = buffer.line_to_byte(row.index + 1);
-    if (range.start >= end && !(range.is_empty() && range.start == row.start && row.len == 0))
+    if (range.start >= end
+        && !(range.is_empty() && range.start == end && row.index + 1 == buffer.line_count()))
         || range.end < row.start
         || (!range.is_empty() && range.end == row.start)
     {

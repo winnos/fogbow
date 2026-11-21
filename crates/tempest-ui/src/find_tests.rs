@@ -500,6 +500,35 @@ fn find_fills(v: &mut VisualTestContext) -> (usize, usize) {
     })
 }
 #[gpui::test]
+fn zero_width_current_match_at_eof_paints_fill_and_outline(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    set_query(&mut v, "$");
+    assert_eq!(matches(&o, &v), [3..3]);
+    assert_eq!(counter(&o, &v), "1 of 1");
+    assert_eq!(find_fills(&mut v), (0, 1));
+    v.update(|w, cx| {
+        let c = &cx.global::<ThemeAdapter>().theme.color;
+        let quads = w.painted_quads();
+        let fill = quads
+            .iter()
+            .find(|q| q.background == color(c.editor_find_match_current).into())
+            .unwrap();
+        assert_eq!(
+            quads
+                .iter()
+                .filter(
+                    |q| q.border_color == color(c.editor_find_match_current_border)
+                        && q.bounds == fill.bounds
+                )
+                .count(),
+            1
+        );
+    });
+}
+
+#[gpui::test]
 fn typing_a_query_highlights_every_visible_match(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"aa aa aa");
     open(&mut v);
