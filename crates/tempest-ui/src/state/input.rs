@@ -155,28 +155,63 @@ impl Composition {
             })
             .collect();
         if own_ranges {
-            let mut replacements: Vec<_> = self
-                .before
-                .selections
+            // Only participating carets may own a coalesced replacement. Map
+            // skipped carets afterwards so an adjacent no-op cannot win it.
+            let replacements: Vec<_> = targets
                 .iter()
-                .map(|selection| tempest_text::Replacement {
-                    range: selection.range(),
-                    text: String::new(),
-                    selection_in_text: tempest_text::Selection::caret(0),
-                })
-                .collect();
-            for (index, range) in targets {
-                replacements[index] = tempest_text::Replacement {
-                    range,
+                .map(|(_, range)| tempest_text::Replacement {
+                    range: range.clone(),
                     text: self.text.clone(),
                     selection_in_text: tempest_text::Selection {
                         anchor: self.selected.start,
                         head: self.selected.end,
                     },
-                };
+                })
+                .collect();
+            if targets.len() == self.before.selections.len() {
+                return tempest_text::replace_each(buffer, &self.before, &replacements)
+                    .expect("validated input replacements");
             }
-            return tempest_text::replace_each(buffer, &self.before, &replacements)
+            let mut participating = vec![false; self.before.selections.len()];
+            let before = tempest_text::SelectionSet {
+                selections: targets
+                    .into_iter()
+                    .map(|(index, _)| {
+                        participating[index] = true;
+                        self.before.selections[index]
+                    })
+                    .collect(),
+            };
+            let mut transaction = tempest_text::replace_each(buffer, &before, &replacements)
                 .expect("validated input replacements");
+            let mut changes = transaction.changes.iter().peekable();
+            let mut delta = 0isize;
+            // Skipped secondaries are empty and already in document order.
+            for (index, selection) in self.before.selections.iter().enumerate() {
+                if participating[index] {
+                    continue;
+                }
+                while changes.peek().is_some_and(|change| {
+                    change.range.end <= selection.head && change.range.start < selection.head
+                }) {
+                    let change = changes.next().unwrap();
+                    delta += change.text().len() as isize - change.range.len() as isize;
+                }
+                let byte = changes
+                    .peek()
+                    .filter(|change| change.range.contains(&selection.head))
+                    .map_or(selection.head, |change| change.range.start);
+                transaction
+                    .selections_after
+                    .selections
+                    .push(tempest_text::Selection::caret(
+                        byte.checked_add_signed(delta)
+                            .expect("mapped skipped caret"),
+                    ));
+            }
+            transaction.selections_before = self.before.clone();
+            transaction.selections_after.normalize();
+            return transaction;
         }
         self.transaction_at(targets, true)
     }
@@ -381,6 +416,10 @@ fn mirrored_range_conflicts(
             intervals.push((start, end, index));
             queries.push((start, end, index));
         }
+        // A skipped empty caret does not compete with any fitting mirror.
+        if candidate.is_none() && selections.selections[index].is_empty() {
+            continue;
+        }
         let (start, end) = bounds(&selections.selections[index].range());
         intervals.push((start, end, index));
     }
@@ -529,7 +568,7 @@ mod composition_tests {
         };
         assert_eq!(
             mirrored_range_conflicts(&[Some(0..4), None], &selections),
-            [true, false]
+            [false, false]
         );
     }
 

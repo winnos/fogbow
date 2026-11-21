@@ -777,3 +777,30 @@ fn caret_started_widening_skips_secondaries_without_a_fitting_mirror(cx: &mut Te
         }
     }
 }
+
+#[gpui::test]
+fn skipped_eof_caret_preserves_an_adjacent_fitting_mirror(cx: &mut TestAppContext) {
+    for skipped in [9, 8] {
+        for unmark in [true, false] {
+            let source = "ab cd\nxyz";
+            let (_t, o, mut v) = setup(cx, source.as_bytes());
+            prove_input(&o, &mut v, source);
+            set_many(&o, &mut v, &[0, 7, skipped]);
+            v.update(|w, app| {
+                o.update(app, |s, cx| {
+                    s.replace_and_mark_text_in_range(None, "e", None, w, cx);
+                    s.replace_and_mark_text_in_range(Some(0..3), "é", None, w, cx);
+                    if unmark {
+                        s.unmark_text(w, cx);
+                    } else {
+                        s.replace_text_in_range(None, "é", w, cx);
+                    }
+                })
+            });
+            eprintln!("EOF probe unmark={unmark}: {:?}", state(&o, &v).0);
+            assert_eq!(state(&o, &v).0, "é cd\nxé", "unmark={unmark}");
+            v.simulate_keystrokes("cmd-z");
+            assert_eq!(state(&o, &v).0, source);
+        }
+    }
+}
