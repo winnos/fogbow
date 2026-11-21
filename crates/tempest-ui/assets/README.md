@@ -44,3 +44,7 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/x.svg | https://unpkg.com/lucide-static@1.74.0/icons/x.svg | lucide-static 1.74.0 | cf47de6fb77c5b8beaed45df38485f4dd9ebae2a4ef6ca4e3c882323eab39d09 | ISC + MIT; stroke-width 2 → 1.5 only |
 | fonts/LICENSE-ibm-plex-OFL.txt | https://github.com/IBM/plex | @ibm/plex-mono@1.1.0 | 7e6b2818edbd8f6a01ae80641cc8f16a51080d08fb4e532be3a0b6f74adb07da | unmodified licence text |
 | icons/LICENSE-lucide.txt | https://unpkg.com/lucide-static@1.74.0/LICENSE | lucide-static 1.74.0 | b495047bd93a9b06913511076f504daba17d5bbeb3e0650f3bb53a4220329c57 | unmodified licence text |
+| icons/find-case.svg | Drawn for this project; design/pr4/build_mock.py GLYPHS | 1 | 705a59f3b91cf87cee05ea66aac970582a8e15ed4559ef92f1ff3fff8f2508bc | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/find-word.svg | Drawn for this project; design/pr4/build_mock.py GLYPHS | 1 | 3c80f3738e445cbb86b88fc13eb915f091dd8102b40c9f1fc1c618e6c6e37362 | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/find-regex.svg | Drawn for this project; design/pr4/build_mock.py GLYPHS | 1 | 7a5cf2703a1fbeeef9f35688da692bb848fceebb672cbd94bfbb778bc1a007cf | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/find-scope.svg | Drawn for this project; design/pr4/build_mock.py GLYPHS | 1 | 146b7badcfe7f169cdff3497f32ebe4d60970477d33250bb41633ab76f94eb8f | MIT OR Apache-2.0; approved 24-unit outline |

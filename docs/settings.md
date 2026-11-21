@@ -238,6 +238,9 @@ closed with Escape or a selection.
 | `Find` | Find… | `cmd-f` | Built |
 | `FindNext` | Find Next | `cmd-g` | Built |
 | `FindPrevious` | Find Previous | `shift-cmd-g` | Built |
+| `ToggleFindCaseSensitive` | Match Case | `alt-cmd-c` | Built |
+| `ToggleFindWholeWord` | Match Whole Word | `alt-cmd-w` | Built |
+| `ToggleFindRegex` | Use Regular Expression | `alt-cmd-r` | Built |
 | `Replace` | Replace… | `alt-cmd-f` | Not built |
 | `ReindentLines` | Reindent Lines | `ctrl-alt-i` | Built |
 | `ToggleBlockComment` | Toggle Block Comment | `alt-shift-a` | Built |

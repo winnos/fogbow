@@ -199,6 +199,9 @@ fn active(c: &ActionContext) -> bool {
 fn find(c: &ActionContext) -> bool {
     active(c)
 }
+fn find_command(c: &ActionContext) -> bool {
+    active(c) && c.find_open
+}
 fn writable(c: &ActionContext) -> bool {
     active(c) && !c.read_only
 }

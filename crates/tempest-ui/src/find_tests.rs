@@ -1158,3 +1158,237 @@ fn navigation_never_lands_inside_a_grapheme_cluster(cx: &mut TestAppContext) {
         assert_eq!(state(&o, &v).1.range(), 4..5);
     }
 }
+
+#[gpui::test]
+fn match_case_narrows_the_matches(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word Word WORD");
+    open(&mut v);
+    assert_eq!(matches(&o, &v).len(), 3);
+    v.simulate_keystrokes("alt-cmd-c");
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v), [0..4]);
+}
+#[gpui::test]
+fn whole_word_narrows_the_matches(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word words sword");
+    open(&mut v);
+    assert_eq!(matches(&o, &v).len(), 3);
+    v.simulate_keystrokes("alt-cmd-w");
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v), [0..4]);
+}
+#[gpui::test]
+fn regex_toggle_treats_the_query_as_a_pattern(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"cat cut c.t");
+    open(&mut v);
+    set_query(&mut v, "c.t");
+    assert_eq!(matches(&o, &v), [8..11]);
+    v.simulate_keystrokes("alt-cmd-r");
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v), [0..3, 4..7, 8..11]);
+}
+fn toggle_is_on(v: &mut VisualTestContext, id: &'static str) -> bool {
+    let bounds = v.debug_bounds(id).unwrap();
+    v.update(|w, cx| {
+        let a = cx.global::<ThemeAdapter>();
+        let quads = w.painted_quads();
+        let bounds = bounds.scale(w.scale_factor());
+        quads
+            .iter()
+            .any(|q| q.bounds == bounds && q.background == color(a.theme.color.fill_active).into())
+            && quads.iter().any(|q| {
+                q.bounds == bounds
+                    && q.border_color == color(a.theme.color.border_strong)
+                    && q.border_widths.top
+                        == length(a.scales.border.hairline).scale(w.scale_factor())
+            })
+    })
+}
+#[gpui::test]
+fn toggle_by_key_and_by_click_agree(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word Word words");
+    open(&mut v);
+    for (key, id) in [
+        ("alt-cmd-c", "find-case"),
+        ("alt-cmd-w", "find-word"),
+        ("alt-cmd-r", "find-regex"),
+    ] {
+        assert!(!toggle_is_on(&mut v, id));
+        v.simulate_keystrokes(key);
+        v.run_until_parked();
+        assert!(toggle_is_on(&mut v, id));
+        let by_key = o.read_with(&v, |s, _| s.find.as_ref().unwrap().options);
+        let bounds = v.debug_bounds(id).unwrap();
+        v.simulate_click(bounds.center(), Modifiers::default());
+        v.run_until_parked();
+        assert!(!toggle_is_on(&mut v, id));
+        v.simulate_click(bounds.center(), Modifiers::default());
+        v.run_until_parked();
+        assert_eq!(
+            o.read_with(&v, |s, _| s.find.as_ref().unwrap().options),
+            by_key
+        );
+        assert!(toggle_is_on(&mut v, id));
+    }
+}
+#[gpui::test]
+fn toggles_work_with_focus_in_the_editor_while_the_bar_is_open(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word Word words");
+    open(&mut v);
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    v.run_until_parked();
+    v.simulate_keystrokes("alt-cmd-c alt-cmd-w alt-cmd-r");
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        let options = s.find.as_ref().unwrap().options;
+        assert!(options.case_sensitive && options.whole_word && options.regex);
+        assert!(s.editor_focused());
+    });
+    assert_eq!(matches(&o, &v), [0..4]);
+}
+#[gpui::test]
+fn toggles_are_disabled_with_the_bar_closed(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+    let (_t, o, mut v) = setup(cx, b"word");
+    open(&mut v);
+    v.simulate_keystrokes("escape");
+    v.run_until_parked();
+    for id in [
+        ActionId::ToggleFindCaseSensitive,
+        ActionId::ToggleFindWholeWord,
+        ActionId::ToggleFindRegex,
+    ] {
+        o.read_with(&v, |s, _| {
+            assert!(!id.spec().enabled(&s.action_context(), true))
+        });
+    }
+    v.simulate_keystrokes("alt-cmd-c alt-cmd-w alt-cmd-r");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.find.as_ref().unwrap().options, Default::default())
+    });
+}
+#[gpui::test]
+fn invalid_pattern_shows_its_message_and_no_highlights(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word word");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    set_query(&mut v, "[");
+    o.read_with(&v, |s, _| assert!(matches!(&s.find.as_ref().unwrap().counter, crate::state::find::Counter::Invalid(message) if !message.is_empty() && !message.contains('\n'))));
+    assert!(matches(&o, &v).is_empty());
+    assert_eq!(find_fills(&mut v), (0, 0));
+    o.read_with(&v, |s, cx| {
+        let a = cx.global::<ThemeAdapter>();
+        for previous in [true, false] {
+            let mut button =
+                crate::find::find_navigation_button(previous, &s.find.as_ref().unwrap().counter, a);
+            assert_eq!(
+                button.style().text.color,
+                Some(color(a.theme.color.text_disabled))
+            );
+        }
+    });
+}
+#[gpui::test]
+fn lookaround_pattern_says_it_is_not_supported(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    set_query(&mut v, "(?=word)");
+    assert_eq!(counter(&o, &v), "Look-around is not supported");
+    assert!(matches(&o, &v).is_empty());
+}
+#[gpui::test]
+fn enter_with_an_invalid_pattern_changes_nothing(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word word");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    set_query(&mut v, "[");
+    let before = (state(&o, &v), selections(&o, &v));
+    v.simulate_keystrokes("enter shift-enter cmd-g");
+    assert_eq!((state(&o, &v), selections(&o, &v)), before);
+}
+#[gpui::test]
+fn fixing_the_pattern_restores_the_matches(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word word");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    set_query(&mut v, "[");
+    set_query(&mut v, "w.rd");
+    assert_eq!(matches(&o, &v), [0..4, 5..9]);
+    assert_eq!(counter(&o, &v), "1 of 2");
+}
+#[gpui::test]
+fn seed_is_escaped_when_regex_is_on(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"c.t cat");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    select(&o, &mut v, &[(0, 3)]);
+    open(&mut v);
+    assert_eq!(query(&o, &v), "c\\.t");
+    assert_eq!(matches(&o, &v), [0..3]);
+}
+#[gpui::test]
+fn toggle_state_survives_closing_and_reopening_the_bar(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-c alt-cmd-w alt-cmd-r escape");
+    open(&mut v);
+    o.read_with(&v, |s, _| {
+        let options = s.find.as_ref().unwrap().options;
+        assert!(options.case_sensitive && options.whole_word && options.regex);
+    });
+}
+#[gpui::test]
+fn toggle_tooltip_shows_the_effective_shortcut(cx: &mut TestAppContext) {
+    use crate::state::{
+        actions::{ActionId, CMD, Shortcut},
+        keymap::Keymap,
+        tooltip::Content,
+    };
+    let (_t, o, mut v) = setup(cx, b"word");
+    let mut keymap = Keymap::default();
+    let binding = keymap
+        .bindings
+        .iter_mut()
+        .find(|b| b.action == ActionId::ToggleFindCaseSensitive)
+        .unwrap();
+    binding.keystrokes = vec![Shortcut {
+        key: "j".into(),
+        modifiers: CMD,
+    }];
+    v.update(|_, cx| crate::actions::install_keymap(Ok(keymap), |_| {}, cx));
+    open(&mut v);
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.tooltips.content_for("find-case"),
+            Some(Content::Text("Match Case (⌘J)".into()))
+        )
+    });
+    v.simulate_keystrokes("cmd-j");
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        assert!(s.find.as_ref().unwrap().options.case_sensitive)
+    });
+}
+#[gpui::test]
+fn regex_tooltip_states_the_limit(cx: &mut TestAppContext) {
+    use crate::state::tooltip::Content;
+    let (_t, o, mut v) = setup(cx, b"word");
+    open(&mut v);
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.tooltips.content_for("find-regex"),
+            Some(Content::Text(
+                "Use Regular Expression (⌥⌘R)\nNo look-around or backreferences".into()
+            ))
+        )
+    });
+}
+#[gpui::test]
+fn crlf_pair_typed_in_a_regex_query_finds_line_breaks(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a\r\nb\r\nc");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    set_query(&mut v, "\\r\\n");
+    assert_eq!(matches(&o, &v), [1..2, 3..4]);
+}

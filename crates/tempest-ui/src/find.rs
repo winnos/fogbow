@@ -30,9 +30,41 @@ macro_rules! find_actions {
         }
     };
 }
-find_actions! { Find => open_find, FindNext => find_next, FindPrevious => find_previous }
+find_actions! {
+    Find => open_find, FindNext => find_next, FindPrevious => find_previous,
+    ToggleFindCaseSensitive => toggle_find_case,
+    ToggleFindWholeWord => toggle_find_word,
+    ToggleFindRegex => toggle_find_regex,
+}
 
 impl Foundation {
+    fn toggle_find_case(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_find_option(ActionId::ToggleFindCaseSensitive, window, cx);
+    }
+    fn toggle_find_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_find_option(ActionId::ToggleFindWholeWord, window, cx);
+    }
+    fn toggle_find_regex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_find_option(ActionId::ToggleFindRegex, window, cx);
+    }
+    fn toggle_find_option(&mut self, id: ActionId, window: &mut Window, cx: &mut Context<Self>) {
+        if !id.spec().enabled(&self.action_context(), true) {
+            return;
+        }
+        self.flush_pending_syntax(cx);
+        self.commit_composition();
+        let bar = self.find.as_mut().unwrap();
+        match id {
+            ActionId::ToggleFindCaseSensitive => bar.options.case_sensitive ^= true,
+            ActionId::ToggleFindWholeWord => bar.options.whole_word ^= true,
+            ActionId::ToggleFindRegex => bar.options.regex ^= true,
+            _ => unreachable!(),
+        }
+        bar.changed_since_navigation = true;
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
     pub fn find_open(&self) -> bool {
         self.find.as_ref().is_some_and(|bar| !bar.closed)
     }
@@ -532,6 +564,7 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let focused = self.find_focused();
+        let invalid = matches!(self.find.as_ref().unwrap().counter, Counter::Invalid(_));
         let owner = cx.entity();
         let field = div()
             .id("find-field")
@@ -547,7 +580,9 @@ impl Foundation {
             } else {
                 s.border.hairline
             }))
-            .border_color(color(if focused {
+            .border_color(color(if invalid {
+                c.diag_error
+            } else if focused {
                 c.focus_ring
             } else {
                 c.border_default
@@ -599,8 +634,49 @@ impl Foundation {
                     },
                 )
                 .absolute()
-                .size_full(),
+                .top(length(s.space.step_0))
+                .bottom(length(s.space.step_0))
+                .left(length(s.space.step_0))
+                .right(length(
+                    s.metric.find_toggle_size * 4. + s.space.step_0_5 * 3. + s.space.step_1,
+                )),
             );
+        let mut toggles = div()
+            .absolute()
+            .right(length(s.space.step_1))
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(length(s.space.step_0_5));
+        let options = self.find.as_ref().unwrap().options;
+        for (id, icon, selected) in [
+            (
+                ActionId::ToggleFindCaseSensitive,
+                "case",
+                options.case_sensitive,
+            ),
+            (ActionId::ToggleFindWholeWord, "word", options.whole_word),
+            (ActionId::ToggleFindRegex, "regex", options.regex),
+        ] {
+            let button = find_toggle(icon, selected, true, a).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.toggle_find_option(id, window, cx);
+                },
+            ));
+            toggles = toggles.child(self.tooltips.anchor(
+                &format!("find-{icon}"),
+                Content::Text(find_toggle_tooltip(id, &actions::effective_keymap(cx))),
+                button,
+                a,
+            ));
+        }
+        toggles = toggles.child(self.tooltips.anchor(
+            "find-scope",
+            Content::Text("Find in Selection ⌥⌘L".into()),
+            find_toggle("scope", false, false, a),
+            a,
+        ));
+        let field = field.child(toggles);
         let counter = &self.find.as_ref().unwrap().counter;
         let counter_text = counter.text();
         let counter_ink = match counter {
@@ -668,7 +744,25 @@ impl Foundation {
                         .text_color(color(counter_ink))
                         .font_features(crate::theme_adapter::tabular_figures())
                         .text_ellipsis()
-                        .child(counter_text),
+                        .flex()
+                        .items_center()
+                        .gap(length(s.space.step_1))
+                        .when(invalid, |el| {
+                            el.child(
+                                svg()
+                                    .path("icons/circle-x.svg")
+                                    .size(length(s.metric.icon_sm)),
+                            )
+                        })
+                        .child(counter_text.clone())
+                        .map(|element| {
+                            self.tooltips.anchor(
+                                "find-counter",
+                                Content::Text(counter_text),
+                                element,
+                                a,
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -682,6 +776,62 @@ impl Foundation {
                 .into_any_element(),
         )
     }
+}
+
+pub(crate) fn find_toggle_tooltip(id: ActionId, keymap: &crate::state::keymap::Keymap) -> String {
+    let mut text = id.spec().effective_tooltip_lines(keymap).join("\n");
+    if id == ActionId::ToggleFindRegex {
+        text.push_str("\nNo look-around or backreferences");
+    }
+    text
+}
+
+fn find_toggle(
+    icon: &'static str,
+    selected: bool,
+    enabled: bool,
+    a: &ThemeAdapter,
+) -> Stateful<Div> {
+    let c = &a.theme.color;
+    div()
+        .id(format!("find-{icon}"))
+        .debug_selector(move || format!("find-{icon}"))
+        .size(length(a.scales.metric.find_toggle_size))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(length(a.scales.radius.sm))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .text_color(color(if !enabled {
+            c.text_disabled
+        } else if selected {
+            c.text_primary
+        } else {
+            c.text_muted
+        }))
+        .when(selected, |el| {
+            el.bg(color(c.fill_active))
+                .border(length(a.scales.border.hairline))
+                .border_color(color(c.border_strong))
+        })
+        .when(enabled, |el| {
+            el.hover(|style| {
+                style
+                    .bg(color(if selected {
+                        c.fill_active
+                    } else {
+                        c.fill_hover
+                    }))
+                    .text_color(color(c.text_primary))
+            })
+            .active(|style| style.bg(color(c.fill_active)))
+        })
+        .child(
+            svg()
+                .path(format!("icons/find-{icon}.svg"))
+                .size(length(a.scales.metric.icon_sm)),
+        )
 }
 
 fn find_button(

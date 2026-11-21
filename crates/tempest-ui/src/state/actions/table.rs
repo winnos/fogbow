@@ -68,6 +68,9 @@ macro_rules! action_table {
             Find, "Find", "Find…", Some("Find"), key("f", CMD), 2, Some(find), true;
             FindNext, "FindNext", "Find Next", None, key("g", CMD), 2, Some(find), true;
             FindPrevious, "FindPrevious", "Find Previous", None, key("g", SHIFT | CMD), 2, Some(find), true;
+            ToggleFindCaseSensitive, "ToggleFindCaseSensitive", "Match Case", None, key("c", ALT | CMD), 2, Some(find_command), true;
+            ToggleFindWholeWord, "ToggleFindWholeWord", "Match Whole Word", None, key("w", ALT | CMD), 2, Some(find_command), true;
+            ToggleFindRegex, "ToggleFindRegex", "Use Regular Expression", None, key("r", ALT | CMD), 2, Some(find_command), true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, None, true;
             ReindentLines, "ReindentLines", "Reindent Lines", None, key("i", CTRL | ALT), 2, Some(text_command), true;
             ToggleBlockComment, "ToggleBlockComment", "Toggle Block Comment", None, key("a", ALT | SHIFT), 2, Some(comment), true;
