@@ -14,6 +14,27 @@ struct Track {
     open: usize,
     close: usize,
 }
+struct EditMap {
+    old: std::ops::Range<usize>,
+    shift: isize,
+    collapsed: usize,
+}
+fn map_position(edits: &[EditMap], byte: usize) -> (usize, bool) {
+    let index = edits.partition_point(|edit| {
+        #[cfg(test)]
+        TRACK_EDIT_CHECKS.with(|checks| checks.set(checks.get() + 1));
+        edit.old.end <= byte
+    });
+    if let Some(edit) = edits.get(index) {
+        #[cfg(test)]
+        TRACK_EDIT_CHECKS.with(|checks| checks.set(checks.get() + 1));
+        if edit.old.contains(&byte) {
+            return (edit.collapsed, true);
+        }
+    }
+    let shift = index.checked_sub(1).map_or(0, |index| edits[index].shift);
+    (byte.checked_add_signed(shift).unwrap(), false)
+}
 pub fn closer(ch: char) -> Option<char> {
     Some(match ch {
         '(' => ')',
@@ -80,36 +101,46 @@ impl Pairs {
         self.retain(|t| selections.selections.get(t.index) == Some(&t.expected));
     }
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
+        if self.tracks.iter().all(Vec::is_empty) {
+            return;
+        }
         for record in records {
             self.observe(&record.selections_before);
+            // Applied edits use sequential coordinates. Index their original
+            // ranges once so each track needs only bounded boundary lookups.
+            let mut delta = 0isize;
+            let mut edits = Vec::with_capacity(record.edits.len());
             for edit in &record.edits {
-                self.retain(|t| {
-                    if edit.old_range.contains(&t.open) || edit.old_range.contains(&t.close) {
-                        return false;
-                    }
-                    let shift = |byte: usize| {
-                        if byte >= edit.old_range.end {
-                            edit.new_range.end + byte - edit.old_range.end
-                        } else {
-                            byte
-                        }
-                    };
-                    let position = |byte: usize| {
-                        if edit.old_range.contains(&byte) {
-                            edit.new_range.start
-                        } else {
-                            shift(byte)
-                        }
-                    };
-                    t.expected = Selection {
-                        anchor: position(t.expected.anchor),
-                        head: position(t.expected.head),
-                    };
-                    t.open = shift(t.open);
-                    t.close = shift(t.close);
-                    true
+                let old = edit.old_range.start.checked_add_signed(-delta).unwrap()
+                    ..edit.old_range.end.checked_add_signed(-delta).unwrap();
+                delta += edit.new_range.len() as isize - edit.old_range.len() as isize;
+                edits.push(EditMap {
+                    old,
+                    shift: delta,
+                    collapsed: edit.new_range.start,
                 });
             }
+            // A deletion can collapse a selection onto the next adjacent edit.
+            // Compute those destinations backwards, after their successors.
+            for index in (0..edits.len()).rev() {
+                if record.edits[index].new_range.is_empty() {
+                    edits[index].collapsed = map_position(&edits, edits[index].old.end).0;
+                }
+            }
+            self.retain(|t| {
+                let (open, removed_open) = map_position(&edits, t.open);
+                let (close, removed_close) = map_position(&edits, t.close);
+                if removed_open || removed_close {
+                    return false;
+                }
+                t.open = open;
+                t.close = close;
+                t.expected = Selection {
+                    anchor: map_position(&edits, t.expected.anchor).0,
+                    head: map_position(&edits, t.expected.head).0,
+                };
+                true
+            });
             let owners: std::collections::HashMap<_, _> = record
                 .selections_after
                 .selections
@@ -347,6 +378,7 @@ impl Pairs {
 
 #[cfg(test)]
 thread_local! {
+    static TRACK_EDIT_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static TRACK_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -384,6 +416,46 @@ mod tests {
             selections.selections,
             vec![Selection::caret(6), Selection::caret(2)]
         );
+    }
+
+    #[test]
+    fn editing_nested_pairs_does_not_scan_every_track_for_every_edit() {
+        for count in [1000, 100] {
+            let mut buffer = Buffer::new(&"\n".repeat(count - 1));
+            let mut selections = SelectionSet {
+                selections: (0..count).map(Selection::caret).collect(),
+            };
+            let mut pairs = Pairs::default();
+            for _ in 0..3 {
+                let (tx, added) = pairs
+                    .typed(&buffer, &selections, '(', true, true, true)
+                    .unwrap();
+                let record = tx.apply(&mut buffer, &mut selections).unwrap();
+                pairs.edited(&[record]);
+                pairs.inserted(&selections, added);
+            }
+            let tx = tempest_text::edit_selections(&buffer, &selections, EditCommand::Insert("x"))
+                .unwrap();
+            let record = tx.apply(&mut buffer, &mut selections).unwrap();
+            TRACK_EDIT_CHECKS.with(|checks| checks.set(0));
+            pairs.edited(&[record]);
+            let checks = TRACK_EDIT_CHECKS.with(std::cell::Cell::get);
+            eprintln!("{count} carets, three nested pairs: {checks} edit/track checks");
+            assert!(checks <= count * 160, "{checks} edit/track checks");
+            assert_eq!(pairs.tracks.iter().map(Vec::len).sum::<usize>(), count * 3);
+            for _ in 0..3 {
+                let (tx, _) = pairs
+                    .typed(&buffer, &selections, ')', true, true, true)
+                    .unwrap();
+                assert!(
+                    tx.changes.is_empty(),
+                    "every nested closer must remain tracked"
+                );
+                let record = tx.apply(&mut buffer, &mut selections).unwrap();
+                pairs.edited(&[record]);
+            }
+            assert_eq!(buffer.to_string(), vec!["(((x)))"; count].join("\n"));
+        }
     }
 
     #[test]
