@@ -2,11 +2,11 @@
 
 use std::{fmt, ops::Range};
 
-use regex::{Regex, RegexBuilder};
+use regex::{Captures, Regex, RegexBuilder};
 use unicode_segmentation::GraphemeCursor;
 
 use crate::{
-    Buffer,
+    Buffer, Change, SelectionSet, TextError, Transaction,
     commands::{Class, classify},
 };
 
@@ -147,6 +147,267 @@ impl SearchQuery {
             first
         }
     }
+
+    pub fn replacement(
+        &self,
+        buffer: &Buffer,
+        range: Range<usize>,
+        template: &ReplaceTemplate,
+    ) -> Option<String> {
+        let text = buffer.to_string();
+        let mut scan = Scan::new(self, buffer, &text, &[]);
+        while let Some(found) = scan.next(&mut || false).unwrap() {
+            if found == range {
+                return Some(template.expand(&self.regex.captures_at(&text, range.start)?));
+            }
+            if found.start > range.start {
+                break;
+            }
+        }
+        None
+    }
+
+    pub fn replacements(
+        &self,
+        buffer: &Buffer,
+        scope: &[Range<usize>],
+        template: &ReplaceTemplate,
+        limit: usize,
+    ) -> Replacements {
+        let text = buffer.to_string();
+        let mut scan = Scan::new(self, buffer, &text, scope);
+        let mut edits = Vec::new();
+        while let Some(range) = scan.next(&mut || false).unwrap() {
+            if edits.len() == limit {
+                return Replacements {
+                    edits,
+                    capped: true,
+                };
+            }
+            let captures = self.regex.captures_at(&text, range.start).unwrap();
+            edits.push((range, template.expand(&captures)));
+        }
+        Replacements {
+            edits,
+            capped: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Replacements {
+    pub edits: Vec<(Range<usize>, String)>,
+    pub capped: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReplaceTemplate {
+    parts: Vec<TemplatePart>,
+}
+
+#[derive(Clone, Debug)]
+enum TemplatePart {
+    Text(String),
+    Group(usize),
+    NextCase(bool),
+    RunCase(bool),
+    EndCase,
+}
+
+impl ReplaceTemplate {
+    pub fn parse(text: &str, query: &SearchQuery) -> Result<Self, SearchError> {
+        if !query.options.regex {
+            return Ok(Self {
+                parts: vec![TemplatePart::Text(text.into())],
+            });
+        }
+        let mut parts = Vec::new();
+        let mut literal = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            let part = match ch {
+                '$' if chars.peek() == Some(&'$') => {
+                    chars.next();
+                    literal.push('$');
+                    continue;
+                }
+                '$' if chars.peek() == Some(&'{') => {
+                    chars.next();
+                    let mut name = String::new();
+                    loop {
+                        match chars.next() {
+                            Some('}') => break,
+                            Some(ch) => name.push(ch),
+                            None => {
+                                return Err(SearchError {
+                                    message: "Unterminated ${ in the replacement".into(),
+                                });
+                            }
+                        }
+                    }
+                    let index = name
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|&index| index < query.regex.captures_len())
+                        .or_else(|| {
+                            query
+                                .regex
+                                .capture_names()
+                                .position(|group| group == Some(name.as_str()))
+                        })
+                        .ok_or_else(|| unknown_group(&format!("${{{name}}}")))?;
+                    TemplatePart::Group(index)
+                }
+                '$' if chars.peek().is_some_and(char::is_ascii_digit) => {
+                    let first = chars.next().unwrap();
+                    let mut index = first.to_digit(10).unwrap() as usize;
+                    if let Some(second) = chars.peek().and_then(|ch| ch.to_digit(10)) {
+                        let both = index * 10 + second as usize;
+                        if both < query.regex.captures_len() {
+                            index = both;
+                            chars.next();
+                        }
+                    }
+                    if index >= query.regex.captures_len() {
+                        return Err(unknown_group(&format!("${first}")));
+                    }
+                    TemplatePart::Group(index)
+                }
+                '\\' => match chars.next() {
+                    Some('u') => TemplatePart::NextCase(true),
+                    Some('l') => TemplatePart::NextCase(false),
+                    Some('U') => TemplatePart::RunCase(true),
+                    Some('L') => TemplatePart::RunCase(false),
+                    Some('E') => TemplatePart::EndCase,
+                    Some('n') => {
+                        literal.push('\n');
+                        continue;
+                    }
+                    Some('t') => {
+                        literal.push('\t');
+                        continue;
+                    }
+                    Some('r') if chars.clone().take(2).eq(['\\', 'n']) => {
+                        chars.next();
+                        chars.next();
+                        literal.push('\n');
+                        continue;
+                    }
+                    Some(ch @ ('\\' | '$')) => {
+                        literal.push(ch);
+                        continue;
+                    }
+                    Some(ch) => {
+                        literal.push('\\');
+                        literal.push(ch);
+                        continue;
+                    }
+                    None => {
+                        literal.push('\\');
+                        continue;
+                    }
+                },
+                ch => {
+                    literal.push(ch);
+                    continue;
+                }
+            };
+            if !literal.is_empty() {
+                parts.push(TemplatePart::Text(std::mem::take(&mut literal)));
+            }
+            parts.push(part);
+        }
+        if !literal.is_empty() {
+            parts.push(TemplatePart::Text(literal));
+        }
+        Ok(Self { parts })
+    }
+
+    fn expand(&self, captures: &Captures<'_>) -> String {
+        let mut result = String::new();
+        let mut next_case = None;
+        let mut run_case = None;
+        for part in &self.parts {
+            let text = match part {
+                TemplatePart::Text(text) => text.as_str(),
+                TemplatePart::Group(index) => {
+                    captures.get(*index).map_or("", |group| group.as_str())
+                }
+                TemplatePart::NextCase(upper) => {
+                    next_case = Some(*upper);
+                    continue;
+                }
+                TemplatePart::RunCase(upper) => {
+                    run_case = Some(*upper);
+                    continue;
+                }
+                TemplatePart::EndCase => {
+                    run_case = None;
+                    continue;
+                }
+            };
+            for ch in text.chars() {
+                match next_case.take().or(run_case) {
+                    Some(true) => result.extend(ch.to_uppercase()),
+                    Some(false) => result.extend(ch.to_lowercase()),
+                    None => result.push(ch),
+                }
+            }
+        }
+        result
+    }
+}
+
+fn unknown_group(reference: &str) -> SearchError {
+    SearchError {
+        message: format!("Unknown group {reference} in the replacement"),
+    }
+}
+
+/// Map the old selections through ordered, disjoint replacements in one transaction.
+pub fn replace_transaction(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    edits: &[(Range<usize>, String)],
+) -> Result<Transaction, TextError> {
+    let mut changes: Vec<_> = edits
+        .iter()
+        .map(|(range, text)| Change::new(range.clone(), text))
+        .collect();
+    changes.sort_by_key(|change| (change.range.start, change.range.end));
+    let mut ends = Vec::with_capacity(changes.len());
+    let (mut old_cursor, mut new_cursor) = (0, 0);
+    for change in &changes {
+        buffer.validate_range(&change.range)?;
+        if change.range.start < old_cursor {
+            return Err(TextError::InvalidRange {
+                start: change.range.start,
+                end: old_cursor,
+                len: buffer.len_bytes(),
+            });
+        }
+        new_cursor += change.range.start - old_cursor + change.text().len();
+        old_cursor = change.range.end;
+        ends.push(new_cursor);
+    }
+    let map = |byte| {
+        let index = changes.partition_point(|change| change.range.end <= byte);
+        if index < changes.len() && byte >= changes[index].range.start {
+            ends[index]
+        } else if index > 0 {
+            ends[index - 1] + byte - changes[index - 1].range.end
+        } else {
+            byte
+        }
+    };
+    let mut after = selections.clone();
+    for selection in &mut after.selections {
+        buffer.validate_range(&selection.range())?;
+        selection.anchor = map(selection.anchor);
+        selection.head = map(selection.head);
+    }
+    after.normalize();
+    Ok(Transaction::new(changes, selections.clone(), after))
 }
 
 // Process escape tokens so an escaped backslash cannot introduce a CRLF escape.

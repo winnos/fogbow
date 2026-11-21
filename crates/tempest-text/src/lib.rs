@@ -16,7 +16,10 @@ pub use commands::{
 };
 pub use history::{EditKind, UndoHistory};
 pub use position::{BytePoint, Utf16Point};
-pub use search::{Matches, SearchError, SearchOptions, SearchQuery, Seek, escape};
+pub use search::{
+    Matches, ReplaceTemplate, Replacements, SearchError, SearchOptions, SearchQuery, Seek, escape,
+    replace_transaction,
+};
 pub use transaction::{
     AppliedEdit, AppliedTransaction, Change, Selection, SelectionSet, Transaction, TransactionError,
 };

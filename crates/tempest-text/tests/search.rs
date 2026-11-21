@@ -1,6 +1,9 @@
 use std::{cell::Cell, ops::Range};
 
-use tempest_text::{Buffer, SearchOptions, SearchQuery, Seek, escape};
+use tempest_text::{
+    Buffer, EditKind, ReplaceTemplate, SearchOptions, SearchQuery, Seek, Selection, SelectionSet,
+    UndoHistory, escape, replace_transaction,
+};
 
 fn query(pattern: &str, options: SearchOptions) -> SearchQuery {
     SearchQuery::new(pattern, options).unwrap().unwrap()
@@ -323,4 +326,326 @@ fn seek_before_from_inside_a_match_lands_on_the_one_before() {
         literal("aa").seek(&Buffer::new("aa aa"), &[], 4, Seek::Before),
         Some(3..5)
     );
+}
+
+fn expanded(query: &SearchQuery, text: &str, replacement: &str) -> String {
+    let buffer = Buffer::new(text);
+    let range = query.find(&buffer, &[], 1, &|| false).unwrap().ranges[0].clone();
+    query
+        .replacement(
+            &buffer,
+            range,
+            &ReplaceTemplate::parse(replacement, query).unwrap(),
+        )
+        .unwrap()
+}
+
+#[test]
+fn literal_replacement_keeps_dollar_signs_and_backslashes() {
+    assert_eq!(
+        expanded(&literal("a"), "a", r"$1 ${name} $$ \u\n\r\n\\"),
+        r"$1 ${name} $$ \u\n\r\n\\"
+    );
+}
+
+#[test]
+fn numbered_group_is_inserted() {
+    assert_eq!(expanded(&regex("(a)(b)"), "ab", "$2:$1:$0"), "b:a:ab");
+}
+
+#[test]
+fn two_digit_group_is_used_only_when_it_exists() {
+    assert_eq!(expanded(&regex("(a)"), "a", "$12 $1a"), "a2 aa");
+    assert_eq!(
+        expanded(
+            &regex("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)"),
+            "abcdefghijkl",
+            "$12 ${12} $1a"
+        ),
+        "l l aa"
+    );
+}
+
+#[test]
+fn named_group_is_inserted() {
+    assert_eq!(expanded(&regex("(?P<name>ế)"), "ế", "${name}"), "ế");
+}
+
+#[test]
+fn doubled_dollar_is_one_dollar() {
+    assert_eq!(expanded(&regex("a"), "a", "$$ $$$0"), "$ $a");
+}
+
+#[test]
+fn unknown_group_is_an_error() {
+    let query = regex("(a)");
+    for text in [
+        "$2",
+        "${2}",
+        "${missing}",
+        "${}",
+        "${99999999999999999999999999999}",
+    ] {
+        let error = ReplaceTemplate::parse(text, &query).unwrap_err();
+        assert!(error.message.starts_with("Unknown group "));
+        assert!(!error.message.contains('\n'));
+    }
+    assert_eq!(
+        ReplaceTemplate::parse("$3", &query).unwrap_err().message,
+        "Unknown group $3 in the replacement"
+    );
+}
+
+#[test]
+fn unterminated_brace_is_an_error() {
+    assert!(ReplaceTemplate::parse("${name", &regex("a")).is_err());
+}
+
+#[test]
+fn group_that_did_not_match_expands_to_nothing() {
+    assert_eq!(expanded(&regex("(a)?b"), "b", "x$1y"), "xy");
+}
+
+#[test]
+fn backslash_n_inserts_a_line_break() {
+    assert_eq!(expanded(&regex("a"), "a", r"\n\t\\\$"), "\n\t\\$");
+}
+
+#[test]
+fn crlf_escape_in_a_replacement_is_one_line_break() {
+    assert_eq!(expanded(&regex("a"), "a", r"x\r\ny"), "x\ny");
+    assert_eq!(expanded(&regex("a"), "a", r"\\r\n"), "\\r\n");
+}
+
+#[test]
+fn unknown_escape_in_a_replacement_is_kept_as_written() {
+    assert_eq!(expanded(&regex("a"), "a", "\\q\\r\\"), "\\q\\r\\");
+}
+
+#[test]
+fn upper_and_lower_change_the_next_character_only() {
+    assert_eq!(expanded(&regex("(ab)(CD)"), "abCD", r"\u$1\l$2"), "AbcD");
+    assert_eq!(expanded(&regex("(a)?b"), "b", r"\u$1cd"), "Cd");
+}
+
+#[test]
+fn upper_run_ends_at_the_end_marker() {
+    assert_eq!(expanded(&regex("(ab)"), "ab", r"\U$1cd\Eef"), "ABCDef");
+    assert_eq!(expanded(&regex("a"), "a", r"\LAB\uCD\EEF"), "abCdEF");
+    assert_eq!(expanded(&regex("a"), "a", r"\Uab"), "AB");
+}
+
+#[test]
+fn case_operators_handle_vietnamese_letters() {
+    assert_eq!(
+        expanded(&regex("(ế)(Ế)"), "ếẾ", r"\u$1\l$2 \Uế\E \LẾ\E"),
+        "Ếế Ế ế"
+    );
+    assert_eq!(expanded(&regex("a"), "a", r"\ußx"), "SSx");
+}
+
+#[test]
+fn replacement_for_a_range_that_is_not_a_match_is_none() {
+    let query = literal("aa");
+    let template = ReplaceTemplate::parse("b", &query).unwrap();
+    let buffer = Buffer::new("aaaaa");
+    assert_eq!(
+        query.replacement(&buffer, 0..2, &template),
+        Some("b".into())
+    );
+    for range in [1..3, 0..1, 0..99, 5..5] {
+        assert_eq!(query.replacement(&buffer, range, &template), None);
+    }
+    assert_eq!(
+        query.replacement(&Buffer::new("baaaa"), 0..2, &template),
+        None
+    );
+}
+
+#[test]
+fn replacements_expand_each_match_from_its_own_text() {
+    let query = regex("([a-z]+)=([0-9]+)");
+    let template = ReplaceTemplate::parse("$2:$1", &query).unwrap();
+    assert_eq!(
+        query
+            .replacements(&Buffer::new("a=1 bb=22"), &[], &template, 100)
+            .edits,
+        vec![(0..3, "1:a".into()), (4..9, "22:bb".into())]
+    );
+}
+
+#[test]
+fn replacements_stop_at_the_limit_and_say_so() {
+    let query = literal("a");
+    let template = ReplaceTemplate::parse("b", &query).unwrap();
+    let buffer = Buffer::new("aaa");
+    let replacements = query.replacements(&buffer, &[], &template, 2);
+    assert_eq!(
+        replacements.edits,
+        vec![(0..1, "b".into()), (1..2, "b".into())]
+    );
+    assert!(replacements.capped);
+    assert!(!query.replacements(&buffer, &[], &template, 3).capped);
+    assert!(query.replacements(&buffer, &[], &template, 0).capped);
+}
+
+#[test]
+fn replacements_honour_the_scope() {
+    let query = literal("aa");
+    let template = ReplaceTemplate::parse("b", &query).unwrap();
+    assert_eq!(
+        query
+            .replacements(
+                &Buffer::new("aa aa aa"),
+                &[0..1, 3..5, 6..8],
+                &template,
+                100
+            )
+            .edits,
+        vec![(3..5, "b".into()), (6..8, "b".into())]
+    );
+}
+
+#[test]
+fn replacements_equal_find_plus_replacement_for_every_match() {
+    for (pattern, text, replacement) in [
+        ("(a+)", "aa a aaaa", "<$1>"),
+        ("^", "a\nb\n", "// "),
+        ("a*", "a e\u{302}\u{301} b", "x"),
+        ("(ế)", "ế Ế", r"\U$1\E"),
+    ] {
+        let query = regex(pattern);
+        let buffer = Buffer::new(text);
+        let template = ReplaceTemplate::parse(replacement, &query).unwrap();
+        let found = query.find(&buffer, &[], 100, &|| false).unwrap();
+        let expected: Vec<_> = found
+            .ranges
+            .into_iter()
+            .map(|range| {
+                let replacement = query
+                    .replacement(&buffer, range.clone(), &template)
+                    .unwrap();
+                (range, replacement)
+            })
+            .collect();
+        let actual = query.replacements(&buffer, &[], &template, 100);
+        assert_eq!(actual.edits, expected);
+        assert!(!actual.capped);
+    }
+}
+
+#[test]
+fn replace_transaction_applies_all_edits_in_one_step() {
+    use std::time::Duration;
+    let mut buffer = Buffer::new("cat cat");
+    let mut selections = SelectionSet::caret(0);
+    let before = selections.clone();
+    let transaction = replace_transaction(
+        &buffer,
+        &selections,
+        &[(0..3, "dog".into()), (4..7, "fox".into())],
+    )
+    .unwrap();
+    let mut history = UndoHistory::new(Duration::from_millis(500));
+    let applied = history
+        .apply(
+            &transaction,
+            &mut buffer,
+            &mut selections,
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+    assert_eq!(applied.edits.len(), 2);
+    assert_eq!(buffer.to_string(), "dog fox");
+    assert_eq!(history.version(), 1);
+    assert_eq!(history.undo(&mut buffer, &mut selections).unwrap().len(), 1);
+    assert_eq!(buffer.to_string(), "cat cat");
+    assert_eq!(selections, before);
+    assert!(!history.can_undo());
+}
+
+fn apply_edits(
+    text: &str,
+    selections: SelectionSet,
+    edits: &[(Range<usize>, String)],
+) -> (Buffer, SelectionSet) {
+    let mut buffer = Buffer::new(text);
+    let transaction = replace_transaction(&buffer, &selections, edits).unwrap();
+    let mut selections = selections;
+    transaction.apply(&mut buffer, &mut selections).unwrap();
+    (buffer, selections)
+}
+
+#[test]
+fn replace_transaction_keeps_the_primary_at_index_zero() {
+    let before = SelectionSet {
+        selections: vec![
+            Selection::caret(8),
+            Selection::caret(0),
+            Selection { anchor: 6, head: 4 },
+        ],
+    };
+    let (_, after) = apply_edits("ab cd ef", before, &[(0..2, "longer".into())]);
+    assert_eq!(
+        after.selections,
+        vec![
+            Selection::caret(12),
+            Selection::caret(6),
+            Selection {
+                anchor: 10,
+                head: 8
+            }
+        ]
+    );
+    let (_, merged) = apply_edits(
+        "abc",
+        SelectionSet {
+            selections: vec![Selection::caret(2), Selection::caret(1)],
+        },
+        &[(0..3, "x".into())],
+    );
+    assert_eq!(merged, SelectionSet::caret(1));
+}
+
+#[test]
+fn caret_inside_a_replaced_match_moves_to_its_end() {
+    let (_, after) = apply_edits("abcdef", SelectionSet::caret(2), &[(1..4, "Ế".into())]);
+    assert_eq!(after, SelectionSet::caret(4));
+    let (_, after) = apply_edits("abc", SelectionSet::caret(1), &[(1..1, "xy".into())]);
+    assert_eq!(after, SelectionSet::caret(3));
+}
+
+#[test]
+fn carets_after_a_replacement_shift_by_the_length_change() {
+    let (_, after) = apply_edits(
+        "abcdefghi",
+        SelectionSet {
+            selections: vec![Selection::caret(9), Selection::caret(3)],
+        },
+        &[(4..6, "".into()), (0..2, "long".into())],
+    );
+    assert_eq!(
+        after.selections,
+        vec![Selection::caret(9), Selection::caret(5)]
+    );
+}
+
+#[test]
+fn replacement_with_crlf_is_stored_as_lf() {
+    let (buffer, after) = apply_edits("abc", SelectionSet::caret(3), &[(1..2, "x\r\ny".into())]);
+    assert_eq!(buffer.to_string(), "ax\nyc");
+    assert_eq!(after, SelectionSet::caret(5));
+}
+
+#[test]
+fn replace_transaction_rejects_invalid_and_overlapping_ranges() {
+    let buffer = Buffer::new("ếabc");
+    for edits in [
+        vec![(1..2, "x".into())],
+        vec![(0..4, "x".into()), (3..5, "x".into())],
+        vec![(7..8, "x".into())],
+    ] {
+        assert!(replace_transaction(&buffer, &SelectionSet::caret(0), &edits).is_err());
+    }
 }
