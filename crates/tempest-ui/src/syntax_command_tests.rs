@@ -1909,6 +1909,70 @@ fn active_save_flush_resets_the_vertical_goal(cx: &mut TestAppContext) {
     drop(held);
 }
 
+fn check_active_tab_flush(cx: &mut TestAppContext, switcher: bool) {
+    let (_t, o, mut v) = setup(cx, b"f(aaaaaa,\nbb\n);\n");
+    select(&o, &mut v, &[(8, 8)]);
+    o.update(&mut v, |s, _| {
+        s.documents
+            .get_mut(s.documents.active.unwrap())
+            .unwrap()
+            .syntax = Default::default()
+    });
+    let held = hold_job(&o, &mut v);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            let id = s.documents.active.unwrap();
+            s.editor_command(ActionId::MoveToMatchingBracket, w, cx);
+            if switcher {
+                s.open_tab_switcher(true, w, cx);
+            }
+            let doc = s.documents.get_mut(id).unwrap();
+            assert!(doc.syntax.pending_command.is_some());
+            doc.viewport.borrow_mut().reveal_caret = false;
+            let motion = &cx
+                .global::<crate::theme_adapter::ThemeAdapter>()
+                .scales
+                .motion;
+            s.input.epoch = std::time::Instant::now()
+                - Duration::from_secs_f32(
+                    (motion.caret_blink_after_ms + motion.caret_blink_period_ms / 4.) / 1000.,
+                );
+            assert!(!s.caret_visible(cx));
+            if switcher {
+                assert!(s.popup_key(
+                    &gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    },
+                    w,
+                    cx,
+                ));
+                assert!(s.popup.is_none());
+            } else {
+                s.switch_document(id, w, cx);
+            }
+            let doc = s.documents.get(id).unwrap();
+            assert_eq!(s.documents.active, Some(id));
+            assert!(doc.syntax.pending_command.is_none());
+            assert_eq!(doc.selections.selections[0], Selection::caret(13));
+            assert!(doc.viewport.borrow().reveal_caret, "caret was not revealed");
+            assert!(s.caret_visible(cx), "caret blink was not reset");
+        })
+    });
+    drop(held);
+}
+
+#[gpui::test]
+fn switching_to_the_active_tab_flushes_window_state(cx: &mut TestAppContext) {
+    check_active_tab_flush(cx, false);
+}
+
+#[gpui::test]
+fn accepting_the_active_tab_in_the_switcher_flushes_window_state(cx: &mut TestAppContext) {
+    check_active_tab_flush(cx, true);
+}
+
 #[gpui::test]
 fn active_lifecycle_flush_reveals_and_resets_the_caret(cx: &mut TestAppContext) {
     use crate::state::{
