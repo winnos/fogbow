@@ -243,7 +243,8 @@ closed with Escape or a selection.
 | `ToggleFindRegex` | Use Regular Expression | `alt-cmd-r` | Built |
 | `ToggleFindInSelection` | Find in Selection | `alt-cmd-l` | Built |
 | `SelectAllMatches` | Select All Matches | `alt-enter` | Built |
-| `Replace` | Replace… | `alt-cmd-f` | Not built |
+| `Replace` | Replace… | `alt-cmd-f` | Built |
+| `ReplaceOne` | Replace | Unbound | Built |
 | `ReindentLines` | Reindent Lines | `ctrl-alt-i` | Built |
 | `ToggleBlockComment` | Toggle Block Comment | `alt-shift-a` | Built |
 | `ToggleComment` | Toggle Comment | `cmd-/` | Built |

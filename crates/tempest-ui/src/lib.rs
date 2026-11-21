@@ -50,6 +50,8 @@ mod find_tests;
 mod popup;
 #[cfg(test)]
 mod popup_tests;
+#[cfg(test)]
+mod replace_tests;
 
 #[cfg(test)]
 mod caret_tests;

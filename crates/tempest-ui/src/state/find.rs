@@ -10,7 +10,8 @@ use std::{
     time::Duration,
 };
 use tempest_text::{
-    AppliedTransaction, Buffer, Matches, SearchError, SearchOptions, SearchQuery, Seek,
+    AppliedTransaction, Buffer, Matches, ReplaceTemplate, SearchError, SearchOptions, SearchQuery,
+    Seek,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -25,6 +26,8 @@ pub struct FindBar {
     pub closed: bool,
     pub query_scroll: Cell<f32>,
     pub query_bounds: Cell<super::tooltip::Rect>,
+    pub replacement_scroll: Cell<f32>,
+    pub replacement_bounds: Cell<super::tooltip::Rect>,
     pub active_document: Option<super::documents::DocumentId>,
     pub last_applied: Option<Key>,
     pub reveal_current: Cell<bool>,
@@ -39,6 +42,8 @@ pub struct FindBar {
     pub requests: Requests,
     pub counter: Counter,
     pub compiled: Option<CompiledQuery>,
+    replacement_key: Option<(String, String, SearchOptions)>,
+    pub template: Option<Result<ReplaceTemplate, SearchError>>,
     pub changed_since_navigation: bool,
     pub search_started: Option<Duration>,
 }
@@ -431,6 +436,29 @@ impl Requests {
 }
 
 impl FindBar {
+    pub fn validate_replacement(&mut self, marks: &Marks) {
+        let Some(compiled) = &self.compiled else {
+            return;
+        };
+        let query = self.query.text();
+        if compiled.text != query || compiled.options != self.options {
+            return;
+        }
+        let text = self.replacement.text();
+        let key = (query, text.clone(), self.options);
+        if self.replacement_key.as_ref() != Some(&key) {
+            let had_error = matches!(self.template, Some(Err(_)));
+            self.template = Some(ReplaceTemplate::parse(&text, &compiled.query));
+            self.replacement_key = Some(key);
+            if had_error {
+                self.counter = Counter::from_marks(marks);
+            }
+        }
+        if let Some(Err(error)) = &self.template {
+            self.counter = Counter::Invalid(error.message.clone());
+        }
+    }
+
     pub fn request(
         &mut self,
         key: Key,
@@ -486,6 +514,7 @@ impl FindBar {
             Ok(None) => Counter::Empty,
             Err(error) => Counter::Invalid(error.message),
         };
+        self.validate_replacement(marks);
         true
     }
 }

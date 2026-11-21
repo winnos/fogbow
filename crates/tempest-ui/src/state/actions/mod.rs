@@ -84,6 +84,7 @@ pub struct ActionContext {
     pub document_writable: bool,
     pub document_has_selection: bool,
     pub find_open: bool,
+    pub replace_open: bool,
     pub find_scoped: bool,
     pub can_undo: bool,
     pub can_redo: bool,
@@ -205,6 +206,9 @@ fn find_command(c: &ActionContext) -> bool {
 }
 fn find_scope(c: &ActionContext) -> bool {
     find_command(c) && (c.find_scoped || c.document_has_selection)
+}
+fn replace_command(c: &ActionContext) -> bool {
+    c.find_open && c.replace_open && c.document_writable
 }
 fn writable(c: &ActionContext) -> bool {
     active(c) && !c.read_only
