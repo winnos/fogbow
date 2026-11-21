@@ -1314,7 +1314,8 @@ impl Foundation {
                         el.child(
                             svg()
                                 .path("icons/circle-x.svg")
-                                .size(length(s.metric.icon_sm)),
+                                .size(length(s.metric.icon_sm))
+                                .text_color(color(c.diag_error)),
                         )
                     })
                     .child(counter_text.clone())
@@ -1365,9 +1366,17 @@ fn find_toggle(
     a: &ThemeAdapter,
 ) -> Stateful<Div> {
     let c = &a.theme.color;
+    let ink = if !enabled {
+        c.text_disabled
+    } else if selected {
+        c.text_primary
+    } else {
+        c.text_muted
+    };
     div()
         .id(format!("find-{icon}"))
         .debug_selector(move || format!("find-{icon}"))
+        .group("find-toggle")
         .size(length(a.scales.metric.find_toggle_size))
         .flex_shrink_0()
         .flex()
@@ -1375,13 +1384,7 @@ fn find_toggle(
         .justify_center()
         .rounded(length(a.scales.radius.sm))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .text_color(color(if !enabled {
-            c.text_disabled
-        } else if selected {
-            c.text_primary
-        } else {
-            c.text_muted
-        }))
+        .text_color(color(ink))
         .when(selected, |el| {
             el.bg(color(c.fill_active))
                 .border(length(a.scales.border.hairline))
@@ -1402,7 +1405,13 @@ fn find_toggle(
         .child(
             svg()
                 .path(format!("icons/find-{icon}.svg"))
-                .size(length(a.scales.metric.icon_sm)),
+                .size(length(a.scales.metric.icon_sm))
+                .text_color(color(ink))
+                .when(enabled, |el| {
+                    el.group_hover("find-toggle", |style| {
+                        style.text_color(color(c.text_primary))
+                    })
+                }),
         )
 }
 
@@ -1437,6 +1446,7 @@ fn find_button(
             svg()
                 .path(icon)
                 .size(length(a.scales.metric.icon_sm))
+                .text_color(color(ink))
                 .with_transformation(rotation(turns)),
         )
 }
