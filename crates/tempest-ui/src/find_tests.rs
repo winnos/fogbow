@@ -1591,3 +1591,273 @@ fn scope_tint_covers_blank_lines_inside_the_scope(cx: &mut TestAppContext) {
     set_query(&mut v, "aa");
     assert_eq!(matches(&o, &v), [0..2]);
 }
+
+#[gpui::test]
+fn select_all_matches_makes_one_selection_per_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("alt-enter");
+    assert_eq!(
+        selections(&o, &v).selections,
+        vec![
+            Selection { anchor: 0, head: 2 },
+            Selection { anchor: 3, head: 5 },
+            Selection { anchor: 6, head: 8 }
+        ]
+    );
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().version, 0);
+        assert!(!s.documents.active().unwrap().history.can_undo());
+    });
+}
+#[gpui::test]
+fn current_match_becomes_the_primary_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    select(&o, &mut v, &[(3, 3)]);
+    open(&mut v);
+    v.simulate_keystrokes("alt-enter");
+    assert_eq!(
+        selections(&o, &v).selections,
+        vec![
+            Selection { anchor: 3, head: 5 },
+            Selection { anchor: 0, head: 2 },
+            Selection { anchor: 6, head: 8 }
+        ]
+    );
+}
+#[gpui::test]
+fn select_all_matches_closes_the_bar_and_focuses_the_editor(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("alt-enter");
+    o.read_with(&v, |s, _| {
+        assert!(!s.find_open() && s.editor_focused() && s.text_target().is_none())
+    });
+    assert!(v.debug_bounds("find-bar").is_none());
+    v.simulate_input("b");
+    assert_eq!(state(&o, &v).0, "b b");
+}
+#[gpui::test]
+fn select_all_matches_at_the_cap_reports_it_and_keeps_the_current_match_primary(
+    cx: &mut TestAppContext,
+) {
+    let (_t, o, mut v) = setup(cx, "x ".repeat(20_010).as_bytes());
+    select(&o, &mut v, &[(40_014, 40_014)]);
+    open(&mut v);
+    assert_eq!(counter(&o, &v), "20000+");
+    v.simulate_keystrokes("alt-enter");
+    let mut expected = vec![Selection {
+        anchor: 40_014,
+        head: 40_015,
+    }];
+    expected.extend((0..997).map(|i| Selection {
+        anchor: i * 2,
+        head: i * 2 + 1,
+    }));
+    expected.extend([
+        Selection {
+            anchor: 40_016,
+            head: 40_017,
+        },
+        Selection {
+            anchor: 40_018,
+            head: 40_019,
+        },
+    ]);
+    assert_eq!(expected.len(), SelectionSet::MAX);
+    assert_eq!(selections(&o, &v).selections, expected);
+    o.read_with(&v, |s, _| assert!(s.input.selection_cap.is_some()));
+    assert!(v.debug_bounds("selection-cap-note").is_some());
+}
+#[gpui::test]
+fn select_all_matches_before_results_arrive_selects_them_all(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    let (release, ready) = hold_find(&o, &mut v);
+    v.simulate_keystrokes("cmd-f alt-enter");
+    assert_eq!(selections(&o, &v).selections.len(), 3);
+    assert!(ready.get());
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(selections(&o, &v).selections.len(), 3);
+    o.read_with(&v, |s, _| assert!(!s.find_open()));
+}
+#[gpui::test]
+fn select_all_matches_runs_a_pending_syntax_command_first(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    let held = hold_syntax(&o, &mut v);
+    o.update(&mut v, |s, cx| {
+        assert!(s.defer_syntax_command(crate::state::actions::ActionId::ToggleComment, cx))
+    });
+    v.simulate_keystrokes("alt-enter");
+    assert_eq!(state(&o, &v).0, "// aa aa");
+    assert_eq!(
+        selections(&o, &v).selections,
+        vec![
+            Selection { anchor: 3, head: 5 },
+            Selection { anchor: 6, head: 8 }
+        ]
+    );
+    drop(held);
+}
+#[gpui::test]
+fn select_all_matches_honours_the_scope(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    scoped_query(&o, &mut v, &[(0, 5)], "aa");
+    v.simulate_keystrokes("alt-enter");
+    assert_eq!(
+        selections(&o, &v).selections,
+        vec![
+            Selection { anchor: 0, head: 2 },
+            Selection { anchor: 3, head: 5 }
+        ]
+    );
+    assert!(scope(&o, &v).is_empty());
+}
+#[gpui::test]
+fn typing_after_select_all_matches_replaces_every_match_in_one_undo_step(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("alt-enter");
+    let before = selections(&o, &v);
+    v.simulate_input("z");
+    assert_eq!(state(&o, &v).0, "z z z");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "aa aa aa");
+    assert_eq!(selections(&o, &v), before);
+    o.read_with(&v, |s, _| {
+        assert!(!s.documents.active().unwrap().history.can_undo())
+    });
+}
+#[gpui::test]
+fn telex_commit_after_select_all_matches_lands_at_every_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("alt-enter");
+    v.simulate_input("t");
+    assert_eq!(state(&o, &v).0, "t t t");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "aa aa aa");
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "tiế", None, w, cx);
+            assert_eq!(s.visible_snapshot().unwrap().0.serialize(), "tiế aa aa");
+            assert_eq!(
+                s.documents
+                    .active()
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .serialize(),
+                "aa aa aa"
+            );
+            assert!(s.marked_text_range(w, cx).is_some());
+        })
+    });
+    v.simulate_keystrokes("t->tiếng");
+    assert_eq!(state(&o, &v).0, "tiếng tiếng tiếng");
+    assert_eq!(selections(&o, &v).selections.len(), 3);
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "aa aa aa");
+}
+#[gpui::test]
+fn backspace_reconstruction_after_select_all_matches_yields_tiếng_at_every_match(
+    cx: &mut TestAppContext,
+) {
+    let (_t, o, mut v) = setup(cx, b"aa\naa\naa");
+    open(&mut v);
+    v.simulate_keystrokes("alt-enter t i e backspace");
+    v.simulate_input("ê");
+    v.simulate_keystrokes("n backspace backspace e->ến g space");
+    assert_eq!(state(&o, &v).0, "tiếng \ntiếng \ntiếng ");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "t\nt\nt");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "aa\naa\naa");
+}
+#[gpui::test]
+fn select_all_matches_in_a_read_only_document_selects_and_edits_nothing(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    o.update(&mut v, |s, cx| {
+        s.documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap()
+            .read_only_reason = Some("locked".into());
+        cx.notify();
+    });
+    open(&mut v);
+    v.simulate_keystrokes("alt-enter");
+    assert_eq!(selections(&o, &v).selections.len(), 3);
+    let before = selections(&o, &v);
+    v.simulate_input("z");
+    v.simulate_keystrokes("backspace");
+    assert_eq!(state(&o, &v).0, "aa aa aa");
+    assert_eq!(selections(&o, &v), before);
+}
+#[gpui::test]
+fn zero_length_matches_become_carets(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa\nbb\n");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    set_query(&mut v, "^");
+    v.simulate_keystrokes("alt-enter");
+    assert_eq!(
+        selections(&o, &v).selections,
+        vec![
+            Selection::caret(0),
+            Selection::caret(3),
+            Selection::caret(6)
+        ]
+    );
+}
+#[gpui::test]
+fn select_all_matches_with_regex_selects_whole_matches(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abb ab a");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    set_query(&mut v, "(a)(b+)");
+    v.simulate_keystrokes("alt-enter");
+    assert_eq!(
+        selections(&o, &v).selections,
+        vec![
+            Selection { anchor: 0, head: 3 },
+            Selection { anchor: 4, head: 6 }
+        ]
+    );
+}
+#[gpui::test]
+fn select_all_occurrences_with_the_bar_open_ignores_the_find_query(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa xx aa xx");
+    open(&mut v);
+    set_query(&mut v, "xx");
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    select(&o, &mut v, &[(6, 8)]);
+    v.run_until_parked();
+    v.simulate_keystrokes("shift-cmd-l");
+    assert_eq!(
+        selections(&o, &v).selections,
+        vec![
+            Selection { anchor: 0, head: 2 },
+            Selection { anchor: 6, head: 8 }
+        ]
+    );
+    o.read_with(&v, |s, _| assert!(s.find_open()));
+    assert_eq!(query(&o, &v), "xx");
+}
+#[gpui::test]
+fn select_all_matches_without_matches_changes_nothing(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    for text in ["zz", "["] {
+        if text == "[" {
+            v.simulate_keystrokes("alt-cmd-r");
+        }
+        set_query(&mut v, text);
+        let before = (state(&o, &v), selections(&o, &v));
+        v.simulate_keystrokes("alt-enter");
+        assert_eq!((state(&o, &v), selections(&o, &v)), before);
+        o.read_with(&v, |s, _| assert!(s.find_open() && s.find_focused()));
+    }
+}

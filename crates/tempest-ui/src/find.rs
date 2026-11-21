@@ -36,9 +36,72 @@ find_actions! {
     ToggleFindWholeWord => toggle_find_word,
     ToggleFindRegex => toggle_find_regex,
     ToggleFindInSelection => toggle_find_scope,
+    SelectAllMatches => select_all_matches,
 }
 
 impl Foundation {
+    fn select_all_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !ActionId::SelectAllMatches
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return;
+        }
+        self.flush_pending_syntax(cx);
+        self.commit_composition();
+        let Some(query) = self.fresh_find_query() else {
+            return;
+        };
+        let doc = self.documents.active().unwrap();
+        let Some(current) = &doc.find.current else {
+            return;
+        };
+        let mut ranges = query
+            .find(
+                doc.buffer.as_ref().unwrap(),
+                &doc.find.scope,
+                usize::MAX,
+                &|| false,
+            )
+            .unwrap()
+            .ranges;
+        let Some(index) = ranges.iter().position(|range| range == current) else {
+            return;
+        };
+        let capped = ranges.len() > SelectionSet::MAX;
+        ranges.rotate_left(index);
+        ranges.truncate(SelectionSet::MAX);
+        let mut selections = SelectionSet {
+            selections: ranges
+                .into_iter()
+                .map(|range| Selection {
+                    anchor: range.start,
+                    head: range.end,
+                })
+                .collect(),
+        };
+        selections.normalize();
+        self.break_edit_run();
+        self.tooltips.hide_on_input();
+        self.diagnostic_hover.hide();
+        if self.input.key_started.is_none() {
+            crate::measurement::record(|m| m.input(crate::measurement::now()));
+        }
+        let doc = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            .unwrap();
+        doc.selections = selections;
+        doc.viewport.borrow_mut().reveal_caret = true;
+        self.close_find(window, cx);
+        self.reset_caret(cx);
+        if capped {
+            self.note_selection_cap();
+        }
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
     fn toggle_find_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !ActionId::ToggleFindInSelection
             .spec()

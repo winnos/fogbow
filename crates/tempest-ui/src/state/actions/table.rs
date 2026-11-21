@@ -72,6 +72,7 @@ macro_rules! action_table {
             ToggleFindWholeWord, "ToggleFindWholeWord", "Match Whole Word", None, key("w", ALT | CMD), 2, Some(find_command), true;
             ToggleFindRegex, "ToggleFindRegex", "Use Regular Expression", None, key("r", ALT | CMD), 2, Some(find_command), true;
             ToggleFindInSelection, "ToggleFindInSelection", "Find in Selection", None, key("l", ALT | CMD), 2, Some(find_scope), true;
+            SelectAllMatches, "SelectAllMatches", "Select All Matches", None, key("enter", ALT), 2, Some(find_command), true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, None, true;
             ReindentLines, "ReindentLines", "Reindent Lines", None, key("i", CTRL | ALT), 2, Some(text_command), true;
             ToggleBlockComment, "ToggleBlockComment", "Toggle Block Comment", None, key("a", ALT | SHIFT), 2, Some(comment), true;
