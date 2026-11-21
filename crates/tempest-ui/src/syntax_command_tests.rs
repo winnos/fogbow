@@ -1868,3 +1868,143 @@ fn history_switch_flushes_origin_before_activation(cx: &mut TestAppContext) {
     });
     drop(held);
 }
+
+#[gpui::test]
+fn active_save_flush_resets_the_vertical_goal(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"f(aaaaaa,\nbb\n);\n");
+    select(&o, &mut v, &[(8, 8)]);
+    o.update(&mut v, |s, _| {
+        s.documents
+            .get_mut(s.documents.active.unwrap())
+            .unwrap()
+            .syntax = Default::default()
+    });
+    let held = hold_job(&o, &mut v);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.editor_command(ActionId::MoveDown, w, cx);
+            assert_eq!(s.input.goal, Some(vec![Some(8)]));
+            s.editor_command(ActionId::MoveToMatchingBracket, w, cx);
+            assert!(
+                s.documents
+                    .active()
+                    .unwrap()
+                    .syntax
+                    .pending_command
+                    .is_some()
+            );
+            assert!(s.start_save(s.documents.active.unwrap(), false, false, cx));
+            assert_eq!(
+                s.documents.active().unwrap().selections.selections[0],
+                Selection::caret(13)
+            );
+            s.editor_command(ActionId::MoveUp, w, cx);
+            assert_eq!(
+                s.documents.active().unwrap().selections.selections[0],
+                Selection::caret(10),
+                "Up reused the column from before the structural jump"
+            );
+        })
+    });
+    drop(held);
+}
+
+#[gpui::test]
+fn active_lifecycle_flush_reveals_and_resets_the_caret(cx: &mut TestAppContext) {
+    use crate::state::{
+        dialog::Choice,
+        navigation::{Direction, Location},
+    };
+    for boundary in ["save", "open", "history", "close", "close_group", "quit"] {
+        let (_t, o, mut v) = setup(cx, b"f(a);");
+        select(&o, &mut v, &[(1, 1)]);
+        o.update(&mut v, |s, _| {
+            s.documents
+                .get_mut(s.documents.active.unwrap())
+                .unwrap()
+                .syntax = Default::default()
+        });
+        let held = hold_job(&o, &mut v);
+        v.update(|w, app| {
+            o.update(app, |s, cx| {
+                s.editor_command(ActionId::MoveToMatchingBracket, w, cx);
+                let id = s.documents.active.unwrap();
+                let doc = s.documents.get_mut(id).unwrap();
+                assert!(doc.syntax.pending_command.is_some());
+                doc.viewport.borrow_mut().reveal_caret = false;
+                doc.dirty = true; // Keep close and quit at their cancellable dialog boundary.
+                let motion = &cx
+                    .global::<crate::theme_adapter::ThemeAdapter>()
+                    .scales
+                    .motion;
+                s.input.epoch = std::time::Instant::now()
+                    - Duration::from_secs_f32(
+                        (motion.caret_blink_after_ms + motion.caret_blink_period_ms / 4.) / 1000.,
+                    );
+                assert!(!s.caret_visible(cx));
+                match boundary {
+                    "save" => s.save_document(id, cx),
+                    "open" => s.open_document(s.documents.get(id).unwrap().path.clone(), cx),
+                    "history" => {
+                        let mut target = Location::active(&s.documents).unwrap();
+                        let origin = target.clone();
+                        target.byte = 0;
+                        s.history.jumped(target, origin);
+                        s.navigate_location(Some(Direction::Back), cx);
+                        assert_eq!(s.history.target(Direction::Forward).unwrap().byte, 3);
+                    }
+                    "close" => s.close_document(id, cx),
+                    "close_group" => s.request_close_targets(vec![id], cx),
+                    "quit" => s.request_quit(cx),
+                    _ => unreachable!(),
+                }
+                assert!(
+                    s.documents.get(id).unwrap().viewport.borrow().reveal_caret,
+                    "{boundary}: caret was not revealed"
+                );
+                assert!(s.caret_visible(cx), "{boundary}: caret blink was not reset");
+                if matches!(boundary, "close" | "close_group" | "quit") {
+                    assert!(s.dialog.is_some());
+                    s.respond_dialog(Choice::Cancel, cx);
+                    assert_eq!(s.documents.active, Some(id));
+                }
+            })
+        });
+        drop(held);
+    }
+}
+
+#[gpui::test]
+fn active_save_flush_clears_the_occurrence_session(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"f(a);");
+    select(&o, &mut v, &[(1, 1)]);
+    o.update(&mut v, |s, _| {
+        s.documents
+            .get_mut(s.documents.active.unwrap())
+            .unwrap()
+            .syntax = Default::default()
+    });
+    let held = hold_job(&o, &mut v);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.editor_command(ActionId::MoveToMatchingBracket, w, cx);
+            let doc = s.documents.get_mut(s.documents.active.unwrap()).unwrap();
+            doc.selections = tempest_text::SelectionSet {
+                selections: vec![Selection { anchor: 0, head: 1 }],
+            };
+            let session = crate::state::occurrences::Session::start(
+                doc.buffer.as_ref().unwrap(),
+                &mut doc.selections,
+            )
+            .unwrap();
+            s.occurrences = Some((doc.id, doc.version, doc.selections.clone(), session));
+            assert!(s.occurrence_session().is_some());
+            s.save_document(s.documents.active.unwrap(), cx);
+            assert!(
+                s.occurrences.is_none(),
+                "save left the old occurrence session behind"
+            );
+        })
+    });
+    drop(held);
+}

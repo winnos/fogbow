@@ -12,6 +12,7 @@ impl Foundation {
         if self.dialog.is_some() || self.save_batch.is_some() || self.quit_started {
             return;
         }
+        self.flush_pending_syntax(cx);
         self.break_edit_run();
         match self.documents.request_quit() {
             QuitDecision::Ready => self.finish_quit(cx),
@@ -31,6 +32,7 @@ impl Foundation {
         self.begin_save_batch(SavePurpose::KeepOpen, cx);
     }
     fn begin_save_batch(&mut self, purpose: SavePurpose, cx: &mut Context<Self>) {
+        self.flush_pending_syntax(cx);
         let targets = match &purpose {
             SavePurpose::Close(targets) => targets.clone(),
             _ => self.documents.dirty_ids(),
@@ -50,7 +52,7 @@ impl Foundation {
                 return;
             };
             if let Some(id) = batch.pending.pop_front() {
-                self.documents.prepare_document(id);
+                self.flush_document_syntax(id, cx);
                 if !self.documents.get(id).is_some_and(|d| d.dirty) {
                     continue;
                 }

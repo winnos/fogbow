@@ -490,7 +490,21 @@ fn definition_flushes_origin_command_before_request_and_activation(cx: &mut Test
                     .pending_command
                     .is_some()
             );
+            view.documents
+                .get(origin)
+                .unwrap()
+                .viewport
+                .borrow_mut()
+                .reveal_caret = false;
             assert!(view.go_to_definition(cx));
+            assert!(
+                view.documents
+                    .get(origin)
+                    .unwrap()
+                    .viewport
+                    .borrow()
+                    .reveal_caret
+            );
             assert_eq!(
                 view.documents.get(origin).unwrap().selections,
                 tempest_text::SelectionSet::caret(3),

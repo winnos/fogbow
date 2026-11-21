@@ -111,6 +111,13 @@ pub(crate) fn read_document(
 
 impl Foundation {
     pub fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.path == path || doc.key().is_some_and(|key| key.path() == path))
+        {
+            self.flush_pending_syntax(cx);
+        }
         self.break_edit_run();
         let Some(request) = self.documents.request_open(path, None) else {
             self.ensure_active_tab_visible();
@@ -200,6 +207,7 @@ impl Foundation {
         if self.dialog.is_some() {
             return;
         }
+        self.flush_document_syntax(id, cx);
         self.sync_language_server(cx);
         if let CloseDecision::Ask(id) = self.documents.request_close(id) {
             let doc = self.documents.get(id).unwrap();
@@ -265,7 +273,7 @@ impl Foundation {
         force: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.documents.prepare_document(id);
+        self.flush_document_syntax(id, cx);
         let now = self.input_now();
         let Some(doc) = self.documents.get_mut(id) else {
             return false;
@@ -366,7 +374,7 @@ impl Foundation {
             .into_owned()
     }
     fn reload_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        self.documents.prepare_document(id);
+        self.flush_document_syntax(id, cx);
         let Some(doc) = self.documents.get_mut(id) else {
             return;
         };
