@@ -137,20 +137,13 @@ impl Composition {
                 Some(range)
             })
             .collect();
+        let conflicts = mirrored_range_conflicts(&candidates, &self.before);
         let targets: Vec<_> = candidates
             .iter()
             .enumerate()
             .filter_map(|(index, candidate)| {
                 let range = candidate.as_ref()?;
-                if index != 0
-                    && candidates.iter().enumerate().any(|(other, candidate)| {
-                        other != index
-                            && (candidate
-                                .as_ref()
-                                .is_some_and(|other| ranges_overlap(range, other))
-                                || ranges_overlap(range, &self.before.selections[other].range()))
-                    })
-                {
+                if index != 0 && conflicts[index] {
                     return own_ranges.then(|| (index, self.before.selections[index].range()));
                 }
                 Some((index, range.clone()))
@@ -283,7 +276,10 @@ impl Composition {
     }
 }
 
+#[cfg(test)]
 fn ranges_overlap(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
+    #[cfg(test)]
+    OVERLAP_CHECKS.with(|checks| checks.set(checks.get() + 1));
     if a.is_empty() && b.is_empty() {
         a.start == b.start
     } else if a.is_empty() {
@@ -312,15 +308,237 @@ fn map_offset(byte: usize, targets: &[(usize, std::ops::Range<usize>)], inserted
         .expect("mapped selection offset")
 }
 fn grapheme_boundary(buffer: &tempest_text::Buffer, byte: usize) -> bool {
-    use unicode_segmentation::UnicodeSegmentation;
-    if byte == buffer.len_bytes() {
+    use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+    if byte == 0 || byte == buffer.len_bytes() {
         return true;
     }
-    let row = buffer.byte_to_line(byte);
-    let start = buffer.line_to_byte(row);
-    buffer.line(row).is_some_and(|line| {
-        line.to_string()
-            .grapheme_indices(true)
-            .any(|(offset, _)| start + offset == byte)
-    })
+    if !buffer.is_char_boundary(byte) {
+        return false;
+    }
+    // A cursor normally needs only neighbouring characters. Supply bounded
+    // windows and request earlier context only for a cluster that needs it
+    // (for example a regional-indicator run spanning several rope chunks).
+    let window = |end: usize| {
+        let mut start = end.saturating_sub(128);
+        while !buffer.is_char_boundary(start) {
+            start += 1;
+        }
+        let text = buffer.slice(start..end).unwrap().to_string();
+        #[cfg(test)]
+        GRAPHEME_BYTES.with(|bytes| bytes.set(bytes.get() + text.len()));
+        (text, start)
+    };
+    let mut end = (byte + 4).min(buffer.len_bytes());
+    while !buffer.is_char_boundary(end) {
+        end -= 1;
+    }
+    let (text, start) = window(end);
+    let mut cursor = GraphemeCursor::new(byte, buffer.len_bytes(), true);
+    loop {
+        match cursor.is_boundary(&text, start) {
+            Ok(boundary) => return boundary,
+            Err(GraphemeIncomplete::PreContext(end)) => {
+                let (context, start) = window(end);
+                cursor.provide_context(&context, start);
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
+fn mirrored_range_conflicts(
+    candidates: &[Option<std::ops::Range<usize>>],
+    selections: &tempest_text::SelectionSet,
+) -> Vec<bool> {
+    // Closed doubled coordinates preserve the overlap rule for empty ranges:
+    // a caret overlaps a range's interior, but neither of its endpoints.
+    let bounds = |range: &std::ops::Range<usize>| {
+        if range.is_empty() {
+            (range.start as u128 * 2, range.start as u128 * 2)
+        } else {
+            (range.start as u128 * 2 + 1, range.end as u128 * 2 - 1)
+        }
+    };
+    let mut intervals = Vec::with_capacity(candidates.len() * 2);
+    let mut queries = Vec::with_capacity(candidates.len());
+    for (index, candidate) in candidates.iter().enumerate() {
+        if let Some(range) = candidate {
+            let (start, end) = bounds(range);
+            intervals.push((start, end, index));
+            queries.push((start, end, index));
+        }
+        let (start, end) = bounds(&selections.selections[index].range());
+        intervals.push((start, end, index));
+    }
+    intervals.sort_unstable_by_key(|&(start, _, _)| start);
+    queries.sort_unstable_by_key(|&(_, end, _)| end);
+    let mut next = 0;
+    let mut first: Option<(u128, usize)> = None;
+    let mut second: Option<(u128, usize)> = None;
+    let mut conflicts = vec![false; candidates.len()];
+    for (start, end, index) in queries {
+        // Sweep starts up to this query's end, retaining the two furthest
+        // endpoints with distinct owners so a query can exclude itself.
+        while next < intervals.len() && intervals[next].0 <= end {
+            let (_, upper, owner) = intervals[next];
+            #[cfg(test)]
+            OVERLAP_CHECKS.with(|checks| checks.set(checks.get() + 1));
+            if let Some((old, _)) = first.filter(|&(_, i)| i == owner) {
+                first = Some((old.max(upper), owner));
+            } else {
+                if let Some((old, _)) = second.filter(|&(_, i)| i == owner) {
+                    second = Some((old.max(upper), owner));
+                } else if second.is_none_or(|(old, _)| upper > old) {
+                    second = Some((upper, owner));
+                }
+                if second.is_some_and(|(upper, _)| first.is_none_or(|(old, _)| upper > old)) {
+                    std::mem::swap(&mut first, &mut second);
+                }
+            }
+            next += 1;
+        }
+        #[cfg(test)]
+        OVERLAP_CHECKS.with(|checks| checks.set(checks.get() + 1));
+        conflicts[index] = first
+            .filter(|&(_, owner)| owner != index)
+            .or(second.filter(|&(_, owner)| owner != index))
+            .is_some_and(|(upper, _)| upper >= start);
+    }
+    conflicts
+}
+
+#[cfg(test)]
+thread_local! {
+    static GRAPHEME_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OVERLAP_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod composition_tests {
+    use super::*;
+    use tempest_text::{Buffer, Selection, SelectionSet};
+
+    fn many_caret_commit(count: usize, line_bytes: usize) -> (usize, usize) {
+        let mut buffer = Buffer::new(&"a ".repeat(line_bytes / 2));
+        let step = line_bytes / count;
+        let mut selections = SelectionSet {
+            selections: (0..count)
+                .map(|index| Selection::caret(index * step + 1))
+                .collect(),
+        };
+        selections.selections.swap(0, count / 2);
+        selections.normalize();
+        let before = selections.clone();
+        let head = selections.selections[0].head;
+        let composition = Composition::replace(
+            &buffer,
+            &selections,
+            (InputIdentity::Document(1), 0),
+            None,
+            Some(head - 1..head),
+            "z",
+            None,
+        );
+        GRAPHEME_BYTES.with(|bytes| bytes.set(0));
+        OVERLAP_CHECKS.with(|checks| checks.set(0));
+        let tx = composition.committed_transaction(&buffer, true);
+        let work = (
+            GRAPHEME_BYTES.with(std::cell::Cell::get),
+            OVERLAP_CHECKS.with(std::cell::Cell::get),
+        );
+        tx.apply(&mut buffer, &mut selections).unwrap();
+        assert_eq!(buffer.to_string().matches('z').count(), count);
+        assert_eq!(selections, before);
+        eprintln!(
+            "{count} carets, {line_bytes} byte line: {} grapheme bytes, {} overlap checks",
+            work.0, work.1
+        );
+        work
+    }
+
+    #[test]
+    fn mirrored_commit_segments_local_context_on_a_long_line_with_many_carets() {
+        let (bytes, _) = many_caret_commit(100, 200_000);
+        assert!(bytes <= 100 * 512, "segmented {bytes} bytes for 100 carets");
+    }
+
+    #[test]
+    fn mirrored_commit_overlap_work_is_not_quadratic_in_carets() {
+        let (_, checks) = many_caret_commit(1000, 4000);
+        assert!(
+            checks <= 1000 * 12,
+            "performed {checks} overlap checks for 1000 carets"
+        );
+    }
+
+    #[test]
+    fn overlap_sweep_matches_the_range_rules_for_carets_and_selections() {
+        let ranges: Vec<_> = (0..=5)
+            .flat_map(|start| (start..=5).map(move |end| start..end))
+            .collect();
+        for a in &ranges {
+            for b in &ranges {
+                for c in &ranges {
+                    let selections = SelectionSet {
+                        selections: vec![
+                            Selection::caret(0),
+                            Selection {
+                                anchor: b.start,
+                                head: b.end,
+                            },
+                            Selection::caret(5),
+                        ],
+                    };
+                    let candidates = vec![Some(a.clone()), Some(b.clone()), Some(c.clone())];
+                    let conflicts = mirrored_range_conflicts(&candidates, &selections);
+                    for (index, range) in candidates.iter().enumerate() {
+                        let expected = candidates.iter().enumerate().any(|(other, candidate)| {
+                            other != index
+                                && (ranges_overlap(
+                                    range.as_ref().unwrap(),
+                                    candidate.as_ref().unwrap(),
+                                ) || ranges_overlap(
+                                    range.as_ref().unwrap(),
+                                    &selections.selections[other].range(),
+                                ))
+                        });
+                        assert_eq!(
+                            conflicts[index], expected,
+                            "{a:?} {b:?} {c:?}, owner {index}"
+                        );
+                    }
+                }
+            }
+        }
+        let selections = SelectionSet {
+            selections: vec![Selection::caret(3), Selection::caret(1)],
+        };
+        assert_eq!(
+            mirrored_range_conflicts(&[Some(0..4), None], &selections),
+            [true, false]
+        );
+    }
+
+    #[test]
+    fn bounded_grapheme_context_handles_clusters_across_window_edges() {
+        use unicode_segmentation::UnicodeSegmentation;
+        for text in [
+            format!("{}e\u{301}👩🏽‍💻🇻🇳क्‍षz", "x".repeat(127)),
+            format!("{}z", "🇻🇳".repeat(80)),
+        ] {
+            let buffer = Buffer::new(&text);
+            let expected: std::collections::HashSet<_> = text
+                .grapheme_indices(true)
+                .map(|(byte, _)| byte)
+                .chain([text.len()])
+                .collect();
+            for (byte, _) in text.char_indices() {
+                assert_eq!(
+                    grapheme_boundary(&buffer, byte),
+                    expected.contains(&byte),
+                    "byte {byte}"
+                );
+            }
+        }
+    }
 }
