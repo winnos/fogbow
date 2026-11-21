@@ -309,15 +309,18 @@ pub fn toggle_line_comments(
             if commented {
                 let prefix = if jsx { "{/*" } else { token };
                 let space = usize::from(line[leading + prefix.len()..].starts_with(' '));
-                changes.push(Change::new(
-                    start + leading..start + leading + prefix.len() + space,
-                    "",
-                ));
+                let mut removal = start + leading..start + leading + prefix.len() + space;
                 if jsx {
                     let end = start + line.trim_end().len();
                     let space = usize::from(line[..line.trim_end().len() - 3].ends_with(' '));
-                    changes.push(Change::new(end - 3 - space..end, ""));
+                    let suffix = end - 3 - space..end;
+                    if suffix.start <= removal.end {
+                        removal.end = suffix.end;
+                    } else {
+                        changes.push(Change::new(suffix, ""));
+                    }
                 }
+                changes.push(Change::new(removal, ""));
             } else {
                 changes.push(Change::new(
                     start + indent..start + indent,

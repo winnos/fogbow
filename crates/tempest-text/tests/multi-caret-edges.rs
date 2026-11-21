@@ -407,3 +407,17 @@ fn outdent_with_a_selection_starting_inside_the_removed_indent() {
     assert_eq!(buffer.to_string(), "ab\ncd");
     assert_eq!(selections, set(&[Selection { anchor: 0, head: 3 }]));
 }
+
+#[test]
+fn uncommenting_an_empty_jsx_comment_merges_marker_removals() {
+    for wrapper in ["{/* */}", "{/**/}", "{/*  */}"] {
+        let mut buffer = Buffer::new(&format!("  {wrapper}\n"));
+        let mut selections = SelectionSet::caret(2);
+        tempest_text::lines::toggle_line_comments(&buffer, &selections, "//", |_| true)
+            .unwrap()
+            .apply(&mut buffer, &mut selections)
+            .unwrap();
+        assert_eq!(buffer.to_string(), "  \n", "{wrapper}");
+        assert_eq!(selections, SelectionSet::caret(2));
+    }
+}

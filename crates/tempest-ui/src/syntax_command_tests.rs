@@ -1121,3 +1121,22 @@ fn action_context_building_does_not_resolve_config_identities(cx: &mut TestAppCo
         });
     }
 }
+
+#[gpui::test]
+fn cmd_slash_uncomments_an_empty_jsx_comment(cx: &mut TestAppContext) {
+    let source = "const v = <div>\n  {/* */}\n</div>;";
+    let (t, o, mut v) = setup(cx, source.as_bytes());
+    file_type(&t, &o, &mut v, "a.tsx");
+    let caret = source.find("{/*").unwrap();
+    select(&o, &mut v, &[(caret, caret)]);
+    v.simulate_keystrokes("cmd-/");
+    assert_eq!(
+        state(&o, &v),
+        (
+            "const v = <div>\n  \n</div>;".into(),
+            Selection::caret(caret)
+        )
+    );
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, source);
+}
