@@ -6,7 +6,7 @@ use tempest_text::{
 
 #[derive(Default)]
 pub struct Pairs {
-    tracks: Vec<Track>,
+    tracks: Vec<Vec<Track>>,
 }
 struct Track {
     index: usize,
@@ -71,15 +71,19 @@ impl Pairs {
     pub fn clear(&mut self) {
         self.tracks.clear();
     }
+    fn retain(&mut self, mut keep: impl FnMut(&mut Track) -> bool) {
+        for tracks in &mut self.tracks {
+            tracks.retain_mut(&mut keep);
+        }
+    }
     pub fn observe(&mut self, selections: &SelectionSet) {
-        self.tracks
-            .retain(|t| selections.selections.get(t.index) == Some(&t.expected));
+        self.retain(|t| selections.selections.get(t.index) == Some(&t.expected));
     }
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
         for record in records {
             self.observe(&record.selections_before);
             for edit in &record.edits {
-                self.tracks.retain_mut(|t| {
+                self.retain(|t| {
                     if edit.old_range.contains(&t.open) || edit.old_range.contains(&t.close) {
                         return false;
                     }
@@ -95,7 +99,7 @@ impl Pairs {
                     true
                 });
             }
-            self.tracks.retain_mut(|t| {
+            self.retain(|t| {
                 let Some(selection) = record.selections_after.selections.get(t.index) else {
                     return false;
                 };
@@ -105,7 +109,9 @@ impl Pairs {
         }
     }
     fn tracked(&self, index: usize, selection: Selection) -> Option<&Track> {
-        self.tracks.iter().rev().find(|t| {
+        self.tracks.get(index)?.iter().rev().find(|t| {
+            #[cfg(test)]
+            TRACK_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
             t.index == index
                 && t.expected == selection
                 && selection.is_empty()
@@ -133,7 +139,7 @@ impl Pairs {
             }
         });
         let mut added = Vec::new();
-        let mut consumed = Vec::new();
+        let mut consumed = std::collections::HashSet::new();
         let mut wrapped = false;
         let replacements: Vec<_> = selections
             .selections
@@ -141,7 +147,7 @@ impl Pairs {
             .enumerate()
             .map(|(index, &s)| {
                 if self.tracked(index, s).is_some() && next(buffer, s.head) == Some(ch) {
-                    consumed.push(index);
+                    consumed.insert(index);
                     return Replacement {
                         range: s.head..s.head + ch.len_utf8(),
                         text: ch.to_string(),
@@ -201,8 +207,7 @@ impl Pairs {
                 .slice(c.range.clone())
                 .is_ok_and(|s| s.chunks().flat_map(str::bytes).eq(c.text().bytes()))
         });
-        self.tracks
-            .retain(|t| !consumed.contains(&t.index) || t.close != t.expected.head);
+        self.retain(|t| !consumed.contains(&t.index) || t.close != t.expected.head);
         Some((tx, positions))
     }
     pub fn inserted(&mut self, selections: &SelectionSet, positions: Vec<usize>) {
@@ -211,7 +216,10 @@ impl Pairs {
             if !expected.is_empty() || !positions.contains(&expected.head) {
                 continue;
             }
-            self.tracks.push(Track {
+            if self.tracks.len() <= index {
+                self.tracks.resize_with(index + 1, Vec::new);
+            }
+            self.tracks[index].push(Track {
                 index,
                 expected,
                 open: expected.head - 1,
@@ -261,7 +269,7 @@ impl Pairs {
         spaces: bool,
     ) -> Option<Transaction> {
         self.observe(selections);
-        let skipped: Vec<_> = selections
+        let skipped: std::collections::HashSet<_> = selections
             .selections
             .iter()
             .enumerate()
@@ -299,11 +307,15 @@ impl Pairs {
                 .sum();
             after.selections[*index] = Selection::caret(head.checked_add_signed(delta)? + 1);
         }
-        self.tracks
-            .retain(|t| !skipped.contains(&t.index) || t.close != t.expected.head);
+        self.retain(|t| !skipped.contains(&t.index) || t.close != t.expected.head);
         after.normalize();
         Some(Transaction::new(changes, selections.clone(), after))
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TRACK_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -340,5 +352,55 @@ mod tests {
             selections.selections,
             vec![Selection::caret(6), Selection::caret(2)]
         );
+    }
+
+    #[test]
+    fn pair_lookup_only_visits_tracks_owned_by_the_caret() {
+        let count = 1000;
+        let mut buffer = Buffer::new(&"\n".repeat(count - 1));
+        let mut selections = SelectionSet {
+            selections: (0..count).map(Selection::caret).collect(),
+        };
+        let mut pairs = Pairs::default();
+        for _ in 0..3 {
+            let (tx, added) = pairs
+                .typed(&buffer, &selections, '(', true, true, true)
+                .unwrap();
+            let record = tx.apply(&mut buffer, &mut selections).unwrap();
+            pairs.edited(&[record]);
+            pairs.inserted(&selections, added);
+        }
+        for operation in ["type-over", "backspace", "tab"] {
+            TRACK_LOOKUPS.with(|lookups| lookups.set(0));
+            let tx = match operation {
+                "type-over" => {
+                    pairs
+                        .typed(&buffer, &selections, ')', true, true, true)
+                        .unwrap()
+                        .0
+                }
+                "backspace" => pairs.backspace(&buffer, &selections).unwrap(),
+                "tab" => pairs.tab(&buffer, &selections, 4, true).unwrap(),
+                _ => unreachable!(),
+            };
+            let lookups = TRACK_LOOKUPS.with(std::cell::Cell::get);
+            eprintln!("{operation}, {count} carets: {lookups} track comparisons");
+            assert!(
+                lookups <= count * 3,
+                "{operation}: {lookups} track comparisons"
+            );
+            if operation == "backspace" {
+                assert_eq!(tx.changes.len(), count);
+            } else {
+                assert!(tx.changes.is_empty());
+            }
+            // Restore the consumed inner tracks before measuring the next operation.
+            if operation != "backspace" {
+                pairs.inserted(
+                    &selections,
+                    selections.selections.iter().map(|s| s.head).collect(),
+                );
+            }
+        }
     }
 }
