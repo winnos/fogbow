@@ -227,7 +227,20 @@ impl Foundation {
     ) -> Self {
         let mut view = Self::new(window, cx);
         view.config_comment_paths = Some(tempest_syntax::CommentConfigPaths::new(&directory));
-        view.config_directory = Some(directory);
+        view.config_directory = Some(directory.clone());
+        let identities = cx
+            .background_executor()
+            .spawn(async move { tempest_syntax::CommentConfigPaths::resolve(&directory) });
+        cx.spawn(async move |this, cx| {
+            let paths = identities.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.config_directory.as_deref() == Some(paths.directory()) {
+                    this.config_comment_paths = Some(paths);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
         view.keymap_error = actions::keymap_error(cx);
         view.apply_settings(settings, cx);
         view.watch_settings(cx);
@@ -242,21 +255,29 @@ impl Foundation {
         };
         let (sender, mut receiver) = futures::channel::mpsc::unbounded();
         let watched_directory = directory.clone();
-        let watcher = ConfigWatcher::new(&directory, move |event| match event {
-            Ok(files) => {
-                let settings = files
-                    .contains(&ConfigFile::Settings)
-                    .then(|| read_settings(&watched_directory));
-                let keymap = files
-                    .contains(&ConfigFile::Keymap)
-                    .then(|| read_keymap(&watched_directory));
-                let paths = tempest_syntax::CommentConfigPaths::resolve(&watched_directory);
-                let _ = sender.unbounded_send((settings, keymap, None, Some(paths)));
-            }
-            Err(error) => {
-                let _ = sender.unbounded_send((None, None, Some(error), None));
-            }
-        });
+        let identity_sender = sender.clone();
+        let watcher = ConfigWatcher::with_identity_poll(
+            &directory,
+            move |event| match event {
+                Ok(files) => {
+                    let settings = files
+                        .contains(&ConfigFile::Settings)
+                        .then(|| read_settings(&watched_directory));
+                    let keymap = files
+                        .contains(&ConfigFile::Keymap)
+                        .then(|| read_keymap(&watched_directory));
+                    let paths = tempest_syntax::CommentConfigPaths::resolve(&watched_directory);
+                    let _ = sender.unbounded_send((settings, keymap, None, Some(paths)));
+                }
+                Err(error) => {
+                    let _ = sender.unbounded_send((None, None, Some(error), None));
+                }
+            },
+            move |directory| {
+                let paths = tempest_syntax::CommentConfigPaths::resolve(directory);
+                let _ = identity_sender.unbounded_send((None, None, None, Some(paths)));
+            },
+        );
         match watcher {
             Ok(watcher) => self.config_watcher = Some(watcher),
             Err(error) => {
@@ -1895,3 +1916,42 @@ mod keymap_tests;
 #[cfg(test)]
 #[path = "zoom_tests.rs"]
 mod zoom_tests;
+
+#[cfg(test)]
+mod config_identity_tests {
+    use super::Foundation;
+    use crate::{state::theme::Appearance, theme_adapter::ThemeAdapter};
+    use gpui::TestAppContext;
+    #[gpui::test]
+    fn initial_config_identity_does_not_depend_on_watcher_delivery(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("config");
+        std::fs::create_dir(&directory).unwrap();
+        let target = temp.path().join("custom.json");
+        std::fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, directory.join("settings.json")).unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::with_settings(window, cx, directory, Ok(Default::default()));
+            // Disable watcher delivery before the executor runs, as when registration fails.
+            view.config_watcher = None;
+            view._config_watch_task = None;
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        cx.run_until_parked();
+        owner.read_with(cx, |view, _| {
+            assert!(
+                tempest_syntax::comment_tokens_for_path(
+                    target.canonicalize().unwrap(),
+                    view.config_comment_paths.as_ref()
+                )
+                .is_some()
+            );
+        });
+    }
+}

@@ -43,7 +43,16 @@ impl ConfigWatcher {
     /// status note after that snapshot, so defaults apply without hiding the note.
     pub fn new(
         directory: &Path,
+        reload: impl FnMut(notify::Result<Vec<ConfigFile>>) + Send + 'static,
+    ) -> notify::Result<Self> {
+        Self::with_identity_poll(directory, reload, |_| {})
+    }
+
+    /// Identity refreshes include the original directory alias on every poll.
+    pub fn with_identity_poll(
+        directory: &Path,
         mut reload: impl FnMut(notify::Result<Vec<ConfigFile>>) + Send + 'static,
+        mut refresh_identity: impl FnMut(&Path) + Send + 'static,
     ) -> notify::Result<Self> {
         let directory = directory.to_owned();
         let (sender, receiver) = mpsc::channel();
@@ -51,6 +60,7 @@ impl ConfigWatcher {
         thread::Builder::new()
             .name("config-watch".into())
             .spawn(move || {
+                let alias = directory.clone();
                 let setup = (|| -> notify::Result<_> {
                     std::fs::create_dir_all(&directory)?;
                     let directory = directory.canonicalize()?;
@@ -90,6 +100,7 @@ impl ConfigWatcher {
                         {
                             pending.get_or_insert(now + DEBOUNCE);
                         }
+                        refresh_identity(&alias);
                         next_poll = now + POLL;
                     }
                     if pending.is_some_and(|deadline| now >= deadline) {

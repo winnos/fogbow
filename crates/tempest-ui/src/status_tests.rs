@@ -669,3 +669,44 @@ fn config_comment_identity_refreshes_when_the_settings_symlink_is_retargeted(
     wait_for_settings(&owner, &mut v, |view| view.settings.font_size == 20);
     assert_eq!(identities(&owner, &mut v), [false, true]);
 }
+
+#[gpui::test]
+fn config_directory_alias_refreshes_comment_identity(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("first");
+    let second = temp.path().join("second");
+    for directory in [&first, &second] {
+        std::fs::create_dir(directory).unwrap();
+        std::fs::write(directory.join("settings.json"), "{}").unwrap();
+    }
+    let alias = temp.path().join("config");
+    std::os::unix::fs::symlink(&first, &alias).unwrap();
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_global(crate::theme_adapter::ThemeAdapter::new(
+            crate::state::theme::Appearance::Dark,
+        ));
+        crate::theme_adapter::register_fonts(app);
+    });
+    let window = cx.add_window(|window, cx| {
+        crate::foundation::Foundation::with_settings(
+            window,
+            cx,
+            alias.clone(),
+            Ok(Default::default()),
+        )
+    });
+    let owner = window.root(cx).unwrap();
+    let mut v = gpui::VisualTestContext::from_window(window.into(), cx);
+    let old = first.join("settings.json").canonicalize().unwrap();
+    let new = second.join("settings.json").canonicalize().unwrap();
+    let enabled = |view: &crate::foundation::Foundation, path: &std::path::Path| {
+        tempest_syntax::comment_tokens_for_path(path, view.config_comment_paths.as_ref()).is_some()
+    };
+    wait_for_settings(&owner, &mut v, |view| enabled(view, &old));
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&second, &alias).unwrap();
+    wait_for_settings(&owner, &mut v, |view| enabled(view, &new));
+    owner.read_with(&v, |view, _| assert!(!enabled(view, &old)));
+}
