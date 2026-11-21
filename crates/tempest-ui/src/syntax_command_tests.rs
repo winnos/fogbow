@@ -1851,6 +1851,12 @@ fn history_switch_flushes_origin_before_activation(cx: &mut TestAppContext) {
                     .pending_command
                     .is_some()
             );
+            s.documents
+                .get(second)
+                .unwrap()
+                .viewport
+                .borrow_mut()
+                .reveal_caret = false;
             s.navigate_history(Direction::Back, w, cx);
             assert_eq!(s.documents.active, Some(first));
             let doc = s.documents.get(second).unwrap();
@@ -1864,9 +1870,51 @@ fn history_switch_flushes_origin_before_activation(cx: &mut TestAppContext) {
                 Selection::caret(3),
                 "origin pending command did not run at tab-switch flush"
             );
+            assert!(
+                doc.viewport.borrow().reveal_caret,
+                "history did not finalize the origin window state"
+            );
         })
     });
     drop(held);
+}
+
+#[gpui::test]
+fn history_without_a_target_flushes_pending_window_state(cx: &mut TestAppContext) {
+    use crate::state::navigation::Direction;
+    for direction in [Some(Direction::Back), Some(Direction::Forward), None] {
+        let (_t, o, mut v) = setup(cx, b"f(a);");
+        select(&o, &mut v, &[(1, 1)]);
+        o.update(&mut v, |s, _| {
+            s.documents
+                .get_mut(s.documents.active.unwrap())
+                .unwrap()
+                .syntax = Default::default()
+        });
+        let held = hold_job(&o, &mut v);
+        v.update(|w, app| {
+            o.update(app, |s, cx| {
+                s.editor_command(ActionId::MoveToMatchingBracket, w, cx);
+                let id = s.documents.active.unwrap();
+                let doc = s.documents.get(id).unwrap();
+                assert!(doc.syntax.pending_command.is_some());
+                doc.viewport.borrow_mut().reveal_caret = false;
+                assert!(s.history.target(Direction::Back).is_none());
+                assert!(s.history.target(Direction::Forward).is_none());
+                assert!(s.history.edit_target().is_none());
+                s.navigate_location(direction, cx);
+                let doc = s.documents.get(id).unwrap();
+                assert_eq!(s.documents.active, Some(id));
+                assert!(doc.syntax.pending_command.is_none());
+                assert_eq!(doc.selections.selections[0], Selection::caret(3));
+                assert!(
+                    doc.viewport.borrow().reveal_caret,
+                    "history with no target did not finalize window state"
+                );
+            })
+        });
+        drop(held);
+    }
 }
 
 #[gpui::test]
@@ -1979,7 +2027,15 @@ fn active_lifecycle_flush_reveals_and_resets_the_caret(cx: &mut TestAppContext) 
         dialog::Choice,
         navigation::{Direction, Location},
     };
-    for boundary in ["save", "open", "history", "close", "close_group", "quit"] {
+    for boundary in [
+        "save",
+        "save_all",
+        "open",
+        "history",
+        "close",
+        "close_group",
+        "quit",
+    ] {
         let (_t, o, mut v) = setup(cx, b"f(a);");
         select(&o, &mut v, &[(1, 1)]);
         o.update(&mut v, |s, _| {
@@ -2008,6 +2064,7 @@ fn active_lifecycle_flush_reveals_and_resets_the_caret(cx: &mut TestAppContext) 
                 assert!(!s.caret_visible(cx));
                 match boundary {
                     "save" => s.save_document(id, cx),
+                    "save_all" => s.save_all(cx),
                     "open" => s.open_document(s.documents.get(id).unwrap().path.clone(), cx),
                     "history" => {
                         let mut target = Location::active(&s.documents).unwrap();
