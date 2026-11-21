@@ -11,6 +11,11 @@ pub enum Step {
     Switcher,
     MultiCaret,
     Occurrences,
+    FindBar,
+    Replace,
+    FindNoResults,
+    FindInvalidRegex,
+    FindInSelection,
     LargeFile,
     HoverBack,
     MainTree,
@@ -38,6 +43,66 @@ pub struct Scene {
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "find-bar",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::FindBar,
+        ],
+    },
+    Scene {
+        name: "replace",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Replace,
+        ],
+    },
+    Scene {
+        name: "find-no-results",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::FindNoResults,
+        ],
+    },
+    Scene {
+        name: "find-invalid-regex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::FindInvalidRegex,
+        ],
+    },
+    Scene {
+        name: "find-in-selection",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::FindInSelection,
+        ],
+    },
     Scene {
         name: "multi-caret",
         tree_required: true,

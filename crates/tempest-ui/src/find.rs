@@ -43,6 +43,109 @@ find_actions! {
 }
 
 impl Foundation {
+    pub fn arrange_find(
+        &mut self,
+        step: crate::state::scenes::Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::scenes::Step;
+        self.flush_pending_syntax(cx);
+        self.commit_composition();
+        let doc = self.documents.active().expect("scene document");
+        let buffer = doc.buffer.as_ref().expect("scene buffer");
+        let range = match step {
+            Step::Replace => buffer.line_to_byte(19)..buffer.line_to_byte(19),
+            Step::FindInSelection => buffer.line_to_byte(17)..buffer.line_to_byte(34),
+            _ => buffer.line_to_byte(4)..buffer.line_to_byte(4),
+        };
+        let id = doc.id;
+        self.documents.get_mut(id).unwrap().selections = SelectionSet {
+            selections: vec![Selection {
+                anchor: range.start,
+                head: range.end,
+            }],
+        };
+        if step == Step::Replace {
+            self.open_replace(window, cx);
+        } else {
+            self.open_find(window, cx);
+        }
+        if step == Step::FindInvalidRegex {
+            self.toggle_find_regex(window, cx);
+        }
+        let query = match step {
+            Step::FindBar => "session",
+            Step::Replace => "cached",
+            Step::FindNoResults => "sesion",
+            Step::FindInvalidRegex => r"(?<=this\.)options",
+            Step::FindInSelection => "this",
+            _ => unreachable!("find scene step"),
+        };
+        self.replace_text_in_range(None, query, window, cx);
+        // Establish the active document before capturing its selection as scope.
+        self.sync_find(window, cx);
+        if step == Step::FindInSelection {
+            self.toggle_find_scope(window, cx);
+            self.sync_find(window, cx);
+        }
+        if step == Step::Replace {
+            self.focus_find_field(Field::Replace, window, cx);
+            self.replace_text_in_range(None, "entry", window, cx);
+        }
+    }
+
+    pub fn arrange_find_ready(
+        &mut self,
+        step: crate::state::scenes::Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::scenes::Step;
+        let Some(key) = self.wanted_find_key() else {
+            return false;
+        };
+        let bar = self.find.as_ref().unwrap();
+        if bar.last_applied.as_ref() != Some(&key)
+            || bar.requests.running.is_some()
+            || bar.requests.queued.is_some()
+        {
+            return false;
+        }
+        if step == Step::FindInSelection
+            && matches!(
+                bar.counter,
+                Counter::Count {
+                    current: Some(1),
+                    total: 4,
+                    capped: false
+                }
+            )
+        {
+            self.find_next(window, cx);
+        }
+        if step == Step::Replace {
+            let doc = self.documents.active().unwrap();
+            if let Some(current) = doc.find.current.clone()
+                && doc.selections.selections[0].range() != current
+            {
+                self.select_find_match(current, cx);
+                window.notify_text_input_changed(&self.focus_handle);
+            }
+        }
+        let bar = self.find.as_ref().unwrap();
+        match step {
+            Step::FindBar => bar.counter.text() == "3 of 12",
+            Step::Replace => bar.counter.text() == "2 of 3",
+            Step::FindNoResults => bar.counter == Counter::NoResults,
+            Step::FindInvalidRegex => {
+                bar.counter == Counter::Invalid("Look-around is not supported".into())
+            }
+            Step::FindInSelection => bar.counter.text() == "2 of 4",
+            _ => false,
+        }
+    }
+
     fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !ActionId::ReplaceAll
             .spec()

@@ -78,7 +78,8 @@ pub fn start(
             }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
-            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let find_ready = find_step(scene).is_none_or(|step| overlays_arranged && cx.update(|window, cx| view.update(cx, |view, cx| view.arrange_find_ready(step, window, cx))).unwrap_or(false));
+            let arranged = steps_arranged && find_ready && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
@@ -111,6 +112,11 @@ fn arrange(
             continue;
         }
         match step {
+            Step::FindBar
+            | Step::Replace
+            | Step::FindNoResults
+            | Step::FindInvalidRegex
+            | Step::FindInSelection => view.arrange_find(*step, window, cx),
             Step::MultiCaret => view.arrange_multi_caret(cx),
             Step::Occurrences => view.arrange_occurrences(window, cx),
             Step::SettingsError => view.arrange_settings_error(cx),
@@ -145,6 +151,20 @@ fn arrange(
             Step::ShowSpecimen => view.show_specimen(cx),
         }
     }
+}
+
+fn find_step(scene: &tempest_ui::state::scenes::Scene) -> Option<tempest_ui::state::scenes::Step> {
+    use tempest_ui::state::scenes::Step;
+    scene.steps.iter().copied().find(|step| {
+        matches!(
+            step,
+            Step::FindBar
+                | Step::Replace
+                | Step::FindNoResults
+                | Step::FindInvalidRegex
+                | Step::FindInSelection
+        )
+    })
 }
 
 fn features_picker(scene: &tempest_ui::state::scenes::Scene) -> bool {
@@ -182,6 +202,115 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[gpui::test]
+    fn find_scenes_wait_for_applied_results_and_arrange_the_mock_state(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler;
+        use tempest_ui::{foundation::Foundation, state::theme::Appearance, theme_adapter};
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let source = include_str!("../../../fixtures/ts-sample/src/session/store.ts");
+        let path = directory.path().join("store.ts");
+        std::fs::write(&path, source).unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(cx);
+            cx.bind_keys(tempest_ui::actions::key_bindings(cx));
+        });
+        for name in [
+            "find-bar",
+            "replace",
+            "find-no-results",
+            "find-invalid-regex",
+            "find-in-selection",
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            let step = find_step(scene).expect("find scene step");
+            assert!(features_main(scene));
+            assert!(!base_step(&step));
+            let window = cx.add_window(|window, cx| {
+                let mut view = Foundation::new(window, cx);
+                view.open_document(path.clone(), cx);
+                view.focus_editor(window, cx);
+                view
+            });
+            let view = window.root(cx).unwrap();
+            cx.run_until_parked();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    assert!(!view.arrange_find_ready(step, window, cx));
+                    view.arrange_find(step, window, cx);
+                    assert!(
+                        !view.arrange_find_ready(step, window, cx),
+                        "{name}: results have not applied"
+                    );
+                })
+            });
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    assert!(view.arrange_find_ready(step, window, cx), "{name}");
+                    assert!(
+                        view.arrange_find_ready(step, window, cx),
+                        "{name}: repeat readiness must not navigate again"
+                    );
+                })
+            });
+            if name == "find-bar" {
+                visual.simulate_keystrokes("cmd-a");
+                visual.simulate_input("session");
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    view.update(cx, |view, cx| {
+                        assert_eq!(
+                            view.text_for_range(0..usize::MAX, &mut None, window, cx)
+                                .as_deref(),
+                            Some("session")
+                        );
+                        assert!(view.arrange_find_ready(step, window, cx));
+                        view.replace_and_mark_text_in_range(None, "x", None, window, cx);
+                        assert!(
+                            !view.arrange_find_ready(step, window, cx),
+                            "old count cannot make a new query ready"
+                        );
+                    })
+                });
+            }
+            visual.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    // The platform handler resolves to the focused field until
+                    // focus returns to the editor; inspect document selections there.
+                    view.focus_editor(window, cx);
+                    let selection = view.selected_text_range(false, window, cx).unwrap().range;
+                    match name {
+                        "replace" => {
+                            let start = source.find("if (cached)").unwrap() + "if (".len();
+                            assert_eq!(selection, start..start + "cached".len());
+                        }
+                        "find-in-selection" => {
+                            let start = source.find("this.options.retries").unwrap();
+                            assert_eq!(selection, start..start + "this".len());
+                        }
+                        _ => {
+                            let start = source.find("/** Default").unwrap();
+                            assert_eq!(selection, start..start);
+                        }
+                    }
+                })
+            });
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("find-bar").is_some());
+            assert!(visual.debug_bounds("find-counter").is_some());
+            assert_eq!(
+                visual.debug_bounds("replace-row").is_some(),
+                name == "replace"
+            );
+        }
+    }
+
     #[gpui::test]
     fn caret_scenes_require_their_arranged_selection_state(cx: &mut gpui::TestAppContext) {
         use gpui::EntityInputHandler;
