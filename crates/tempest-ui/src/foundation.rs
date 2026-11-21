@@ -76,6 +76,8 @@ pub struct Foundation {
     pub(crate) input: crate::input::EditorInput,
     pub(crate) line_input: Option<crate::state::line_input::LineInput>,
     pub(crate) find: Option<crate::state::find::FindBar>,
+    #[cfg(test)]
+    pub(crate) find_gate: Option<crate::find::FindGate>,
     pub(crate) focus_handle: FocusHandle,
     specimen: bool,
     font_sample_recorded: bool,
@@ -157,6 +159,8 @@ impl Foundation {
             input: Default::default(),
             line_input: None,
             find: None,
+            #[cfg(test)]
+            find_gate: None,
             focus_handle,
             specimen: false,
             font_sample_recorded: false,

@@ -31,6 +31,51 @@ pub(crate) struct EditorElement {
     marked: Option<std::ops::Range<usize>>,
     syntax: Arc<Vec<tempest_syntax::Span>>,
     diagnostics: Arc<Vec<crate::state::diagnostics::Diagnostic>>,
+    find: Option<FindPaint>,
+}
+struct FindPaint {
+    ranges: Arc<Vec<std::ops::Range<usize>>>,
+    current: Option<std::ops::Range<usize>>,
+    scope: Vec<std::ops::Range<usize>>,
+    preview: Option<tempest_text::AppliedTransaction>,
+    reveal: bool,
+}
+impl FindPaint {
+    fn visible(&self, bytes: std::ops::Range<usize>) -> crate::state::find::Marks {
+        let mut source = bytes.clone();
+        if let Some(record) = &self.preview {
+            for edit in record.edits.iter().rev() {
+                let inverse = |byte: usize, end: bool| {
+                    if byte < edit.new_range.start {
+                        byte
+                    } else if byte <= edit.new_range.end {
+                        if end {
+                            edit.old_range.end
+                        } else {
+                            edit.old_range.start
+                        }
+                    } else {
+                        byte - edit.new_range.len() + edit.old_range.len()
+                    }
+                };
+                source = inverse(source.start, false)..inverse(source.end, true);
+            }
+        }
+        let first = self
+            .ranges
+            .partition_point(|range| range.end < source.start);
+        let last = self
+            .ranges
+            .partition_point(|range| range.start < source.end);
+        let mut marks = crate::state::find::Marks::default();
+        marks.ranges = Arc::new(self.ranges[first..last.max(first)].to_vec());
+        marks.current = self.current.clone();
+        marks.scope = self.scope.clone();
+        if let Some(record) = &self.preview {
+            marks.edited(std::slice::from_ref(record));
+        }
+        marks
+    }
 }
 #[derive(Clone)]
 struct TextSegment {
@@ -100,6 +145,7 @@ pub(crate) struct Layout {
     line_height: f32,
     top: f32,
     coloured: bool,
+    match_min_width: f32,
 }
 // The normalized secondary tail is ordered and disjoint, so skip offscreen
 // selections with two binary searches instead of walking the entire set.
@@ -124,12 +170,49 @@ fn line_number_ink(row: usize, primary_row: usize, a: &ThemeAdapter) -> Hsla {
         a.theme.color.editor_line_number
     })
 }
+
+fn find_bounds(
+    range: &std::ops::Range<usize>,
+    row: &Row,
+    buffer: &Buffer,
+    viewport: &Viewport,
+    layout: &Layout,
+    bounds: Bounds<Pixels>,
+    text_left: Pixels,
+) -> Option<Bounds<Pixels>> {
+    let end = buffer.line_to_byte(row.index + 1);
+    if (range.start >= end && !(range.is_empty() && range.start == row.start && row.len == 0))
+        || range.end < row.start
+        || (!range.is_empty() && range.end == row.start)
+    {
+        return None;
+    }
+    let left = row.x_for_byte(range.start.saturating_sub(row.start).min(row.len));
+    let right = if range.end >= end && row.index + 1 < buffer.line_count() {
+        viewport.width + viewport.x
+    } else {
+        row.x_for_byte(range.end.saturating_sub(row.start).min(row.len))
+    };
+    Some(Bounds::new(
+        point(
+            text_left + length(left - viewport.x),
+            bounds.origin.y
+                + length(layout.top + row.index as f32 * layout.line_height - viewport.y),
+        ),
+        size(
+            length((right - left).max(layout.match_min_width)),
+            length(layout.line_height),
+        ),
+    ))
+}
+
 impl Foundation {
     pub(crate) fn editor(&self, focused: bool, cx: &Context<Self>) -> Option<EditorElement> {
         let doc = self.documents.active()?;
         let (buffer, selections) = self.visible_snapshot()?;
         let mut syntax = doc.syntax.spans.clone();
         let mut diagnostics = doc.diagnostics.entries.clone();
+        let mut find_preview = None;
         if let Some(composition) = self.composition() {
             let mut original = doc.buffer.as_ref()?.snapshot();
             let mut selections = doc.selections.clone();
@@ -138,6 +221,7 @@ impl Foundation {
                 .apply(&mut original, &mut selections)
             {
                 tempest_syntax::shift_spans(Arc::make_mut(&mut syntax), &record);
+                find_preview = Some(record.clone());
                 let mut preview = crate::state::diagnostics::Diagnostics {
                     entries: diagnostics,
                 };
@@ -164,6 +248,13 @@ impl Foundation {
                 .map(|c| c.range.start..c.range.start + c.text.len()),
             syntax,
             diagnostics,
+            find: self.find_open().then(|| FindPaint {
+                ranges: doc.find.ranges.clone(),
+                current: doc.find.current.clone(),
+                scope: doc.find.scope.clone(),
+                preview: find_preview,
+                reveal: self.find.as_ref().unwrap().reveal_current.replace(false),
+            }),
         })
     }
     pub fn reveal_longest_line(&mut self, cx: &mut Context<Self>) {
@@ -609,6 +700,7 @@ impl Element for EditorElement {
         let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
         let line_height = s.typography.code_md.line;
+        let match_min_width = s.border.indicator;
         let cell: f32 = shape("0".into(), color(a.theme.color.text_primary), a, window)
             .width()
             .into();
@@ -638,6 +730,18 @@ impl Element for EditorElement {
             let x = position_x(&self.buffer, selection.head, cell, &mut v, a, window);
             v.content_width = v.content_width.max(x + line_height);
             v.reveal(x, caret_row as f32 * line_height, line_height);
+        }
+        if let Some(find) = &self.find
+            && find.reveal
+            && let Some(current) = &find.current
+        {
+            let x = position_x(&self.buffer, current.start, cell, &mut v, a, window);
+            v.content_width = v.content_width.max(x + line_height);
+            v.reveal(
+                x,
+                self.buffer.byte_to_line(current.start) as f32 * line_height,
+                line_height,
+            );
         }
         v.visible = visible_lines(v.y, v.height, line_height, self.buffer.line_count());
         let row_diagnostics = crate::state::diagnostics::visible_diagnostics(
@@ -749,6 +853,7 @@ impl Element for EditorElement {
             line_height,
             top,
             coloured,
+            match_min_width,
         }
     }
     fn paint(
@@ -808,6 +913,52 @@ impl Element for EditorElement {
                         let bytes = layout.rows.first().map_or(0, |r| r.start)
                             ..layout.rows.last().map_or(0, |r| r.start + r.len + 1);
                         let visible = visible_selections(&self.selections, bytes.clone());
+                        let find = self.find.as_ref().map(|find| find.visible(bytes.clone()));
+                        if let Some(find) = &find {
+                            for (ranges, ink) in [
+                                (find.scope.as_slice(), c.editor_find_scope),
+                                (find.ranges.as_slice(), c.editor_find_match),
+                            ] {
+                                for range in ranges {
+                                    if ink == c.editor_find_match
+                                        && find.current.as_ref() == Some(range)
+                                    {
+                                        continue;
+                                    }
+                                    for row in &layout.rows {
+                                        if let Some(rect) = find_bounds(
+                                            range,
+                                            row,
+                                            &self.buffer,
+                                            &v,
+                                            layout,
+                                            bounds,
+                                            text_left,
+                                        ) {
+                                            window.paint_quad(fill(rect, color(ink)));
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(current) = &find.current {
+                                for row in &layout.rows {
+                                    if let Some(rect) = find_bounds(
+                                        current,
+                                        row,
+                                        &self.buffer,
+                                        &v,
+                                        layout,
+                                        bounds,
+                                        text_left,
+                                    ) {
+                                        window.paint_quad(fill(
+                                            rect,
+                                            color(c.editor_find_match_current),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                         let occurrences =
                             self.occurrences.as_ref().map_or_else(Vec::new, |session| {
                                 session.visible_matches(&self.buffer, bytes, &self.selections)
@@ -871,6 +1022,31 @@ impl Element for EditorElement {
                                         color(border_color),
                                         BorderStyle::Solid,
                                     ));
+                                }
+                            }
+                        }
+                        if let Some(find) = &find
+                            && let Some(current) = &find.current
+                        {
+                            for row in &layout.rows {
+                                if let Some(rect) = find_bounds(
+                                    current,
+                                    row,
+                                    &self.buffer,
+                                    &v,
+                                    layout,
+                                    bounds,
+                                    text_left,
+                                ) {
+                                    window.paint_quad(
+                                        outline(
+                                            rect,
+                                            color(c.editor_find_match_current_border),
+                                            BorderStyle::Solid,
+                                        )
+                                        .border_widths(length(s.border.hairline))
+                                        .corner_radii(length(s.radius.xs)),
+                                    );
                                 }
                             }
                         }

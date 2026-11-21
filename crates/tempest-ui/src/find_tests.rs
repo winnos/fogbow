@@ -5,8 +5,8 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{
-    AppContext, Bounds, ClipboardItem, Entity, EntityInputHandler, Modifiers, TestAppContext,
-    VisualTestContext, point, size,
+    AppContext, Bounds, ClipboardItem, Entity, EntityInputHandler, Modifiers, Styled,
+    TestAppContext, VisualTestContext, point, size,
 };
 use tempest_text::{Selection, SelectionSet};
 
@@ -453,4 +453,494 @@ fn cmd_d_does_nothing_while_the_find_field_has_focus(cx: &mut TestAppContext) {
     v.simulate_keystrokes("cmd-d");
     assert_eq!(selections(&o, &v), before);
     assert_eq!(query(&o, &v), "word");
+}
+
+fn set_query(v: &mut VisualTestContext, text: &str) {
+    v.simulate_keystrokes("cmd-a");
+    if text.is_empty() {
+        v.simulate_keystrokes("backspace");
+    } else {
+        v.simulate_input(text);
+    }
+    v.run_until_parked();
+}
+fn matches(o: &Entity<Foundation>, v: &VisualTestContext) -> Vec<std::ops::Range<usize>> {
+    o.read_with(v, |s, _| {
+        s.documents.active().unwrap().find.ranges.as_ref().clone()
+    })
+}
+fn counter(o: &Entity<Foundation>, v: &VisualTestContext) -> String {
+    o.read_with(v, |s, _| s.find.as_ref().unwrap().counter.text())
+}
+fn hold_find(
+    o: &Entity<Foundation>,
+    v: &mut VisualTestContext,
+) -> (
+    futures::channel::oneshot::Sender<()>,
+    std::rc::Rc<std::cell::Cell<bool>>,
+) {
+    let (tx, rx) = futures::channel::oneshot::channel();
+    let ready = std::rc::Rc::new(std::cell::Cell::new(false));
+    o.update(v, |s, _| s.find_gate = Some((rx, ready.clone())));
+    (tx, ready)
+}
+fn find_fills(v: &mut VisualTestContext) -> (usize, usize) {
+    v.update(|w, cx| {
+        let c = &cx.global::<ThemeAdapter>().theme.color;
+        (
+            w.painted_quads()
+                .iter()
+                .filter(|q| q.background == color(c.editor_find_match).into())
+                .count(),
+            w.painted_quads()
+                .iter()
+                .filter(|q| q.background == color(c.editor_find_match_current).into())
+                .count(),
+        )
+    })
+}
+#[gpui::test]
+fn typing_a_query_highlights_every_visible_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    set_query(&mut v, "aa");
+    assert_eq!(matches(&o, &v), [0..2, 3..5, 6..8]);
+    assert_eq!(find_fills(&mut v), (2, 1));
+}
+#[gpui::test]
+fn matches_outside_the_viewport_paint_nothing(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, format!("aa\n{}aa", "\n".repeat(400)).as_bytes());
+    open(&mut v);
+    set_query(&mut v, "aa");
+    assert_eq!(matches(&o, &v).len(), 2);
+    assert_eq!(find_fills(&mut v), (0, 1));
+}
+#[gpui::test]
+fn current_match_uses_its_own_tokens(cx: &mut TestAppContext) {
+    let (_t, _o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        v.update(|_, app| app.set_global(ThemeAdapter::new(appearance)));
+        set_query(&mut v, "aa");
+        assert_eq!(find_fills(&mut v), (1, 1));
+        v.update(|w, cx| {
+            assert!(w.painted_quads().iter().any(|q| {
+                q.border_color
+                    == color(
+                        cx.global::<ThemeAdapter>()
+                            .theme
+                            .color
+                            .editor_find_match_current_border,
+                    )
+            }))
+        });
+    }
+}
+fn selected_paint(cx: &mut TestAppContext, focused: bool) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    select(&o, &mut v, &[(0, 2)]);
+    open(&mut v);
+    if focused {
+        v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+        v.run_until_parked();
+    }
+    v.update(|w, cx| {
+        let c = &cx.global::<ThemeAdapter>().theme.color;
+        let editor = o.read(cx).input.bounds.unwrap().1.scale(w.scale_factor());
+        let quads = w
+            .painted_quads()
+            .into_iter()
+            .filter(|q| q.bounds.origin.y >= editor.origin.y)
+            .collect::<Vec<_>>();
+        let fill = quads
+            .iter()
+            .position(|q| q.background == color(c.editor_find_match_current).into())
+            .unwrap();
+        let selection = quads
+            .iter()
+            .position(|q| {
+                q.background
+                    == color(if focused {
+                        c.editor_selection
+                    } else {
+                        c.editor_selection_inactive
+                    })
+                    .into()
+                    && q.bounds.size.height
+                        == length(cx.global::<ThemeAdapter>().scales.typography.code_md.line)
+                            .scale(w.scale_factor())
+            })
+            .unwrap();
+        let outline = quads
+            .iter()
+            .position(|q| q.border_color == color(c.editor_find_match_current_border))
+            .unwrap();
+        assert!(
+            fill < selection && selection < outline,
+            "fill {fill}, selection {selection}, outline {outline}"
+        );
+    });
+}
+#[gpui::test]
+fn current_match_outline_is_painted_above_selections(cx: &mut TestAppContext) {
+    selected_paint(cx, false);
+}
+#[gpui::test]
+fn match_fill_is_painted_below_selections_and_text(cx: &mut TestAppContext) {
+    selected_paint(cx, true);
+}
+#[gpui::test]
+fn counter_shows_the_current_index_and_total(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    select(&o, &mut v, &[(3, 3)]);
+    open(&mut v);
+    assert_eq!(counter(&o, &v), "2 of 3");
+}
+#[gpui::test]
+fn query_without_matches_shows_no_results(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"alpha");
+    open(&mut v);
+    set_query(&mut v, "none");
+    assert_eq!(counter(&o, &v), "No results");
+    assert!(matches(&o, &v).is_empty());
+}
+#[gpui::test]
+fn no_results_dims_the_navigation_buttons(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"alpha");
+    open(&mut v);
+    set_query(&mut v, "none");
+    assert_eq!(counter(&o, &v), "No results");
+    o.read_with(&v, |s, cx| {
+        let a = cx.global::<ThemeAdapter>();
+        for previous in [true, false] {
+            let mut button =
+                crate::find::find_navigation_button(previous, &s.find.as_ref().unwrap().counter, a);
+            assert_eq!(
+                button.style().text.color,
+                Some(color(a.theme.color.text_disabled))
+            );
+        }
+    });
+}
+#[gpui::test]
+fn empty_query_clears_highlights_and_counter(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"alpha alpha");
+    open(&mut v);
+    set_query(&mut v, "");
+    assert_eq!(counter(&o, &v), "");
+    assert!(matches(&o, &v).is_empty());
+    assert_eq!(find_fills(&mut v), (0, 0));
+}
+#[gpui::test]
+fn results_of_a_superseded_query_are_never_shown(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa bb bb");
+    let (release, ready) = hold_find(&o, &mut v);
+    open(&mut v);
+    assert!(ready.get());
+    set_query(&mut v, "bb");
+    assert!(matches(&o, &v).is_empty());
+    let (latest, latest_ready) = hold_find(&o, &mut v);
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert!(latest_ready.get());
+    assert!(
+        matches(&o, &v).is_empty(),
+        "superseded results must never publish while the latest job is held"
+    );
+    assert_eq!(find_fills(&mut v), (0, 0));
+    latest.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v), [3..5, 6..8]);
+    assert_eq!(counter(&o, &v), "1 of 2");
+}
+#[gpui::test]
+fn only_one_search_job_runs_at_a_time(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa bb cc");
+    let (release, ready) = hold_find(&o, &mut v);
+    open(&mut v);
+    assert!(ready.get());
+    let first = o.read_with(&v, |s, _| {
+        s.find
+            .as_ref()
+            .unwrap()
+            .requests
+            .running
+            .as_ref()
+            .unwrap()
+            .id
+    });
+    set_query(&mut v, "bb");
+    set_query(&mut v, "cc");
+    o.read_with(&v, |s, _| {
+        let r = &s.find.as_ref().unwrap().requests;
+        assert_eq!(r.running.as_ref().unwrap().id, first);
+        assert_eq!(r.queued.as_ref().unwrap().key.query, "cc");
+    });
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v), [6..8]);
+}
+#[gpui::test]
+fn typing_in_the_find_field_changes_no_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa bb aa");
+    select(&o, &mut v, &[(0, 0), (3, 3), (6, 6)]);
+    let before = selections(&o, &v);
+    open(&mut v);
+    set_query(&mut v, "aa");
+    assert_eq!(selections(&o, &v), before);
+}
+#[gpui::test]
+fn async_results_do_not_touch_history_pairs_or_the_occurrence_session(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    v.simulate_keystrokes("cmd-d");
+    open(&mut v);
+    let before = selections(&o, &v);
+    let version = o.read_with(&v, |s, _| s.documents.active().unwrap().version);
+    set_query(&mut v, "a");
+    o.update(&mut v, |s, _| {
+        let d = s.documents.active().unwrap();
+        assert_eq!(d.version, version);
+        assert!(!d.history.can_undo());
+        assert!(s.occurrences.is_some());
+        assert!(
+            s.history
+                .target(crate::state::navigation::Direction::Back)
+                .is_none()
+        );
+        assert!(
+            s.history
+                .target(crate::state::navigation::Direction::Forward)
+                .is_none()
+        );
+    });
+    assert_eq!(selections(&o, &v), before);
+    // Prove that a real auto-pair still deletes together after results apply.
+    let (_t, o, mut v) = setup(cx, b"");
+    v.simulate_keystrokes("(");
+    open(&mut v);
+    set_query(&mut v, "(");
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    v.run_until_parked();
+    v.simulate_keystrokes("backspace");
+    assert_eq!(state(&o, &v).0, "");
+}
+#[gpui::test]
+fn editing_the_document_keeps_highlights_on_their_text_before_the_new_results_arrive(
+    cx: &mut TestAppContext,
+) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    let (release, ready) = hold_find(&o, &mut v);
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    v.run_until_parked();
+    v.simulate_input("!");
+    assert!(ready.get());
+    assert_eq!(matches(&o, &v), [1..3, 4..6]);
+    assert_eq!(find_fills(&mut v), (1, 1));
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v), [1..3, 4..6]);
+}
+#[gpui::test]
+fn editing_with_the_bar_open_does_not_scroll_to_the_current_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, format!("tag\n{}", "line\n".repeat(500)).as_bytes());
+    open(&mut v);
+    select(&o, &mut v, &[(1004, 1004)]);
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    v.run_until_parked();
+    let before = o.read_with(&v, |s, _| s.documents.active().unwrap().viewport.borrow().y);
+    let (release, ready) = hold_find(&o, &mut v);
+    v.simulate_input("!");
+    assert!(ready.get());
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(
+        o.read_with(&v, |s, _| s.documents.active().unwrap().viewport.borrow().y),
+        before
+    );
+}
+#[gpui::test]
+fn typing_above_the_current_match_keeps_it_current(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    select(&o, &mut v, &[(3, 3)]);
+    open(&mut v);
+    select(&o, &mut v, &[(0, 0)]);
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    v.run_until_parked();
+    v.simulate_input("!");
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().find.current, Some(4..6))
+    });
+    assert_eq!(counter(&o, &v), "2 of 2");
+}
+#[gpui::test]
+fn changing_the_query_scrolls_to_the_current_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, format!("{}needle", "line\n".repeat(400)).as_bytes());
+    open(&mut v);
+    set_query(&mut v, "needle");
+    assert!(o.read_with(&v, |s, _| s.documents.active().unwrap().viewport.borrow().y) > 0.);
+    assert_eq!(find_fills(&mut v), (0, 1));
+}
+#[gpui::test]
+fn highlights_after_the_caret_follow_the_editor_marked_text(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b" aa");
+    open(&mut v);
+    set_query(&mut v, "aa");
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    v.run_until_parked();
+    v.simulate_input("x");
+    assert_eq!(state(&o, &v).0, "x aa");
+    let before = v.update(|w, cx| {
+        let c = color(
+            cx.global::<ThemeAdapter>()
+                .theme
+                .color
+                .editor_find_match_current,
+        );
+        w.painted_quads()
+            .iter()
+            .find(|q| q.background == c.into())
+            .unwrap()
+            .bounds
+            .origin
+            .x
+    });
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "ế", None, w, cx)
+        })
+    });
+    v.run_until_parked();
+    let after = v.update(|w, cx| {
+        let c = color(
+            cx.global::<ThemeAdapter>()
+                .theme
+                .color
+                .editor_find_match_current,
+        );
+        w.painted_quads()
+            .iter()
+            .find(|q| q.background == c.into())
+            .unwrap()
+            .bounds
+            .origin
+            .x
+    });
+    assert!(after > before);
+    assert_eq!(matches(&o, &v), [2..4]);
+}
+#[gpui::test]
+fn marked_text_in_the_find_field_searches_the_visible_query(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "aế a".as_bytes());
+    open(&mut v);
+    v.simulate_input("a");
+    assert_eq!(query(&o, &v), "a");
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(None, "ế", None, w, cx)
+        })
+    });
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v), [0..4]);
+    assert_eq!(state(&o, &v).0, "aế a");
+}
+#[gpui::test]
+fn switching_tabs_searches_the_new_document_and_clears_the_old_marks(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    let old = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let p = t.path().join("b.ts");
+    std::fs::write(&p, "xx aa").unwrap();
+    o.update(&mut v, |s, cx| s.open_document(p, cx));
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v), [3..5]);
+    o.read_with(&v, |s, _| {
+        assert!(s.documents.get(old).unwrap().find.ranges.is_empty())
+    });
+}
+#[gpui::test]
+fn tab_switch_takes_the_anchor_from_the_new_documents_caret(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"aa");
+    let first = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let p = t.path().join("b.ts");
+    std::fs::write(&p, "aa aa").unwrap();
+    o.update(&mut v, |s, cx| s.open_document(p, cx));
+    v.run_until_parked();
+    let second = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    select(&o, &mut v, &[(3, 3)]);
+    v.update(|w, app| o.update(app, |s, cx| s.switch_document(first, w, cx)));
+    v.run_until_parked();
+    open(&mut v);
+    v.update(|w, app| o.update(app, |s, cx| s.switch_document(second, w, cx)));
+    v.run_until_parked();
+    assert_eq!(counter(&o, &v), "2 of 2");
+}
+#[gpui::test]
+fn closing_the_bar_removes_highlights_and_cancels_the_job(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    let (release, ready) = hold_find(&o, &mut v);
+    open(&mut v);
+    assert!(ready.get());
+    v.simulate_keystrokes("escape");
+    assert_eq!(find_fills(&mut v), (0, 0));
+    assert!(matches(&o, &v).is_empty());
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.find
+                .as_ref()
+                .unwrap()
+                .requests
+                .running
+                .as_ref()
+                .unwrap()
+                .cancelled
+                .load(std::sync::atomic::Ordering::Relaxed)
+        )
+    });
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert!(matches(&o, &v).is_empty());
+}
+#[gpui::test]
+fn find_works_in_a_read_only_document(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    o.update(&mut v, |s, _| {
+        s.documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap()
+            .read_only_reason = Some("locked".into())
+    });
+    open(&mut v);
+    assert_eq!(matches(&o, &v), [0..2, 3..5]);
+}
+#[gpui::test]
+fn find_works_in_a_large_file_document(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    o.update(&mut v, |s, _| {
+        s.documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap()
+            .mode = crate::state::file_policy::FileMode::Large {
+            size_bytes: 20_000_001,
+        }
+    });
+    open(&mut v);
+    assert_eq!(matches(&o, &v), [0..2, 3..5]);
+}
+#[gpui::test]
+fn match_list_stops_at_the_limit_and_the_counter_says_so(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "a ".repeat(20_002).as_bytes());
+    open(&mut v);
+    assert_eq!(matches(&o, &v).len(), 20_000);
+    assert_eq!(counter(&o, &v), "1 of 20000+");
+}
+#[gpui::test]
+fn matches_in_a_crlf_document_are_highlighted_at_the_right_columns(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa\r\naa\r\n");
+    open(&mut v);
+    assert_eq!(matches(&o, &v), [0..2, 3..5]);
+    assert_eq!(find_fills(&mut v), (1, 1));
 }

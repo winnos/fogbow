@@ -4,7 +4,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
-        find::{Field, FindBar},
+        find::{Counter, Field, FindBar, Key, Marks, Request},
         focus::FocusRegion,
         measurement::Target,
         tooltip::{Content, Rect},
@@ -13,6 +13,12 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use tempest_text::{Buffer, Selection, SelectionSet};
+
+#[cfg(test)]
+pub(crate) type FindGate = (
+    futures::channel::oneshot::Receiver<()>,
+    std::rc::Rc<std::cell::Cell<bool>>,
+);
 
 macro_rules! find_actions {
     ($($id:ident => $method:ident),* $(,)?) => {
@@ -87,12 +93,19 @@ impl Foundation {
                 head: bar.query.buffer.len_bytes(),
             }],
         };
-        self.documents
+        bar.opened_query = bar.query.text();
+        bar.opened_options = bar.options;
+        bar.last_applied = None;
+        bar.requests.wanted = None;
+        let marks = &mut self
+            .documents
             .active
             .and_then(|id| self.documents.get_mut(id))
             .unwrap()
-            .find
-            .anchor = anchor;
+            .find;
+        marks.anchor = anchor;
+        marks.current = None;
+        marks.key = None;
         self.focus_region(FocusRegion::Find, window, cx);
         self.reset_caret(cx);
     }
@@ -122,6 +135,154 @@ impl Foundation {
         if self.find_open() && self.documents.active().is_none() {
             self.close_find(window, cx);
         }
+        if !self.find_open() {
+            return;
+        }
+        let active = self.documents.active;
+        let bar = self.find.as_mut().unwrap();
+        if bar.active_document != active {
+            if let Some(previous) = bar
+                .active_document
+                .and_then(|id| self.documents.get_mut(id))
+            {
+                previous.find = Default::default();
+            }
+            bar.active_document = active;
+            let doc = self
+                .documents
+                .active
+                .and_then(|id| self.documents.get_mut(id))
+                .unwrap();
+            doc.find = Marks::default();
+            doc.find.anchor = doc.selections.selections[0].range().start;
+        }
+        let Some(key) = self.wanted_find_key() else {
+            return;
+        };
+        let bar = self.find.as_mut().unwrap();
+        bar.changed_since_navigation |=
+            key.query != bar.opened_query || key.options != bar.opened_options;
+        let doc = self.documents.get_mut(key.document).unwrap();
+        if doc.find.key.as_ref() == Some(&key)
+            || bar
+                .requests
+                .wanted
+                .as_ref()
+                .is_some_and(|(_, wanted)| wanted == &key)
+        {
+            return;
+        }
+        if key.query.is_empty() {
+            let anchor = doc.find.anchor;
+            doc.find = Marks::default();
+            doc.find.anchor = anchor;
+            doc.find.key = Some(key);
+            bar.counter = Counter::Empty;
+            bar.search_started = None;
+            bar.requests.wanted = None;
+            bar.requests.queued = None;
+            if let Some(running) = &bar.requests.running {
+                running
+                    .cancelled
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            return;
+        }
+        if doc
+            .find
+            .key
+            .as_ref()
+            .is_some_and(|old| old.query != key.query || old.options != key.options)
+        {
+            doc.find.ranges = Default::default();
+            doc.find.current = None;
+            doc.find.key = None;
+        }
+        let request = bar.request(
+            key,
+            doc.buffer.as_ref().unwrap().snapshot(),
+            self.input.epoch.elapsed(),
+            &doc.find,
+        );
+        let request_id = bar.requests.wanted.as_ref().unwrap().0;
+        let delay = std::time::Duration::from_secs_f32(
+            cx.global::<ThemeAdapter>()
+                .scales
+                .motion
+                .find_searching_delay_ms
+                / 1000.,
+        );
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(bar) = &mut this.find
+                    && !bar.closed
+                    && bar.search_started.is_some()
+                    && bar
+                        .requests
+                        .wanted
+                        .as_ref()
+                        .is_some_and(|(id, _)| *id == request_id)
+                {
+                    bar.counter = Counter::Searching;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        if let Some(request) = request {
+            self.start_find_job(request, cx);
+        }
+    }
+
+    fn wanted_find_key(&self) -> Option<Key> {
+        let bar = self.find.as_ref().filter(|bar| !bar.closed)?;
+        let doc = self.documents.active()?;
+        doc.buffer.as_ref()?;
+        Some(Key {
+            document: doc.id,
+            version: doc.version,
+            query: bar.query.text(),
+            options: bar.options,
+            scope: doc.find.scope.clone(),
+        })
+    }
+
+    fn start_find_job(&mut self, request: Request, cx: &mut Context<Self>) {
+        let id = request.id;
+        let task = cx.background_executor().spawn(async move { request.run() });
+        #[cfg(test)]
+        let gate = self.find_gate.take();
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            #[cfg(test)]
+            if let Some((release, ready)) = gate {
+                ready.set(true);
+                let _ = release.await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if let (Some(results), Some(key)) = (results, this.wanted_find_key()) {
+                    let bar = this.find.as_mut().unwrap();
+                    let scroll = bar.last_applied.as_ref().is_none_or(|previous| {
+                        previous.document != key.document
+                            || previous.query != key.query
+                            || previous.options != key.options
+                            || (previous.version == key.version && previous.scope != key.scope)
+                    });
+                    let doc = this.documents.get_mut(key.document).unwrap();
+                    if bar.apply_results(results, &key, &mut doc.find) {
+                        bar.reveal_current.set(scroll);
+                        bar.last_applied = Some(key);
+                    }
+                }
+                let next = this.find.as_mut().and_then(|bar| bar.requests.finished(id));
+                if let Some(next) = next {
+                    this.start_find_job(next, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn find_key(
@@ -259,8 +420,15 @@ impl Foundation {
                 .absolute()
                 .size_full(),
             );
-        let previous = find_button("find-previous", "icons/arrow-left.svg", 0.25, false, a);
-        let next = find_button("find-next", "icons/arrow-left.svg", -0.25, false, a);
+        let counter = &self.find.as_ref().unwrap().counter;
+        let counter_text = counter.text();
+        let counter_ink = match counter {
+            Counter::Searching => c.text_muted,
+            Counter::Invalid(_) | Counter::Refused(_) => c.diag_error,
+            _ => c.text_secondary,
+        };
+        let previous = find_navigation_button(true, counter, a);
+        let next = find_navigation_button(false, counter, a);
         let close = find_button("find-close", "icons/x.svg", 0., true, a)
             .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)));
         let close = self.tooltips.anchor(
@@ -288,7 +456,14 @@ impl Foundation {
                     div()
                         .id("find-counter")
                         .debug_selector(|| "find-counter".into())
-                        .min_w(length(s.metric.find_counter_min_width)),
+                        .min_w(length(s.metric.find_counter_min_width))
+                        .max_w(length(s.metric.find_message_max_width))
+                        .text_size(length(s.typography.ui_sm.size))
+                        .line_height(length(s.typography.ui_sm.line))
+                        .text_color(color(counter_ink))
+                        .font_features(crate::theme_adapter::tabular_figures())
+                        .text_ellipsis()
+                        .child(counter_text),
                 )
                 .child(
                     div()
@@ -326,6 +501,7 @@ fn find_button(
         .items_center()
         .justify_center()
         .rounded(length(a.scales.radius.sm))
+        .text_color(color(ink))
         .when(enabled, |el| {
             el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
                 .active(|style| style.bg(color(a.theme.color.fill_active)))
@@ -334,7 +510,25 @@ fn find_button(
             svg()
                 .path(icon)
                 .size(length(a.scales.metric.icon_sm))
-                .text_color(color(ink))
                 .with_transformation(rotation(turns)),
         )
+}
+
+pub(crate) fn find_navigation_button(
+    previous: bool,
+    counter: &Counter,
+    a: &ThemeAdapter,
+) -> Stateful<Div> {
+    let enabled = !matches!(counter, Counter::NoResults | Counter::Invalid(_));
+    find_button(
+        if previous {
+            "find-previous"
+        } else {
+            "find-next"
+        },
+        "icons/arrow-left.svg",
+        if previous { 0.25 } else { -0.25 },
+        enabled,
+        a,
+    )
 }
