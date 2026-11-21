@@ -493,3 +493,25 @@ fn save_cleanup_merges_carets_before_paired_typing(cx: &mut TestAppContext) {
     v.simulate_input(")");
     assert_eq!(state(&o, &v), ("x()\n".into(), Selection::caret(3)));
 }
+
+#[gpui::test]
+fn save_cleanup_preserves_a_later_secondary_pair(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"x    \n\n");
+    select(&o, &mut v, [0, 1, 2, 6].map(Selection::caret).to_vec());
+    v.simulate_input("(");
+    assert_eq!(state(&o, &v).0, "(x() ()   \n()\n");
+    select(&o, &mut v, [1, 8, 9, 12].map(Selection::caret).to_vec());
+    o.update(&mut v, |s, _| {
+        s.documents
+            .get_mut(s.documents.active.unwrap())
+            .unwrap()
+            .editorconfig = Some(tempest_project::editorconfig::EditorConfig {
+            trim_trailing_whitespace: Some(true),
+            ..Default::default()
+        });
+    });
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    v.simulate_input(")");
+    assert_eq!(state(&o, &v).0, "()x() ())\n()\n");
+}

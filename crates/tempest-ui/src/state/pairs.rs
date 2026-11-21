@@ -94,18 +94,50 @@ impl Pairs {
                             byte
                         }
                     };
+                    let position = |byte: usize| {
+                        if edit.old_range.contains(&byte) {
+                            edit.new_range.start
+                        } else {
+                            shift(byte)
+                        }
+                    };
+                    t.expected = Selection {
+                        anchor: position(t.expected.anchor),
+                        head: position(t.expected.head),
+                    };
                     t.open = shift(t.open);
                     t.close = shift(t.close);
                     true
                 });
             }
-            self.retain(|t| {
-                let Some(selection) = record.selections_after.selections.get(t.index) else {
-                    return false;
-                };
-                t.expected = *selection;
-                true
-            });
+            let owners: std::collections::HashMap<_, _> = record
+                .selections_after
+                .selections
+                .iter()
+                .enumerate()
+                .map(|(index, s)| ((s.anchor, s.head), index))
+                .collect();
+            let mut remapped: Vec<Vec<Track>> = (0..record.selections_after.selections.len())
+                .map(|_| Vec::new())
+                .collect();
+            for t in self.tracks.iter_mut().flat_map(|tracks| tracks.drain(..)) {
+                let index = owners
+                    .get(&(t.expected.anchor, t.expected.head))
+                    .copied()
+                    .or_else(|| {
+                        (record.selections_before.selections.len()
+                            == record.selections_after.selections.len())
+                        .then_some(t.index)
+                    });
+                if let Some(index) = index {
+                    remapped[index].push(Track {
+                        index,
+                        expected: record.selections_after.selections[index],
+                        ..t
+                    });
+                }
+            }
+            self.tracks = remapped;
         }
     }
     fn tracked(&self, index: usize, selection: Selection) -> Option<&Track> {
