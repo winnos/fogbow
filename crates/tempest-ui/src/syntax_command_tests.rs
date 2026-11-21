@@ -1218,7 +1218,15 @@ fn identity_io_is_confined(syntax: &str, action_context: &str, commands: &str) -
             .filter(|ch| !ch.is_whitespace())
             .collect::<String>()
     };
-    let calls = ["canonicalize(", "read_link(", "metadata("];
+    let calls = [
+        "canonicalize(",
+        "read_link(",
+        "metadata(",
+        "exists(",
+        "is_file(",
+        "is_dir(",
+        "is_symlink(",
+    ];
     let outside = compact(&format!("{before}{after}{action_context}{commands}"));
     !calls.iter().any(|call| outside.contains(call))
         && compact(boundary).matches("canonicalize(").count() == 1
@@ -1240,19 +1248,30 @@ fn config_identity_filesystem_calls_are_confined_to_counted_boundary() {
         identity_io_is_confined(syntax, context, include_str!("editor_commands.rs")),
         "identity filesystem calls must stay inside the counted resolution module"
     );
-    // These are the direct-call mutations that the old wrapper counter missed.
-    let direct = "let _ = path.canonicalize();";
-    assert!(!identity_io_is_confined(
-        &format!("{direct}{syntax}"),
-        context,
-        ""
-    ));
-    assert!(!identity_io_is_confined(
-        syntax,
-        &format!("{direct}{context}"),
-        ""
-    ));
-    assert!(!identity_io_is_confined(syntax, context, direct));
+    // Direct filesystem probes must be rejected in every inspected surface.
+    for method in [
+        "canonicalize",
+        "read_link",
+        "metadata",
+        "exists",
+        "is_file",
+        "is_dir",
+        "is_symlink",
+    ] {
+        let direct = format!("let _ = path.{method}();");
+        assert!(
+            !identity_io_is_confined(&format!("{direct}{syntax}"), context, ""),
+            "syntax: {method}"
+        );
+        assert!(
+            !identity_io_is_confined(syntax, &format!("{direct}{context}"), ""),
+            "context: {method}"
+        );
+        assert!(
+            !identity_io_is_confined(syntax, context, &direct),
+            "commands: {method}"
+        );
+    }
 }
 
 #[test]
