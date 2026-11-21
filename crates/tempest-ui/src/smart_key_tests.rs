@@ -467,3 +467,29 @@ fn enter_in_an_empty_file_inserts_a_bare_line_break(cx: &mut TestAppContext) {
     v.simulate_keystrokes("enter");
     assert_eq!(state(&o, &v), ("\n".into(), Selection::caret(1)));
 }
+
+#[gpui::test]
+fn save_cleanup_merges_carets_before_paired_typing(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"x   \n");
+    select(&o, &mut v, vec![Selection::caret(2), Selection::caret(3)]);
+    o.update(&mut v, |s, _| {
+        let id = s.documents.active.unwrap();
+        s.documents.get_mut(id).unwrap().editorconfig =
+            Some(tempest_project::editorconfig::EditorConfig {
+                trim_trailing_whitespace: Some(true),
+                ..Default::default()
+            });
+    });
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        assert_eq!(
+            s.documents.active().unwrap().selections,
+            SelectionSet::caret(1)
+        );
+    });
+    v.simulate_input("(");
+    assert_eq!(state(&o, &v), ("x()\n".into(), Selection::caret(2)));
+    v.simulate_input(")");
+    assert_eq!(state(&o, &v), ("x()\n".into(), Selection::caret(3)));
+}

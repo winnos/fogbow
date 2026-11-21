@@ -166,7 +166,7 @@ impl Pairs {
                 }
                 let pair = s.is_empty() && close.is_some() && may_pair(buffer, s.head, ch);
                 if pair {
-                    added.push(index);
+                    added.push(s.head);
                 }
                 Replacement {
                     range: s.range(),
@@ -183,6 +183,18 @@ impl Pairs {
             return None;
         }
         let mut tx = replace_each(buffer, selections, &replacements).ok()?;
+        // Replacement coalescing and normalization can change selection indices.
+        // Carry the surviving pair positions across the document transaction.
+        let added: std::collections::HashSet<_> = added.into_iter().collect();
+        let pair_text = close.map(|close| format!("{ch}{close}"));
+        let mut positions = Vec::new();
+        let mut delta = 0isize;
+        for change in &tx.changes {
+            if added.contains(&change.range.start) && pair_text.as_deref() == Some(change.text()) {
+                positions.push(change.range.start.checked_add_signed(delta)? + ch.len_utf8());
+            }
+            delta += change.text().len() as isize - change.range.len() as isize;
+        }
         // Type-over changes selections only; it must not dirty the document.
         tx.changes.retain(|c| {
             !buffer
@@ -191,11 +203,14 @@ impl Pairs {
         });
         self.tracks
             .retain(|t| !consumed.contains(&t.index) || t.close != t.expected.head);
-        Some((tx, added))
+        Some((tx, positions))
     }
-    pub fn inserted(&mut self, selections: &SelectionSet, indices: Vec<usize>) {
-        for index in indices {
-            let expected = selections.selections[index];
+    pub fn inserted(&mut self, selections: &SelectionSet, positions: Vec<usize>) {
+        let positions: std::collections::HashSet<_> = positions.into_iter().collect();
+        for (index, &expected) in selections.selections.iter().enumerate() {
+            if !expected.is_empty() || !positions.contains(&expected.head) {
+                continue;
+            }
             self.tracks.push(Track {
                 index,
                 expected,
@@ -288,5 +303,42 @@ impl Pairs {
             .retain(|t| !skipped.contains(&t.index) || t.close != t.expected.head);
         after.normalize();
         Some(Transaction::new(changes, selections.clone(), after))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesced_insertions_keep_pairs_at_the_surviving_carets() {
+        let mut buffer = Buffer::new("\n\n");
+        let mut selections = SelectionSet {
+            selections: vec![
+                Selection::caret(2),
+                Selection::caret(0),
+                Selection::caret(2),
+            ],
+        };
+        let mut pairs = Pairs::default();
+        let (tx, added) = pairs
+            .typed(&buffer, &selections, '(', true, true, true)
+            .unwrap();
+        tx.apply(&mut buffer, &mut selections).unwrap();
+        pairs.inserted(&selections, added);
+        assert_eq!(buffer.to_string(), "()\n\n()");
+        assert_eq!(
+            selections.selections,
+            vec![Selection::caret(5), Selection::caret(1)]
+        );
+        let (tx, _) = pairs
+            .typed(&buffer, &selections, ')', true, true, true)
+            .unwrap();
+        assert!(tx.changes.is_empty());
+        tx.apply(&mut buffer, &mut selections).unwrap();
+        assert_eq!(
+            selections.selections,
+            vec![Selection::caret(6), Selection::caret(2)]
+        );
     }
 }

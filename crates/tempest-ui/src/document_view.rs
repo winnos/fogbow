@@ -71,7 +71,7 @@ fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> 
         }
         byte - removed
     };
-    let after = SelectionSet {
+    let mut after = SelectionSet {
         selections: doc
             .selections
             .selections
@@ -82,6 +82,7 @@ fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> 
             })
             .collect(),
     };
+    after.normalize();
     Some(Transaction::new(changes, doc.selections.clone(), after))
 }
 
