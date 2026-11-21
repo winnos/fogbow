@@ -15,7 +15,7 @@ fn pending(owner: &Entity<Foundation>, v: &mut VisualTestContext) {
             .and_then(|id| s.documents.get_mut(id))
             .unwrap();
         doc.syntax.pending_command = Some(PendingCommand {
-            id: ActionId::DuplicateLine,
+            id: ActionId::DuplicateLine.try_into().unwrap(),
             version: doc.version,
             deadline: Duration::MAX,
         });
@@ -1178,7 +1178,7 @@ fn reload_runs_an_already_pending_command_through_the_conflict_dialog(cx: &mut T
         let id = s.documents.active.unwrap();
         let doc = s.documents.get_mut(id).unwrap();
         doc.syntax.pending_command = Some(PendingCommand {
-            id: ActionId::MoveToMatchingBracket,
+            id: ActionId::MoveToMatchingBracket.try_into().unwrap(),
             version: doc.version,
             deadline: Duration::MAX,
         });
@@ -1332,7 +1332,7 @@ fn save_batch_pending_command_preserves_active_composition(cx: &mut TestAppConte
             let doc = s.documents.get_mut(first).unwrap();
             doc.selections = tempest_text::SelectionSet::caret(1);
             doc.syntax.pending_command = Some(PendingCommand {
-                id: ActionId::MoveToMatchingBracket,
+                id: ActionId::MoveToMatchingBracket.try_into().unwrap(),
                 version: doc.version,
                 deadline: Duration::MAX,
             });
@@ -1490,7 +1490,7 @@ fn background_mutation_preserves_picker_composition(cx: &mut TestAppContext) {
             let generation = s.input.composition_generation;
             let doc = s.documents.get_mut(first).unwrap();
             doc.syntax.pending_command = Some(PendingCommand {
-                id: ActionId::ToggleComment,
+                id: ActionId::ToggleComment.try_into().unwrap(),
                 version: doc.version,
                 deadline: Duration::MAX,
             });
@@ -1660,7 +1660,7 @@ fn check_inactive_window_state(cx: &mut TestAppContext, item: &str) {
                 doc.selections = tempest_text::SelectionSet::caret(1);
                 doc.viewport.borrow_mut().reveal_caret = false;
                 doc.syntax.pending_command = Some(PendingCommand {
-                    id: command,
+                    id: command.try_into().unwrap(),
                     version: doc.version,
                     deadline: Duration::MAX,
                 });
@@ -2098,7 +2098,7 @@ fn cancelled_quit_preserves_expansion_in_every_tab(cx: &mut TestAppContext) {
             doc.selections = tempest_text::SelectionSet::caret(4);
             for _ in 0..2 {
                 doc.run_syntax_command(
-                    ActionId::ExpandSelection,
+                    ActionId::ExpandSelection.try_into().unwrap(),
                     &s.settings,
                     None,
                     Duration::ZERO,
@@ -2114,7 +2114,12 @@ fn cancelled_quit_preserves_expansion_in_every_tab(cx: &mut TestAppContext) {
         assert!(s.quit_dialog_visible());
         s.respond_dialog(crate::state::dialog::Choice::Cancel, cx);
         for doc in &mut s.documents.tabs {
-            doc.run_syntax_command(ActionId::ShrinkSelection, &s.settings, None, Duration::ZERO);
+            doc.run_syntax_command(
+                ActionId::ShrinkSelection.try_into().unwrap(),
+                &s.settings,
+                None,
+                Duration::ZERO,
+            );
             assert_eq!(
                 doc.selections.selections[0],
                 Selection { anchor: 2, head: 7 },
@@ -2141,7 +2146,7 @@ fn reload_completion_flushes_active_window_state_before_replacing_text(cx: &mut 
         assert!(doc.file.is_none(), "reload must still be in flight");
         doc.selections = tempest_text::SelectionSet::caret(1);
         doc.syntax.pending_command = Some(PendingCommand {
-            id: ActionId::MoveToMatchingBracket,
+            id: ActionId::MoveToMatchingBracket.try_into().unwrap(),
             version: doc.version,
             deadline: Duration::MAX,
         });
@@ -2181,7 +2186,7 @@ fn document_preparation_preserves_expansion_unless_a_command_changes_selections(
             let id = s.documents.active.unwrap();
             let doc = s.documents.get_mut(id).unwrap();
             doc.syntax.pending_command = command.map(|id| PendingCommand {
-                id,
+                id: id.try_into().unwrap(),
                 version: doc.version,
                 deadline: Duration::MAX,
             });
@@ -2206,7 +2211,7 @@ fn document_preparation_clears_expansion_after_pending_navigation(cx: &mut TestA
         let doc = s.documents.get_mut(id).unwrap();
         let expanded = doc.selections.clone();
         doc.syntax.pending_command = Some(PendingCommand {
-            id: ActionId::MoveToMatchingBracket,
+            id: ActionId::MoveToMatchingBracket.try_into().unwrap(),
             version: doc.version,
             deadline: Duration::MAX,
         });
@@ -2220,4 +2225,28 @@ fn document_preparation_clears_expansion_after_pending_navigation(cx: &mut TestA
             .shrink(&mut doc.selections, doc.version);
         assert_eq!(doc.selections, expanded);
     });
+}
+
+#[gpui::test]
+fn non_syntax_actions_cannot_enter_the_pending_command_slot(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"f(a);");
+    o.update(&mut v, |s, _| {
+        s.documents
+            .get_mut(s.documents.active.unwrap())
+            .unwrap()
+            .syntax = Default::default()
+    });
+    let held = hold_job(&o, &mut v);
+    o.update(&mut v, |s, cx| {
+        assert!(!s.defer_syntax_command(ActionId::DeleteLine, cx));
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        );
+    });
+    drop(held);
 }

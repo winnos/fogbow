@@ -4,9 +4,47 @@ use std::{ops::Range, sync::Arc, time::Duration};
 use tempest_syntax::{Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot, shift_spans};
 use tempest_text::{AppliedTransaction, Buffer};
 
+macro_rules! syntax_commands {
+    ($($id:ident),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub enum SyntaxCommand { $($id),* }
+
+        impl TryFrom<ActionId> for SyntaxCommand {
+            type Error = ();
+            fn try_from(id: ActionId) -> Result<Self, Self::Error> {
+                match id {
+                    $(ActionId::$id => Ok(Self::$id),)*
+                    _ => Err(()),
+                }
+            }
+        }
+        impl From<SyntaxCommand> for ActionId {
+            fn from(command: SyntaxCommand) -> Self {
+                match command { $(SyntaxCommand::$id => Self::$id,)* }
+            }
+        }
+    };
+}
+syntax_commands! {
+    ReindentLines,
+    ToggleComment,
+    ToggleBlockComment,
+    MoveToMatchingBracket,
+    MoveToBlockStart,
+    MoveToBlockEnd,
+    ExpandSelection,
+    ShrinkSelection,
+    DuplicateLine,
+}
+impl SyntaxCommand {
+    pub(crate) fn waits_for_tree(self) -> bool {
+        !matches!(self, Self::ShrinkSelection | Self::DuplicateLine)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PendingCommand {
-    pub id: ActionId,
+    pub id: SyntaxCommand,
     pub version: u64,
     pub deadline: Duration,
 }
@@ -72,7 +110,12 @@ impl DocumentSyntax {
             .map(|(_, tree)| tree)
     }
 
-    pub fn take_pending(&mut self, version: u64, now: Duration, force: bool) -> Option<ActionId> {
+    pub fn take_pending(
+        &mut self,
+        version: u64,
+        now: Duration,
+        force: bool,
+    ) -> Option<SyntaxCommand> {
         let pending = self.pending_command?;
         if force
             || pending.version != version
@@ -332,7 +375,7 @@ mod snapshot_tests {
     fn pending_command_runs_when_the_tree_for_its_version_arrives() {
         let mut syntax = DocumentSyntax::default();
         syntax.pending_command = Some(PendingCommand {
-            id: ActionId::DuplicateLine,
+            id: SyntaxCommand::DuplicateLine,
             version: 7,
             deadline: Duration::from_millis(100),
         });
@@ -348,7 +391,7 @@ mod snapshot_tests {
         syntax.finish(job.run(), 7);
         assert_eq!(
             syntax.take_pending(7, Duration::ZERO, false),
-            Some(ActionId::DuplicateLine)
+            Some(SyntaxCommand::DuplicateLine)
         );
         assert!(syntax.pending_command.is_none());
     }
@@ -357,13 +400,13 @@ mod snapshot_tests {
         for force in [false, true] {
             let mut syntax = DocumentSyntax::default();
             syntax.pending_command = Some(PendingCommand {
-                id: ActionId::MoveToMatchingBracket,
+                id: SyntaxCommand::MoveToMatchingBracket,
                 version: 7,
                 deadline: Duration::from_millis(100),
             });
             assert_eq!(
                 syntax.take_pending(8, Duration::from_millis(100), force),
-                Some(ActionId::MoveToMatchingBracket)
+                Some(SyntaxCommand::MoveToMatchingBracket)
             );
         }
     }
@@ -371,7 +414,7 @@ mod snapshot_tests {
     fn pending_command_falls_back_at_the_deadline() {
         let mut syntax = DocumentSyntax::default();
         syntax.pending_command = Some(PendingCommand {
-            id: ActionId::DuplicateLine,
+            id: SyntaxCommand::DuplicateLine,
             version: 7,
             deadline: Duration::from_millis(100),
         });
@@ -381,7 +424,7 @@ mod snapshot_tests {
         );
         assert_eq!(
             syntax.take_pending(7, Duration::from_millis(100), false),
-            Some(ActionId::DuplicateLine)
+            Some(SyntaxCommand::DuplicateLine)
         );
     }
 }
@@ -390,7 +433,7 @@ impl super::documents::Document {
     /// Syntax actions mutate their owner without borrowing any window state.
     pub(crate) fn run_syntax_command(
         &mut self,
-        id: ActionId,
+        id: SyntaxCommand,
         settings: &super::settings::Settings,
         paths: Option<&tempest_syntax::CommentConfigPaths>,
         now: Duration,
@@ -398,7 +441,7 @@ impl super::documents::Document {
         let mut changed = false;
         let before = self.selections.clone();
         match id {
-            ActionId::ReindentLines => {
+            SyntaxCommand::ReindentLines => {
                 if let Some(tx) = Some(&*self).and_then(|doc| {
                     let buffer = doc.buffer.as_ref()?;
                     let indentation = doc.indentation(settings);
@@ -435,11 +478,11 @@ impl super::documents::Document {
                         .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
                 }
             }
-            ActionId::ToggleComment | ActionId::ToggleBlockComment => {
+            SyntaxCommand::ToggleComment | SyntaxCommand::ToggleBlockComment => {
                 if let Some(tx) = Some(&*self).and_then(|doc| {
                     let buffer = doc.buffer.as_ref()?;
                     let tokens = tempest_syntax::comment_tokens_for_path(&doc.path, paths)?;
-                    if id == ActionId::ToggleBlockComment {
+                    if id == SyntaxCommand::ToggleBlockComment {
                         tempest_text::lines::toggle_block_comments(
                             buffer,
                             &doc.selections,
@@ -474,13 +517,13 @@ impl super::documents::Document {
                         .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
                 }
             }
-            ActionId::MoveToMatchingBracket
-            | ActionId::MoveToBlockStart
-            | ActionId::MoveToBlockEnd => {
+            SyntaxCommand::MoveToMatchingBracket
+            | SyntaxCommand::MoveToBlockStart
+            | SyntaxCommand::MoveToBlockEnd => {
                 let doc = &mut *self;
                 if let Some(buffer) = &doc.buffer {
                     let tree = doc.syntax.tree(doc.version);
-                    let braces_only = id != ActionId::MoveToMatchingBracket;
+                    let braces_only = id != SyntaxCommand::MoveToMatchingBracket;
                     for selection in &mut doc.selections.selections {
                         let pair = if let Some(tree) = tree {
                             tempest_syntax::structure::bracket_pair(
@@ -493,8 +536,8 @@ impl super::documents::Document {
                         };
                         if let Some(pair) = pair {
                             let target = match id {
-                                ActionId::MoveToBlockStart => pair.start,
-                                ActionId::MoveToBlockEnd => pair.end - 1,
+                                SyntaxCommand::MoveToBlockStart => pair.start,
+                                SyntaxCommand::MoveToBlockEnd => pair.end - 1,
                                 _ if selection.head >= pair.end - 1 => pair.start,
                                 _ => pair.end - 1,
                             };
@@ -505,11 +548,11 @@ impl super::documents::Document {
                     doc.history.break_group();
                 }
             }
-            ActionId::ExpandSelection | ActionId::ShrinkSelection => {
+            SyntaxCommand::ExpandSelection | SyntaxCommand::ShrinkSelection => {
                 let doc = &mut *self;
                 if let Some(buffer) = &doc.buffer {
                     let tree = doc.syntax.tree(doc.version).cloned();
-                    if id == ActionId::ShrinkSelection {
+                    if id == SyntaxCommand::ShrinkSelection {
                         doc.syntax
                             .expansion
                             .shrink(&mut doc.selections, doc.version);
@@ -525,7 +568,7 @@ impl super::documents::Document {
                     doc.history.break_group();
                 }
             }
-            ActionId::DuplicateLine => {
+            SyntaxCommand::DuplicateLine => {
                 if let Some(tx) = self.buffer.as_ref().and_then(|buffer| {
                     tempest_text::lines::line_transaction(
                         buffer,
@@ -539,11 +582,13 @@ impl super::documents::Document {
                         .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
                 }
             }
-            _ => return false,
         }
         self.pairs.observe(&self.selections);
         if self.selections != before
-            && !matches!(id, ActionId::ExpandSelection | ActionId::ShrinkSelection)
+            && !matches!(
+                id,
+                SyntaxCommand::ExpandSelection | SyntaxCommand::ShrinkSelection
+            )
         {
             self.syntax.expansion.clear();
         }

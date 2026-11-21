@@ -1,4 +1,7 @@
-use crate::{foundation::Foundation, state::documents::DocumentId};
+use crate::{
+    foundation::Foundation,
+    state::{documents::DocumentId, syntax::SyntaxCommand},
+};
 use gpui::Context;
 use std::ops::Range;
 
@@ -87,8 +90,8 @@ impl Foundation {
         }
     }
 
-    fn run_pending_syntax(&mut self, id: crate::state::actions::ActionId, cx: &mut Context<Self>) {
-        self.run_editor_command(id, cx);
+    fn run_pending_syntax(&mut self, id: SyntaxCommand, cx: &mut Context<Self>) {
+        self.run_editor_command(id.into(), cx);
         let focus = self.focus_handle.clone();
         cx.defer(move |cx| {
             use gpui::AppContext;
@@ -107,6 +110,12 @@ impl Foundation {
         id: crate::state::actions::ActionId,
         cx: &mut Context<Self>,
     ) -> bool {
+        let Ok(id) = SyntaxCommand::try_from(id) else {
+            return false;
+        };
+        if !id.waits_for_tree() {
+            return false;
+        }
         let now = self.input_now();
         let Some(doc) = self
             .documents

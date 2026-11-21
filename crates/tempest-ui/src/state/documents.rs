@@ -562,7 +562,7 @@ mod tests {
             let other = open(&mut docs, &second);
             docs.switch(id);
             docs.get_mut(id).unwrap().syntax.pending_command = Some(PendingCommand {
-                id: ActionId::ToggleComment,
+                id: ActionId::ToggleComment.try_into().unwrap(),
                 version: 0,
                 deadline: Duration::MAX,
             });
@@ -615,7 +615,9 @@ mod tests {
         let id = open(&mut docs, &path);
         docs.get_mut(id).unwrap().syntax.pending_command =
             Some(super::super::syntax::PendingCommand {
-                id: super::super::actions::ActionId::ToggleComment,
+                id: super::super::actions::ActionId::ToggleComment
+                    .try_into()
+                    .unwrap(),
                 version: 0,
                 deadline: Duration::MAX,
             });

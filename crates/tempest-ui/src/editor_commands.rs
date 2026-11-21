@@ -2,7 +2,10 @@
 use crate::{
     actions,
     foundation::Foundation,
-    state::actions::{ActionContext, ActionId},
+    state::{
+        actions::{ActionContext, ActionId},
+        syntax::SyntaxCommand,
+    },
 };
 use gpui::*;
 use tempest_text::lines::{LineCommand, indent_transaction, line_transaction};
@@ -10,7 +13,7 @@ use tempest_text::{EditCommand, EditKind, Movement, move_selections};
 
 enum Command {
     Move(Movement, bool),
-    Syntax,
+    Syntax(SyntaxCommand),
     LastEdit,
     Edit(EditCommand<'static>),
     Indent(bool),
@@ -34,14 +37,14 @@ macro_rules! commands {
 }
 commands! {
     LastEditLocation => Command::LastEdit,
-    ReindentLines => Command::Syntax,
-    ToggleComment => Command::Syntax,
-    ToggleBlockComment => Command::Syntax,
-    MoveToMatchingBracket => Command::Syntax,
-    MoveToBlockStart => Command::Syntax,
-    MoveToBlockEnd => Command::Syntax,
-    ExpandSelection => Command::Syntax,
-    ShrinkSelection => Command::Syntax,
+    ReindentLines => Command::Syntax(SyntaxCommand::ReindentLines),
+    ToggleComment => Command::Syntax(SyntaxCommand::ToggleComment),
+    ToggleBlockComment => Command::Syntax(SyntaxCommand::ToggleBlockComment),
+    MoveToMatchingBracket => Command::Syntax(SyntaxCommand::MoveToMatchingBracket),
+    MoveToBlockStart => Command::Syntax(SyntaxCommand::MoveToBlockStart),
+    MoveToBlockEnd => Command::Syntax(SyntaxCommand::MoveToBlockEnd),
+    ExpandSelection => Command::Syntax(SyntaxCommand::ExpandSelection),
+    ShrinkSelection => Command::Syntax(SyntaxCommand::ShrinkSelection),
     MoveLineUp => Command::Lines(LineCommand::MoveUp),
     MoveLineDown => Command::Lines(LineCommand::MoveDown),
     DuplicateLine => Command::Lines(LineCommand::Duplicate),
@@ -126,16 +129,8 @@ impl Foundation {
         if id == ActionId::LastEditLocation {
             self.focus_editor(window, cx);
         }
-        if !matches!(
-            id,
-            ActionId::ExpandSelection
-                | ActionId::MoveToMatchingBracket
-                | ActionId::MoveToBlockStart
-                | ActionId::MoveToBlockEnd
-                | ActionId::ToggleComment
-                | ActionId::ToggleBlockComment
-                | ActionId::ReindentLines
-        ) || !self.defer_syntax_command(id, cx)
+        if !SyntaxCommand::try_from(id).is_ok_and(SyntaxCommand::waits_for_tree)
+            || !self.defer_syntax_command(id, cx)
         {
             self.run_editor_command(id, cx);
         }
@@ -158,7 +153,7 @@ impl Foundation {
         self.commit_composition();
         match command {
             Command::LastEdit => self.navigate_location(None, cx),
-            Command::Syntax => {
+            Command::Syntax(command) => {
                 let now = self.input_now();
                 if let Some(doc) = self
                     .documents
@@ -166,7 +161,7 @@ impl Foundation {
                     .and_then(|id| self.documents.get_mut(id))
                 {
                     let changed = doc.run_syntax_command(
-                        id,
+                        command,
                         &self.settings,
                         self.config_comment_paths.as_ref(),
                         now,
