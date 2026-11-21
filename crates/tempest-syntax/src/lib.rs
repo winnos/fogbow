@@ -123,13 +123,13 @@ impl CommentConfigPaths {
         let mut paths = Self::new(directory);
         // Missing files may be created after this snapshot. Preserve both
         // names through a symlinked parent directory as well as target aliases.
-        if let Ok(directory) = config_identity(directory) {
+        if let Ok(directory) = config_identity::resolve(directory) {
             paths
                 .paths
                 .extend(["settings.json", "keymap.json"].map(|name| directory.join(name)));
         }
         for index in 0..2 {
-            if let Ok(target) = config_identity(&paths.paths[index]) {
+            if let Ok(target) = config_identity::resolve(&paths.paths[index]) {
                 paths.paths.push(target);
             }
         }
@@ -164,17 +164,24 @@ pub fn comment_tokens_for_path(
 }
 
 #[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static CONFIG_IDENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
+pub use config_identity::reads as config_identity_reads;
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn config_identity_reads() -> usize {
-    CONFIG_IDENTITY_READS.with(std::cell::Cell::get)
-}
+mod config_identity {
+    use std::path::{Path, PathBuf};
 
-fn config_identity(path: &Path) -> std::io::Result<std::path::PathBuf> {
     #[cfg(any(test, feature = "test-support"))]
-    CONFIG_IDENTITY_READS.with(|reads| reads.set(reads.get() + 1));
-    path.canonicalize()
+    thread_local! {
+        static CONFIG_IDENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reads() -> usize {
+        CONFIG_IDENTITY_READS.with(std::cell::Cell::get)
+    }
+
+    pub(super) fn resolve(path: &Path) -> std::io::Result<PathBuf> {
+        #[cfg(any(test, feature = "test-support"))]
+        CONFIG_IDENTITY_READS.with(|reads| reads.set(reads.get() + 1));
+        path.canonicalize()
+    }
 }

@@ -1204,3 +1204,71 @@ fn reload_runs_an_already_pending_command_through_the_conflict_dialog(cx: &mut T
     });
     v.run_until_parked();
 }
+
+fn identity_io_is_confined(syntax: &str, action_context: &str, commands: &str) -> bool {
+    let Some((before, boundary)) = syntax.split_once("\nmod config_identity {\n") else {
+        return false;
+    };
+    let Some((boundary, after)) = boundary.split_once("\n}\n") else {
+        return false;
+    };
+    let compact = |source: &str| {
+        source
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect::<String>()
+    };
+    let calls = ["canonicalize(", "read_link(", "metadata("];
+    let outside = compact(&format!("{before}{after}{action_context}{commands}"));
+    !calls.iter().any(|call| outside.contains(call))
+        && compact(boundary).matches("canonicalize(").count() == 1
+        && boundary.contains("CONFIG_IDENTITY_READS.with")
+}
+
+#[test]
+fn config_identity_filesystem_calls_are_confined_to_counted_boundary() {
+    let syntax = include_str!("../../tempest-syntax/src/lib.rs");
+    let foundation = include_str!("foundation.rs");
+    let context = foundation
+        .split_once("pub(crate) fn action_context(")
+        .unwrap()
+        .1
+        .split_once("pub(crate) fn caret_position(")
+        .unwrap()
+        .0;
+    assert!(
+        identity_io_is_confined(syntax, context, include_str!("editor_commands.rs")),
+        "identity filesystem calls must stay inside the counted resolution module"
+    );
+    // These are the direct-call mutations that the old wrapper counter missed.
+    let direct = "let _ = path.canonicalize();";
+    assert!(!identity_io_is_confined(
+        &format!("{direct}{syntax}"),
+        context,
+        ""
+    ));
+    assert!(!identity_io_is_confined(
+        syntax,
+        &format!("{direct}{context}"),
+        ""
+    ));
+    assert!(!identity_io_is_confined(syntax, context, direct));
+}
+
+#[test]
+fn config_identity_counter_covers_filesystem_boundary() {
+    let directory = tempfile::tempdir().unwrap();
+    let before = tempest_syntax::config_identity_reads();
+    let paths = tempest_syntax::CommentConfigPaths::resolve(directory.path());
+    assert_eq!(tempest_syntax::config_identity_reads() - before, 3);
+    for _ in 0..100 {
+        assert!(
+            tempest_syntax::comment_tokens_for_path(
+                directory.path().join("settings.json"),
+                Some(&paths)
+            )
+            .is_some()
+        );
+    }
+    assert_eq!(tempest_syntax::config_identity_reads() - before, 3);
+}
