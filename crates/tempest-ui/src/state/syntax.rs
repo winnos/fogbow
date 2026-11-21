@@ -11,6 +11,21 @@ pub struct PendingCommand {
     pub deadline: Duration,
 }
 
+pub(crate) struct CommandContext {
+    pub settings: super::settings::Settings,
+    pub paths: Option<tempest_syntax::CommentConfigPaths>,
+    pub epoch: std::time::Instant,
+}
+impl Default for CommandContext {
+    fn default() -> Self {
+        Self {
+            settings: Default::default(),
+            paths: None,
+            epoch: std::time::Instant::now(),
+        }
+    }
+}
+
 struct Worker {
     #[cfg(test)]
     lifetime: Arc<()>,
@@ -27,6 +42,7 @@ pub struct DocumentSyntax {
     completed: Option<(u64, Vec<Range<usize>>)>,
     published: Option<(u64, TreeSnapshot)>,
     pub pending_command: Option<PendingCommand>,
+    pub(crate) command_context: CommandContext,
     pub expansion: super::expand::Expansion,
     pub spans: Arc<Vec<Span>>,
     pub generation: u64,

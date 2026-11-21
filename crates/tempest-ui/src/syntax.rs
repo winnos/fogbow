@@ -128,6 +128,11 @@ impl Foundation {
             version: doc.version,
             deadline: now + std::time::Duration::from_millis(100),
         };
+        doc.syntax.command_context = crate::state::syntax::CommandContext {
+            settings: self.settings.clone(),
+            paths: self.config_comment_paths.clone(),
+            epoch: self.input.epoch,
+        };
         doc.syntax.pending_command = Some(pending);
         let ranges = doc.syntax.desired();
         self.request_syntax(document, ranges, cx);

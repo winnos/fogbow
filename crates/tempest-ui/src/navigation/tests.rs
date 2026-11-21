@@ -452,3 +452,72 @@ fn closing_origin_releases_a_never_replying_definition(cx: &mut TestAppContext) 
     wait(&owner, &mut v, |view| !view.definition_pending());
     shutdown(&owner, &mut v);
 }
+
+#[gpui::test]
+fn definition_flushes_origin_command_before_request_and_activation(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = setup(cx);
+    let origin = owner.read_with(&v, |view, _| view.documents.active.unwrap());
+    let held = v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let doc = view.documents.get_mut(origin).unwrap();
+            let end = doc.buffer.as_ref().unwrap().len_bytes();
+            doc.apply(
+                &tempest_text::Transaction::new(
+                    vec![tempest_text::Change::new(0..end, "f(a);")],
+                    doc.selections.clone(),
+                    tempest_text::SelectionSet::caret(1),
+                ),
+                tempest_text::EditKind::Isolated,
+                Duration::ZERO,
+            )
+            .unwrap();
+            doc.syntax = Default::default();
+            let held = doc
+                .syntax
+                .request(
+                    tempest_syntax::language_for_path(&doc.path).unwrap(),
+                    doc.buffer.as_ref().unwrap().snapshot(),
+                    doc.version,
+                    vec![],
+                )
+                .unwrap();
+            view.editor_command(ActionId::MoveToMatchingBracket, window, cx);
+            assert!(
+                view.documents
+                    .active()
+                    .unwrap()
+                    .syntax
+                    .pending_command
+                    .is_some()
+            );
+            assert!(view.go_to_definition(cx));
+            assert_eq!(
+                view.documents.get(origin).unwrap().selections,
+                tempest_text::SelectionSet::caret(3),
+                "definition must flush before capturing its request origin"
+            );
+            held
+        })
+    });
+    requested(&fixture, &mut v, 1);
+    let target = fixture.root.join("b.ts");
+    response(
+        &fixture,
+        json!({"uri": tempest_lsp::sync::path_to_uri(&target).unwrap(),
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}),
+    );
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    owner.read_with(&v, |view, _| {
+        assert_ne!(view.documents.active, Some(origin));
+        assert!(
+            view.documents
+                .get(origin)
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        );
+    });
+    drop(held);
+    shutdown(&owner, &mut v);
+}

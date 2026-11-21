@@ -95,6 +95,9 @@ impl Foundation {
         {
             return false;
         }
+        if let Some(id) = self.documents.active {
+            self.documents.prepare_document(id);
+        }
         self.break_edit_run();
         self.sync_language_server(cx);
         let connection = self.lsp_status.connection.as_ref().unwrap();

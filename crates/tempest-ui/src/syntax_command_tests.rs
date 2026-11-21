@@ -1428,7 +1428,14 @@ fn pending_navigation_runs_on_tab_switch_and_inactive_callbacks(cx: &mut TestApp
             });
         } else {
             // Exercise consumers independently of the public tab-switch flush.
-            o.update(&mut v, |s, _| s.documents.switch(second));
+            o.update(&mut v, |s, _| {
+                let pending = s.documents.get(first).unwrap().syntax.pending_command;
+                s.documents.switch(second);
+                // Pin the callback precondition independently of the transition flush.
+                let doc = s.documents.get_mut(first).unwrap();
+                doc.selections = tempest_text::SelectionSet::caret(1);
+                doc.syntax.pending_command = pending;
+            });
         }
         v.update(|w, app| {
             o.update(app, |s, cx| {
@@ -1562,8 +1569,13 @@ fn inactive_syntax_completion_keeps_active_navigation_request(cx: &mut TestAppCo
                     .pending_command
                     .is_some()
             );
+            let pending = s.documents.get(first).unwrap().syntax.pending_command;
             s.navigate_history(Direction::Back, w, cx);
             assert_eq!(s.documents.active, Some(second));
+            // Independently exercise completion even when transitions flush correctly.
+            let doc = s.documents.get_mut(first).unwrap();
+            doc.selections = tempest_text::SelectionSet::caret(1);
+            doc.syntax.pending_command = pending;
             held
         })
     });
@@ -1737,4 +1749,122 @@ fn inactive_commands_preserve_blink(cx: &mut TestAppContext) {
 #[gpui::test]
 fn inactive_commands_preserve_reveal(cx: &mut TestAppContext) {
     check_inactive_window_state(cx, "reveal");
+}
+
+fn check_group_close_flush(cx: &mut TestAppContext, others: bool) {
+    let (t, o, mut v) = setup(cx, b"let x = 1;");
+    let first = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let keeper = if others {
+        let path = t.path().join("keeper.ts");
+        std::fs::write(&path, "keep").unwrap();
+        o.update(&mut v, |s, cx| s.open_document(path, cx));
+        v.run_until_parked();
+        let keeper = o.read_with(&v, |s, _| s.documents.active.unwrap());
+        v.update(|w, app| o.update(app, |s, cx| s.switch_document(first, w, cx)));
+        Some(keeper)
+    } else {
+        None
+    };
+    let held = o.update(&mut v, |s, _| {
+        let doc = s.documents.get_mut(s.documents.active.unwrap()).unwrap();
+        doc.syntax = Default::default();
+        doc.syntax
+            .request(
+                tempest_syntax::language_for_path(&doc.path).unwrap(),
+                doc.buffer.as_ref().unwrap().snapshot(),
+                doc.version,
+                vec![],
+            )
+            .unwrap()
+    });
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.editor_command(ActionId::ToggleComment, w, cx);
+            assert!(
+                s.documents
+                    .active()
+                    .unwrap()
+                    .syntax
+                    .pending_command
+                    .is_some()
+            );
+            assert!(!s.documents.active().unwrap().dirty);
+            s.tab_menu_target = keeper;
+            s.close_group_action(others, cx);
+            eprintln!(
+                "close-group: tabs={}, dialog={}",
+                s.documents.tabs.len(),
+                s.dialog.is_some()
+            );
+            assert!(
+                s.dialog.is_some(),
+                "pending comment was discarded before the dirty decision"
+            );
+        })
+    });
+    drop(held);
+}
+
+#[gpui::test]
+fn close_group_flushes_before_dirty_decision(cx: &mut TestAppContext) {
+    check_group_close_flush(cx, false);
+}
+#[gpui::test]
+fn close_others_flushes_before_dirty_decision(cx: &mut TestAppContext) {
+    check_group_close_flush(cx, true);
+}
+
+#[gpui::test]
+fn history_switch_flushes_origin_before_activation(cx: &mut TestAppContext) {
+    use crate::state::navigation::{Direction, Location};
+    let (t, o, mut v) = setup(cx, b"f(a);");
+    let first = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let target = o.read_with(&v, |s, _| Location::active(&s.documents).unwrap());
+    let path = t.path().join("second.ts");
+    std::fs::write(&path, "g(b);").unwrap();
+    o.update(&mut v, |s, cx| s.open_document(path, cx));
+    v.run_until_parked();
+    let second = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let held = o.update(&mut v, |s, _| {
+        let origin = Location::active(&s.documents).unwrap();
+        s.history.jumped(target.clone(), origin);
+        let doc = s.documents.get_mut(second).unwrap();
+        doc.selections = tempest_text::SelectionSet::caret(1);
+        doc.syntax = Default::default();
+        doc.syntax
+            .request(
+                tempest_syntax::language_for_path(&doc.path).unwrap(),
+                doc.buffer.as_ref().unwrap().snapshot(),
+                doc.version,
+                vec![],
+            )
+            .unwrap()
+    });
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.editor_command(ActionId::MoveToMatchingBracket, w, cx);
+            assert!(
+                s.documents
+                    .active()
+                    .unwrap()
+                    .syntax
+                    .pending_command
+                    .is_some()
+            );
+            s.navigate_history(Direction::Back, w, cx);
+            assert_eq!(s.documents.active, Some(first));
+            let doc = s.documents.get(second).unwrap();
+            eprintln!(
+                "history-switch: head={}, pending={}",
+                doc.selections.selections[0].head,
+                doc.syntax.pending_command.is_some()
+            );
+            assert_eq!(
+                doc.selections.selections[0],
+                Selection::caret(3),
+                "origin pending command did not run at tab-switch flush"
+            );
+        })
+    });
+    drop(held);
 }

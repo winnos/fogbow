@@ -111,7 +111,6 @@ pub(crate) fn read_document(
 
 impl Foundation {
     pub fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.flush_pending_syntax(cx);
         self.break_edit_run();
         let Some(request) = self.documents.request_open(path, None) else {
             self.ensure_active_tab_visible();
@@ -196,7 +195,6 @@ impl Foundation {
         self.documents.tabs.iter().map(|doc| doc.id).collect()
     }
     pub fn close_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        self.flush_pending_syntax(cx);
         self.navigation.invalidate();
         self.commit_composition();
         if self.dialog.is_some() {
@@ -257,7 +255,6 @@ impl Foundation {
         if self.dialog.is_some() {
             return;
         }
-        self.flush_document_syntax(id, cx);
         self.break_edit_run();
         self.start_save(id, false, false, cx);
     }
@@ -268,7 +265,7 @@ impl Foundation {
         force: bool,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.flush_document_syntax(id, cx);
+        self.documents.prepare_document(id);
         let now = self.input_now();
         let Some(doc) = self.documents.get_mut(id) else {
             return false;
@@ -369,7 +366,7 @@ impl Foundation {
             .into_owned()
     }
     fn reload_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        self.flush_document_syntax(id, cx);
+        self.documents.prepare_document(id);
         let Some(doc) = self.documents.get_mut(id) else {
             return;
         };
@@ -390,7 +387,6 @@ impl Foundation {
         cx.spawn(async move |this, cx| {
             let (disk, result) = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.flush_document_syntax(id, cx);
                 let Some(doc) = this.documents.get_mut(id) else {
                     return;
                 };

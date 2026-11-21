@@ -50,6 +50,7 @@ impl Foundation {
                 return;
             };
             if let Some(id) = batch.pending.pop_front() {
+                self.documents.prepare_document(id);
                 if !self.documents.get(id).is_some_and(|d| d.dirty) {
                     continue;
                 }

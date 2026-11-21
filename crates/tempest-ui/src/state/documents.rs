@@ -199,6 +199,43 @@ pub struct Documents {
     pub recent: super::recent::Recent,
 }
 impl Documents {
+    /// The shared precondition for leaving, removing, saving or replacing a document.
+    /// Commands use their dispatch policy and the freshest available tree, without I/O.
+    pub(crate) fn prepare_document(&mut self, id: DocumentId) {
+        if let Some(doc) = self.get_mut(id) {
+            if let Some(command) = doc.syntax.take_pending(doc.version, Duration::ZERO, true) {
+                let context = std::mem::take(&mut doc.syntax.command_context);
+                doc.run_syntax_command(
+                    command,
+                    &context.settings,
+                    context.paths.as_ref(),
+                    context.epoch.elapsed(),
+                );
+            }
+            doc.syntax.expansion.clear();
+        }
+    }
+
+    /// Every activation assignment and tab removal passes this boundary first.
+    fn transition(&mut self, active: Option<DocumentId>, remove: Option<DocumentId>) {
+        if (active != self.active || remove.is_none())
+            && let Some(id) = self.active
+        {
+            self.prepare_document(id);
+        }
+        if let Some(id) = remove {
+            self.prepare_document(id);
+            self.tabs.retain(|doc| doc.id != id);
+        }
+        self.active = active;
+    }
+
+    pub(crate) fn prepare_all(&mut self) {
+        for id in self.tabs.iter().map(|doc| doc.id).collect::<Vec<_>>() {
+            self.prepare_document(id);
+        }
+    }
+
     /// No filesystem operation happens here; canonicalisation belongs to the reader.
     pub fn request_open(
         &mut self,
@@ -260,14 +297,16 @@ impl Documents {
                     .map(|d| d.id)
                 {
                     let activation = self.tabs[index].last_activation;
-                    self.tabs.remove(index);
+                    let active = if self.active == Some(id) {
+                        Some(existing)
+                    } else {
+                        self.active
+                    };
+                    self.transition(active, Some(id));
                     let doc = self.get_mut(existing).unwrap();
                     doc.last_activation = doc.last_activation.max(activation);
                     let activation = doc.last_activation;
                     self.recent.record(opened.disk.key().clone(), activation);
-                    if self.active == Some(id) {
-                        self.active = Some(existing);
-                    }
                     return;
                 }
                 let doc = &mut self.tabs[index];
@@ -318,25 +357,30 @@ impl Documents {
     }
     pub fn switch(&mut self, id: DocumentId) {
         if self.get(id).is_some() {
-            self.activation += 1;
-            let activation = self.activation;
-            let doc = self.get_mut(id).unwrap();
-            doc.last_activation = activation;
-            let key = doc.key().cloned();
-            if let Some(key) = key {
-                self.recent.record(key, activation);
-            }
-            self.active = Some(id);
+            self.transition(Some(id), None);
+            self.record_activation(id);
         }
     }
-    pub fn dirty_ids(&self) -> Vec<DocumentId> {
+    fn record_activation(&mut self, id: DocumentId) {
+        self.activation += 1;
+        let activation = self.activation;
+        let doc = self.get_mut(id).unwrap();
+        doc.last_activation = activation;
+        let key = doc.key().cloned();
+        if let Some(key) = key {
+            self.recent.record(key, activation);
+        }
+    }
+    pub fn dirty_ids(&mut self) -> Vec<DocumentId> {
+        self.prepare_all();
         self.tabs
             .iter()
             .filter(|doc| doc.dirty)
             .map(|doc| doc.id)
             .collect()
     }
-    pub fn request_quit(&self) -> QuitDecision {
+    pub fn request_quit(&mut self) -> QuitDecision {
+        self.prepare_all();
         let count = self.tabs.iter().filter(|doc| doc.dirty).count();
         if count == 0 {
             QuitDecision::Ready
@@ -351,7 +395,10 @@ impl Documents {
             .map(|doc| doc.id)
             .collect()
     }
-    pub fn request_close_group(&self, targets: Vec<DocumentId>) -> CloseGroupDecision {
+    pub fn request_close_group(&mut self, targets: Vec<DocumentId>) -> CloseGroupDecision {
+        for id in &targets {
+            self.prepare_document(*id);
+        }
         let dirty_count = targets
             .iter()
             .filter(|id| self.get(**id).is_some_and(|doc| doc.dirty))
@@ -366,6 +413,7 @@ impl Documents {
         }
     }
     pub fn request_close(&mut self, id: DocumentId) -> CloseDecision {
+        self.prepare_document(id);
         if self.get(id).is_some_and(|d| d.dirty) {
             CloseDecision::Ask(id)
         } else {
@@ -375,15 +423,18 @@ impl Documents {
     }
     pub fn close(&mut self, id: DocumentId) {
         if let Some(index) = self.tabs.iter().position(|d| d.id == id) {
-            self.tabs.remove(index);
-            if self.active == Some(id) {
-                self.active = self
-                    .tabs
-                    .get(index.min(self.tabs.len().saturating_sub(1)))
-                    .map(|d| d.id);
-                if let Some(active) = self.active {
-                    self.switch(active);
-                }
+            let active = if self.active == Some(id) {
+                self.tabs
+                    .get(index + 1)
+                    .or_else(|| index.checked_sub(1).and_then(|i| self.tabs.get(i)))
+                    .map(|doc| doc.id)
+            } else {
+                self.active
+            };
+            let was_active = self.active == Some(id);
+            self.transition(active, Some(id));
+            if was_active && let Some(active) = active {
+                self.record_activation(active);
             }
         }
     }
@@ -414,6 +465,7 @@ impl Documents {
         version: u64,
         opened: OpenedFile,
     ) -> Result<(), String> {
+        self.prepare_document(id);
         let doc = self.get_mut(id).ok_or("The document was closed")?;
         if doc.version != version {
             return Err("The document changed while reloading".into());
@@ -448,6 +500,7 @@ impl Documents {
         history_version: u64,
         result: Result<FileState, (FileState, SaveError)>,
     ) -> Result<bool, SaveError> {
+        self.prepare_document(id);
         let Some(doc) = self.get_mut(id) else {
             return Ok(false);
         };
@@ -488,6 +541,94 @@ mod tests {
             Duration::ZERO,
         )
     }
+    #[test]
+    fn lifecycle_boundaries_run_pending_edits_before_classification_or_departure() {
+        use super::super::{actions::ActionId, syntax::PendingCommand};
+        for boundary in [
+            "switch",
+            "open",
+            "navigation",
+            "close",
+            "close_group",
+            "quit",
+            "save_batch",
+            "reload",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let first = temp.path().join("first.ts");
+            let second = temp.path().join("second.ts");
+            std::fs::write(&first, "f(a);").unwrap();
+            std::fs::write(&second, "g(b);").unwrap();
+            let mut docs = Documents::default();
+            let id = open(&mut docs, &first);
+            let other = open(&mut docs, &second);
+            docs.switch(id);
+            docs.get_mut(id).unwrap().syntax.pending_command = Some(PendingCommand {
+                id: ActionId::ToggleComment,
+                version: 0,
+                deadline: Duration::MAX,
+            });
+            match boundary {
+                "switch" => docs.switch(other),
+                "open" => {
+                    docs.request_open(second.clone(), None);
+                }
+                "navigation" => {
+                    let key = docs.get(other).unwrap().key().unwrap().clone();
+                    assert_eq!(docs.activate_navigation(&key, None), Some(other));
+                }
+                "close" => assert_eq!(docs.request_close(id), CloseDecision::Ask(id)),
+                "close_group" => assert!(matches!(
+                    docs.request_close_group(vec![id]),
+                    CloseGroupDecision::Ask { dirty_count: 1, .. }
+                )),
+                "quit" => assert!(matches!(docs.request_quit(), QuitDecision::Ask(1))),
+                "save_batch" => assert_eq!(docs.dirty_ids(), [id]),
+                "reload" => assert!(
+                    docs.complete_reload(id, 0, tempest_project::open_file(&first).unwrap())
+                        .is_err()
+                ),
+                _ => unreachable!(),
+            }
+            let doc = docs.get(id).unwrap();
+            assert_eq!(
+                doc.buffer.as_ref().unwrap().serialize(),
+                "// f(a);",
+                "{boundary}"
+            );
+            assert!(doc.syntax.pending_command.is_none(), "{boundary}");
+            let doc = docs.get_mut(id).unwrap();
+            doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+                .unwrap();
+            assert_eq!(
+                doc.buffer.as_ref().unwrap().serialize(),
+                "f(a);",
+                "{boundary}: undo"
+            );
+        }
+    }
+
+    #[test]
+    fn removal_runs_pending_edit_even_when_explicitly_discarding_the_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "f(a);").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        docs.get_mut(id).unwrap().syntax.pending_command =
+            Some(super::super::syntax::PendingCommand {
+                id: super::super::actions::ActionId::ToggleComment,
+                version: 0,
+                deadline: Duration::MAX,
+            });
+        docs.close(id);
+        assert!(docs.tabs.is_empty());
+        assert!(docs.active.is_none());
+        let edits = docs.history_edits.borrow();
+        assert_eq!(edits.len(), 1, "removal dropped the queued edit");
+        assert_eq!(edits[0].buffer.serialize(), "// f(a);");
+    }
+
     #[test]
     fn group_close_targets_and_decision_count_only_the_requested_dirty_documents() {
         let temp = tempfile::tempdir().unwrap();
