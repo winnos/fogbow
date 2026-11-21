@@ -993,10 +993,46 @@ fn repeated_find_next_on_a_line_start_pattern_walks_line_by_line(cx: &mut TestAp
     }
 }
 #[gpui::test]
+fn closed_bar_find_next_seeks_from_the_selection_end(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("escape");
+    for (anchor, head, expected) in [
+        (0, 0, 0..2),
+        (1, 1, 3..5),
+        (2, 2, 3..5),
+        (7, 7, 0..2),
+        (0, 2, 3..5),
+        (5, 3, 6..8),
+    ] {
+        select(&o, &mut v, &[(anchor, head)]);
+        v.simulate_keystrokes("cmd-g");
+        assert_eq!(
+            state(&o, &v).1.range(),
+            expected,
+            "selection {anchor}..{head}"
+        );
+    }
+}
+
+#[gpui::test]
+fn closed_bar_find_previous_seeks_from_the_selection_start(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("escape");
+    for (anchor, head, expected) in [(0, 0, 6..8), (4, 4, 3..5), (5, 3, 0..2)] {
+        select(&o, &mut v, &[(anchor, head)]);
+        v.simulate_keystrokes("cmd-shift-g");
+        assert_eq!(state(&o, &v).1.range(), expected);
+    }
+}
+
+#[gpui::test]
 fn cmd_g_with_the_bar_closed_uses_the_last_query(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"aa aa aa");
     open(&mut v);
-    v.simulate_keystrokes("escape cmd-g");
+    // Escape retains a selected match; the next closed-bar search starts at its end.
+    v.simulate_keystrokes("enter shift-enter escape cmd-g");
     assert_eq!(state(&o, &v).1.range(), 3..5);
     v.simulate_keystrokes("cmd-g");
     assert_eq!(state(&o, &v).1.range(), 6..8);

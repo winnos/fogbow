@@ -545,20 +545,31 @@ impl Foundation {
             self.open_find(window, cx);
             return;
         }
-        if !self.find_open()
+        let closed = !self.find_open();
+        if closed
             && let Some(doc) = self
                 .documents
                 .active
                 .and_then(|id| self.documents.get_mut(id))
         {
-            doc.find.anchor = doc.selections.selections[0].range().start;
+            let selection = doc.selections.selections[0].range();
+            doc.find.anchor = if previous {
+                selection.start
+            } else {
+                selection.end
+            };
             doc.find.current = None;
         }
         let Some(query) = self.fresh_find_query() else {
             return;
         };
         let doc = self.documents.active().unwrap();
-        let (from, seek) = match (&doc.find.current, previous) {
+        let current = if closed {
+            None
+        } else {
+            doc.find.current.as_ref()
+        };
+        let (from, seek) = match (current, previous) {
             (Some(current), false) => (current.start, Seek::After),
             (Some(current), true) => (current.start, Seek::Before),
             (None, false) => (doc.find.anchor, Seek::AtOrAfter),
