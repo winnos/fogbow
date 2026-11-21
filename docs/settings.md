@@ -86,7 +86,9 @@ caret actions require no composition, command caret actions commit composition
 before moving, plain text actions require no composition and a writable document,
 and command text actions commit composition before editing a writable document.
 The rule belongs to the action, including when rebound. Pickers keep fixed editing
-keys. Write a symbol key with Shift as the shifted character (for example `cmd-|`).
+keys; the find bar keeps Enter, Shift-Enter, Tab, Shift-Tab and Escape fixed while
+a field has focus. See [find and replace](find-and-replace.md) for their behaviour,
+patterns and replacement templates. Write a symbol key with Shift as the shifted character (for example `cmd-|`).
 
 Extra default bindings (the action table below shows the primary default):
 

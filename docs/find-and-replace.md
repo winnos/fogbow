@@ -1,0 +1,134 @@
+# Find and replace
+
+Press ⌘F to find in the active document, or ⌥⌘F to show the replace row.
+The find field takes focus and selects its query. A single-line document
+selection seeds the query; otherwise the word under the caret seeds it.
+Regex metacharacters in a seed are escaped when regular expressions are on.
+Typing a query highlights matches without changing the document selection.
+Queries, replacement text and options survive closing the bar for the session.
+
+On a read-only document, ⌥⌘F opens the find bar without the replace row.
+The wanted replace row returns when a writable document becomes active.
+If the row hides while its field has focus, focus moves to the find field.
+
+## Commands and keys
+
+These are the default action bindings; see [key bindings](settings.md#keymap)
+to change them. Tooltips show the effective bindings.
+
+| Action identifier | Default | Effect |
+|---|---|---|
+| `Find` | `cmd-f` (⌘F) | Open find and focus its field |
+| `Replace` | `alt-cmd-f` (⌥⌘F) | Open find with the replace row wanted |
+| `FindNext` | `cmd-g` (⌘G) | Select the next match, wrapping at the end |
+| `FindPrevious` | `shift-cmd-g` (⇧⌘G) | Select the previous match, wrapping at the start |
+| `ToggleFindCaseSensitive` | `alt-cmd-c` (⌥⌘C) | Match Case |
+| `ToggleFindWholeWord` | `alt-cmd-w` (⌥⌘W) | Match Whole Word |
+| `ToggleFindRegex` | `alt-cmd-r` (⌥⌘R) | Use Regular Expression |
+| `ToggleFindInSelection` | `alt-cmd-l` (⌥⌘L) | Find in Selection |
+| `SelectAllMatches` | `alt-enter` (⌥⏎) | Turn matches into selections, close the bar and focus the editor |
+| `ReplaceOne` | Unbound | Replace the current match and select the next one |
+| `ReplaceAll` | `alt-cmd-enter` (⌥⌘⏎) | Replace every match in one transaction |
+| `SelectAllOccurrences` | `shift-cmd-l` (⇧⌘L) | With the editor focused, select occurrences of the word under the caret |
+
+⇧⌘L keeps its occurrence-selection meaning while the bar is open.
+Select All Matches keeps the current match primary and stops at 1,000
+selections with `Stopped at 1000 selections`.
+
+While a bar field has focus, these editing keys are fixed:
+
+| Key | Effect |
+|---|---|
+| Enter | Next match in Find; replace the current match and select the next in Replace |
+| Shift-Enter | Previous match |
+| Tab / Shift-Tab | Move between the two fields, committing the composition being left; with one field, consume the key |
+| Escape | Close the bar and focus the editor; after typing or navigation, select the current match |
+
+Enter during a composition commits it without navigating or replacing.
+Typing, marked text, Backspace, clipboard commands, Select All and Undo/Redo
+act on the focused field. Both fields are single-line inputs; pasted line
+breaks become spaces. With the editor focused, Escape first handles a
+composition or collapses multiple selections; a later unhandled Escape closes
+the bar without changing selections. Find jumps add no
+Back/Forward history entries. ⌘G can use the last query with the bar closed.
+
+## Options and patterns
+
+Match Case distinguishes upper- and lowercase text. With it off, matching
+ignores case. Match Whole Word excludes a match joined to a neighbouring
+word character (a letter, number or underscore); combining marks stay with
+their grapheme. Use Regular Expression treats the query as a pattern.
+Find in Selection captures the document's nonempty selections and keeps only
+matches entirely inside them. It is disabled without a document selection.
+The scope follows edits and stays after navigation collapses the selection;
+closing the bar or switching tabs clears it.
+
+Patterns use the Unicode syntax of
+[`regex` 1.13.1](https://docs.rs/regex/1.13.1/regex/#syntax): character classes
+such as `[a-z]` and `\d`, repetition such as `*`, `+` and `{2,4}`, alternatives
+with `|`, groups with parentheses, and named groups such as `(?P<word>...)`.
+There is **no look-around and no backreferences** in patterns. `^` and `$`
+are line anchors, and `.` does not match a line break. Write `\n` for a line
+break; `\r\n` in a pattern also means a line break. An invalid pattern shows
+its message and clears highlights until corrected.
+
+Matching is exact on accents and Unicode normalisation form: `e` does not
+match `ế`, and NFC text does not match its NFD spelling. The case toggle
+changes only case matching. Match and replacement edges respect grapheme
+boundaries.
+
+## Replacement text
+
+With regular expressions off, replacement text is literal, including dollars
+and backslashes. With regular expressions on, the following templates apply.
+Examples show replacement-field text directly, without JSON or Rust escaping.
+
+| Template | Meaning and example |
+|---|---|
+| `$0` | Whole match: pattern `cat`, replacement `[$0]` produces `[cat]` |
+| `$1`…`$99` | Numbered group: `(a)(bc)` with `$2$1` produces `bca` |
+| `${name}` | Named group: `(?P<word>cat)` with `${word}s` produces `cats` |
+| `${12}` | Braced group number; for example `(cat)` with `${1}s` produces `cats` |
+| `$$` | Dollar sign: `cat` with `$$` produces `$` |
+| `\n` | Line break: `cat` with `a\nb` produces `a`, a line break, then `b` |
+| `\r\n` | Also one line break: `a\r\nb` produces the same text as `a\nb` |
+| `\t` | Tab: `a\tb` produces `a`, a tab, then `b` |
+| `\\` | Backslash: `cat` with `\\` produces one `\` |
+| `\$` | Dollar sign: `cat` with `\$` produces `$` |
+| `\u` | Uppercase the next character: `cat` with `\u$0` produces `Cat` |
+| `\l` | Lowercase the next character: `CAT` with `\l$0` produces `cAT` |
+| `\U…\E` | Uppercase a run: `tiếng` with `\U$0\E` produces `TIẾNG` |
+| `\L…\E` | Lowercase a run: `TIẾNG` with `\L$0\E` produces `tiếng` |
+
+A two-digit reference uses both digits when that group exists; otherwise it
+uses the first digit as the group and leaves the second literal. For example,
+with `(cat)` and no group 12, `$12` produces `cat2`. Braced numbers name the
+exact group. A group that did not participate expands to empty text: `(a)?b`
+matching `b` with `$1` deletes that match. A backslash before another character
+is kept: `\q` produces `\q`. Case conversion is Unicode-aware; a run without
+`\E` continues to the end, so `\U$0` also changes `tiếng` to `TIẾNG`.
+
+An unknown group or an unterminated `${` shows an error and disables
+replacement. Find remains usable. If the pattern is also invalid, its message
+takes precedence. An empty replacement deletes the match. Replace One expands
+the current match, then moves to the first match at or after the inserted
+text's end, wrapping when needed; a replacement containing the query is skipped
+on that forward pass. Each replacement command is one undo step.
+
+CRLF files are searched as LF text internally, and saving preserves their
+CRLF endings, including line breaks inserted by replacement. A lone carriage
+return remains text; `\r` in a pattern matches it. See
+[file saving and line-ending policy](file-saving.md).
+
+## Limits
+
+Only the first 20,000 matches are stored and highlighted. Above that limit,
+the counter shows `20000+` (or an index such as `3 of 20000+`). Find Next
+still reaches matches beyond the list, and the current match stays highlighted.
+
+Replace All searches beyond the highlight limit and honours the selection
+scope. It maps all existing carets through the edits and applies one transaction,
+so one Undo restores both text and carets. With no matches it adds no undo step.
+Above 100,000 matches it changes nothing and shows
+`Too many matches to replace (100000+)` until the query, options, scope or
+document changes. Narrow the search before trying again.

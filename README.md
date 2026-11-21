@@ -14,6 +14,7 @@ by default.
 See [file saving and line-ending policy](docs/file-saving.md) for mixed LF/CRLF files.
 See [settings, key bindings and EditorConfig](docs/settings.md) for configuration,
 the full action list, and default bindings.
+See [find and replace](docs/find-and-replace.md) for search keys, syntax and limits.
 
 ## Build and run
 
