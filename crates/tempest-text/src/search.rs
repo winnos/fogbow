@@ -475,18 +475,18 @@ fn normalize_pattern(pattern: &str) -> String {
     let mut chars = pattern.chars().peekable();
     let mut result = String::new();
     while let Some(ch) = chars.next() {
-        if ch == '\\' {
-            if let Some(next) = chars.next() {
-                if next == 'r' && chars.clone().take(2).eq(['\\', 'n']) {
-                    chars.next();
-                    chars.next();
-                    result.push_str("\\n");
-                } else {
-                    result.push('\\');
-                    result.push(next);
-                }
-                continue;
+        if ch == '\\'
+            && let Some(next) = chars.next()
+        {
+            if next == 'r' && chars.clone().take(2).eq(['\\', 'n']) {
+                chars.next();
+                chars.next();
+                result.push_str("\\n");
+            } else {
+                result.push('\\');
+                result.push(next);
             }
+            continue;
         }
         result.push(ch);
     }

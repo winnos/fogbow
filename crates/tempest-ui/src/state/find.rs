@@ -68,14 +68,14 @@ pub struct Marks {
     pub current: Option<Range<usize>>,
     pub key: Option<Key>,
     #[cfg(test)]
-    comparisons: usize,
+    pub(crate) comparisons: usize,
 }
 
 impl Marks {
     pub const LIMIT: usize = 20_000;
 
     /// Err means the answer may lie beyond a capped prefix and needs the engine.
-    pub fn seek(&self, from: usize, seek: Seek) -> Result<Option<Range<usize>>, ()> {
+    pub(crate) fn seek(&self, from: usize, seek: Seek) -> Result<Option<Range<usize>>, ()> {
         let ranges = &self.ranges;
         let found = match seek {
             Seek::AtOrAfter | Seek::After => {
@@ -209,14 +209,11 @@ impl<'a> ShiftCursor<'a> {
     }
     fn match_range(&mut self, range: &Range<usize>) -> Result<Range<usize>, usize> {
         let mut touched = None;
-        loop {
+        while let Some(edit) = self.edits.get(self.next) {
             #[cfg(test)]
             {
                 self.comparisons += 1;
             }
-            let Some(edit) = self.edits.get(self.next) else {
-                break;
-            };
             if edit.old.end <= range.start
                 && !(range.is_empty() && edit.old.is_empty() && edit.old.start == range.start)
             {

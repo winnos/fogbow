@@ -67,10 +67,12 @@ impl FindPaint {
         let last = self
             .ranges
             .partition_point(|range| range.start < source.end);
-        let mut marks = crate::state::find::Marks::default();
-        marks.ranges = Arc::new(self.ranges[first..last.max(first)].to_vec());
-        marks.current = self.current.clone();
-        marks.scope = self.scope.clone();
+        let mut marks = crate::state::find::Marks {
+            ranges: Arc::new(self.ranges[first..last.max(first)].to_vec()),
+            current: self.current.clone(),
+            scope: self.scope.clone(),
+            ..Default::default()
+        };
         if let Some(record) = &self.preview {
             marks.edited(std::slice::from_ref(record));
         }
