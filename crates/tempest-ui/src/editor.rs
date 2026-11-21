@@ -171,6 +171,30 @@ fn line_number_ink(row: usize, primary_row: usize, a: &ThemeAdapter) -> Hsla {
     })
 }
 
+fn find_row_ranges<'a>(
+    ranges: &'a [std::ops::Range<usize>],
+    rows: &'a [Row],
+    buffer: &'a Buffer,
+) -> impl Iterator<Item = (&'a std::ops::Range<usize>, &'a Row)> {
+    let mut first = 0;
+    rows.iter().flat_map(move |row| {
+        while first < ranges.len()
+            && (ranges[first].end < row.start
+                || (!ranges[first].is_empty() && ranges[first].end == row.start))
+        {
+            first += 1;
+        }
+        let end = buffer.line_to_byte(row.index + 1);
+        let last_row = row.index + 1 == buffer.line_count();
+        ranges[first..]
+            .iter()
+            .take_while(move |range| {
+                range.start < end || (last_row && range.is_empty() && range.start == end)
+            })
+            .map(move |range| (range, row))
+    })
+}
+
 fn find_bounds(
     range: &std::ops::Range<usize>,
     row: &Row,
@@ -920,29 +944,33 @@ impl Element for EditorElement {
                                 (find.scope.as_slice(), c.editor_find_scope),
                                 (find.ranges.as_slice(), c.editor_find_match),
                             ] {
-                                for range in ranges {
+                                for (range, row) in
+                                    find_row_ranges(ranges, &layout.rows, &self.buffer)
+                                {
                                     if ink == c.editor_find_match
                                         && find.current.as_ref() == Some(range)
                                     {
                                         continue;
                                     }
-                                    for row in &layout.rows {
-                                        if let Some(rect) = find_bounds(
-                                            range,
-                                            row,
-                                            &self.buffer,
-                                            &v,
-                                            layout,
-                                            bounds,
-                                            text_left,
-                                        ) {
-                                            window.paint_quad(fill(rect, color(ink)));
-                                        }
+                                    if let Some(rect) = find_bounds(
+                                        range,
+                                        row,
+                                        &self.buffer,
+                                        &v,
+                                        layout,
+                                        bounds,
+                                        text_left,
+                                    ) {
+                                        window.paint_quad(fill(rect, color(ink)));
                                     }
                                 }
                             }
                             if let Some(current) = &find.current {
-                                for row in &layout.rows {
+                                for (_, row) in find_row_ranges(
+                                    std::slice::from_ref(current),
+                                    &layout.rows,
+                                    &self.buffer,
+                                ) {
                                     if let Some(rect) = find_bounds(
                                         current,
                                         row,
@@ -1029,7 +1057,11 @@ impl Element for EditorElement {
                         if let Some(find) = &find
                             && let Some(current) = &find.current
                         {
-                            for row in &layout.rows {
+                            for (_, row) in find_row_ranges(
+                                std::slice::from_ref(current),
+                                &layout.rows,
+                                &self.buffer,
+                            ) {
                                 if let Some(rect) = find_bounds(
                                     current,
                                     row,
