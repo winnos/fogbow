@@ -1354,3 +1354,92 @@ fn save_batch_pending_command_preserves_active_composition(cx: &mut TestAppConte
     });
     v.run_until_parked();
 }
+
+#[gpui::test]
+fn pending_navigation_runs_on_tab_switch_and_inactive_callbacks(cx: &mut TestAppContext) {
+    for trigger in ["switch", "tree", "deadline"] {
+        let (t, o, mut v) = setup(cx, b"f(a);");
+        let first = o.read_with(&v, |s, _| s.documents.active.unwrap());
+        let second_path = t.path().join("second.ts");
+        std::fs::write(&second_path, "active").unwrap();
+        o.update(&mut v, |s, cx| s.open_document(second_path, cx));
+        v.run_until_parked();
+        let second = o.read_with(&v, |s, _| s.documents.active.unwrap());
+        v.update(|w, app| o.update(app, |s, cx| s.switch_document(first, w, cx)));
+        select(&o, &mut v, &[(1, 1)]);
+        let held = hold_job(&o, &mut v);
+        o.update(&mut v, |s, _| {
+            let doc = s.documents.get_mut(first).unwrap();
+            let end = doc.buffer.as_ref().unwrap().len_bytes();
+            doc.apply(
+                &tempest_text::Transaction::new(
+                    vec![tempest_text::Change::new(end..end, " ")],
+                    doc.selections.clone(),
+                    doc.selections.clone(),
+                ),
+                tempest_text::EditKind::Isolated,
+                Duration::ZERO,
+            )
+            .unwrap();
+        });
+        v.simulate_keystrokes("cmd-|");
+        o.read_with(&v, |s, _| {
+            assert!(
+                s.documents
+                    .get(first)
+                    .unwrap()
+                    .syntax
+                    .pending_command
+                    .is_some()
+            )
+        });
+        if trigger == "switch" {
+            v.update(|w, app| o.update(app, |s, cx| s.switch_document(second, w, cx)));
+            o.read_with(&v, |s, _| {
+                assert_eq!(
+                    s.documents.get(first).unwrap().selections.selections[0],
+                    Selection::caret(3),
+                    "tab interruption must run before switching"
+                )
+            });
+        } else {
+            // Exercise consumers independently of the public tab-switch flush.
+            o.update(&mut v, |s, _| s.documents.switch(second));
+        }
+        v.update(|w, app| {
+            o.update(app, |s, cx| {
+                s.replace_and_mark_text_in_range(None, "é", None, w, cx);
+            })
+        });
+        if trigger == "deadline" {
+            v.executor().advance_clock(Duration::from_millis(100));
+            v.run_until_parked();
+            o.read_with(&v, |s, _| {
+                assert_eq!(
+                    s.documents.get(first).unwrap().selections.selections[0],
+                    Selection::caret(3)
+                );
+                assert_eq!(s.visible_snapshot().unwrap().0.serialize(), "éactive");
+            });
+        }
+        let result = std::thread::spawn(move || held.run()).join().unwrap();
+        o.update(&mut v, |s, cx| {
+            let doc = s.documents.get_mut(first).unwrap();
+            doc.syntax.finish(result, doc.version);
+            let ranges = doc.syntax.desired();
+            s.request_syntax(first, ranges, cx);
+        });
+        v.run_until_parked();
+        o.read_with(&v, |s, _| {
+            let doc = s.documents.get(first).unwrap();
+            assert_eq!(
+                doc.selections.selections[0],
+                Selection::caret(3),
+                "pending command lost when tab deactivated"
+            );
+            assert!(doc.syntax.pending_command.is_none());
+            assert_eq!(s.documents.active, Some(second));
+            assert_eq!(s.visible_snapshot().unwrap().0.serialize(), "éactive");
+        });
+    }
+}

@@ -73,15 +73,17 @@ impl Foundation {
     }
 
     fn finish_pending_syntax(&mut self, document: DocumentId, cx: &mut Context<Self>) {
+        if self.documents.active != Some(document) {
+            self.flush_document_syntax(document, cx);
+            return;
+        }
         let now = self.input_now();
         let pending = self
             .documents
             .get_mut(document)
             .and_then(|doc| doc.syntax.take_pending(doc.version, now, false));
-        if self.documents.active == Some(document) {
-            if let Some(id) = pending {
-                self.run_pending_syntax(id, cx);
-            }
+        if let Some(id) = pending {
+            self.run_pending_syntax(id, cx);
         }
     }
 
@@ -139,15 +141,11 @@ impl Foundation {
                     .get_mut(document)
                     .is_some_and(|doc| doc.syntax.pending_command == Some(pending));
                 if still_pending {
-                    // The executor timer is the deadline; input_now is a real clock.
-                    let id = this.documents.get_mut(document).and_then(|doc| {
-                        doc.syntax
-                            .take_pending(doc.version, pending.deadline, false)
-                    });
+                    // Execute in its owning document, even if another tab is active.
                     if this.documents.active == Some(document) {
-                        if let Some(id) = id {
-                            this.run_pending_syntax(id, cx);
-                        }
+                        this.flush_pending_command(cx);
+                    } else {
+                        this.flush_document_syntax(document, cx);
                     }
                 }
             });
