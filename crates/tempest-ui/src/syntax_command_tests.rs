@@ -2008,3 +2008,216 @@ fn active_save_flush_clears_the_occurrence_session(cx: &mut TestAppContext) {
     });
     drop(held);
 }
+
+#[gpui::test]
+fn save_completion_keeps_the_pending_command_until_input(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"f(aaaaaa,\nbb\n);\n");
+    select(&o, &mut v, &[(8, 8)]);
+    o.update(&mut v, |s, _| {
+        s.documents
+            .get_mut(s.documents.active.unwrap())
+            .unwrap()
+            .syntax = Default::default()
+    });
+    let held = hold_job(&o, &mut v);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.save_document(s.documents.active.unwrap(), cx);
+            s.editor_command(ActionId::MoveDown, w, cx);
+            assert_eq!(s.input.goal, Some(vec![Some(8)]));
+            s.editor_command(ActionId::MoveToMatchingBracket, w, cx);
+            assert!(
+                s.documents
+                    .active()
+                    .unwrap()
+                    .syntax
+                    .pending_command
+                    .is_some()
+            );
+        })
+    });
+    v.run_until_parked();
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            let doc = s.documents.active().unwrap();
+            assert!(doc.file.is_some(), "save completion has not arrived");
+            assert!(
+                doc.syntax.pending_command.is_some(),
+                "save completion ended the syntax wait"
+            );
+            assert_eq!(doc.selections.selections[0], Selection::caret(12));
+            s.editor_command(ActionId::MoveUp, w, cx);
+            assert_eq!(
+                s.documents.active().unwrap().selections.selections[0],
+                Selection::caret(10)
+            );
+            assert!(
+                s.documents
+                    .active()
+                    .unwrap()
+                    .syntax
+                    .pending_command
+                    .is_none()
+            );
+        })
+    });
+    drop(held);
+}
+
+#[gpui::test]
+fn save_completion_preserves_expansion_for_shrink(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"g(alpha);");
+    select(&o, &mut v, &[(4, 4)]);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.save_document(s.documents.active.unwrap(), cx);
+            s.editor_command(ActionId::ExpandSelection, w, cx);
+            s.editor_command(ActionId::ExpandSelection, w, cx);
+        })
+    });
+    assert_eq!(selected(&o, &v), "(alpha)");
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        assert!(s.documents.active().unwrap().file.is_some())
+    });
+    v.simulate_keystrokes("ctrl-shift-left");
+    assert_eq!(selected(&o, &v), "alpha");
+}
+
+#[gpui::test]
+fn cancelled_quit_preserves_expansion_in_every_tab(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"g(alpha);");
+    let first = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let path = t.path().join("second.ts");
+    std::fs::write(&path, "g(alpha);").unwrap();
+    o.update(&mut v, |s, cx| s.open_document(path, cx));
+    v.run_until_parked();
+    o.update(&mut v, |s, cx| {
+        // Build both stacks at the dialog boundary, independently of tab-switch policy.
+        for doc in &mut s.documents.tabs {
+            doc.selections = tempest_text::SelectionSet::caret(4);
+            for _ in 0..2 {
+                doc.run_syntax_command(
+                    ActionId::ExpandSelection,
+                    &s.settings,
+                    None,
+                    Duration::ZERO,
+                );
+            }
+            assert_eq!(
+                doc.selections.selections[0],
+                Selection { anchor: 1, head: 8 }
+            );
+        }
+        s.documents.get_mut(first).unwrap().dirty = true;
+        s.request_quit(cx);
+        assert!(s.quit_dialog_visible());
+        s.respond_dialog(crate::state::dialog::Choice::Cancel, cx);
+        for doc in &mut s.documents.tabs {
+            doc.run_syntax_command(ActionId::ShrinkSelection, &s.settings, None, Duration::ZERO);
+            assert_eq!(
+                doc.selections.selections[0],
+                Selection { anchor: 2, head: 7 },
+                "cancelled quit cleared expansion in {}",
+                doc.name()
+            );
+        }
+    });
+}
+
+#[gpui::test]
+fn reload_completion_flushes_active_window_state_before_replacing_text(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"f(a);");
+    o.update(&mut v, |s, cx| {
+        let id = s.documents.active.unwrap();
+        s.dialog = Some(crate::state::dialog::Dialog::conflict(
+            id,
+            "a.ts",
+            "a.ts".into(),
+            false,
+        ));
+        s.respond_dialog(crate::state::dialog::Choice::Reload, cx);
+        let doc = s.documents.get_mut(id).unwrap();
+        assert!(doc.file.is_none(), "reload must still be in flight");
+        doc.selections = tempest_text::SelectionSet::caret(1);
+        doc.syntax.pending_command = Some(PendingCommand {
+            id: ActionId::MoveToMatchingBracket,
+            version: doc.version,
+            deadline: Duration::MAX,
+        });
+        s.input.goal = Some(vec![Some(8)]);
+    });
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        assert!(s.documents.active().unwrap().file.is_some());
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        );
+        assert_eq!(
+            s.input.goal, None,
+            "reload completion skipped active command finalization"
+        );
+    });
+}
+
+#[gpui::test]
+fn document_preparation_preserves_expansion_unless_a_command_changes_selections(
+    cx: &mut TestAppContext,
+) {
+    for command in [
+        None,
+        Some(ActionId::MoveToMatchingBracket),
+        Some(ActionId::ExpandSelection),
+    ] {
+        let (_t, o, mut v) = setup(cx, b"alpha");
+        select(&o, &mut v, &[(2, 2)]);
+        o.update(&mut v, |s, cx| {
+            s.run_editor_command(ActionId::ExpandSelection, cx);
+            let id = s.documents.active.unwrap();
+            let doc = s.documents.get_mut(id).unwrap();
+            doc.syntax.pending_command = command.map(|id| PendingCommand {
+                id,
+                version: doc.version,
+                deadline: Duration::MAX,
+            });
+            s.documents.prepare_document(id);
+            s.run_editor_command(ActionId::ShrinkSelection, cx);
+            assert_eq!(
+                s.documents.active().unwrap().selections.selections[0],
+                Selection::caret(2),
+                "{command:?}"
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn document_preparation_clears_expansion_after_pending_navigation(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"g(alpha);");
+    select(&o, &mut v, &[(4, 4)]);
+    o.update(&mut v, |s, cx| {
+        s.run_editor_command(ActionId::ExpandSelection, cx);
+        let id = s.documents.active.unwrap();
+        let doc = s.documents.get_mut(id).unwrap();
+        let expanded = doc.selections.clone();
+        doc.syntax.pending_command = Some(PendingCommand {
+            id: ActionId::MoveToMatchingBracket,
+            version: doc.version,
+            deadline: Duration::MAX,
+        });
+        s.documents.prepare_document(id);
+        let doc = s.documents.get_mut(id).unwrap();
+        assert_ne!(doc.selections, expanded);
+        // Returning to the old range must not resurrect the interrupted stack.
+        doc.selections = expanded.clone();
+        doc.syntax
+            .expansion
+            .shrink(&mut doc.selections, doc.version);
+        assert_eq!(doc.selections, expanded);
+    });
+}

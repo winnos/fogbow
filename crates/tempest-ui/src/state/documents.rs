@@ -212,7 +212,6 @@ impl Documents {
                     context.epoch.elapsed(),
                 );
             }
-            doc.syntax.expansion.clear();
         }
     }
 
@@ -500,7 +499,6 @@ impl Documents {
         history_version: u64,
         result: Result<FileState, (FileState, SaveError)>,
     ) -> Result<bool, SaveError> {
-        self.prepare_document(id);
         let Some(doc) = self.get_mut(id) else {
             return Ok(false);
         };

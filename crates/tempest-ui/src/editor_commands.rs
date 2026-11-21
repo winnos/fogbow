@@ -92,7 +92,9 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         if self.documents.active == Some(document) {
-            self.flush_pending_syntax(cx);
+            // Lifecycle decisions retain expansion when no selection change ran.
+            // Pending execution still uses the full active-window command path.
+            self.flush_pending_command(cx);
             return;
         }
         let now = self.input_now();

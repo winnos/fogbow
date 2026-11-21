@@ -45,7 +45,7 @@ impl Foundation {
         direction: Option<Direction>,
         cx: &mut Context<Self>,
     ) {
-        self.flush_pending_syntax(cx);
+        self.flush_pending_command(cx);
         self.sync_navigation_history();
         let target = match direction {
             Some(direction) => self.history.target(direction),

@@ -396,6 +396,7 @@ impl super::documents::Document {
         now: Duration,
     ) -> bool {
         let mut changed = false;
+        let before = self.selections.clone();
         match id {
             ActionId::ReindentLines => {
                 if let Some(tx) = Some(&*self).and_then(|doc| {
@@ -541,6 +542,11 @@ impl super::documents::Document {
             _ => return false,
         }
         self.pairs.observe(&self.selections);
+        if self.selections != before
+            && !matches!(id, ActionId::ExpandSelection | ActionId::ShrinkSelection)
+        {
+            self.syntax.expansion.clear();
+        }
         changed
     }
 }

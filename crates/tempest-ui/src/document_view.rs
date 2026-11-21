@@ -116,7 +116,7 @@ impl Foundation {
             .active()
             .is_some_and(|doc| doc.path == path || doc.key().is_some_and(|key| key.path() == path))
         {
-            self.flush_pending_syntax(cx);
+            self.flush_pending_command(cx);
         }
         self.break_edit_run();
         let Some(request) = self.documents.request_open(path, None) else {
@@ -399,9 +399,10 @@ impl Foundation {
                     return;
                 };
                 doc.file = Some(disk);
-                let result = result
-                    .map_err(|e| e.to_string())
-                    .and_then(|opened| this.documents.complete_reload(id, version, opened));
+                let result = result.map_err(|e| e.to_string()).and_then(|opened| {
+                    this.flush_document_syntax(id, cx);
+                    this.documents.complete_reload(id, version, opened)
+                });
                 this.dialog = result
                     .err()
                     .map(|e| Dialog::notice("Could not reload file".into(), e));

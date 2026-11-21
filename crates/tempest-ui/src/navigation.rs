@@ -95,7 +95,7 @@ impl Foundation {
         {
             return false;
         }
-        self.flush_pending_syntax(cx);
+        self.flush_pending_command(cx);
         self.break_edit_run();
         self.sync_language_server(cx);
         let connection = self.lsp_status.connection.as_ref().unwrap();
