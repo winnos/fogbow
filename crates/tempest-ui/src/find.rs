@@ -35,9 +35,48 @@ find_actions! {
     ToggleFindCaseSensitive => toggle_find_case,
     ToggleFindWholeWord => toggle_find_word,
     ToggleFindRegex => toggle_find_regex,
+    ToggleFindInSelection => toggle_find_scope,
 }
 
 impl Foundation {
+    fn toggle_find_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !ActionId::ToggleFindInSelection
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return;
+        }
+        self.flush_pending_syntax(cx);
+        self.commit_composition();
+        let doc = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            .unwrap();
+        let bar = self.find.as_mut().unwrap();
+        if bar.in_selection {
+            doc.find.scope.clear();
+            bar.in_selection = false;
+        } else {
+            let mut ranges: Vec<_> = doc
+                .selections
+                .selections
+                .iter()
+                .filter(|selection| !selection.is_empty())
+                .map(|selection| selection.range())
+                .collect();
+            if ranges.is_empty() {
+                return;
+            }
+            ranges.sort_by_key(|range| (range.start, range.end));
+            doc.find.scope = ranges;
+            bar.in_selection = true;
+        }
+        bar.changed_since_navigation = true;
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
     fn toggle_find_case(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_find_option(ActionId::ToggleFindCaseSensitive, window, cx);
     }
@@ -337,6 +376,7 @@ impl Foundation {
         let active = self.documents.active;
         let bar = self.find.as_mut().unwrap();
         if bar.active_document != active {
+            bar.in_selection = false;
             if let Some(previous) = bar
                 .active_document
                 .and_then(|id| self.documents.get_mut(id))
@@ -370,8 +410,10 @@ impl Foundation {
         }
         if key.query.is_empty() {
             let anchor = doc.find.anchor;
+            let scope = doc.find.scope.clone();
             doc.find = Marks::default();
             doc.find.anchor = anchor;
+            doc.find.scope = scope;
             doc.find.key = Some(key);
             bar.counter = Counter::Empty;
             bar.search_started = None;
@@ -385,12 +427,11 @@ impl Foundation {
             crate::measurement::record(|m| m.find_match_count = 0);
             return;
         }
-        if doc
-            .find
-            .key
-            .as_ref()
-            .is_some_and(|old| old.query != key.query || old.options != key.options)
-        {
+        if doc.find.key.as_ref().is_some_and(|old| {
+            old.query != key.query
+                || old.options != key.options
+                || (old.version == key.version && old.scope != key.scope)
+        }) {
             doc.find.ranges = Default::default();
             doc.find.current = None;
             doc.find.key = None;
@@ -670,10 +711,25 @@ impl Foundation {
                 a,
             ));
         }
+        let scope_enabled = ActionId::ToggleFindInSelection
+            .spec()
+            .enabled(&self.action_context(), true);
+        let scope = find_toggle(
+            "scope",
+            self.find.as_ref().unwrap().in_selection,
+            scope_enabled,
+            a,
+        )
+        .when(scope_enabled, |el| {
+            el.on_click(cx.listener(|this, _, window, cx| this.toggle_find_scope(window, cx)))
+        });
         toggles = toggles.child(self.tooltips.anchor(
             "find-scope",
-            Content::Text("Find in Selection ⌥⌘L".into()),
-            find_toggle("scope", false, false, a),
+            Content::Text(find_toggle_tooltip(
+                ActionId::ToggleFindInSelection,
+                &actions::effective_keymap(cx),
+            )),
+            scope,
             a,
         ));
         let field = field.child(toggles);

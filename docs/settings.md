@@ -241,6 +241,7 @@ closed with Escape or a selection.
 | `ToggleFindCaseSensitive` | Match Case | `alt-cmd-c` | Built |
 | `ToggleFindWholeWord` | Match Whole Word | `alt-cmd-w` | Built |
 | `ToggleFindRegex` | Use Regular Expression | `alt-cmd-r` | Built |
+| `ToggleFindInSelection` | Find in Selection | `alt-cmd-l` | Built |
 | `Replace` | Replace… | `alt-cmd-f` | Not built |
 | `ReindentLines` | Reindent Lines | `ctrl-alt-i` | Built |
 | `ToggleBlockComment` | Toggle Block Comment | `alt-shift-a` | Built |

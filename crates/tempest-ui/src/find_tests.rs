@@ -1392,3 +1392,202 @@ fn crlf_pair_typed_in_a_regex_query_finds_line_breaks(cx: &mut TestAppContext) {
     set_query(&mut v, "\\r\\n");
     assert_eq!(matches(&o, &v), [1..2, 3..4]);
 }
+
+fn scope(o: &Entity<Foundation>, v: &VisualTestContext) -> Vec<std::ops::Range<usize>> {
+    o.read_with(v, |s, _| s.documents.active().unwrap().find.scope.clone())
+}
+fn scoped_query(
+    o: &Entity<Foundation>,
+    v: &mut VisualTestContext,
+    ranges: &[(usize, usize)],
+    text: &str,
+) {
+    select(o, v, ranges);
+    open(v);
+    set_query(v, text);
+    v.simulate_keystrokes("alt-cmd-l");
+    v.run_until_parked();
+}
+#[gpui::test]
+fn find_in_selection_keeps_only_matches_inside_the_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    scoped_query(&o, &mut v, &[(3, 8)], "aa");
+    assert_eq!(scope(&o, &v), [3..8]);
+    assert_eq!(matches(&o, &v), [3..5, 6..8]);
+    assert_eq!(counter(&o, &v), "1 of 2");
+    v.simulate_keystrokes("enter enter");
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    assert!(toggle_is_on(&mut v, "find-scope"));
+    let bounds = v.debug_bounds("find-scope").unwrap();
+    v.simulate_click(bounds.center(), Modifiers::default());
+    v.run_until_parked();
+    assert!(scope(&o, &v).is_empty());
+    assert_eq!(matches(&o, &v), [0..2, 3..5, 6..8]);
+}
+#[gpui::test]
+fn scope_from_three_selections_searches_all_three(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa aa aa");
+    scoped_query(&o, &mut v, &[(6, 8), (0, 2), (12, 14)], "aa");
+    assert_eq!(scope(&o, &v), [0..2, 6..8, 12..14]);
+    assert_eq!(matches(&o, &v), [0..2, 6..8, 12..14]);
+}
+#[gpui::test]
+fn toggle_without_a_selection_is_disabled(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa");
+    open(&mut v);
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        assert!(
+            !crate::state::actions::ActionId::ToggleFindInSelection
+                .spec()
+                .enabled(&s.action_context(), true)
+        )
+    });
+    v.simulate_keystrokes("alt-cmd-l");
+    let bounds = v.debug_bounds("find-scope").unwrap();
+    v.simulate_click(bounds.center(), Modifiers::default());
+    v.run_until_parked();
+    assert!(scope(&o, &v).is_empty());
+    assert!(!toggle_is_on(&mut v, "find-scope"));
+}
+#[gpui::test]
+fn find_in_selection_stays_disabled_while_the_seeded_query_is_selected(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word word");
+    open(&mut v);
+    o.read_with(&v, |s, _| {
+        assert!(s.find_focused());
+        assert_eq!(
+            s.find.as_ref().unwrap().query.selections.selections[0].range(),
+            0..4
+        );
+        let context = s.action_context();
+        assert!(context.has_selection);
+        assert!(!context.document_has_selection);
+        assert!(
+            !crate::state::actions::ActionId::ToggleFindInSelection
+                .spec()
+                .enabled(&context, true)
+        );
+    });
+    v.simulate_keystrokes("alt-cmd-l");
+    assert!(scope(&o, &v).is_empty());
+}
+#[gpui::test]
+fn scope_stays_after_navigation_collapses_the_selection(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa\nbb\ncc");
+    scoped_query(&o, &mut v, &[(0, 5)], "^");
+    v.simulate_keystrokes("alt-cmd-r enter");
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).1, Selection::caret(3));
+    assert_eq!(scope(&o, &v), [0..5]);
+    o.read_with(&v, |s, _| {
+        let c = s.action_context();
+        assert!(!c.document_has_selection && c.find_scoped);
+        assert!(
+            crate::state::actions::ActionId::ToggleFindInSelection
+                .spec()
+                .enabled(&c, true)
+        );
+    });
+    v.simulate_keystrokes("alt-cmd-l");
+    v.run_until_parked();
+    assert!(scope(&o, &v).is_empty());
+}
+#[gpui::test]
+fn scope_follows_text_inserted_above_it(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"zz\naa aa\naa");
+    scoped_query(&o, &mut v, &[(3, 8)], "aa");
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    select(&o, &mut v, &[(0, 0)]);
+    v.run_until_parked();
+    v.simulate_input("x\n");
+    v.run_until_parked();
+    assert_eq!(scope(&o, &v), [5..10]);
+    assert_eq!(matches(&o, &v), [5..7, 8..10]);
+}
+#[gpui::test]
+fn scope_is_cleared_when_the_bar_closes(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    scoped_query(&o, &mut v, &[(0, 5)], "aa");
+    v.simulate_keystrokes("escape");
+    assert!(scope(&o, &v).is_empty());
+    o.read_with(&v, |s, _| assert!(!s.find.as_ref().unwrap().in_selection));
+    open(&mut v);
+    assert_eq!(matches(&o, &v), [0..2, 3..5, 6..8]);
+}
+#[gpui::test]
+fn scope_is_cleared_on_a_tab_switch(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"aa aa aa");
+    scoped_query(&o, &mut v, &[(0, 5)], "aa");
+    let old = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let path = t.path().join("b.ts");
+    std::fs::write(&path, "aa aa aa aa").unwrap();
+    o.update(&mut v, |s, cx| s.open_document(path, cx));
+    v.run_until_parked();
+    assert!(scope(&o, &v).is_empty());
+    assert_eq!(matches(&o, &v).len(), 4);
+    o.read_with(&v, |s, _| {
+        assert!(!s.find.as_ref().unwrap().in_selection);
+        assert!(s.documents.get(old).unwrap().find.scope.is_empty());
+    });
+    v.update(|w, app| o.update(app, |s, cx| s.switch_document(old, w, cx)));
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v).len(), 3);
+}
+#[gpui::test]
+fn match_straddling_the_scope_edge_is_not_a_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aaa aaa aaa");
+    scoped_query(&o, &mut v, &[(1, 10)], "aaa");
+    assert_eq!(matches(&o, &v), [4..7]);
+}
+#[gpui::test]
+fn scope_ranges_paint_the_scope_token(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa\nbb\naa");
+    scoped_query(&o, &mut v, &[(0, 5)], "aa");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        v.update(|_, app| app.set_global(ThemeAdapter::new(appearance)));
+        o.update(&mut v, |_, cx| cx.notify());
+        v.run_until_parked();
+        v.update(|w, cx| {
+            let c = &cx.global::<ThemeAdapter>().theme.color;
+            let quads = w.painted_quads();
+            let scopes: Vec<_> = quads
+                .iter()
+                .filter(|q| q.background == color(c.editor_find_scope).into())
+                .collect();
+            assert_eq!(scopes.len(), 2, "{appearance:?}");
+            let current = quads
+                .iter()
+                .find(|q| q.background == color(c.editor_find_match_current).into())
+                .unwrap();
+            assert!(scopes.iter().all(|q| q.order < current.order));
+            assert_eq!(scopes[0].bounds.origin.x, current.bounds.origin.x);
+            assert!(scopes[0].bounds.size.width > current.bounds.size.width);
+        });
+    }
+}
+#[gpui::test]
+fn scope_tint_covers_blank_lines_inside_the_scope(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa\n\nbb\naa");
+    scoped_query(&o, &mut v, &[(0, 6)], "aa");
+    v.update(|w, cx| {
+        let c = &cx.global::<ThemeAdapter>().theme.color;
+        let quads: Vec<_> = w
+            .painted_quads()
+            .into_iter()
+            .filter(|q| q.background == color(c.editor_find_scope).into())
+            .collect();
+        assert_eq!(quads.len(), 3);
+        assert_eq!(quads[0].bounds.size.width, quads[1].bounds.size.width);
+        assert_eq!(
+            quads[1].bounds.origin.y,
+            quads[0].bounds.origin.y + quads[0].bounds.size.height
+        );
+        assert!(quads[1].bounds.size.width > quads[2].bounds.size.width);
+    });
+    set_query(&mut v, "");
+    assert_eq!(scope(&o, &v), [0..6]);
+    set_query(&mut v, "aa");
+    assert_eq!(matches(&o, &v), [0..2]);
+}

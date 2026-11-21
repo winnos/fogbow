@@ -959,6 +959,7 @@ impl Foundation {
                 .active()
                 .is_some_and(|d| d.buffer.is_some() && d.read_only_reason.is_none()),
             find_open: self.find_open(),
+            find_scoped: self.find_open() && self.find.as_ref().is_some_and(|bar| bar.in_selection),
             document_has_selection: self
                 .visible_snapshot()
                 .is_some_and(|(_, s)| s.selections.iter().any(|selection| !selection.is_empty())),
