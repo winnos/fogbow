@@ -748,3 +748,32 @@ fn unsafe_widening_still_replaces_owned_secondary_selections(cx: &mut TestAppCon
         assert_eq!(state(&o, &v).0, expected, "{source:?}");
     }
 }
+
+#[gpui::test]
+fn caret_started_widening_skips_secondaries_without_a_fitting_mirror(cx: &mut TestAppContext) {
+    for (source, carets, expected) in [
+        ("ab cd\nx", [5, 7], "ab cdé\nx"),
+        ("ab cd\nab cd", [5, 11], "ab cdé\nab cdé"),
+        ("ab cd\nx", [5, 0], "ab cdé\nx"),
+    ] {
+        for unmark in [true, false] {
+            let (_t, o, mut v) = setup(cx, source.as_bytes());
+            prove_input(&o, &mut v, source);
+            set_many(&o, &mut v, &carets);
+            v.update(|w, app| {
+                o.update(app, |s, cx| {
+                    s.replace_and_mark_text_in_range(None, "e", None, w, cx);
+                    s.replace_and_mark_text_in_range(Some(3..6), "cdé", None, w, cx);
+                    if unmark {
+                        s.unmark_text(w, cx);
+                    } else {
+                        s.replace_text_in_range(None, "cdé", w, cx);
+                    }
+                })
+            });
+            assert_eq!(state(&o, &v).0, expected, "{source:?}, unmark={unmark}");
+            v.simulate_keystrokes("cmd-z");
+            assert_eq!(state(&o, &v).0, source);
+        }
+    }
+}

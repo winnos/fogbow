@@ -101,14 +101,17 @@ impl Composition {
                         - buffer.byte_to_utf16_offset(self.range.start);
                     let suffix = buffer.byte_to_utf16_offset(self.range.end)
                         - buffer.byte_to_utf16_offset(primary.end);
+                    let own_start = buffer.byte_to_utf16_offset(own.start);
+                    let own_end = buffer.byte_to_utf16_offset(own.end);
+                    let document_end = buffer.byte_to_utf16_offset(buffer.len_bytes());
+                    if selection.is_empty()
+                        && (prefix > own_start || own_end.saturating_add(suffix) > document_end)
+                    {
+                        return None;
+                    }
                     (
-                        buffer
-                            .byte_to_utf16_offset(own.start)
-                            .saturating_sub(prefix),
-                        buffer
-                            .byte_to_utf16_offset(own.end)
-                            .saturating_add(suffix)
-                            .min(buffer.byte_to_utf16_offset(buffer.len_bytes())),
+                        own_start.saturating_sub(prefix),
+                        own_end.saturating_add(suffix).min(document_end),
                     )
                 } else {
                     let head = buffer.byte_to_utf16_offset(selection.head) as i128;
@@ -123,7 +126,7 @@ impl Composition {
                     || !grapheme_boundary(buffer, range.start)
                     || !grapheme_boundary(buffer, range.end)
                 {
-                    return own_ranges.then(|| selection.range());
+                    return (own_ranges && !selection.is_empty()).then(|| selection.range());
                 }
                 if !self.replacement_has_newline
                     && buffer
@@ -132,7 +135,7 @@ impl Composition {
                         .chunks()
                         .any(|chunk| chunk.contains('\n'))
                 {
-                    return own_ranges.then(|| selection.range());
+                    return (own_ranges && !selection.is_empty()).then(|| selection.range());
                 }
                 Some(range)
             })
@@ -144,23 +147,34 @@ impl Composition {
             .filter_map(|(index, candidate)| {
                 let range = candidate.as_ref()?;
                 if index != 0 && conflicts[index] {
-                    return own_ranges.then(|| (index, self.before.selections[index].range()));
+                    let selection = self.before.selections[index];
+                    return (own_ranges && !selection.is_empty())
+                        .then(|| (index, selection.range()));
                 }
                 Some((index, range.clone()))
             })
             .collect();
         if own_ranges {
-            let replacements: Vec<_> = targets
-                .into_iter()
-                .map(|(_, range)| tempest_text::Replacement {
+            let mut replacements: Vec<_> = self
+                .before
+                .selections
+                .iter()
+                .map(|selection| tempest_text::Replacement {
+                    range: selection.range(),
+                    text: String::new(),
+                    selection_in_text: tempest_text::Selection::caret(0),
+                })
+                .collect();
+            for (index, range) in targets {
+                replacements[index] = tempest_text::Replacement {
                     range,
                     text: self.text.clone(),
                     selection_in_text: tempest_text::Selection {
                         anchor: self.selected.start,
                         head: self.selected.end,
                     },
-                })
-                .collect();
+                };
+            }
             return tempest_text::replace_each(buffer, &self.before, &replacements)
                 .expect("validated input replacements");
         }
