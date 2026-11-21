@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -107,6 +107,36 @@ so later counts cannot hide a dropped caret. The comparator requires at least
 nearest-rank p95 as `multi_caret_keystroke_p95` at **10 ms**. The occurrence
 and capped phase p95 values print as informational; a capped p95 above 50 ms
 is marked for investigation. `perf-carets` is part of the default scenario set.
+
+`perf-find` opens the pinned large fixture's `src/compiler/checker.ts` and keeps
+three phases separate in `find_phases`. Phase 1 dispatches 100 alternating `a`
+and Backspace keys in the find field, one display frame apart. Its matching
+field-revision paint and submitted frame close each sample; the nearest-rank
+`find_keystroke_p95` is gated at **10 ms**. Phase 2 dispatches 100 changed,
+nonempty queries from a fixed stroke list containing `a` (the 20,000-match list
+limit), `interface` (a few hundred matches), and `zzz` (no matches). Each key
+waits for its own results to apply before the next frame dispatches another,
+so cancellation cannot bias the nearest-rank `find_results_p95`, gated at
+**50 ms**. Results have their own pending list and bucket. Phase 3 leaves the
+bar open on the capped `a` query, focuses the editor, and dispatches 100
+alternating edit/Backspace keys; `find_open_editor_keystroke_p95` is
+informational, with a report threshold of 10 ms. Every phase retains its match
+count; phases 2 and 3 must have observed matches, and all phases require at
+least 100 samples.
+
+The same scenario then opens the sample fixture's 27,337,716-byte
+`perf/huge.js` in large-file mode and repeats the result stroke list for 100
+samples. `find_results_huge_p95` is informational (report above 500 ms).
+One editor edit followed by Enter in the find field without an intervening
+frame records `find_next_sync_huge_ms` (report above 250 ms). Decimal MB RSS
+before opening the huge file and after the huge-file phases is retained as
+`find_huge_resident_before_mb` and `find_huge_resident_after_mb`. These values
+are printed and do not gate the comparator. `perf-find` joins the default set.
+The first informational find batch additionally compares field typing with
+8 ms and results with 30 ms: above either threshold, its report says `STOP`
+before work continues on find options. A native run that cannot be performed
+is recorded `NOT RUN` with its reason. Formal acceptance still requires the
+approved 3/3 rule at 10/50 ms.
 
 The end-of-batch informational runs use a fixed release binary. Record the
 three p95 values, load1, and once-per-second `ps -o pcpu=` samples of the

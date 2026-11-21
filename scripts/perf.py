@@ -101,7 +101,7 @@ def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
         return value
 
 
-def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, carets=None):
+def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, carets=None, find=None):
     values = {}
     if carets is not None:
         phases = carets.get('caret_phases', [])
@@ -184,6 +184,28 @@ def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, 
         if len(samples) < 100:
             raise RuntimeError('quick_open picker phase requires at least 100 applied result samples')
         values['quick_open_results_p95'] = samples[(len(samples) * 95 + 99) // 100 - 1]
+    if find is not None:
+        phases = find.get('find_phases', [])
+        if len(phases) != 3:
+            raise RuntimeError('find requires three separate phases')
+        for index, (field, name) in enumerate([
+                ('keystroke_samples', 'find_keystroke_p95'),
+                ('result_samples', 'find_results_p95'),
+                ('keystroke_samples', 'find_open_editor_keystroke_p95')]):
+            samples = sorted(phases[index].get(field, []))
+            if len(samples) < 100:
+                raise RuntimeError(f'find phase {index + 1} requires at least 100 samples')
+            if index > 0 and phases[index].get('match_count', 0) <= 0:
+                raise RuntimeError(f'find result phase {index + 1} requires a non-zero match count')
+            values[name] = samples[(len(samples) * 95 + 99) // 100 - 1]
+        samples = sorted(find.get('find_huge_results_samples', []))
+        if len(samples) < 100 or find.get('find_huge_match_count', 0) <= 0:
+            raise RuntimeError('huge find results require 100 samples and a non-zero match count')
+        values['find_results_huge_p95'] = samples[(len(samples) * 95 + 99) // 100 - 1]
+        for name in ['find_next_sync_huge_ms', 'find_huge_resident_before_mb', 'find_huge_resident_after_mb']:
+            if find.get(name) is None:
+                raise RuntimeError('missing huge-file reading: ' + name)
+            values[name] = find[name]
     return values
 
 
@@ -202,14 +224,25 @@ def compare(limits, values):
         if name in values:
             note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'
             rows.append(f'{name} | informational | {values[name]:.3f} ms | {note}')
+    for name, threshold, unit in [
+            ('find_open_editor_keystroke_p95', 10, 'ms'),
+            ('find_results_huge_p95', 500, 'ms'),
+            ('find_next_sync_huge_ms', 250, 'ms'),
+            ('find_huge_resident_before_mb', None, 'MB'),
+            ('find_huge_resident_after_mb', None, 'MB')]:
+        if name in values:
+            note = 'informational'
+            if threshold is not None:
+                note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} {unit}'
+            rows.append(f'{name} | informational | {values[name]:.3f} {unit} | {note}')
     return rows, missed
 
 
 def main():
     if len(sys.argv) < 2:
-        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets]')
-    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets']
-    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets'}:
+        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find]')
+    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find']
+    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find'}:
         raise SystemExit('invalid label or scenario')
     destination = ROOT / 'target/perf' / label
     destination.mkdir(parents=True, exist_ok=True)
@@ -225,7 +258,7 @@ def main():
         raise SystemExit('large fixture is modified')
     limits = {name: (float(value), unit) for name, value, unit in
               (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
-    large = sample = tree = busy = palette = carets = None
+    large = sample = tree = busy = palette = carets = find = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -252,10 +285,11 @@ def main():
                 elif scenario == 'perf-busy': busy = result
                 elif scenario == 'perf-palette': palette = result
                 elif scenario == 'perf-carets': carets = result
+                elif scenario == 'perf-find': find = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise SystemExit('large fixture changed during scenario')
-    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets))
+    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets, find=find))
     table = f'{display_name} main {hz:g} Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
     (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
     print(table, end='')

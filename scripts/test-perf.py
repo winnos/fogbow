@@ -192,5 +192,74 @@ class ComparatorTests(unittest.TestCase):
         self.assertTrue(any('capped_caret_keystroke_p95 | informational | 999.000 ms' in row for row in rows))
 
 
+    def find_record(self):
+        return {'keystroke_samples': [999] * 100, 'quick_open_results_samples': [999] * 100,
+                'find_phases': [
+                    {'match_count': 20000, 'keystroke_samples': [2] * 100, 'result_samples': []},
+                    {'match_count': 20000, 'keystroke_samples': [], 'result_samples': [3] * 100},
+                    {'match_count': 20000, 'keystroke_samples': [4] * 100, 'result_samples': []}],
+                'find_huge_results_samples': [5] * 100, 'find_huge_match_count': 20000,
+                'find_next_sync_huge_ms': 6, 'find_huge_resident_before_mb': 7,
+                'find_huge_resident_after_mb': 8}
+
+    def test_find_keystroke_p95_uses_the_gated_phase_samples(self):
+        record = self.find_record()
+        record['find_phases'][0]['keystroke_samples'] = [6] * 95 + [999] * 5
+        values = perf.readings(None, None, None, find=record)
+        self.assertEqual(values['find_keystroke_p95'], 6)
+        self.assertEqual(values['find_open_editor_keystroke_p95'], 4)
+
+    def test_find_results_p95_uses_the_result_samples(self):
+        record = self.find_record()
+        record['find_phases'][1]['result_samples'] = [8] * 95 + [999] * 5
+        values = perf.readings(None, None, None, find=record)
+        self.assertEqual(values['find_results_p95'], 8)
+        self.assertEqual(values['find_keystroke_p95'], 2)
+
+    def test_find_phase_with_fewer_than_100_samples_is_rejected(self):
+        for phase, field in [(0, 'keystroke_samples'), (1, 'result_samples'), (2, 'keystroke_samples')]:
+            record = self.find_record()
+            record['find_phases'][phase][field].pop()
+            with self.assertRaisesRegex(RuntimeError, '100 samples'):
+                perf.readings(None, None, None, find=record)
+
+    def test_find_result_phase_without_matches_is_rejected(self):
+        for phase in [1, 2]:
+            record = self.find_record()
+            record['find_phases'][phase]['match_count'] = 0
+            with self.assertRaisesRegex(RuntimeError, 'non-zero match count'):
+                perf.readings(None, None, None, find=record)
+
+    def test_find_miss_fails_the_comparison(self):
+        limits = {name: (float(value), unit) for name, value, unit in
+                  (line.split() for line in (perf.ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
+        for name, maximum in [('find_keystroke_p95', 10), ('find_results_p95', 50)]:
+            self.assertEqual(limits[name], (maximum, 'ms'))
+            rows, missed = perf.compare({name: limits[name]}, {name: maximum + 1})
+            self.assertTrue(missed, rows)
+            self.assertIn('missed', rows[0])
+
+    def test_informational_find_phases_do_not_gate(self):
+        record = self.find_record()
+        record['find_phases'][2]['keystroke_samples'] = [999] * 100
+        record['find_huge_results_samples'] = [999] * 100
+        record['find_next_sync_huge_ms'] = 999
+        values = perf.readings(None, None, None, find=record)
+        rows, missed = perf.compare({'find_keystroke_p95': (10, 'ms'), 'find_results_p95': (50, 'ms')}, values)
+        self.assertFalse(missed, rows)
+        for name in ['find_open_editor_keystroke_p95', 'find_results_huge_p95', 'find_next_sync_huge_ms']:
+            self.assertTrue(any(row.startswith(name + ' | informational | 999.000 ms') and 'above report threshold' in row for row in rows))
+
+    def test_huge_file_readings_are_printed_and_not_gated(self):
+        values = perf.readings(None, None, None, find=self.find_record())
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed, rows)
+        for reading in ['find_results_huge_p95 | informational | 5.000 ms',
+                        'find_next_sync_huge_ms | informational | 6.000 ms',
+                        'find_huge_resident_before_mb | informational | 7.000 MB',
+                        'find_huge_resident_after_mb | informational | 8.000 MB']:
+            self.assertTrue(any(row.startswith(reading) for row in rows))
+
+
 if __name__ == '__main__':
     unittest.main()
