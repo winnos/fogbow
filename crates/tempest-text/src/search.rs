@@ -151,11 +151,12 @@ impl SearchQuery {
     pub fn replacement(
         &self,
         buffer: &Buffer,
+        scope: &[Range<usize>],
         range: Range<usize>,
         template: &ReplaceTemplate,
     ) -> Option<String> {
         let text = buffer.to_string();
-        let mut scan = Scan::new(self, buffer, &text, &[]);
+        let mut scan = Scan::new(self, buffer, &text, scope);
         while let Some(found) = scan.next(&mut || false).unwrap() {
             if found == range {
                 return Some(template.expand(&self.regex.captures_at(&text, range.start)?));

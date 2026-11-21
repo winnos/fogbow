@@ -334,6 +334,7 @@ fn expanded(query: &SearchQuery, text: &str, replacement: &str) -> String {
     query
         .replacement(
             &buffer,
+            &[],
             range,
             &ReplaceTemplate::parse(replacement, query).unwrap(),
         )
@@ -445,19 +446,33 @@ fn case_operators_handle_vietnamese_letters() {
 }
 
 #[test]
+fn replacement_uses_the_scoped_canonical_sequence() {
+    let query = literal("aa");
+    let buffer = Buffer::new("aaa");
+    let template = ReplaceTemplate::parse("X", &query).unwrap();
+    let scope = std::iter::once(1..3).collect::<Vec<_>>();
+    assert_eq!(
+        query.replacement(&buffer, &scope, 1..3, &template),
+        Some("X".into())
+    );
+    assert_eq!(query.replacement(&buffer, &scope, 0..2, &template), None);
+    assert_eq!(query.replacement(&buffer, &[], 1..3, &template), None);
+}
+
+#[test]
 fn replacement_for_a_range_that_is_not_a_match_is_none() {
     let query = literal("aa");
     let template = ReplaceTemplate::parse("b", &query).unwrap();
     let buffer = Buffer::new("aaaaa");
     assert_eq!(
-        query.replacement(&buffer, 0..2, &template),
+        query.replacement(&buffer, &[], 0..2, &template),
         Some("b".into())
     );
     for range in [1..3, 0..1, 0..99, 5..5] {
-        assert_eq!(query.replacement(&buffer, range, &template), None);
+        assert_eq!(query.replacement(&buffer, &[], range, &template), None);
     }
     assert_eq!(
-        query.replacement(&Buffer::new("baaaa"), 0..2, &template),
+        query.replacement(&Buffer::new("baaaa"), &[], 0..2, &template),
         None
     );
 }
@@ -523,7 +538,7 @@ fn replacements_equal_find_plus_replacement_for_every_match() {
             .into_iter()
             .map(|range| {
                 let replacement = query
-                    .replacement(&buffer, range.clone(), &template)
+                    .replacement(&buffer, &[], range.clone(), &template)
                     .unwrap();
                 (range, replacement)
             })

@@ -246,8 +246,12 @@ impl Foundation {
         let Some(current) = doc.find.current.clone() else {
             return;
         };
-        let Some(text) = query.replacement(doc.buffer.as_ref().unwrap(), current.clone(), template)
-        else {
+        let Some(text) = query.replacement(
+            doc.buffer.as_ref().unwrap(),
+            &doc.find.scope,
+            current.clone(),
+            template,
+        ) else {
             return;
         };
         let end = current.start + text.len();

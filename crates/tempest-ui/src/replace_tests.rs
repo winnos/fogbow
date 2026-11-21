@@ -91,6 +91,21 @@ fn hold(
 }
 
 #[gpui::test]
+fn replace_one_honours_an_overlapping_scoped_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aaa");
+    select(&o, &mut v, &[(1, 3)]);
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-l");
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().find.current, Some(1..3));
+    });
+    replacement(&mut v, "X");
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).0, "aX");
+}
+
+#[gpui::test]
 fn alt_cmd_f_opens_the_replace_row(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"aa aa");
     open(&mut v);
