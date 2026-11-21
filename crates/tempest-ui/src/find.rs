@@ -4,7 +4,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
-        find::{CompiledQuery, Counter, Field, FindBar, Key, Marks, Request},
+        find::{CompiledQuery, Counter, Field, FindBar, Key, Marks, REPLACE_ALL_MAX, Request},
         focus::FocusRegion,
         measurement::Target,
         tooltip::{Content, Rect},
@@ -39,10 +39,74 @@ find_actions! {
     ToggleFindRegex => toggle_find_regex,
     ToggleFindInSelection => toggle_find_scope,
     SelectAllMatches => select_all_matches,
-    Replace => open_replace, ReplaceOne => replace_one,
+    Replace => open_replace, ReplaceOne => replace_one, ReplaceAll => replace_all,
 }
 
 impl Foundation {
+    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !ActionId::ReplaceAll
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return;
+        }
+        self.flush_pending_syntax(cx);
+        self.commit_composition();
+        let Some(query) = self.fresh_find_query() else {
+            return;
+        };
+        let Some(Ok(template)) = &self.find.as_ref().unwrap().template else {
+            return;
+        };
+        let doc = self.documents.active().unwrap();
+        let replacements = query.replacements(
+            doc.buffer.as_ref().unwrap(),
+            &doc.find.scope,
+            template,
+            REPLACE_ALL_MAX + 1,
+        );
+        if replacements.capped || replacements.edits.len() > REPLACE_ALL_MAX {
+            self.find.as_mut().unwrap().counter =
+                Counter::Refused(format!("Too many matches to replace ({REPLACE_ALL_MAX}+)"));
+            cx.notify();
+            return;
+        }
+        crate::measurement::record(|m| m.replace_match_count = replacements.edits.len());
+        if replacements.edits.is_empty() {
+            return;
+        }
+        let tx = replace_transaction(
+            doc.buffer.as_ref().unwrap(),
+            &doc.selections,
+            &replacements.edits,
+        )
+        .expect("canonical replacement ranges");
+        self.break_edit_run();
+        self.tooltips.hide_on_input();
+        self.diagnostic_hover.hide();
+        let start = self.input_started();
+        if self.input.key_started.is_none() {
+            crate::measurement::record(|m| m.input(start));
+        }
+        let now = self.input_now();
+        let doc = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            .unwrap();
+        doc.apply(&tx, EditKind::Isolated, now)
+            .expect("writable replacements");
+        doc.viewport.borrow_mut().reveal_caret = true;
+        crate::measurement::record(|m| {
+            m.edited(
+                start,
+                Target::Document(doc.id, doc.version, self.input.composition_generation),
+            )
+        });
+        self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
     pub(crate) fn replace_open(&self) -> bool {
         self.find_open()
             && self.find.as_ref().is_some_and(|bar| bar.replace_wanted)
@@ -416,6 +480,8 @@ impl Foundation {
                 doc.find.scope.clone()
             },
         };
+        let refused =
+            matches!(bar.counter, Counter::Refused(_)) && doc.find.key.as_ref() == Some(&key);
         let query = if let Some(compiled) = &bar.compiled
             && compiled.text == key.query
             && compiled.options == key.options
@@ -475,7 +541,9 @@ impl Foundation {
             options: key.options,
             query: query.clone(),
         });
-        bar.counter = Counter::from_marks(&doc.find);
+        if !refused {
+            bar.counter = Counter::from_marks(&doc.find);
+        }
         bar.validate_replacement(&doc.find);
         Some(query)
     }
@@ -497,7 +565,9 @@ impl Foundation {
         doc.find.current = Some(range);
         doc.viewport.borrow_mut().reveal_caret = true;
         let bar = self.find.as_mut().unwrap();
-        bar.counter = Counter::from_marks(&doc.find);
+        if !matches!(bar.counter, Counter::Refused(_)) {
+            bar.counter = Counter::from_marks(&doc.find);
+        }
         bar.changed_since_navigation = true;
         self.reset_caret(cx);
     }
@@ -558,6 +628,9 @@ impl Foundation {
         bar.changed_since_navigation |=
             key.query != bar.opened_query || key.options != bar.opened_options;
         let doc = self.documents.get_mut(key.document).unwrap();
+        if matches!(bar.counter, Counter::Refused(_)) && doc.find.key.as_ref() != Some(&key) {
+            bar.counter = Counter::Empty;
+        }
         bar.validate_replacement(&doc.find);
         if doc.find.key.as_ref() == Some(&key)
             || bar
@@ -616,6 +689,7 @@ impl Foundation {
                 if let Some(bar) = &mut this.find
                     && !bar.closed
                     && bar.search_started.is_some()
+                    && !matches!(bar.counter, Counter::Refused(_))
                     && bar
                         .requests
                         .wanted
@@ -668,7 +742,13 @@ impl Foundation {
                             || (previous.version == key.version && previous.scope != key.scope)
                     });
                     let doc = this.documents.get_mut(key.document).unwrap();
+                    let refused = (matches!(bar.counter, Counter::Refused(_))
+                        && doc.find.key.as_ref() == Some(&key))
+                    .then(|| bar.counter.clone());
                     if bar.apply_results(results, &key, &mut doc.find) {
+                        if let Some(refused) = refused {
+                            bar.counter = refused;
+                        }
                         bar.reveal_current.set(scroll);
                         bar.last_applied = Some(key);
                         let target = Target::FindField {
@@ -900,10 +980,7 @@ impl Foundation {
             )
     }
 
-    fn replace_row(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<AnyElement> {
-        if !self.replace_open() {
-            return None;
-        }
+    fn replace_button(&self, id: ActionId, a: &ThemeAdapter, cx: &Context<Self>) -> Stateful<Div> {
         let s = &a.scales;
         let c = &a.theme.color;
         let enabled = self.find.as_ref().is_some_and(|bar| {
@@ -913,9 +990,14 @@ impl Foundation {
                     Counter::Invalid(_) | Counter::NoResults | Counter::Empty
                 )
         });
+        let name = if id == ActionId::ReplaceOne {
+            "replace-one"
+        } else {
+            "replace-all"
+        };
         let button = div()
-            .id("replace-one")
-            .debug_selector(|| "replace-one".into())
+            .id(name)
+            .debug_selector(move || name.into())
             .h(length(s.metric.find_field_height))
             .min_w(length(s.metric.button_min_width))
             .px(length(s.space.step_3))
@@ -943,20 +1025,33 @@ impl Foundation {
             .when(enabled, |el| {
                 el.hover(|style| style.bg(color(c.fill_hover)))
                     .active(|style| style.bg(color(c.fill_active)))
-                    .on_click(cx.listener(|this, _, window, cx| this.replace_one(window, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if id == ActionId::ReplaceOne {
+                            this.replace_one(window, cx);
+                        } else {
+                            this.replace_all(window, cx);
+                        }
+                    }))
             })
-            .child("Replace");
-        let button = self.tooltips.anchor(
-            "replace-one",
+            .child(id.spec().title);
+        self.tooltips.anchor(
+            name,
             Content::Text(
-                ActionId::ReplaceOne
-                    .spec()
+                id.spec()
                     .effective_tooltip_lines(&actions::effective_keymap(cx))
                     .join("\n"),
             ),
             button,
             a,
-        );
+        )
+    }
+
+    fn replace_row(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<AnyElement> {
+        if !self.replace_open() {
+            return None;
+        }
+        let s = &a.scales;
+        let c = &a.theme.color;
         Some(
             div()
                 .id("replace-row")
@@ -971,7 +1066,8 @@ impl Foundation {
                 .border_color(color(c.border_subtle))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(self.find_field(Field::Replace, a, cx))
-                .child(button)
+                .child(self.replace_button(ActionId::ReplaceOne, a, cx))
+                .child(self.replace_button(ActionId::ReplaceAll, a, cx))
                 .into_any_element(),
         )
     }

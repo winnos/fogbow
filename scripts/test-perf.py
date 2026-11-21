@@ -260,6 +260,22 @@ class ComparatorTests(unittest.TestCase):
                         'find_huge_resident_after_mb | informational | 8.000 MB']:
             self.assertTrue(any(row.startswith(reading) for row in rows))
 
+    def test_replace_all_readings_are_printed_and_not_gated(self):
+        record = self.find_record()
+        for name, count in [('replace_all', 321), ('replace_all_line_start', 53777)]:
+            record[name] = {'apply_ms': 999, 'undo_ms': 12, 'match_count': count}
+        values = perf.readings(None, None, None, find=record)
+        rows, missed = perf.compare({'find_keystroke_p95': (10, 'ms'), 'find_results_p95': (50, 'ms')}, values)
+        self.assertFalse(missed, rows)
+        for name, count in [('replace_all', 321), ('replace_all_line_start', 53777)]:
+            self.assertTrue(any(row.startswith(name + '_ms | informational | 999.000 ms') and 'above report threshold 250 ms' in row for row in rows))
+            self.assertTrue(any(row.startswith(name + '_undo_ms | informational | 12.000 ms') for row in rows))
+            self.assertTrue(any(row.startswith(f'{name}_match_count | informational | {count} matches') for row in rows))
+            record[name]['match_count'] = 0
+            with self.assertRaisesRegex(RuntimeError, 'non-zero match count'):
+                perf.readings(None, None, None, find=record)
+            record[name]['match_count'] = count
+
 
 if __name__ == '__main__':
     unittest.main()

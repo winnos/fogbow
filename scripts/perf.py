@@ -206,6 +206,14 @@ def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, 
             if find.get(name) is None:
                 raise RuntimeError('missing huge-file reading: ' + name)
             values[name] = find[name]
+        for name in ['replace_all', 'replace_all_line_start']:
+            reading = find.get(name)
+            if reading is not None:
+                if reading.get('match_count', 0) <= 0:
+                    raise RuntimeError(name + ' requires a non-zero match count')
+                values[name + '_ms'] = reading['apply_ms']
+                values[name + '_undo_ms'] = reading['undo_ms']
+                values[name + '_match_count'] = reading['match_count']
     return values
 
 
@@ -235,6 +243,12 @@ def compare(limits, values):
             if threshold is not None:
                 note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} {unit}'
             rows.append(f'{name} | informational | {values[name]:.3f} {unit} | {note}')
+    for name in ['replace_all', 'replace_all_line_start']:
+        if name + '_ms' in values:
+            note = 'informational; above report threshold 250 ms' if values[name + '_ms'] > 250 else 'informational; report above 250 ms'
+            rows.append(f'{name}_ms | informational | {values[name + "_ms"]:.3f} ms | {note}')
+            rows.append(f'{name}_undo_ms | informational | {values[name + "_undo_ms"]:.3f} ms | informational')
+            rows.append(f'{name}_match_count | informational | {values[name + "_match_count"]:g} matches | informational')
     return rows, missed
 
 

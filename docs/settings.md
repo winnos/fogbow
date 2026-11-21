@@ -245,6 +245,7 @@ closed with Escape or a selection.
 | `SelectAllMatches` | Select All Matches | `alt-enter` | Built |
 | `Replace` | Replace… | `alt-cmd-f` | Built |
 | `ReplaceOne` | Replace | Unbound | Built |
+| `ReplaceAll` | Replace All | `alt-cmd-enter` | Built |
 | `ReindentLines` | Reindent Lines | `ctrl-alt-i` | Built |
 | `ToggleBlockComment` | Toggle Block Comment | `alt-shift-a` | Built |
 | `ToggleComment` | Toggle Comment | `cmd-/` | Built |

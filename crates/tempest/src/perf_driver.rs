@@ -838,6 +838,90 @@ async fn run_find(view: Entity<Foundation>, cx: &mut gpui::AsyncWindowContext, d
     .expect("find-open editor phase");
     wait_find_samples(cx, FindPhaseKind::Editor, 100, deadline).await;
     measurement::record(|m| m.find_phase = None);
+    for line_start in [false, true] {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            let strokes: &[&str] = if line_start {
+                &[
+                    "alt-cmd-f",
+                    "alt-cmd-r",
+                    "cmd-a",
+                    "^",
+                    "tab",
+                    "cmd-a",
+                    "/",
+                    "/",
+                    "space",
+                ]
+            } else {
+                &[
+                    "alt-cmd-f",
+                    "cmd-a",
+                    "c",
+                    "o",
+                    "n",
+                    "s",
+                    "t",
+                    "tab",
+                    "cmd-a",
+                    "l",
+                    "e",
+                    "t",
+                ]
+            };
+            for stroke in strokes {
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+            }
+            let view = view.clone();
+            // The next frame installs the open replace row's action handlers.
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                measurement::record(|m| m.replace_match_count = 0);
+                let started = Instant::now();
+                window.dispatch_keystroke(gpui::Keystroke::parse("alt-cmd-enter").unwrap(), cx);
+                let apply_ms = started.elapsed().as_secs_f64() * 1000.;
+                let match_count = measurement::record(|m| m.replace_match_count).unwrap_or(0);
+                if match_count == 0 {
+                    fail("replace-all matched nothing");
+                }
+                view.update(cx, |view, cx| view.focus_editor(window, cx));
+                let started = Instant::now();
+                window.dispatch_keystroke(gpui::Keystroke::parse("cmd-z").unwrap(), cx);
+                let reading = tempest_ui::state::measurement::ReplaceTiming {
+                    apply_ms,
+                    undo_ms: started.elapsed().as_secs_f64() * 1000.,
+                    match_count,
+                };
+                measurement::record(|m| {
+                    if line_start {
+                        m.replace_all_line_start = Some(reading);
+                    } else {
+                        m.replace_all = Some(reading);
+                    }
+                });
+            });
+        })
+        .expect("replace-all reading");
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(2))
+                .await;
+            if measurement::record(|m| {
+                if line_start {
+                    m.replace_all_line_start.is_some()
+                } else {
+                    m.replace_all.is_some()
+                }
+            })
+            .unwrap_or(false)
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                fail("replace-all reading");
+            }
+        }
+    }
     measurement::memory("find-huge-before");
     measurement::record(|m| {
         m.find_huge_resident_before_mb = m.memory.last().map(|mark| mark.resident_mb)

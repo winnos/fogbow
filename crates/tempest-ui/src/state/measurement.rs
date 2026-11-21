@@ -198,6 +198,12 @@ pub struct FindPhase {
     pub keystroke_samples: Vec<f64>,
     pub result_samples: Vec<f64>,
 }
+#[derive(Debug, Serialize)]
+pub struct ReplaceTiming {
+    pub apply_ms: f64,
+    pub undo_ms: f64,
+    pub match_count: usize,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FindPhaseKind {
     Field,
@@ -239,6 +245,10 @@ pub struct Measurement {
     pub keystroke_samples: Vec<f64>,
     pub caret_phases: [CaretPhase; 3],
     pub find_phases: [FindPhase; 3],
+    pub replace_all: Option<ReplaceTiming>,
+    pub replace_all_line_start: Option<ReplaceTiming>,
+    #[serde(skip)]
+    pub replace_match_count: usize,
     pub find_huge_results_samples: Vec<f64>,
     pub find_huge_match_count: usize,
     pub find_next_sync_huge_ms: Option<f64>,

@@ -75,6 +75,7 @@ macro_rules! action_table {
             SelectAllMatches, "SelectAllMatches", "Select All Matches", None, key("enter", ALT), 2, Some(find_command), true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, Some(find), true;
             ReplaceOne, "ReplaceOne", "Replace", None, None, 2, Some(replace_command), true;
+            ReplaceAll, "ReplaceAll", "Replace All", None, key("enter", ALT | CMD), 2, Some(replace_command), true;
             ReindentLines, "ReindentLines", "Reindent Lines", None, key("i", CTRL | ALT), 2, Some(text_command), true;
             ToggleBlockComment, "ToggleBlockComment", "Toggle Block Comment", None, key("a", ALT | SHIFT), 2, Some(comment), true;
             ToggleComment, "ToggleComment", "Toggle Comment", None, key("/", CMD), 2, Some(comment), true;

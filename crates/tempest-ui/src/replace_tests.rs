@@ -464,3 +464,289 @@ fn enter_during_replace_composition_only_commits_the_field(cx: &mut TestAppConte
     v.simulate_keystrokes("enter");
     assert_eq!(state(&o, &v).0, "tiếng aa");
 }
+
+#[gpui::test]
+fn replace_all_replaces_every_match_in_one_undo_step(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "z z z");
+    undo_document(&o, &mut v);
+    assert_eq!(state(&o, &v).0, "aa aa aa");
+    o.read_with(&v, |s, _| {
+        assert!(!s.documents.active().unwrap().history.can_undo())
+    });
+}
+#[gpui::test]
+fn replace_all_is_one_document_version_step(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    replacement(&mut v, "z");
+    let (version, generation, held) = o.update(&mut v, |s, _| {
+        let doc = s
+            .documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap();
+        doc.lsp_edits = Some(Vec::new());
+        doc.syntax = Default::default();
+        let held = doc
+            .syntax
+            .request(
+                tempest_syntax::language_for_path(&doc.path).unwrap(),
+                doc.buffer.as_ref().unwrap().snapshot(),
+                doc.version,
+                vec![0..0],
+            )
+            .unwrap();
+        (doc.version, doc.syntax.generation, held)
+    });
+    v.simulate_keystrokes("alt-cmd-enter");
+    o.read_with(&v, |s, _| {
+        let doc = s.documents.active().unwrap();
+        assert_eq!(doc.version, version + 1);
+        assert_eq!(doc.syntax.generation, generation + 1);
+        let records = doc.lsp_edits.as_ref().unwrap();
+        assert_eq!(records.len(), 1, "one document record reaches LSP sync");
+        assert_eq!(records[0].edits.len(), 3);
+    });
+    drop(held);
+}
+#[gpui::test]
+fn replace_all_goes_beyond_the_list_limit(cx: &mut TestAppContext) {
+    let original = "aa ".repeat(20_003);
+    let (_t, o, mut v) = setup(cx, original.as_bytes());
+    open(&mut v);
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().find.ranges.len(), 20_000)
+    });
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "z ".repeat(20_003));
+}
+#[gpui::test]
+fn replace_all_above_the_cap_changes_nothing_and_says_so(cx: &mut TestAppContext) {
+    for count in [100_001, 100_002] {
+        let original = "aa ".repeat(count);
+        let (_t, o, mut v) = setup(cx, original.as_bytes());
+        open(&mut v);
+        replacement(&mut v, "z");
+        let before = o.read_with(&v, |s, _| s.documents.active().unwrap().version);
+        v.simulate_keystrokes("alt-cmd-enter");
+        v.run_until_parked();
+        assert_eq!(state(&o, &v).0, original);
+        assert_eq!(counter(&o, &v), "Too many matches to replace (100000+)");
+        o.read_with(&v, |s, _| {
+            let doc = s.documents.active().unwrap();
+            assert_eq!(doc.version, before);
+            assert!(!doc.history.can_undo());
+        });
+    }
+}
+#[gpui::test]
+fn replace_all_refusal_clears_on_the_next_query_change(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "aa ".repeat(100_001).as_bytes());
+    open(&mut v);
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(counter(&o, &v), "Too many matches to replace (100000+)");
+    v.simulate_keystrokes("tab");
+    text(&mut v, "missing");
+    assert_eq!(counter(&o, &v), "No results");
+}
+#[gpui::test]
+fn replace_all_with_groups_expands_each_match_from_its_own_text(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a1 b22 c333");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    text(&mut v, "([a-z])([0-9]+)");
+    replacement(&mut v, "$2-$1");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "1-a 22-b 333-c");
+}
+#[gpui::test]
+fn replace_all_inside_the_scope_leaves_matches_outside_it(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    select(&o, &mut v, &[(3, 8)]);
+    open(&mut v);
+    text(&mut v, "aa");
+    v.simulate_keystrokes("alt-cmd-l");
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "aa z z");
+}
+#[gpui::test]
+fn replace_all_keeps_three_carets_attached_to_their_text(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa X aa Y aa Z");
+    select(&o, &mut v, &[(6, 6), (3, 3), (13, 13)]);
+    open(&mut v);
+    text(&mut v, "aa");
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "z X z Y z Z");
+    assert_eq!(
+        selections(&o, &v).selections,
+        [
+            Selection::caret(5),
+            Selection::caret(2),
+            Selection::caret(10)
+        ]
+    );
+}
+#[gpui::test]
+fn replace_all_before_results_arrive_replaces_everything(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa bb bb");
+    let release = hold(&o, &mut v);
+    open(&mut v);
+    text(&mut v, "bb");
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "aa z z");
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(counter(&o, &v), "No results");
+}
+#[gpui::test]
+fn replace_all_runs_a_pending_syntax_command_first(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    replacement(&mut v, "z");
+    let held = pending(&o, &mut v);
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "// z z");
+    drop(held);
+}
+#[gpui::test]
+fn replace_all_on_a_read_only_document_changes_nothing(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    replacement(&mut v, "z");
+    read_only(&o, &mut v);
+    o.read_with(&v, |s, _| {
+        assert!(
+            !ActionId::ReplaceAll
+                .spec()
+                .enabled(&s.action_context(), true)
+        )
+    });
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "aa aa");
+    o.read_with(&v, |s, _| {
+        assert!(!s.documents.active().unwrap().history.can_undo())
+    });
+}
+#[gpui::test]
+fn replace_all_with_a_line_start_pattern_inserts_at_every_line(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"one\ntwo\n");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    text(&mut v, "^");
+    replacement(&mut v, "// ");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "// one\n// two\n// ");
+}
+#[gpui::test]
+fn replace_all_in_a_large_file_document_is_one_undo_step(cx: &mut TestAppContext) {
+    let original = format!(
+        "aa aa\n{}",
+        "padding text without the query\n".repeat(700_000)
+    );
+    assert!(original.len() as u64 > crate::state::file_policy::FILE_THRESHOLDS.large_file_bytes);
+    let (_t, o, mut v) = setup(cx, original.as_bytes());
+    o.read_with(&v, |s, _| {
+        assert!(
+            !s.documents
+                .active()
+                .unwrap()
+                .mode
+                .language_features_enabled()
+        )
+    });
+    open(&mut v);
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert!(state(&o, &v).0.starts_with("z z\n"));
+    undo_document(&o, &mut v);
+    assert_eq!(state(&o, &v).0, original);
+    o.read_with(&v, |s, _| {
+        assert!(!s.documents.active().unwrap().history.can_undo())
+    });
+}
+#[gpui::test]
+fn replace_all_in_a_crlf_document_saves_crlf(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"aa\r\naa\r\n");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    replacement(&mut v, "a\\nb");
+    v.simulate_keystrokes("alt-cmd-enter cmd-s");
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).0, "a\r\nb\r\na\r\nb\r\n");
+    assert_eq!(
+        std::fs::read(t.path().join("a.ts")).unwrap(),
+        b"a\r\nb\r\na\r\nb\r\n"
+    );
+}
+#[gpui::test]
+fn replace_all_without_matches_adds_no_undo_step(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa");
+    open(&mut v);
+    text(&mut v, "missing");
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "aa");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().version, 0);
+        assert!(!s.documents.active().unwrap().history.can_undo());
+    });
+}
+#[gpui::test]
+fn undo_after_replace_all_restores_text_and_carets(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa X aa Y aa Z");
+    select(&o, &mut v, &[(6, 6), (3, 3), (13, 13)]);
+    let before = selections(&o, &v);
+    open(&mut v);
+    text(&mut v, "aa");
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    undo_document(&o, &mut v);
+    assert_eq!(state(&o, &v).0, "aa X aa Y aa Z");
+    assert_eq!(selections(&o, &v), before);
+}
+
+#[gpui::test]
+fn replace_all_refusal_survives_late_results_and_navigation(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "aa ".repeat(100_001).as_bytes());
+    let release = hold(&o, &mut v);
+    open(&mut v);
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    v.executor()
+        .advance_clock(std::time::Duration::from_millis(250));
+    v.run_until_parked();
+    assert_eq!(counter(&o, &v), "Too many matches to replace (100000+)");
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(counter(&o, &v), "Too many matches to replace (100000+)");
+    v.simulate_keystrokes("tab cmd-g");
+    v.run_until_parked();
+    assert_eq!(counter(&o, &v), "Too many matches to replace (100000+)");
+    v.simulate_keystrokes("alt-cmd-c");
+    v.run_until_parked();
+    assert!(!counter(&o, &v).starts_with("Too many"));
+}
+#[gpui::test]
+fn replace_all_button_and_invalid_template_keep_the_document_contract(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    replacement(&mut v, "$3");
+    let bounds = v.debug_bounds("replace-all").unwrap();
+    v.simulate_click(bounds.center(), Modifiers::default());
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "aa aa aa");
+    text(&mut v, "z");
+    let bounds = v.debug_bounds("replace-all").unwrap();
+    v.simulate_click(bounds.center(), Modifiers::default());
+    assert_eq!(state(&o, &v).0, "z z z");
+}
