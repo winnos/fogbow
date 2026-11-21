@@ -4,6 +4,7 @@ pub enum FocusRegion {
     Tree,
     Editor,
     Query,
+    Find,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -18,6 +19,9 @@ impl FocusState {
     pub fn owns(&self, region: FocusRegion) -> bool {
         self.owner == region
     }
+    pub fn owner(&self) -> FocusRegion {
+        self.owner
+    }
 }
 
 #[cfg(test)]
@@ -30,15 +34,21 @@ mod tests {
             FocusRegion::Tree,
             FocusRegion::Editor,
             FocusRegion::Query,
+            FocusRegion::Find,
             FocusRegion::Tree,
         ] {
             state.set(region);
             assert!(state.owns(region));
             assert_eq!(
-                [FocusRegion::Tree, FocusRegion::Editor, FocusRegion::Query]
-                    .into_iter()
-                    .filter(|r| state.owns(*r))
-                    .count(),
+                [
+                    FocusRegion::Tree,
+                    FocusRegion::Editor,
+                    FocusRegion::Query,
+                    FocusRegion::Find
+                ]
+                .into_iter()
+                .filter(|r| state.owns(*r))
+                .count(),
                 1
             );
         }

@@ -32,7 +32,7 @@ pub(crate) struct Session {
     pub files: Option<FileSession>,
     pub tabs: Option<TabSession>,
     scroll: UniformListScrollHandle,
-    query_scroll: Cell<f32>,
+    pub(crate) query_scroll: Cell<f32>,
     pub query_dragging: bool,
 }
 pub(crate) struct TabSession {
@@ -1009,18 +1009,21 @@ fn highlight(
 }
 
 /// Paint and register from the actual query row, including its horizontal scroll.
+pub(crate) struct QueryPaint<'a> {
+    pub input: &'a crate::state::line_input::LineInput,
+    pub placeholder: &'a str,
+    pub scroll: &'a Cell<f32>,
+    pub target: crate::state::measurement::Target,
+}
+
 pub(crate) fn paint_query(
     view: &Foundation,
+    query: QueryPaint<'_>,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) -> Bounds<Pixels> {
-    let Some(popup) = &view.popup else {
-        return bounds;
-    };
-    let Some(input) = &view.line_input else {
-        return bounds;
-    };
+    let input = query.input;
     let a = cx.global::<ThemeAdapter>();
     let s = &a.scales;
     let c = &a.theme.color;
@@ -1028,16 +1031,7 @@ pub(crate) fn paint_query(
     let value = buffer.serialize();
     let empty = value.is_empty();
     let text = if empty {
-        if popup.state.mode == Mode::InputOnly {
-            "Line or line:column"
-        } else if popup.files.as_ref().is_some_and(|files| files.recent) {
-            "Filter recent files"
-        } else if popup.files.is_some() {
-            "Type a file name"
-        } else {
-            "Type a command name"
-        }
-        .to_owned()
+        query.placeholder.to_owned()
     } else {
         value
     };
@@ -1059,12 +1053,12 @@ pub(crate) fn paint_query(
     let padding = length(s.metric.picker_input_padding_x);
     let width = (bounds.size.width - padding * 2. - length(s.metric.caret_width))
         .max(length(s.space.step_0));
-    let previous = length(popup.query_scroll.get());
+    let previous = length(query.scroll.get());
     let scroll = previous
         .min(head)
         .max(head - width)
         .max(length(s.space.step_0));
-    popup.query_scroll.set(scroll.into());
+    query.scroll.set(scroll.into());
     let origin = bounds.origin
         + point(
             padding - scroll,
@@ -1126,15 +1120,6 @@ pub(crate) fn paint_query(
         }
     });
     let at = crate::measurement::now();
-    crate::measurement::record(|m| {
-        m.edit_painted(
-            crate::state::measurement::Target::LineInput {
-                session: view.popup_generation,
-                revision: input.revision,
-                generation: view.input.composition_generation,
-            },
-            at,
-        )
-    });
+    crate::measurement::record(|m| m.edit_painted(query.target, at));
     text_bounds
 }

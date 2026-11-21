@@ -54,7 +54,7 @@ impl Foundation {
             .unwrap_or_else(crate::measurement::now)
     }
     pub(crate) fn record_edit(&self, start: f64) {
-        if let Some(input) = &self.line_input {
+        if let Some(input) = self.text_target() {
             crate::measurement::record(|m| {
                 m.edited(
                     start,
@@ -123,7 +123,7 @@ impl Foundation {
             loop {
                 if this
                     .update(cx, |this, cx| {
-                        if this.line_input.is_none() && !this.editor_focused() {
+                        if this.text_target().is_none() && !this.editor_focused() {
                             return false;
                         }
                         cx.notify();
@@ -141,7 +141,7 @@ impl Foundation {
     }
     pub(crate) fn caret_visible(&self, cx: &App) -> bool {
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
-        (self.document_scene_ready && self.line_input.is_none())
+        (self.document_scene_ready && self.text_target().is_none())
             || self.input.blink.visible(
                 self.input.epoch.elapsed(),
                 Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.),
@@ -157,7 +157,7 @@ impl Foundation {
         let start = self.input_started();
         let now = self.input.epoch.elapsed();
         let mut changed = false;
-        if let Some(input) = &mut self.line_input {
+        if let Some(input) = self.text_target_mut() {
             changed = input.edit(command, kind, now);
         } else if let Some(doc) = self
             .documents
@@ -204,7 +204,7 @@ impl Foundation {
         let Some(text) = item.text() else {
             return;
         };
-        if self.line_input.is_some() {
+        if self.text_target().is_some() {
             self.edit(
                 EditCommand::Insert(&crate::state::line_input::pasted_text(&text)),
                 EditKind::Isolated,
@@ -312,7 +312,7 @@ impl Foundation {
             return;
         }
         self.tooltips.hide_on_input();
-        if self.line_input.is_some() {
+        if self.text_target().is_some() {
             self.line_input_action(id, cx);
             return;
         }
@@ -401,8 +401,7 @@ impl Foundation {
         self.commit_composition();
         if !key.modifiers.control {
             if let Some(movement) = key_movement(key) {
-                self.line_input
-                    .as_mut()
+                self.text_target_mut()
                     .unwrap()
                     .move_caret(movement, key.modifiers.shift);
                 self.reset_caret(cx);
@@ -414,7 +413,7 @@ impl Foundation {
     }
     fn line_input_action(&mut self, id: ActionId, cx: &mut Context<Self>) {
         let start = self.input_started();
-        if self.line_input.as_ref().unwrap().composition().is_some() {
+        if self.text_target().unwrap().composition().is_some() {
             if id == ActionId::Undo {
                 self.clear_composition();
                 self.record_edit(start);
@@ -431,7 +430,7 @@ impl Foundation {
                 }
             }
             ActionId::Copy | ActionId::Cut => {
-                let input = self.line_input.as_ref().unwrap();
+                let input = self.text_target().unwrap();
                 let text = input
                     .buffer
                     .slice(input.selections.selections[0].range())
@@ -443,17 +442,12 @@ impl Foundation {
                 }
             }
             ActionId::Undo | ActionId::Redo => {
-                if self
-                    .line_input
-                    .as_mut()
-                    .unwrap()
-                    .replay(id == ActionId::Redo)
-                {
+                if self.text_target_mut().unwrap().replay(id == ActionId::Redo) {
                     self.record_edit(start);
                 }
             }
             ActionId::SelectAll => {
-                let input = self.line_input.as_mut().unwrap();
+                let input = self.text_target_mut().unwrap();
                 input.selections = SelectionSet {
                     selections: vec![select_all(&input.buffer)],
                 };

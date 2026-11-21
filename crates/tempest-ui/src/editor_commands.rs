@@ -150,7 +150,7 @@ impl Foundation {
         crate::measurement::record(|m| m.input(start));
         self.tooltips.hide_on_input();
         self.diagnostic_hover.hide();
-        self.commit_composition();
+        self.commit_document_composition();
         match command {
             Command::LastEdit => self.navigate_location(None, cx),
             Command::Syntax(command) => {

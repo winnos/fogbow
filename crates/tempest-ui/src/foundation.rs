@@ -75,6 +75,7 @@ pub struct Foundation {
     focus: FocusState,
     pub(crate) input: crate::input::EditorInput,
     pub(crate) line_input: Option<crate::state::line_input::LineInput>,
+    pub(crate) find: Option<crate::state::find::FindBar>,
     pub(crate) focus_handle: FocusHandle,
     specimen: bool,
     font_sample_recorded: bool,
@@ -155,6 +156,7 @@ impl Foundation {
             focus: FocusState::default(),
             input: Default::default(),
             line_input: None,
+            find: None,
             focus_handle,
             specimen: false,
             font_sample_recorded: false,
@@ -703,6 +705,16 @@ impl Foundation {
         self.clear_composition();
         self.reset_caret(cx);
     }
+    pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
+    }
+    pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        crate::state::find::line_target_mut(
+            &mut self.line_input,
+            &mut self.find,
+            self.focus.owner(),
+        )
+    }
     pub(crate) fn line_input_element(&self, cx: &Context<Self>) -> impl IntoElement {
         let owner = cx.entity();
         canvas(
@@ -710,7 +722,34 @@ impl Foundation {
             move |bounds, _, window, cx| {
                 let focus = owner.read(cx).focus_handle.clone();
                 let bounds = owner.update(cx, |view, cx| {
-                    crate::popup::paint_query(view, bounds, window, cx)
+                    let (Some(popup), Some(input)) = (&view.popup, &view.line_input) else {
+                        return bounds;
+                    };
+                    let placeholder = if popup.state.mode == crate::state::popup::Mode::InputOnly {
+                        "Line or line:column"
+                    } else if popup.files.as_ref().is_some_and(|files| files.recent) {
+                        "Filter recent files"
+                    } else if popup.files.is_some() {
+                        "Type a file name"
+                    } else {
+                        "Type a command name"
+                    };
+                    crate::popup::paint_query(
+                        view,
+                        crate::popup::QueryPaint {
+                            input,
+                            placeholder,
+                            scroll: &popup.query_scroll,
+                            target: crate::state::measurement::Target::LineInput {
+                                session: view.popup_generation,
+                                revision: input.revision,
+                                generation: view.input.composition_generation,
+                            },
+                        },
+                        bounds,
+                        window,
+                        cx,
+                    )
                 });
                 owner.update(cx, |this, _| this.input.line_bounds = Some(bounds));
                 window.handle_input(&focus, ElementInputHandler::new(bounds, owner.clone()), cx);
@@ -908,6 +947,13 @@ impl Foundation {
                 .documents
                 .active()
                 .is_some_and(|d| d.read_only_reason.is_some()),
+            document_writable: self
+                .documents
+                .active()
+                .is_some_and(|d| d.buffer.is_some() && d.read_only_reason.is_none()),
+            document_has_selection: self
+                .visible_snapshot()
+                .is_some_and(|(_, s)| s.selections.iter().any(|selection| !selection.is_empty())),
             has_selection: self
                 .visible_snapshot()
                 .is_some_and(|(_, s)| s.selections.iter().any(|selection| !selection.is_empty())),
@@ -945,13 +991,7 @@ impl Foundation {
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             ..Default::default()
         };
-        if let Some(input) = &self.line_input {
-            context.has_active_tab = true;
-            context.read_only = false;
-            context.has_selection = !input.visible_snapshot().1.selections[0].is_empty();
-            context.can_undo = input.history.can_undo() || input.composition().is_some();
-            context.can_redo = input.history.can_redo();
-        }
+        crate::state::find::line_action_context(&mut context, self.text_target());
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {

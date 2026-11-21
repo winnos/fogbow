@@ -44,13 +44,12 @@ impl Foundation {
         )
     }
     pub(crate) fn input_snapshot(&self) -> Option<(Buffer, SelectionSet)> {
-        self.line_input
-            .as_ref()
+        self.text_target()
             .map(|input| input.visible_snapshot())
             .or_else(|| self.visible_snapshot())
     }
     fn input_composition(&self) -> Option<&Composition> {
-        if let Some(input) = &self.line_input {
+        if let Some(input) = self.text_target() {
             input.composition()
         } else {
             self.composition()
@@ -62,7 +61,7 @@ impl Foundation {
         text: &str,
         selected: Option<Range<usize>>,
     ) -> Option<Composition> {
-        if let Some(input) = &self.line_input {
+        if let Some(input) = self.text_target() {
             Some(Composition::replace(
                 &input.buffer,
                 &input.selections,
@@ -86,7 +85,7 @@ impl Foundation {
         }
     }
     pub(crate) fn clear_composition(&mut self) {
-        if let Some(input) = &mut self.line_input {
+        if let Some(input) = self.text_target_mut() {
             input.composition = None;
         }
         self.input.composition = None;
@@ -94,19 +93,27 @@ impl Foundation {
     }
     pub(crate) fn commit_composition(&mut self) {
         let start = self.input_started();
-        let mut changed = false;
         let now = self.input_now();
-        if let Some(input) = &mut self.line_input {
+        if let Some(input) = self.text_target_mut() {
             if let Some(composition) = input.composition.take() {
+                let changed = composition.matches(
+                    InputIdentity::LineInput,
+                    input.revision,
+                    &input.selections,
+                ) && input.apply(&composition.transaction(), EditKind::Isolated, now);
                 self.input.composition_generation += 1;
-                if composition.matches(InputIdentity::LineInput, input.revision, &input.selections)
-                    && input.apply(&composition.transaction(), EditKind::Isolated, now)
-                {
+                if changed {
                     self.record_edit(start);
                 }
             }
             return;
         }
+        self.commit_document_composition();
+    }
+    pub(crate) fn commit_document_composition(&mut self) {
+        let start = self.input_started();
+        let now = self.input_now();
+        let mut changed = false;
         if let Some(composition) = self.input.composition.take() {
             self.input.composition_generation += 1;
             if let Some(doc) = self
@@ -135,7 +142,7 @@ impl Foundation {
 impl EntityInputHandler for Foundation {
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
         log(format_args!("accepts_text_input"));
-        self.line_input.is_some()
+        self.text_target().is_some()
             || (self.editor_focused()
                 && self
                     .documents
@@ -173,7 +180,7 @@ impl EntityInputHandler for Foundation {
         self.flush_pending_syntax(cx);
         log(format_args!("set_selected_text_range {range:?}"));
         self.commit_composition();
-        if let Some(input) = &mut self.line_input {
+        if let Some(input) = self.text_target_mut() {
             input.selections = SelectionSet {
                 selections: vec![tempest_text::Selection {
                     anchor: input.buffer.utf16_offset_to_byte(range.start),
@@ -217,7 +224,7 @@ impl EntityInputHandler for Foundation {
     fn paste(&mut self, item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
         self.flush_pending_syntax(cx);
         log(format_args!("paste"));
-        if self.line_input.is_some() || self.editor_focused() {
+        if self.text_target().is_some() || self.editor_focused() {
             self.commit_composition();
             self.paste_item(item, cx);
             window.notify_text_input_changed(&self.focus_handle);
@@ -247,7 +254,7 @@ impl EntityInputHandler for Foundation {
         log(format_args!(
             "selected_text_range ignore_disabled={ignore_disabled}"
         ));
-        if self.line_input.is_none() {
+        if self.text_target().is_none() {
             let doc = self.documents.active()?;
             if !ignore_disabled && doc.read_only_reason.is_some() {
                 return None;
@@ -298,7 +305,7 @@ impl EntityInputHandler for Foundation {
             return;
         }
         let now = self.input_now();
-        if self.line_input.is_some() && text.contains(['\r', '\n']) {
+        if self.text_target().is_some() && text.contains(['\r', '\n']) {
             return;
         }
         let had_composition = self.input_composition().is_some();
@@ -312,7 +319,7 @@ impl EntityInputHandler for Foundation {
         } else {
             EditKind::Typing
         };
-        if let Some(input) = &mut self.line_input {
+        if let Some(input) = self.text_target_mut() {
             changed = input.apply(&replacement.transaction(), kind, now);
         } else if let Some(doc) = self
             .documents
@@ -387,20 +394,20 @@ impl EntityInputHandler for Foundation {
         if !self.accepts_text_input(window, cx) {
             return;
         }
-        if self.line_input.is_some() && text.contains(['\r', '\n']) {
+        if self.text_target().is_some() && text.contains(['\r', '\n']) {
             return;
         }
         let Some(composition) = self.replacement(range, text, selected) else {
             return;
         };
-        if let Some(input) = &mut self.line_input {
+        if let Some(input) = self.text_target_mut() {
             input.composition = Some(composition);
         } else {
             self.input.composition = Some(composition);
         }
         self.input.composition_generation += 1;
         self.record_edit(start);
-        if self.line_input.is_none()
+        if self.text_target().is_none()
             && let Some(doc) = self.documents.active()
         {
             doc.viewport.borrow_mut().reveal_caret = true;
@@ -426,7 +433,7 @@ impl EntityInputHandler for Foundation {
         cx: &mut Context<Self>,
     ) -> Option<usize> {
         log(format_args!("character_index_for_point {point:?}"));
-        if self.line_input.is_some() {
+        if self.text_target().is_some() {
             let bounds = self.input.line_bounds?;
             let (buffer, _) = self.input_snapshot()?;
             let shaped = self.shape_line_input(window, cx)?;
@@ -441,7 +448,7 @@ impl EntityInputHandler for Foundation {
 impl Foundation {
     fn shape_line_input(&self, window: &Window, cx: &gpui::App) -> Option<gpui::ShapedLine> {
         use crate::theme_adapter::{ThemeAdapter, color, length};
-        let input = self.line_input.as_ref()?;
+        let input = self.text_target()?;
         let text = input.text();
         let a = cx.global::<ThemeAdapter>();
         let run = gpui::TextRun {
@@ -466,7 +473,7 @@ impl Foundation {
         window: &Window,
         cx: &gpui::App,
     ) -> Option<Bounds<Pixels>> {
-        if self.line_input.is_none() {
+        if self.text_target().is_none() {
             return self.input_range_bounds(range, bounds, window, cx);
         }
         use crate::theme_adapter::{ThemeAdapter, length};

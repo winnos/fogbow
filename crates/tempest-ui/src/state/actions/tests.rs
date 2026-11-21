@@ -8,6 +8,8 @@ fn ready() -> ActionContext {
         selection_count: 2,
         has_active_tab: true,
         has_selection: true,
+        document_writable: true,
+        document_has_selection: true,
         can_undo: true,
         can_redo: true,
         can_go_back: true,
@@ -18,6 +20,44 @@ fn ready() -> ActionContext {
         tab_count: 2,
         project_visible: true,
         ..Default::default()
+    }
+}
+
+#[test]
+fn document_writable_ignores_the_single_line_input_override() {
+    for document_writable in [false, true] {
+        let mut context = ActionContext {
+            document_writable,
+            read_only: !document_writable,
+            ..Default::default()
+        };
+        super::super::find::line_action_context(&mut context, Some(&Default::default()));
+        assert!(context.has_active_tab && !context.read_only);
+        assert_eq!(context.document_writable, document_writable);
+    }
+}
+
+#[test]
+fn document_has_selection_ignores_the_single_line_input_override() {
+    let mut input = super::super::line_input::LineInput::default();
+    input.buffer = tempest_text::Buffer::new("query");
+    for document_has_selection in [false, true] {
+        for selected in [false, true] {
+            input.selections = tempest_text::SelectionSet {
+                selections: vec![tempest_text::Selection {
+                    anchor: 0,
+                    head: if selected { 5 } else { 0 },
+                }],
+            };
+            let mut context = ActionContext {
+                document_has_selection,
+                has_selection: document_has_selection,
+                ..Default::default()
+            };
+            super::super::find::line_action_context(&mut context, Some(&input));
+            assert_eq!(context.has_selection, selected);
+            assert_eq!(context.document_has_selection, document_has_selection);
+        }
     }
 }
 

@@ -81,6 +81,8 @@ pub struct ActionContext {
     pub read_only: bool,
     pub large_file: bool,
     pub has_selection: bool,
+    pub document_writable: bool,
+    pub document_has_selection: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub can_go_back: bool,
