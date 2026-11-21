@@ -273,10 +273,9 @@ impl Foundation {
                     let _ = sender.unbounded_send((None, None, Some(error), None));
                 }
             },
-            move |directory| {
-                let paths = tempest_syntax::CommentConfigPaths::resolve(directory);
+            config_identity_poll(move |paths| {
                 let _ = identity_sender.unbounded_send((None, None, None, Some(paths)));
-            },
+            }),
         );
         match watcher {
             Ok(watcher) => self.config_watcher = Some(watcher),
@@ -1953,5 +1952,15 @@ mod config_identity_tests {
                 .is_some()
             );
         });
+    }
+}
+
+/// The watcher installs this callback directly; reload/startup publications are separate.
+pub(crate) fn config_identity_poll(
+    mut publish: impl FnMut(tempest_syntax::CommentConfigPaths) + Send + 'static,
+) -> impl FnMut(&std::path::Path) + Send + 'static {
+    move |directory| {
+        let paths = tempest_syntax::CommentConfigPaths::resolve(directory);
+        publish(paths);
     }
 }

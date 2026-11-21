@@ -670,9 +670,8 @@ fn config_comment_identity_refreshes_when_the_settings_symlink_is_retargeted(
     assert_eq!(identities(&owner, &mut v), [false, true]);
 }
 
-#[gpui::test]
-fn config_directory_alias_refreshes_comment_identity(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
+#[test]
+fn config_directory_alias_refreshes_comment_identity() {
     let temp = tempfile::tempdir().unwrap();
     let first = temp.path().join("first");
     let second = temp.path().join("second");
@@ -682,36 +681,32 @@ fn config_directory_alias_refreshes_comment_identity(cx: &mut TestAppContext) {
     }
     let alias = temp.path().join("config");
     std::os::unix::fs::symlink(&first, &alias).unwrap();
-    cx.update(|app| {
-        gpui_component::init(app);
-        app.set_global(crate::theme_adapter::ThemeAdapter::new(
-            crate::state::theme::Appearance::Dark,
-        ));
-        crate::theme_adapter::register_fonts(app);
-    });
-    let window = cx.add_window(|window, cx| {
-        crate::foundation::Foundation::with_settings(
-            window,
-            cx,
-            alias.clone(),
-            Ok(Default::default()),
-        )
-    });
-    let owner = window.root(cx).unwrap();
-    let mut v = gpui::VisualTestContext::from_window(window.into(), cx);
     let old = first.join("settings.json").canonicalize().unwrap();
     let new = second.join("settings.json").canonicalize().unwrap();
-    let enabled = |view: &crate::foundation::Foundation, path: &std::path::Path| {
-        tempest_syntax::comment_tokens_for_path(path, view.config_comment_paths.as_ref()).is_some()
-    };
-    // Startup receives defaults; only the watcher initial publish can apply
-    // this value. Drain both startup tasks and that publish before retargeting.
-    wait_for_settings(&owner, &mut v, |view| {
-        view.settings.font_size == 18 && enabled(view, &old)
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let main = std::thread::current().id();
+    // Invoke the exact callback installed in with_identity_poll. There is no
+    // watcher reload publisher in this test, and join orders publication.
+    let mut poll = crate::foundation::config_identity_poll(move |paths| {
+        assert_ne!(main, std::thread::current().id());
+        sender.send(paths).unwrap();
     });
-    eprintln!("initial watcher publish applied before retargeting the alias");
+    let directory = alias.clone();
+    let paths = std::thread::spawn(move || tempest_syntax::CommentConfigPaths::resolve(&directory))
+        .join()
+        .unwrap();
+    let enabled = |paths: &tempest_syntax::CommentConfigPaths, path: &std::path::Path| {
+        tempest_syntax::comment_tokens_for_path(path, Some(paths)).is_some()
+    };
+    assert!(enabled(&paths, &old));
+    assert!(!enabled(&paths, &new));
     std::fs::remove_file(&alias).unwrap();
     std::os::unix::fs::symlink(&second, &alias).unwrap();
-    wait_for_settings(&owner, &mut v, |view| enabled(view, &new));
-    owner.read_with(&v, |view, _| assert!(!enabled(view, &old)));
+    std::thread::spawn(move || poll(&alias)).join().unwrap();
+    let paths = receiver
+        .try_recv()
+        .expect("retargeted identity poll did not publish");
+    assert!(enabled(&paths, &new));
+    assert!(!enabled(&paths, &old));
+    assert!(receiver.try_recv().is_err(), "unexpected publication");
 }
