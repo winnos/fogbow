@@ -129,8 +129,7 @@ impl Foundation {
             if let Some(current) = doc.find.current.clone()
                 && doc.selections.selections[0].range() != current
             {
-                self.select_find_match(current, cx);
-                window.notify_text_input_changed(&self.focus_handle);
+                self.select_find_match(current, window, cx);
             }
         }
         let bar = self.find.as_ref().unwrap();
@@ -287,7 +286,7 @@ impl Foundation {
         let target = Target::Document(doc.id, doc.version, self.input.composition_generation);
         crate::measurement::record(|m| m.edited(start, target));
         if let Some(next) = next {
-            self.select_find_match(next, cx);
+            self.select_find_match(next, window, cx);
         } else {
             let doc = self
                 .documents
@@ -297,9 +296,9 @@ impl Foundation {
             doc.selections = SelectionSet::caret(end);
             doc.find.current = None;
             self.reset_caret(cx);
+            window.notify_text_input_changed(&self.focus_handle);
         }
         self.find.as_mut().unwrap().changed_since_navigation = true;
-        window.notify_text_input_changed(&self.focus_handle);
     }
 
     fn select_all_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -535,6 +534,9 @@ impl Foundation {
         self.navigate_find(true, window, cx);
     }
     fn navigate_find(&mut self, previous: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.key_started.is_none() {
+            crate::measurement::record(|m| m.input(self.input_started()));
+        }
         self.flush_pending_syntax(cx);
         self.commit_composition();
         if self
@@ -577,7 +579,7 @@ impl Foundation {
         };
         let found = query.seek(doc.buffer.as_ref().unwrap(), &doc.find.scope, from, seek);
         if let Some(found) = found {
-            self.select_find_match(found, cx);
+            self.select_find_match(found, window, cx);
         }
     }
 
@@ -666,8 +668,15 @@ impl Foundation {
         Some(query)
     }
 
-    fn select_find_match(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+    fn select_find_match(
+        &mut self,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.break_edit_run();
+        self.tooltips.hide_on_input();
+        self.diagnostic_hover.hide();
         let doc = self
             .documents
             .active
@@ -688,6 +697,7 @@ impl Foundation {
         }
         bar.changed_since_navigation = true;
         self.reset_caret(cx);
+        window.notify_text_input_changed(&self.focus_handle);
     }
 
     fn escape_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -705,7 +715,10 @@ impl Foundation {
                 .active()
                 .and_then(|doc| doc.find.current.clone())
         {
-            self.select_find_match(current, cx);
+            if self.input.key_started.is_none() {
+                crate::measurement::record(|m| m.input(self.input_started()));
+            }
+            self.select_find_match(current, window, cx);
         }
         self.close_find(window, cx);
     }

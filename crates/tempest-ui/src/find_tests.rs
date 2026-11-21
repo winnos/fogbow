@@ -1070,6 +1070,58 @@ fn cmd_g_with_the_bar_closed_uses_the_last_query(cx: &mut TestAppContext) {
     o.read_with(&v, |s, _| assert!(!s.find_open() && s.editor_focused()));
 }
 #[gpui::test]
+fn find_navigation_hides_tooltips_and_diagnostic_hover(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    for (key, expected) in [("cmd-g", 3..5), ("cmd-shift-g", 0..2), ("enter", 3..5)] {
+        o.update(&mut v, |s, cx| {
+            s.tooltips = crate::tooltip::TooltipHost::new(0.);
+            cx.notify();
+        });
+        v.run_until_parked();
+        o.update(&mut v, |s, cx| {
+            s.hover_tooltip(Some("toolbar-settings"), cx)
+        });
+        v.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        v.run_until_parked();
+        o.update(&mut v, |s, _| {
+            s.diagnostic_hover.point(
+                Some(crate::state::diagnostics::Target {
+                    document: 1,
+                    version: 0,
+                    diagnostic: crate::state::diagnostics::Diagnostic {
+                        server: tempest_lsp::lifecycle::ServerId(1),
+                        range: 0..1,
+                        severity: crate::state::diagnostics::Severity::Error,
+                        unnecessary: false,
+                        source: None,
+                        code: None,
+                        message: "test error".into(),
+                    },
+                    related: vec![],
+                    bounds: Default::default(),
+                }),
+                false,
+                0,
+            );
+            s.diagnostic_hover.tick(1, 0, 0);
+            assert!(s.tooltip_visible());
+            assert!(s.diagnostic_hover_visible());
+        });
+        v.simulate_keystrokes(key);
+        assert_eq!(state(&o, &v).1.range(), expected);
+        o.read_with(&v, |s, _| {
+            assert!(!s.tooltip_visible(), "{key} must hide the tooltip");
+            assert!(
+                !s.diagnostic_hover_visible(),
+                "{key} must hide the diagnostic hover"
+            );
+        });
+    }
+}
+
+#[gpui::test]
 fn cmd_g_without_a_query_opens_the_bar(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"aa aa");
     v.simulate_keystrokes("cmd-g");
