@@ -55,6 +55,11 @@ pub enum Target {
         revision: u64,
         generation: u64,
     },
+    FindField {
+        replace: bool,
+        revision: u64,
+        generation: u64,
+    },
 }
 impl From<(u64, u64, u64)> for Target {
     fn from((document, version, generation): (u64, u64, u64)) -> Self {
@@ -79,8 +84,58 @@ impl Target {
                     generation: composed,
                 },
             ) => session == other && (revision, generation) <= (newer, composed),
+            (
+                Self::FindField {
+                    replace,
+                    revision,
+                    generation,
+                },
+                Self::FindField {
+                    replace: other,
+                    revision: newer,
+                    generation: composed,
+                },
+            ) => replace == other && (revision, generation) <= (newer, composed),
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod find_target_tests {
+    use super::*;
+
+    fn rejects_paint(painted: Target) {
+        let mut m = Measurement::default();
+        let target = Target::FindField {
+            replace: false,
+            revision: 1,
+            generation: 0,
+        };
+        m.edited(1., target);
+        m.edit_painted(painted, 2.);
+        m.submitted(1.5, 3., None, None);
+        assert!(m.keystroke_samples.is_empty());
+        assert_eq!(m.staged_inputs().1, 0);
+        m.edit_painted(target, 4.);
+        m.submitted(3.5, 5., None, None);
+        assert_eq!(m.keystroke_samples, [4.]);
+    }
+    #[test]
+    fn replace_field_paint_does_not_close_a_find_field_sample() {
+        rejects_paint(Target::FindField {
+            replace: true,
+            revision: 1,
+            generation: 0,
+        });
+    }
+    #[test]
+    fn picker_paint_does_not_close_a_find_field_sample() {
+        rejects_paint(Target::LineInput {
+            session: 0,
+            revision: 1,
+            generation: 0,
+        });
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

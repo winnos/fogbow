@@ -1,6 +1,7 @@
 //! Find state and single-line text targets, independent of the rendering toolkit.
 use super::{focus::FocusRegion, line_input::LineInput};
 use std::{
+    cell::Cell,
     ops::Range,
     sync::{
         Arc,
@@ -21,6 +22,9 @@ pub enum Field {
 
 #[derive(Default)]
 pub struct FindBar {
+    pub closed: bool,
+    pub query_scroll: Cell<f32>,
+    pub query_bounds: Cell<super::tooltip::Rect>,
     pub query: LineInput,
     pub replacement: LineInput,
     pub focused: Field,
@@ -503,7 +507,9 @@ pub fn line_target<'a>(
     focus: FocusRegion,
 ) -> Option<&'a LineInput> {
     picker.as_ref().or_else(|| {
-        let bar = find.as_ref().filter(|_| focus == FocusRegion::Find)?;
+        let bar = find
+            .as_ref()
+            .filter(|bar| !bar.closed && focus == FocusRegion::Find)?;
         Some(match bar.focused {
             Field::Find => &bar.query,
             Field::Replace => &bar.replacement,
@@ -517,7 +523,9 @@ pub fn line_target_mut<'a>(
     focus: FocusRegion,
 ) -> Option<&'a mut LineInput> {
     picker.as_mut().or_else(|| {
-        let bar = find.as_mut().filter(|_| focus == FocusRegion::Find)?;
+        let bar = find
+            .as_mut()
+            .filter(|bar| !bar.closed && focus == FocusRegion::Find)?;
         Some(match bar.focused {
             Field::Find => &mut bar.query,
             Field::Replace => &mut bar.replacement,

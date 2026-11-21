@@ -44,6 +44,9 @@ mod tab_menu_tests;
 mod status_tests;
 mod tab_closing;
 
+mod find;
+#[cfg(test)]
+mod find_tests;
 mod popup;
 #[cfg(test)]
 mod popup_tests;

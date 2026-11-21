@@ -1050,7 +1050,16 @@ pub(crate) fn paint_query(
     );
     let selection = selections.selections[0];
     let head = shaped.x_for_index(selection.head);
-    let padding = length(s.metric.picker_input_padding_x);
+    let padding = length(
+        if matches!(
+            query.target,
+            crate::state::measurement::Target::FindField { .. }
+        ) {
+            s.metric.find_field_padding_x
+        } else {
+            s.metric.picker_input_padding_x
+        },
+    );
     let width = (bounds.size.width - padding * 2. - length(s.metric.caret_width))
         .max(length(s.space.step_0));
     let previous = length(query.scroll.get());
@@ -1083,9 +1092,12 @@ pub(crate) fn paint_query(
     let selection_color = color(c.editor_selection);
     let ink = color(c.text_primary);
     let caret_color = color(c.editor_caret);
-    let caret_visible = view.caret_visible(cx);
+    let focused = view
+        .text_target()
+        .is_some_and(|target| std::ptr::eq(target, input));
+    let caret_visible = focused && view.caret_visible(cx);
     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-        if !selection.is_empty() {
+        if focused && !selection.is_empty() {
             let range = selection.range();
             let left = shaped.x_for_index(range.start);
             let right = shaped.x_for_index(range.end);

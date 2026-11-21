@@ -65,7 +65,7 @@ macro_rules! action_table {
             ExpandSelection, "ExpandSelection", "Expand Selection", None, key("right", CTRL | SHIFT), 2, Some(caret_command), true;
             ShrinkSelection, "ShrinkSelection", "Shrink Selection", None, key("left", CTRL | SHIFT), 2, Some(caret_command), true;
             CopyReference, "CopyReference", "Copy Reference", None, key("c", ALT | SHIFT | CMD), 2, Some(caret_command), true;
-            Find, "Find", "Find…", Some("Find"), key("f", CMD), 2, None, true;
+            Find, "Find", "Find…", Some("Find"), key("f", CMD), 2, Some(find), true;
             FindNext, "FindNext", "Find Next", None, key("g", CMD), 2, None, true;
             Replace, "Replace", "Replace…", None, key("f", ALT | CMD), 2, None, true;
             ReindentLines, "ReindentLines", "Reindent Lines", None, key("i", CTRL | ALT), 2, Some(text_command), true;

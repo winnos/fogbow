@@ -176,6 +176,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
 fn enabled_rule_table() {
     use ActionId::*;
     let live: HashSet<_> = [
+        Find,
         LastEditLocation,
         ReindentLines,
         ToggleBlockComment,
@@ -388,6 +389,7 @@ fn enabled_rule_table() {
                     DeleteToLineStart,
                     InsertNewline,
                     Indent,
+                    Find,
                     Save,
                     CloseTab,
                     Undo,

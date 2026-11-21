@@ -772,6 +772,9 @@ impl Foundation {
             && self.dialog.is_none()
             && self.menu.is_none()
     }
+    pub(crate) fn find_focused(&self) -> bool {
+        self.focus.owns(FocusRegion::Find) && self.line_input.is_none()
+    }
     pub fn editor_selection_count(&self) -> usize {
         self.documents
             .active()
@@ -951,6 +954,7 @@ impl Foundation {
                 .documents
                 .active()
                 .is_some_and(|d| d.buffer.is_some() && d.read_only_reason.is_none()),
+            find_open: self.find_open(),
             document_has_selection: self
                 .visible_snapshot()
                 .is_some_and(|(_, s)| s.selections.iter().any(|selection| !selection.is_empty())),
@@ -1064,6 +1068,7 @@ impl Render for Foundation {
             self.close_popup(window, cx);
         }
         self.sync_popup(cx);
+        self.sync_find(window, cx);
         if let Some(id) = self.popup_action.take() {
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
         }
@@ -1084,6 +1089,7 @@ impl Render for Foundation {
             .track_focus(&self.focus_handle)
             .key_context("Tempest")
             .map(|el| crate::editor_commands::register(el, &context, cx))
+            .map(|el| crate::find::register(el, &context, cx))
             .when(
                 ActionId::CommandPalette.spec().enabled(&context, true),
                 |el| {
@@ -1431,6 +1437,11 @@ impl Render for Foundation {
                 {
                     return;
                 }
+                if this.find_key(event, window, cx) {
+                    cx.stop_propagation();
+                    window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
                 if this.line_input.is_some() {
                     if this.line_input_key(event, cx) {
                         cx.stop_propagation();
@@ -1496,6 +1507,7 @@ impl Render for Foundation {
                                 }),
                             )
                             .child(self.tabstrip(a, cx))
+                            .children(self.find_bar(a, cx))
                             .child(
                                 div()
                                     .id("editor-region")

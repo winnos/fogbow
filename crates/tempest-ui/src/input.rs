@@ -73,17 +73,8 @@ impl Foundation {
             .unwrap_or_else(crate::measurement::now)
     }
     pub(crate) fn record_edit(&self, start: f64) {
-        if let Some(input) = self.text_target() {
-            crate::measurement::record(|m| {
-                m.edited(
-                    start,
-                    crate::state::measurement::Target::LineInput {
-                        session: self.popup_generation,
-                        revision: input.revision,
-                        generation: self.input.composition_generation,
-                    },
-                )
-            });
+        if let Some(target) = self.line_measurement_target() {
+            crate::measurement::record(|m| m.edited(start, target));
         } else if let Some(doc) = self.documents.active() {
             crate::measurement::record(|m| {
                 m.edited(

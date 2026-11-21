@@ -83,6 +83,7 @@ pub struct ActionContext {
     pub has_selection: bool,
     pub document_writable: bool,
     pub document_has_selection: bool,
+    pub find_open: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub can_go_back: bool,
@@ -194,6 +195,9 @@ fn always(_: &ActionContext) -> bool {
 }
 fn active(c: &ActionContext) -> bool {
     c.has_active_tab
+}
+fn find(c: &ActionContext) -> bool {
+    active(c)
 }
 fn writable(c: &ActionContext) -> bool {
     active(c) && !c.read_only
