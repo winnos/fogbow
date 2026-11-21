@@ -559,6 +559,41 @@ mod tests {
         }
     }
     #[gpui::test]
+    fn document_scenes_pin_find_and_replace_carets_during_blink_off(cx: &mut TestAppContext) {
+        use crate::{input::tests::setup, state::find::Field};
+        let (_temp, owner, mut visual) = setup(cx, b"word");
+        for (field, keys) in [(Field::Find, "cmd-f"), (Field::Replace, "alt-cmd-f tab")] {
+            visual.simulate_keystrokes(keys);
+            visual.run_until_parked();
+            for ready in [false, true] {
+                owner.update(&mut visual, |view, cx| {
+                    assert!(view.find_focused());
+                    assert_eq!(view.find.as_ref().unwrap().focused, field);
+                    assert!(view.text_target().is_some());
+                    view.document_scene_ready = ready;
+                    view.freeze_caret_blink_off(cx);
+                    assert_eq!(view.caret_visible(cx), ready, "{field:?} scene={ready}");
+                });
+            }
+        }
+        for picker in [true, false] {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    if picker {
+                        view.open_palette(window, cx);
+                    } else {
+                        view.open_go_to_line(window, cx);
+                    }
+                    assert!(view.document_scene_ready);
+                    assert!(view.text_target().is_some());
+                    assert!(!view.find_focused());
+                    view.freeze_caret_blink_off(cx);
+                    assert!(!view.caret_visible(cx), "popup blink must remain live");
+                });
+            });
+        }
+    }
+    #[gpui::test]
     fn main_scene_selects_session_on_line_28_through_the_document_transaction(
         cx: &mut TestAppContext,
     ) {

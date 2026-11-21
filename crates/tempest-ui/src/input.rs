@@ -151,7 +151,7 @@ impl Foundation {
     }
     pub(crate) fn caret_visible(&self, cx: &App) -> bool {
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
-        (self.document_scene_ready && self.text_target().is_none())
+        (self.document_scene_ready && (self.text_target().is_none() || self.find_focused()))
             || self.input.blink.visible(
                 self.caret_now(),
                 Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.),
