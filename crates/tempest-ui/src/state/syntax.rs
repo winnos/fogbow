@@ -369,3 +369,162 @@ mod snapshot_tests {
         );
     }
 }
+
+impl super::documents::Document {
+    /// Syntax actions mutate their owner without borrowing any window state.
+    pub(crate) fn run_syntax_command(
+        &mut self,
+        id: ActionId,
+        settings: &super::settings::Settings,
+        paths: Option<&tempest_syntax::CommentConfigPaths>,
+        now: Duration,
+    ) -> bool {
+        let mut changed = false;
+        match id {
+            ActionId::ReindentLines => {
+                if let Some(tx) = Some(&*self).and_then(|doc| {
+                    let buffer = doc.buffer.as_ref()?;
+                    let indentation = doc.indentation(settings);
+                    let tree = doc.syntax.tree(doc.version);
+                    let fallback = tree
+                        .is_none()
+                        .then(|| tempest_text::lines::fallback_indent_levels(buffer));
+                    tempest_text::lines::reindent_transaction(
+                        buffer,
+                        &doc.selections,
+                        indentation.size,
+                        indentation.insert_spaces,
+                        |row| {
+                            if let Some(tree) = tree {
+                                let language = tempest_syntax::language_for_path(&doc.path)?;
+                                tempest_syntax::structure::indentation_level(
+                                    tree,
+                                    buffer,
+                                    row,
+                                    language.id,
+                                )
+                            } else {
+                                fallback
+                                    .as_ref()
+                                    .and_then(|levels| levels.get(row))
+                                    .copied()
+                            }
+                        },
+                    )
+                    .ok()
+                }) {
+                    changed = self
+                        .apply(&tx, tempest_text::EditKind::Isolated, now)
+                        .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                }
+            }
+            ActionId::ToggleComment | ActionId::ToggleBlockComment => {
+                if let Some(tx) = Some(&*self).and_then(|doc| {
+                    let buffer = doc.buffer.as_ref()?;
+                    let tokens = tempest_syntax::comment_tokens_for_path(&doc.path, paths)?;
+                    if id == ActionId::ToggleBlockComment {
+                        tempest_text::lines::toggle_block_comments(
+                            buffer,
+                            &doc.selections,
+                            tokens.block_open,
+                            tokens.block_close,
+                            |byte| {
+                                doc.syntax.tree(doc.version).is_some_and(|tree| {
+                                    tempest_syntax::structure::among_jsx_children(tree, byte)
+                                })
+                            },
+                        )
+                        .ok()
+                    } else {
+                        tempest_text::lines::toggle_line_comments(
+                            buffer,
+                            &doc.selections,
+                            tokens.line,
+                            |row| {
+                                let line = buffer.line(row).unwrap().to_string();
+                                let point = buffer.line_to_byte(row) + line.len()
+                                    - line.trim_start_matches([' ', '\t']).len();
+                                doc.syntax.tree(doc.version).is_some_and(|tree| {
+                                    tempest_syntax::structure::among_jsx_children(tree, point)
+                                })
+                            },
+                        )
+                        .ok()
+                    }
+                }) {
+                    changed = self
+                        .apply(&tx, tempest_text::EditKind::Isolated, now)
+                        .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                }
+            }
+            ActionId::MoveToMatchingBracket
+            | ActionId::MoveToBlockStart
+            | ActionId::MoveToBlockEnd => {
+                let doc = &mut *self;
+                if let Some(buffer) = &doc.buffer {
+                    let tree = doc.syntax.tree(doc.version);
+                    let braces_only = id != ActionId::MoveToMatchingBracket;
+                    for selection in &mut doc.selections.selections {
+                        let pair = if let Some(tree) = tree {
+                            tempest_syntax::structure::bracket_pair(
+                                tree,
+                                selection.head,
+                                braces_only,
+                            )
+                        } else {
+                            crate::state::brackets::scan_pair(buffer, selection.head, braces_only)
+                        };
+                        if let Some(pair) = pair {
+                            let target = match id {
+                                ActionId::MoveToBlockStart => pair.start,
+                                ActionId::MoveToBlockEnd => pair.end - 1,
+                                _ if selection.head >= pair.end - 1 => pair.start,
+                                _ => pair.end - 1,
+                            };
+                            *selection = tempest_text::Selection::caret(target);
+                        }
+                    }
+                    doc.selections.normalize();
+                    doc.history.break_group();
+                }
+            }
+            ActionId::ExpandSelection | ActionId::ShrinkSelection => {
+                let doc = &mut *self;
+                if let Some(buffer) = &doc.buffer {
+                    let tree = doc.syntax.tree(doc.version).cloned();
+                    if id == ActionId::ShrinkSelection {
+                        doc.syntax
+                            .expansion
+                            .shrink(&mut doc.selections, doc.version);
+                    } else {
+                        doc.syntax.expansion.expand(
+                            buffer,
+                            &mut doc.selections,
+                            doc.version,
+                            tree.as_ref(),
+                            settings.camel_humps,
+                        );
+                    }
+                    doc.history.break_group();
+                }
+            }
+            ActionId::DuplicateLine => {
+                if let Some(tx) = self.buffer.as_ref().and_then(|buffer| {
+                    tempest_text::lines::line_transaction(
+                        buffer,
+                        &self.selections,
+                        tempest_text::lines::LineCommand::Duplicate,
+                    )
+                    .ok()
+                }) {
+                    changed = self
+                        .apply(&tx, tempest_text::EditKind::Isolated, now)
+                        .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                }
+            }
+            _ => return false,
+        }
+        self.pairs.observe(&self.selections);
+        changed
+    }
+}

@@ -10,10 +10,7 @@ use tempest_text::{EditCommand, EditKind, Movement, move_selections};
 
 enum Command {
     Move(Movement, bool),
-    Expand(bool),
-    Bracket(ActionId),
-    Comment(bool),
-    Reindent,
+    Syntax,
     LastEdit,
     Edit(EditCommand<'static>),
     Indent(bool),
@@ -37,14 +34,14 @@ macro_rules! commands {
 }
 commands! {
     LastEditLocation => Command::LastEdit,
-    ReindentLines => Command::Reindent,
-    ToggleComment => Command::Comment(false),
-    ToggleBlockComment => Command::Comment(true),
-    MoveToMatchingBracket => Command::Bracket(ActionId::MoveToMatchingBracket),
-    MoveToBlockStart => Command::Bracket(ActionId::MoveToBlockStart),
-    MoveToBlockEnd => Command::Bracket(ActionId::MoveToBlockEnd),
-    ExpandSelection => Command::Expand(false),
-    ShrinkSelection => Command::Expand(true),
+    ReindentLines => Command::Syntax,
+    ToggleComment => Command::Syntax,
+    ToggleBlockComment => Command::Syntax,
+    MoveToMatchingBracket => Command::Syntax,
+    MoveToBlockStart => Command::Syntax,
+    MoveToBlockEnd => Command::Syntax,
+    ExpandSelection => Command::Syntax,
+    ShrinkSelection => Command::Syntax,
     MoveLineUp => Command::Lines(LineCommand::MoveUp),
     MoveLineDown => Command::Lines(LineCommand::MoveDown),
     DuplicateLine => Command::Lines(LineCommand::Duplicate),
@@ -94,18 +91,18 @@ impl Foundation {
         document: crate::state::documents::DocumentId,
         cx: &mut Context<Self>,
     ) {
-        let active = self.documents.active;
-        // Background commands operate on document state, not the active input
-        // session (including a picker composition) owned by this window.
-        let inactive = active != Some(document);
-        let composition = inactive.then(|| self.input.composition.take()).flatten();
-        let line_input = inactive.then(|| self.line_input.take()).flatten();
-        self.documents.active = Some(document);
-        self.flush_pending_syntax(cx);
-        self.documents.active = active;
-        if inactive {
-            self.input.composition = composition;
-            self.line_input = line_input;
+        if self.documents.active == Some(document) {
+            self.flush_pending_syntax(cx);
+            return;
+        }
+        let now = self.input_now();
+        let Some(doc) = self.documents.get_mut(document) else {
+            return;
+        };
+        if let Some(id) = doc.syntax.take_pending(doc.version, now, true) {
+            doc.run_syntax_command(id, &self.settings, self.config_comment_paths.as_ref(), now);
+            self.request_syntax(document, Vec::new(), cx);
+            cx.notify();
         }
     }
 
@@ -159,140 +156,23 @@ impl Foundation {
         self.commit_composition();
         match command {
             Command::LastEdit => self.navigate_location(None, cx),
-            Command::Reindent => {
-                if let Some(tx) = self.documents.active().and_then(|doc| {
-                    let buffer = doc.buffer.as_ref()?;
-                    let indentation = doc.indentation(&self.settings);
-                    let tree = doc.syntax.tree(doc.version);
-                    let fallback = tree
-                        .is_none()
-                        .then(|| tempest_text::lines::fallback_indent_levels(buffer));
-                    tempest_text::lines::reindent_transaction(
-                        buffer,
-                        &doc.selections,
-                        indentation.size,
-                        indentation.insert_spaces,
-                        |row| {
-                            if let Some(tree) = tree {
-                                let language = tempest_syntax::language_for_path(&doc.path)?;
-                                tempest_syntax::structure::indentation_level(
-                                    tree,
-                                    buffer,
-                                    row,
-                                    language.id,
-                                )
-                            } else {
-                                fallback
-                                    .as_ref()
-                                    .and_then(|levels| levels.get(row))
-                                    .copied()
-                            }
-                        },
-                    )
-                    .ok()
-                }) {
-                    self.apply_editor_transaction(tx, EditKind::Isolated, cx);
-                }
-            }
-            Command::Comment(block) => {
-                if let Some(tx) = self.documents.active().and_then(|doc| {
-                    let buffer = doc.buffer.as_ref()?;
-                    let tokens = tempest_syntax::comment_tokens_for_path(
-                        &doc.path,
+            Command::Syntax => {
+                let now = self.input_now();
+                if let Some(doc) = self
+                    .documents
+                    .active
+                    .and_then(|id| self.documents.get_mut(id))
+                {
+                    let changed = doc.run_syntax_command(
+                        id,
+                        &self.settings,
                         self.config_comment_paths.as_ref(),
-                    )?;
-                    if block {
-                        tempest_text::lines::toggle_block_comments(
-                            buffer,
-                            &doc.selections,
-                            tokens.block_open,
-                            tokens.block_close,
-                            |byte| {
-                                doc.syntax.tree(doc.version).is_some_and(|tree| {
-                                    tempest_syntax::structure::among_jsx_children(tree, byte)
-                                })
-                            },
-                        )
-                        .ok()
-                    } else {
-                        tempest_text::lines::toggle_line_comments(
-                            buffer,
-                            &doc.selections,
-                            tokens.line,
-                            |row| {
-                                let line = buffer.line(row).unwrap().to_string();
-                                let point = buffer.line_to_byte(row) + line.len()
-                                    - line.trim_start_matches([' ', '\t']).len();
-                                doc.syntax.tree(doc.version).is_some_and(|tree| {
-                                    tempest_syntax::structure::among_jsx_children(tree, point)
-                                })
-                            },
-                        )
-                        .ok()
-                    }
-                }) {
-                    self.apply_editor_transaction(tx, EditKind::Isolated, cx);
-                }
-            }
-            Command::Bracket(id) => {
-                if let Some(doc) = self
-                    .documents
-                    .active
-                    .and_then(|id| self.documents.get_mut(id))
-                    && let Some(buffer) = &doc.buffer
-                {
-                    let tree = doc.syntax.tree(doc.version);
-                    let braces_only = id != ActionId::MoveToMatchingBracket;
-                    for selection in &mut doc.selections.selections {
-                        let pair = if let Some(tree) = tree {
-                            tempest_syntax::structure::bracket_pair(
-                                tree,
-                                selection.head,
-                                braces_only,
-                            )
-                        } else {
-                            crate::state::brackets::scan_pair(buffer, selection.head, braces_only)
-                        };
-                        if let Some(pair) = pair {
-                            let target = match id {
-                                ActionId::MoveToBlockStart => pair.start,
-                                ActionId::MoveToBlockEnd => pair.end - 1,
-                                _ if selection.head >= pair.end - 1 => pair.start,
-                                _ => pair.end - 1,
-                            };
-                            *selection = tempest_text::Selection::caret(target);
-                        }
-                    }
-                    doc.selections.normalize();
-                    doc.history.break_group();
+                        now,
+                    );
                     doc.viewport.borrow_mut().reveal_caret = true;
-                }
-                self.input.goal = None;
-                self.reset_caret(cx);
-            }
-            Command::Expand(shrink) => {
-                if let Some(doc) = self
-                    .documents
-                    .active
-                    .and_then(|id| self.documents.get_mut(id))
-                    && let Some(buffer) = &doc.buffer
-                {
-                    let tree = doc.syntax.tree(doc.version).cloned();
-                    if shrink {
-                        doc.syntax
-                            .expansion
-                            .shrink(&mut doc.selections, doc.version);
-                    } else {
-                        doc.syntax.expansion.expand(
-                            buffer,
-                            &mut doc.selections,
-                            doc.version,
-                            tree.as_ref(),
-                            self.settings.camel_humps,
-                        );
+                    if changed {
+                        self.record_edit(start);
                     }
-                    doc.history.break_group();
-                    doc.viewport.borrow_mut().reveal_caret = true;
                 }
                 self.input.goal = None;
                 self.reset_caret(cx);

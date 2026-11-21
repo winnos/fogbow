@@ -1244,10 +1244,15 @@ fn config_identity_filesystem_calls_are_confined_to_counted_boundary() {
         .split_once("pub(crate) fn caret_position(")
         .unwrap()
         .0;
-    assert!(
-        identity_io_is_confined(syntax, context, include_str!("editor_commands.rs")),
-        "identity filesystem calls must stay inside the counted resolution module"
-    );
+    for commands in [
+        include_str!("editor_commands.rs"),
+        include_str!("state/syntax.rs"),
+    ] {
+        assert!(
+            identity_io_is_confined(syntax, context, commands),
+            "identity filesystem calls must stay inside the counted resolution module"
+        );
+    }
     // Direct filesystem probes must be rejected in every inspected surface.
     for method in [
         "canonicalize",
@@ -1461,4 +1466,275 @@ fn pending_navigation_runs_on_tab_switch_and_inactive_callbacks(cx: &mut TestApp
             assert_eq!(s.visible_snapshot().unwrap().0.serialize(), "éactive");
         });
     }
+}
+
+#[gpui::test]
+fn background_mutation_preserves_picker_composition(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"let x = 1;");
+    let first = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let path = t.path().join("second.ts");
+    std::fs::write(&path, "active").unwrap();
+    o.update(&mut v, |s, cx| s.open_document(path, cx));
+    v.run_until_parked();
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.open_palette(w, cx);
+            s.replace_and_mark_text_in_range(None, "é", None, w, cx);
+            let generation = s.input.composition_generation;
+            let doc = s.documents.get_mut(first).unwrap();
+            doc.syntax.pending_command = Some(PendingCommand {
+                id: ActionId::ToggleComment,
+                version: doc.version,
+                deadline: Duration::MAX,
+            });
+            s.flush_document_syntax(first, cx);
+            assert_eq!(s.input.composition_generation, generation);
+            assert!(s.line_input.as_ref().unwrap().composition().is_some());
+            assert_eq!(
+                s.line_input
+                    .as_ref()
+                    .unwrap()
+                    .visible_snapshot()
+                    .0
+                    .serialize(),
+                "é"
+            );
+            assert_eq!(
+                s.documents
+                    .get(first)
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .serialize(),
+                "// let x = 1;"
+            );
+            s.unmark_text(w, cx);
+            assert_eq!(s.line_input.as_ref().unwrap().text(), "é");
+        })
+    });
+}
+
+#[gpui::test]
+fn inactive_syntax_completion_keeps_active_navigation_request(cx: &mut TestAppContext) {
+    use crate::state::navigation::{Direction, Location};
+    let (t, o, mut v) = setup(cx, b"f(a);");
+    let first = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let path = t.path().join("second.ts");
+    std::fs::write(&path, "active").unwrap();
+    o.update(&mut v, |s, cx| s.open_document(path, cx));
+    v.run_until_parked();
+    let second = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let target = o.read_with(&v, |s, _| Location::active(&s.documents).unwrap());
+    let held = v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.switch_document(first, w, cx);
+            let origin = Location::active(&s.documents).unwrap();
+            s.history.jumped(target.clone(), origin);
+            let doc = s.documents.get_mut(first).unwrap();
+            doc.selections = tempest_text::SelectionSet::caret(1);
+            let held = doc
+                .syntax
+                .request(
+                    tempest_syntax::language_for_path(&doc.path).unwrap(),
+                    doc.buffer.as_ref().unwrap().snapshot(),
+                    doc.version,
+                    vec![0..0],
+                )
+                .unwrap();
+            let end = doc.buffer.as_ref().unwrap().len_bytes();
+            doc.apply(
+                &tempest_text::Transaction::new(
+                    vec![tempest_text::Change::new(end..end, " ")],
+                    doc.selections.clone(),
+                    doc.selections.clone(),
+                ),
+                tempest_text::EditKind::Isolated,
+                Duration::ZERO,
+            )
+            .unwrap();
+            s.editor_command(ActionId::MoveToMatchingBracket, w, cx);
+            assert!(
+                s.documents
+                    .active()
+                    .unwrap()
+                    .syntax
+                    .pending_command
+                    .is_some()
+            );
+            s.navigate_history(Direction::Back, w, cx);
+            assert_eq!(s.documents.active, Some(second));
+            held
+        })
+    });
+    let request = o.update(&mut v, |s, _| s.navigation.checkpoint(&s.documents, 42));
+    let result = std::thread::spawn(move || held.run()).join().unwrap();
+    o.update(&mut v, |s, cx| {
+        assert!(s.navigation.current(&request, &s.documents, Some(42)));
+        let doc = s.documents.get_mut(first).unwrap();
+        doc.syntax.finish(result, doc.version);
+        let ranges = doc.syntax.desired();
+        s.request_syntax(first, ranges, cx);
+    });
+    v.run_until_parked();
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active, Some(second));
+        eprintln!(
+            "inactive-completion: first-head={}, active-navigation-current={}",
+            s.documents.get(first).unwrap().selections.selections[0].head,
+            s.navigation.current(&request, &s.documents, Some(42))
+        );
+        assert!(
+            s.navigation.current(&request, &s.documents, Some(42)),
+            "background syntax completion invalidated another document's navigation request"
+        );
+    });
+}
+
+fn check_inactive_window_state(cx: &mut TestAppContext, item: &str) {
+    for command in [
+        ActionId::MoveToMatchingBracket,
+        ActionId::ExpandSelection,
+        ActionId::ToggleComment,
+        ActionId::ReindentLines,
+    ] {
+        let (t, o, mut v) = setup(cx, b"f(a);");
+        let first = o.read_with(&v, |s, _| s.documents.active.unwrap());
+        let path = t.path().join("second.ts");
+        std::fs::write(&path, "active active active").unwrap();
+        o.update(&mut v, |s, cx| s.open_document(path, cx));
+        v.run_until_parked();
+        v.update(|w, app| {
+            o.update(app, |s, cx| {
+                let second = s.documents.active.unwrap();
+                match item {
+                    "occurrences" => {
+                        s.editor_command(ActionId::SelectNextOccurrence, w, cx);
+                        s.editor_command(ActionId::SelectNextOccurrence, w, cx);
+                        assert!(s.occurrence_session().is_some());
+                    }
+                    "composition" => s.replace_and_mark_text_in_range(None, "é", None, w, cx),
+                    "line_input" => {
+                        s.open_palette(w, cx);
+                        s.replace_and_mark_text_in_range(None, "é", None, w, cx);
+                    }
+                    "blink" => {
+                        let motion = &cx
+                            .global::<crate::theme_adapter::ThemeAdapter>()
+                            .scales
+                            .motion;
+                        s.input.epoch = std::time::Instant::now()
+                            - Duration::from_secs_f32(
+                                (motion.caret_blink_after_ms + motion.caret_blink_period_ms / 4.)
+                                    / 1000.,
+                            );
+                        assert!(!s.caret_visible(cx));
+                    }
+                    _ => (),
+                }
+                let request = s.navigation.checkpoint(&s.documents, 42);
+                let generation = s.input.composition_generation;
+                let selections = s.documents.active().unwrap().selections.clone();
+                let version = s.documents.active().unwrap().version;
+                s.input.goal = Some(vec![Some(7)]);
+                s.input.selection_cap = Some((second, version, selections.clone()));
+                s.documents
+                    .active()
+                    .unwrap()
+                    .viewport
+                    .borrow_mut()
+                    .reveal_caret = false;
+                let doc = s.documents.get_mut(first).unwrap();
+                doc.selections = tempest_text::SelectionSet::caret(1);
+                doc.viewport.borrow_mut().reveal_caret = false;
+                doc.syntax.pending_command = Some(PendingCommand {
+                    id: command,
+                    version: doc.version,
+                    deadline: Duration::MAX,
+                });
+                s.flush_document_syntax(first, cx);
+                assert_eq!(s.documents.active, Some(second));
+                assert_eq!(s.documents.active().unwrap().selections, selections);
+                assert_eq!(s.documents.active().unwrap().version, version);
+                match item {
+                    "navigation" => assert!(
+                        s.navigation.current(&request, &s.documents, Some(42)),
+                        "{command:?}: navigation cancelled"
+                    ),
+                    "occurrences" => assert!(
+                        s.occurrence_session().is_some(),
+                        "{command:?}: occurrence session cleared"
+                    ),
+                    "composition" => {
+                        assert!(s.composition().is_some());
+                        assert_eq!(s.input.composition_generation, generation);
+                        assert_eq!(
+                            s.visible_snapshot().unwrap().0.serialize(),
+                            "éactive active active"
+                        );
+                    }
+                    "line_input" => {
+                        let line = s.line_input.as_ref().unwrap();
+                        assert!(line.composition().is_some());
+                        assert_eq!(line.visible_snapshot().0.serialize(), "é");
+                        assert_eq!(s.input.composition_generation, generation);
+                    }
+                    "blink" => assert!(!s.caret_visible(cx), "{command:?}: caret blink restarted"),
+                    "reveal" => {
+                        assert!(!s.documents.active().unwrap().viewport.borrow().reveal_caret);
+                        assert!(
+                            !s.documents
+                                .get(first)
+                                .unwrap()
+                                .viewport
+                                .borrow()
+                                .reveal_caret,
+                            "{command:?}: inactive caret reveal changed"
+                        );
+                    }
+                    _ => unreachable!(),
+                }
+                assert_eq!(s.input.goal, Some(vec![Some(7)]));
+                assert_eq!(s.input.selection_cap, Some((second, version, selections)));
+                let doc = s.documents.get(first).unwrap();
+                assert!(doc.syntax.pending_command.is_none());
+                if command == ActionId::MoveToMatchingBracket {
+                    assert_eq!(doc.selections.selections[0], Selection::caret(3));
+                } else if command == ActionId::ToggleComment {
+                    assert_eq!(doc.buffer.as_ref().unwrap().serialize(), "// f(a);");
+                    assert!(doc.dirty);
+                }
+            })
+        });
+    }
+}
+
+#[gpui::test]
+fn inactive_commands_preserve_navigation(cx: &mut TestAppContext) {
+    check_inactive_window_state(cx, "navigation");
+}
+
+#[gpui::test]
+fn inactive_commands_preserve_occurrences(cx: &mut TestAppContext) {
+    check_inactive_window_state(cx, "occurrences");
+}
+
+#[gpui::test]
+fn inactive_commands_preserve_composition(cx: &mut TestAppContext) {
+    check_inactive_window_state(cx, "composition");
+}
+
+#[gpui::test]
+fn inactive_commands_preserve_line_input(cx: &mut TestAppContext) {
+    check_inactive_window_state(cx, "line_input");
+}
+
+#[gpui::test]
+fn inactive_commands_preserve_blink(cx: &mut TestAppContext) {
+    check_inactive_window_state(cx, "blink");
+}
+
+#[gpui::test]
+fn inactive_commands_preserve_reveal(cx: &mut TestAppContext) {
+    check_inactive_window_state(cx, "reveal");
 }
