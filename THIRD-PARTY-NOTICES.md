@@ -42,6 +42,7 @@ No dependency licence is replaced by Tempest's own licence.
 | gpui-pre / gpui-pre-platform | 0.3.12 | Apache-2.0 | [gpui-pre](https://crates.io/crates/gpui-pre/0.3.12), [platform](https://crates.io/crates/gpui-pre-platform/0.3.12) |
 | gpui-component | 0.10.0 | Apache-2.0 | [source](https://crates.io/crates/gpui-component/0.10.0) |
 | Ropey | 1.6.1 | MIT | [source](https://crates.io/crates/ropey/1.6.1) |
+| regex | 1.13.1 | MIT OR Apache-2.0 | [source](https://crates.io/crates/regex/1.13.1) |
 | tree-sitter | 0.27.2 | MIT | [source](https://crates.io/crates/tree-sitter/0.27.2) |
 | tree-sitter-typescript | 0.23.2 | MIT | [source](https://crates.io/crates/tree-sitter-typescript/0.23.2) |
 | tree-sitter-javascript | 0.25.0 | MIT | [source](https://crates.io/crates/tree-sitter-javascript/0.25.0) |

@@ -375,13 +375,13 @@ pub fn word_range_at_offset_with_humps(
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Class {
+pub(crate) enum Class {
     Word,
     Space,
     Punctuation,
 }
 
-fn classify(buffer: &Buffer, range: Range<usize>) -> Class {
+pub(crate) fn classify(buffer: &Buffer, range: Range<usize>) -> Class {
     let slice = buffer.slice(range).expect("grapheme boundaries are valid");
     let mut whitespace = true;
     for ch in slice.chunks().flat_map(str::chars) {

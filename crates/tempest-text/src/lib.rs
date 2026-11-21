@@ -5,6 +5,7 @@ mod commands;
 mod history;
 pub mod lines;
 mod position;
+mod search;
 mod transaction;
 
 pub use buffer::{Buffer, LineEnding, TextError, TextSlice};
@@ -15,6 +16,7 @@ pub use commands::{
 };
 pub use history::{EditKind, UndoHistory};
 pub use position::{BytePoint, Utf16Point};
+pub use search::{Matches, SearchError, SearchOptions, SearchQuery, Seek, escape};
 pub use transaction::{
     AppliedEdit, AppliedTransaction, Change, Selection, SelectionSet, Transaction, TransactionError,
 };
