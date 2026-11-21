@@ -62,6 +62,7 @@ pub struct Foundation {
         crate::state::occurrences::Session,
     )>,
     pub(crate) config_directory: Option<PathBuf>,
+    pub(crate) config_comment_paths: Option<tempest_syntax::CommentConfigPaths>,
     config_watcher: Option<tempest_project::watch::ConfigWatcher>,
     _config_watch_task: Option<Task<()>>,
     pub(crate) settings: crate::state::settings::Settings,
@@ -144,6 +145,7 @@ impl Foundation {
         let mut shell = Self {
             occurrences: None,
             config_directory: None,
+            config_comment_paths: None,
             config_watcher: None,
             _config_watch_task: None,
             settings: Default::default(),
@@ -224,6 +226,7 @@ impl Foundation {
         settings: Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError>,
     ) -> Self {
         let mut view = Self::new(window, cx);
+        view.config_comment_paths = Some(tempest_syntax::CommentConfigPaths::new(&directory));
         view.config_directory = Some(directory);
         view.keymap_error = actions::keymap_error(cx);
         view.apply_settings(settings, cx);
@@ -247,10 +250,11 @@ impl Foundation {
                 let keymap = files
                     .contains(&ConfigFile::Keymap)
                     .then(|| read_keymap(&watched_directory));
-                let _ = sender.unbounded_send((settings, keymap, None));
+                let paths = tempest_syntax::CommentConfigPaths::resolve(&watched_directory);
+                let _ = sender.unbounded_send((settings, keymap, None, Some(paths)));
             }
             Err(error) => {
-                let _ = sender.unbounded_send((None, None, Some(error)));
+                let _ = sender.unbounded_send((None, None, Some(error), None));
             }
         });
         match watcher {
@@ -268,9 +272,14 @@ impl Foundation {
         }
         // The worker sends an initial snapshot only after registration succeeds.
         self._config_watch_task = Some(cx.spawn(async move |this, cx| {
-            while let Some(result) = receiver.next().await {
+            while let Some((settings, keymap, error, paths)) = receiver.next().await {
                 if this
-                    .update(cx, |this, cx| this.apply_configuration(result, cx))
+                    .update(cx, |this, cx| {
+                        if let Some(paths) = paths {
+                            this.config_comment_paths = Some(paths);
+                        }
+                        this.apply_configuration((settings, keymap, error), cx);
+                    })
                     .is_err()
                 {
                     break;
@@ -856,8 +865,11 @@ impl Foundation {
     pub(crate) fn action_context(&self) -> ActionContext {
         let mut context = ActionContext {
             has_comment_token: self.documents.active().is_some_and(|doc| {
-                tempest_syntax::comment_tokens_for_path(&doc.path, self.config_directory.as_deref())
-                    .is_some()
+                tempest_syntax::comment_tokens_for_path(
+                    &doc.path,
+                    self.config_comment_paths.as_ref(),
+                )
+                .is_some()
             }),
             editor_focused: self.editor_focused(),
             composing: self.composition().is_some(),

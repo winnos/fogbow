@@ -180,7 +180,7 @@ impl Foundation {
                     let buffer = doc.buffer.as_ref()?;
                     let tokens = tempest_syntax::comment_tokens_for_path(
                         &doc.path,
-                        self.config_directory.as_deref(),
+                        self.config_comment_paths.as_ref(),
                     )?;
                     if block {
                         tempest_text::lines::toggle_block_comments(

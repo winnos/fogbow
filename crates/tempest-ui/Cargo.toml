@@ -23,6 +23,7 @@ gpui.workspace = true
 gpui-component.workspace = true
 
 [dev-dependencies]
+tempest-syntax = { path = "../tempest-syntax", features = ["test-support"] }
 tempfile = "=3.27.0"
 sha2 = "=0.10.9"
 gpui = { workspace = true, features = ["test-support"] }

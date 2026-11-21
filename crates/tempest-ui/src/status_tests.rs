@@ -619,3 +619,53 @@ fn per_file_missing_target_notes_do_not_hide_keymap_validation_errors(cx: &mut T
     v.run_until_parked();
     assert!(v.debug_bounds("config-error").is_none());
 }
+
+#[gpui::test]
+fn config_comment_identity_refreshes_when_the_settings_symlink_is_retargeted(
+    cx: &mut TestAppContext,
+) {
+    let (directory, owner, mut v) = settings_window(cx, None);
+    let old = directory.path().join("old.json");
+    let new = directory.path().join("new.json");
+    std::fs::write(&old, r#"{"editor.fontSize":18}"#).unwrap();
+    std::fs::write(&new, r#"{"editor.fontSize":20}"#).unwrap();
+    let link = directory.path().join("settings.json");
+    std::os::unix::fs::symlink(&old, &link).unwrap();
+    wait_for_settings(&owner, &mut v, |view| view.settings.font_size == 18);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(old.clone(), cx);
+        view.open_document(new.clone(), cx);
+    });
+    v.run_until_parked();
+    let identities = |owner: &gpui::Entity<crate::foundation::Foundation>,
+                      v: &mut gpui::VisualTestContext| {
+        owner.update(v, |view, _| {
+            let ids: Vec<_> = [old.as_path(), new.as_path()]
+                .iter()
+                .map(|path| {
+                    view.documents
+                        .tabs
+                        .iter()
+                        .find(|doc| doc.path == **path)
+                        .unwrap()
+                        .id
+                })
+                .collect();
+            let before = tempest_syntax::config_identity_reads();
+            let result: Vec<_> = ids
+                .into_iter()
+                .map(|id| {
+                    view.documents.switch(id);
+                    view.action_context().has_comment_token
+                })
+                .collect();
+            assert_eq!(tempest_syntax::config_identity_reads() - before, 0);
+            result
+        })
+    };
+    assert_eq!(identities(&owner, &mut v), [true, false]);
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&new, &link).unwrap();
+    wait_for_settings(&owner, &mut v, |view| view.settings.font_size == 20);
+    assert_eq!(identities(&owner, &mut v), [false, true]);
+}

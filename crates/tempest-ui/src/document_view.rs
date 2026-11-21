@@ -129,12 +129,30 @@ impl Foundation {
             })
         });
         let root = self.project_root.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { read_document(request.path, root) });
+        let config_directory = self.config_directory.clone().filter(|directory| {
+            self.config_comment_paths
+                .as_ref()
+                .is_none_or(|paths| paths.directory() != directory)
+        });
+        let task = cx.background_executor().spawn(async move {
+            let result = read_document(request.path, root);
+            let paths = config_directory
+                .as_deref()
+                .map(tempest_syntax::CommentConfigPaths::resolve);
+            (result, paths)
+        });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, paths) = task.await;
             let _ = this.update(cx, |this, cx| {
+                if let Some(paths) = paths
+                    && this.config_directory.as_deref() == Some(paths.directory())
+                    && this
+                        .config_comment_paths
+                        .as_ref()
+                        .is_none_or(|cached| cached.directory() != paths.directory())
+                {
+                    this.config_comment_paths = Some(paths);
+                }
                 if let Err(tempest_project::OpenError::TooLarge { size_bytes, .. }) = result {
                     let name = this.documents.get(request.id).map(|d| d.name());
                     this.documents.close(request.id);

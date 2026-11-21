@@ -1,7 +1,10 @@
 //! Language and server definitions shared by parsing and application wiring.
 //! Server definitions are plain data; this crate does not launch processes.
 
-use std::{path::Path, sync::LazyLock};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 use tree_sitter::Language;
 
 mod parse;
@@ -101,10 +104,47 @@ pub fn language_for_path(path: impl AsRef<Path>) -> Option<&'static LanguageConf
         .find(|language| language.extensions.contains(&extension))
 }
 
+/// Config identities are resolved on the configuration/document I/O path.
+#[derive(Clone, Debug)]
+pub struct CommentConfigPaths {
+    directory: PathBuf,
+    paths: Vec<PathBuf>,
+}
+impl CommentConfigPaths {
+    pub fn new(directory: &Path) -> Self {
+        Self {
+            directory: directory.to_owned(),
+            paths: ["settings.json", "keymap.json"]
+                .map(|name| directory.join(name))
+                .to_vec(),
+        }
+    }
+    pub fn resolve(directory: &Path) -> Self {
+        let mut paths = Self::new(directory);
+        // Missing files may be created after this snapshot. Preserve both
+        // names through a symlinked parent directory as well as target aliases.
+        if let Ok(directory) = config_identity(directory) {
+            paths
+                .paths
+                .extend(["settings.json", "keymap.json"].map(|name| directory.join(name)));
+        }
+        for index in 0..2 {
+            if let Ok(target) = config_identity(&paths.paths[index]) {
+                paths.paths.push(target);
+            }
+        }
+        paths
+    }
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+}
+
 /// JSONC is enabled only for compiler configs and the two configured user files.
+/// Querying a resolved snapshot never accesses the filesystem.
 pub fn comment_tokens_for_path(
     path: impl AsRef<Path>,
-    config_directory: Option<&Path>,
+    config_paths: Option<&CommentConfigPaths>,
 ) -> Option<CommentTokens> {
     let path = path.as_ref();
     if let Some(tokens) = language_for_path(path).and_then(|language| language.comment_tokens) {
@@ -119,11 +159,22 @@ pub fn comment_tokens_for_path(
                     || (name.starts_with(&format!("{stem}.")) && name.ends_with(".json"))
             })
         });
-    let user_config = config_directory.is_some_and(|directory| {
-        ["settings.json", "keymap.json"].iter().any(|name| {
-            let configured = directory.join(name);
-            configured == path || configured.canonicalize().is_ok_and(|target| target == path)
-        })
-    });
+    let user_config = config_paths.is_some_and(|config| config.paths.iter().any(|p| p == path));
     (compiler_config || user_config).then_some(SCRIPT_COMMENTS)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static CONFIG_IDENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn config_identity_reads() -> usize {
+    CONFIG_IDENTITY_READS.with(std::cell::Cell::get)
+}
+
+fn config_identity(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    CONFIG_IDENTITY_READS.with(|reads| reads.set(reads.get() + 1));
+    path.canonicalize()
 }

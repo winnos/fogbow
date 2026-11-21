@@ -1091,3 +1091,33 @@ fn typing_interrupts_structural_navigation_by_running_it_before_the_text(cx: &mu
     finish_job(&o, &mut v, held);
     assert_eq!(state(&o, &v).1, Selection::caret(4));
 }
+
+#[gpui::test]
+fn action_context_building_does_not_resolve_config_identities(cx: &mut TestAppContext) {
+    for name in ["settings.json", "keymap.json"] {
+        let (t, o, mut v) = setup(cx, b"{}");
+        let directory = t.path().join("config");
+        std::fs::create_dir(&directory).unwrap();
+        let target = t.path().join("custom.json");
+        std::fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, directory.join(name)).unwrap();
+        o.update(&mut v, |s, cx| {
+            s.config_directory = Some(directory.clone());
+            s.open_document(target.clone(), cx);
+        });
+        v.run_until_parked();
+        o.read_with(&v, |s, _| {
+            let before = tempest_syntax::config_identity_reads();
+            for _ in 0..100 {
+                assert!(s.action_context().has_comment_token);
+            }
+            assert_eq!(tempest_syntax::config_identity_reads() - before, 0);
+        });
+        file_type(&t, &o, &mut v, "package.json");
+        o.read_with(&v, |s, _| {
+            let before = tempest_syntax::config_identity_reads();
+            assert!(!s.action_context().has_comment_token);
+            assert_eq!(tempest_syntax::config_identity_reads() - before, 0);
+        });
+    }
+}
