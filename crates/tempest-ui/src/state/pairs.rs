@@ -94,7 +94,11 @@ impl Pairs {
     }
     fn retain(&mut self, mut keep: impl FnMut(&mut Track) -> bool) {
         for tracks in &mut self.tracks {
-            tracks.retain_mut(&mut keep);
+            tracks.retain_mut(|track| {
+                #[cfg(test)]
+                TRACK_EDIT_CHECKS.with(|checks| checks.set(checks.get() + 1));
+                keep(track)
+            });
         }
     }
     pub fn observe(&mut self, selections: &SelectionSet) {
