@@ -1012,7 +1012,9 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let focused = self.find_focused() && self.find.as_ref().unwrap().focused == which;
-        let invalid = matches!(self.find.as_ref().unwrap().counter, Counter::Invalid(_));
+        let counter = &self.find.as_ref().unwrap().counter;
+        let invalid = matches!(counter, Counter::Invalid(_))
+            || (which == Field::Replace && matches!(counter, Counter::InvalidReplacement(_)));
         let owner = cx.entity();
         let replace = which == Field::Replace;
         let id = if replace {
@@ -1219,7 +1221,7 @@ impl Foundation {
         let c = &a.theme.color;
         let invalid = matches!(
             self.find.as_ref().unwrap().counter,
-            Counter::Invalid(_) | Counter::Refused(_)
+            Counter::Invalid(_) | Counter::InvalidReplacement(_) | Counter::Refused(_)
         );
         let field = self.find_field(Field::Find, a, cx);
         let mut toggles = div()
@@ -1277,7 +1279,9 @@ impl Foundation {
         let counter_text = counter.text();
         let counter_ink = match counter {
             Counter::Searching => c.text_muted,
-            Counter::Invalid(_) | Counter::Refused(_) => c.diag_error,
+            Counter::Invalid(_) | Counter::InvalidReplacement(_) | Counter::Refused(_) => {
+                c.diag_error
+            }
             _ => c.text_secondary,
         };
         let previous = find_navigation_button(true, counter, a)

@@ -290,6 +290,50 @@ fn replacement_containing_the_query_is_not_matched_again_at_the_same_place(
     );
 }
 #[gpui::test]
+fn invalid_replacement_marks_only_its_field_and_keeps_navigation_enabled(cx: &mut TestAppContext) {
+    use crate::theme_adapter::{ThemeAdapter, color};
+    use gpui::Styled;
+    let (_t, o, mut v) = setup(cx, b"a a");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    text(&mut v, "(a)");
+    replacement(&mut v, "$3");
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    v.run_until_parked();
+    for (selector, invalid) in [("find-field", false), ("replace-field", true)] {
+        let bounds = v.debug_bounds(selector).unwrap();
+        v.update(|w, app| {
+            let c = &app.global::<ThemeAdapter>().theme.color;
+            assert!(
+                w.painted_quads()
+                    .iter()
+                    .any(|q| q.bounds == bounds.scale(w.scale_factor())
+                        && q.border_color
+                            == color(if invalid {
+                                c.diag_error
+                            } else {
+                                c.border_default
+                            })),
+                "{selector} border"
+            );
+        });
+    }
+    o.read_with(&v, |s, app| {
+        let a = app.global::<ThemeAdapter>();
+        let mut button =
+            crate::find::find_navigation_button(false, &s.find.as_ref().unwrap().counter, a);
+        assert_eq!(
+            button.style().text.color,
+            Some(color(a.theme.color.text_secondary)),
+            "navigation ink"
+        );
+    });
+    v.simulate_keystrokes("cmd-g");
+    assert_eq!(state(&o, &v).1.range(), 2..3);
+    assert_eq!(counter(&o, &v), "Unknown group $3 in the replacement");
+}
+
+#[gpui::test]
 fn unknown_group_in_the_replacement_shows_its_message_and_disables_replace(
     cx: &mut TestAppContext,
 ) {

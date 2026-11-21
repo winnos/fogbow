@@ -264,6 +264,7 @@ pub enum Counter {
     },
     NoResults,
     Invalid(String),
+    InvalidReplacement(String),
     Refused(String),
 }
 
@@ -291,7 +292,9 @@ impl Counter {
             Self::Empty => String::new(),
             Self::Searching => "Searching…".into(),
             Self::NoResults => "No results".into(),
-            Self::Invalid(message) | Self::Refused(message) => message.clone(),
+            Self::Invalid(message) | Self::InvalidReplacement(message) | Self::Refused(message) => {
+                message.clone()
+            }
             Self::Count {
                 current,
                 total,
@@ -485,7 +488,7 @@ impl FindBar {
             }
         }
         if let Some(Err(error)) = &self.template {
-            self.counter = Counter::Invalid(error.message.clone());
+            self.counter = Counter::InvalidReplacement(error.message.clone());
         }
     }
 
