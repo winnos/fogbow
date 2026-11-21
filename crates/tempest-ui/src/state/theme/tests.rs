@@ -168,3 +168,69 @@ fn secondary_caret_and_occurrence_pairs_are_listed() {
         );
     }
 }
+
+#[test]
+fn find_match_pairs_are_listed() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let theme = Theme::load(appearance).unwrap();
+        let pairs = theme.contrast_pairs();
+        let has = |fg, bg, minimum| {
+            pairs
+                .iter()
+                .any(|p| p.foreground == fg && p.background == bg && p.minimum == minimum)
+        };
+        for background in [
+            "editor.find-match",
+            "editor.find-match-current",
+            "editor.find-scope",
+        ] {
+            for foreground in
+                std::iter::once("text.primary").chain(theme.syntax.entries().map(|(name, _)| name))
+            {
+                assert!(
+                    has(foreground, background, 4.5),
+                    "{foreground} on {background}"
+                );
+            }
+            for foreground in ["editor.caret", "editor.caret-secondary"] {
+                assert!(
+                    has(foreground, background, 3.),
+                    "{foreground} on {background}"
+                );
+            }
+        }
+        for background in [
+            "surface.editor",
+            "editor.current-line",
+            "editor.selection",
+            "editor.selection-inactive",
+            "editor.selection-secondary",
+            "editor.occurrence",
+            "editor.find-match",
+            "editor.find-match-current",
+            "editor.find-scope",
+        ] {
+            assert!(
+                has("editor.find-match-current-border", background, 3.),
+                "outline on {background}"
+            );
+        }
+        assert!(has("editor.find-match-current", "editor.find-match", 1.05));
+        let text_min = pairs
+            .iter()
+            .filter(|p| p.minimum == 4.5 && p.background.starts_with("editor.find-"))
+            .map(|p| p.ratio)
+            .min_by(f64::total_cmp)
+            .unwrap();
+        let separation = pairs
+            .iter()
+            .find(|p| {
+                p.foreground == "editor.find-match-current" && p.background == "editor.find-match"
+            })
+            .unwrap()
+            .ratio;
+        eprintln!(
+            "{appearance:?}: lowest find text ratio {text_min:.6} (minimum 4.5); fill separation {separation:.6} (minimum 1.05)"
+        );
+    }
+}

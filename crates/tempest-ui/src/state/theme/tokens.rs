@@ -32,6 +32,10 @@ tokens!(Colors {
     accent_pressed: Color => "accent.pressed",
     accent_fg: Color => "accent.fg",
     focus_ring: Color => "focus.ring",
+    editor_find_match: Color => "editor.find-match",
+    editor_find_match_current: Color => "editor.find-match-current",
+    editor_find_match_current_border: Color => "editor.find-match-current-border",
+    editor_find_scope: Color => "editor.find-scope",
     editor_current_line: Color => "editor.current-line",
     editor_selection: Color => "editor.selection",
     editor_selection_inactive: Color => "editor.selection-inactive",
@@ -147,6 +151,7 @@ tokens!(Border {
 });
 
 tokens!(Motion {
+    find_searching_delay_ms: f32 => "find.searching.delay.ms",
     instant: f32 => "instant",
     hover_ms: f32 => "hover.ms",
     press_ms: f32 => "press.ms",
@@ -167,6 +172,14 @@ tokens!(Motion {
 });
 
 tokens!(Metric {
+    find_row_height: f32 => "find.row.height",
+    find_field_height: f32 => "find.field.height",
+    find_field_width: f32 => "find.field.width",
+    find_field_min_width: f32 => "find.field.min-width",
+    find_field_padding_x: f32 => "find.field.padding-x",
+    find_toggle_size: f32 => "find.toggle.size",
+    find_counter_min_width: f32 => "find.counter.min-width",
+    find_message_max_width: f32 => "find.message.max-width",
     titlebar_height: f32 => "titlebar.height",
     tabstrip_height: f32 => "tabstrip.height",
     statusbar_height: f32 => "statusbar.height",
@@ -302,7 +315,7 @@ impl Syntax {
 }
 
 impl Colors {
-    pub fn entries(&self) -> [(&'static str, Color); 50] {
+    pub fn entries(&self) -> [(&'static str, Color); 54] {
         [
             ("surface.chrome", self.surface_chrome),
             ("surface.editor", self.surface_editor),
@@ -326,6 +339,13 @@ impl Colors {
             ("accent.pressed", self.accent_pressed),
             ("accent.fg", self.accent_fg),
             ("focus.ring", self.focus_ring),
+            ("editor.find-match", self.editor_find_match),
+            ("editor.find-match-current", self.editor_find_match_current),
+            (
+                "editor.find-match-current-border",
+                self.editor_find_match_current_border,
+            ),
+            ("editor.find-scope", self.editor_find_scope),
             ("editor.current-line", self.editor_current_line),
             ("editor.selection", self.editor_selection),
             ("editor.selection-inactive", self.editor_selection_inactive),

@@ -95,6 +95,7 @@
     "focus-offset": 2
   },
   "motion": {
+    "find.searching.delay.ms": 200,
     "instant": 0,
     "hover.ms": 80,
     "press.ms": 60,
@@ -114,6 +115,14 @@
     "spinner.period.ms": 1000
   },
   "metric": {
+    "find.row.height": 36,
+    "find.field.height": 28,
+    "find.field.width": 360,
+    "find.field.min-width": 200,
+    "find.field.padding-x": 8,
+    "find.toggle.size": 22,
+    "find.counter.min-width": 96,
+    "find.message.max-width": 360,
     "titlebar.height": 38,
     "tabstrip.height": 34,
     "statusbar.height": 24,

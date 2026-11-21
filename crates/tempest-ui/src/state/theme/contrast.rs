@@ -209,6 +209,57 @@ impl Theme {
                 add(name, foreground, background, color(background), 4.5);
             }
         }
+        for background in [
+            "editor.find-match",
+            "editor.find-match-current",
+            "editor.find-scope",
+        ] {
+            add(
+                "text.primary",
+                color("text.primary"),
+                background,
+                color(background),
+                4.5,
+            );
+            for (name, foreground) in self.syntax.entries() {
+                add(name, foreground, background, color(background), 4.5);
+            }
+            for foreground in ["editor.caret", "editor.caret-secondary"] {
+                add(
+                    foreground,
+                    color(foreground),
+                    background,
+                    color(background),
+                    3.,
+                );
+            }
+        }
+        for background in [
+            "surface.editor",
+            "editor.current-line",
+            "editor.selection",
+            "editor.selection-inactive",
+            "editor.selection-secondary",
+            "editor.occurrence",
+            "editor.find-match",
+            "editor.find-match-current",
+            "editor.find-scope",
+        ] {
+            add(
+                "editor.find-match-current-border",
+                color("editor.find-match-current-border"),
+                background,
+                color(background),
+                3.,
+            );
+        }
+        add(
+            "editor.find-match-current",
+            color("editor.find-match-current"),
+            "editor.find-match",
+            color("editor.find-match"),
+            1.05,
+        );
         pairs
     }
 }
