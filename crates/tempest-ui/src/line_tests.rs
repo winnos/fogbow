@@ -490,7 +490,7 @@ fn cut_of_the_last_line_without_a_final_newline_undoes_exactly(cx: &mut TestAppC
     carets(&o, &mut v, &[3]);
     v.simulate_keystrokes("cmd-x");
     assert_eq!(clipboard(&mut v), "b\n");
-    assert_eq!(state(&o, &v).0, "a\n");
+    assert_eq!(state(&o, &v).0, "a");
     v.simulate_keystrokes("cmd-z");
     assert_eq!(state(&o, &v), ("a\nb".into(), Selection::caret(3)));
 }
@@ -503,4 +503,27 @@ fn copy_reference_in_a_crlf_file_counts_lines_from_one(cx: &mut TestAppContext) 
     carets(&o, &mut v, &[4]);
     v.simulate_keystrokes("alt-shift-cmd-c");
     assert_eq!(clipboard(&mut v), "a.ts:3");
+}
+
+#[gpui::test]
+fn line_wise_cut_removes_the_last_line_separator_once_across_carets(cx: &mut TestAppContext) {
+    for (source, heads, expected, copied) in [
+        ("a\nb\nc", vec![4, 2], "a", "b\nc\n"),
+        ("a\nb\nc", vec![4, 0], "b", "a\nc\n"),
+        ("a\nb\nc", vec![4, 0, 2], "", "a\nb\nc\n"),
+        ("a\r\nb", vec![3], "a", "b\n"),
+        ("b", vec![1], "", "b\n"),
+    ] {
+        let (_t, o, mut v) = setup(cx, source.as_bytes());
+        carets(&o, &mut v, &heads);
+        let before = o.read_with(&v, |s, _| s.documents.active().unwrap().selections.clone());
+        v.simulate_keystrokes("cmd-x");
+        assert_eq!(clipboard(&mut v), copied, "{source:?} {heads:?}");
+        assert_eq!(state(&o, &v).0, expected, "{source:?} {heads:?}");
+        v.simulate_keystrokes("cmd-z");
+        assert_eq!(state(&o, &v).0, source);
+        o.read_with(&v, |s, _| {
+            assert_eq!(s.documents.active().unwrap().selections, before)
+        });
+    }
 }

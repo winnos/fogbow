@@ -284,6 +284,11 @@ closed with Escape or a selection.
 
 Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS reports the shifted symbol without Shift. For symbol keys, write the shifted character in `keymap.json` instead of adding `shift-` to the unshifted symbol.
 
+With no selection, ⌘C copies the whole line and ⌘X cuts it; at multiple carets,
+each distinct line is taken once. Cutting an unterminated last line also removes
+the preceding newline, leaving no empty last line. The clipboard keeps the line's
+trailing newline so pasting inserts it above the current line.
+
 Toggle Comment uses `//` in TypeScript/JavaScript and approved JSONC files (`tsconfig.json`, `jsconfig.json`, their dotted variants, and the settings/keymap paths loaded by Tempest). Other JSON files have no comment action. Among JSX children, a current syntax tree selects `{/* … */}`; a command waits at most 100 ms for a fresh tree before using the text fallback.
 
 Toggle Block Comment uses `alt-shift-a`; this binding replaces the character `Å` that the key types on a US layout. It wraps selections with `/* … */` (or `{/* … */}` among JSX children), and toggles an exact enclosing wrapper off.

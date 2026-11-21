@@ -21,7 +21,7 @@ pub fn copy(
             .map(|s| buffer.byte_to_line(s.head))
             .collect();
         let mut text = String::new();
-        let mut changes = Vec::new();
+        let mut changes: Vec<Change> = Vec::new();
         for row in &rows {
             let start = buffer.line_to_byte(*row);
             let end = buffer.line_to_byte(*row + 1);
@@ -31,7 +31,17 @@ pub fn copy(
                 text.push('\n');
             }
             if start != end {
-                changes.push(Change::new(start..end, ""));
+                if let Some(previous) = changes.last_mut()
+                    && previous.range.end == start
+                {
+                    previous.range.end = end;
+                } else {
+                    changes.push(Change::new(start..end, ""));
+                }
+                if end == buffer.len_bytes() && !line.ends_with('\n') {
+                    let block = changes.last_mut().unwrap();
+                    block.range.start = block.range.start.saturating_sub(1);
+                }
             }
         }
         let metadata = serde_json::to_string(&LineMetadata {
