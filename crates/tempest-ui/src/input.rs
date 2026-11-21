@@ -18,6 +18,8 @@ use tempest_text::{
 pub(crate) struct EditorInput {
     pub(crate) epoch: Instant,
     blink: CaretBlink,
+    #[cfg(test)]
+    pub(crate) caret_clock: Option<Duration>,
     timer: Option<Task<()>>,
     pub drag: Option<DocumentId>,
     pub drag_additive: bool,
@@ -34,6 +36,8 @@ impl Default for EditorInput {
         Self {
             epoch: Instant::now(),
             blink: Default::default(),
+            #[cfg(test)]
+            caret_clock: None,
             timer: None,
             drag: None,
             drag_additive: false,
@@ -48,6 +52,21 @@ impl Default for EditorInput {
     }
 }
 impl Foundation {
+    #[cfg(test)]
+    pub(crate) fn freeze_caret_blink_off(&mut self, cx: &App) {
+        let motion = &cx.global::<ThemeAdapter>().scales.motion;
+        self.input.blink.reset(Duration::ZERO);
+        self.input.caret_clock = Some(Duration::from_secs_f32(
+            (motion.caret_blink_after_ms + motion.caret_blink_period_ms / 4.) / 1000.,
+        ));
+    }
+    fn caret_now(&self) -> Duration {
+        #[cfg(test)]
+        if let Some(now) = self.input.caret_clock {
+            return now;
+        }
+        self.input.epoch.elapsed()
+    }
     pub(crate) fn input_started(&self) -> f64 {
         self.input
             .key_started
@@ -114,7 +133,7 @@ impl Foundation {
         {
             self.input.selection_cap = None;
         }
-        self.input.blink.reset(self.input.epoch.elapsed());
+        self.input.blink.reset(self.caret_now());
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
         let pause = Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.);
         let period = Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.);
@@ -143,7 +162,7 @@ impl Foundation {
         let motion = &cx.global::<ThemeAdapter>().scales.motion;
         (self.document_scene_ready && self.text_target().is_none())
             || self.input.blink.visible(
-                self.input.epoch.elapsed(),
+                self.caret_now(),
                 Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.),
                 Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.),
             )

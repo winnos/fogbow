@@ -597,9 +597,8 @@ mod tests {
             assert!(doc.dirty);
             assert_eq!(doc.version, 1);
         });
-        window.root(cx).unwrap().update(cx, |view, _| {
-            // Force the ordinary blink into its off phase, independent of wall time.
-            view.input.epoch = std::time::Instant::now() - std::time::Duration::from_millis(700);
+        window.root(cx).unwrap().update(cx, |view, cx| {
+            view.freeze_caret_blink_off(cx);
         });
         window.root(cx).unwrap().read_with(cx, |view, cx| {
             assert!(

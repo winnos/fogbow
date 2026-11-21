@@ -1631,15 +1631,7 @@ fn check_inactive_window_state(cx: &mut TestAppContext, item: &str) {
                         s.replace_and_mark_text_in_range(None, "é", None, w, cx);
                     }
                     "blink" => {
-                        let motion = &cx
-                            .global::<crate::theme_adapter::ThemeAdapter>()
-                            .scales
-                            .motion;
-                        s.input.epoch = std::time::Instant::now()
-                            - Duration::from_secs_f32(
-                                (motion.caret_blink_after_ms + motion.caret_blink_period_ms / 4.)
-                                    / 1000.,
-                            );
+                        s.freeze_caret_blink_off(cx);
                         assert!(!s.caret_visible(cx));
                     }
                     _ => (),
@@ -1977,14 +1969,7 @@ fn check_active_tab_flush(cx: &mut TestAppContext, switcher: bool) {
             let doc = s.documents.get_mut(id).unwrap();
             assert!(doc.syntax.pending_command.is_some());
             doc.viewport.borrow_mut().reveal_caret = false;
-            let motion = &cx
-                .global::<crate::theme_adapter::ThemeAdapter>()
-                .scales
-                .motion;
-            s.input.epoch = std::time::Instant::now()
-                - Duration::from_secs_f32(
-                    (motion.caret_blink_after_ms + motion.caret_blink_period_ms / 4.) / 1000.,
-                );
+            s.freeze_caret_blink_off(cx);
             assert!(!s.caret_visible(cx));
             if switcher {
                 assert!(s.popup_key(
@@ -2053,14 +2038,7 @@ fn active_lifecycle_flush_reveals_and_resets_the_caret(cx: &mut TestAppContext) 
                 assert!(doc.syntax.pending_command.is_some());
                 doc.viewport.borrow_mut().reveal_caret = false;
                 doc.dirty = true; // Keep close and quit at their cancellable dialog boundary.
-                let motion = &cx
-                    .global::<crate::theme_adapter::ThemeAdapter>()
-                    .scales
-                    .motion;
-                s.input.epoch = std::time::Instant::now()
-                    - Duration::from_secs_f32(
-                        (motion.caret_blink_after_ms + motion.caret_blink_period_ms / 4.) / 1000.,
-                    );
+                s.freeze_caret_blink_off(cx);
                 assert!(!s.caret_visible(cx));
                 match boundary {
                     "save" => s.save_document(id, cx),
