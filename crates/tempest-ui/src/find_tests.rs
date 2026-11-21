@@ -1167,7 +1167,7 @@ fn selecting_a_find_match_notifies_platform_text_input() {
     // GPUI's native notification log is private to its test context. Guard the
     // platform call at the shared selection boundary used by find navigation.
     let selection = include_str!("find.rs")
-        .split_once("    fn select_find_match(")
+        .split_once("    fn notify_find_selection_changed(")
         .unwrap()
         .1
         .split_once("    fn escape_find(")

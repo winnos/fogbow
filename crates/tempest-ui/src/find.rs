@@ -293,7 +293,7 @@ impl Foundation {
             doc.selections = SelectionSet::caret(end);
             doc.find.current = None;
             self.reset_caret(cx);
-            window.notify_text_input_changed(&self.focus_handle);
+            self.notify_find_selection_changed(window);
         }
         self.find.as_mut().unwrap().changed_since_navigation = true;
     }
@@ -361,7 +361,7 @@ impl Foundation {
         if capped {
             self.note_selection_cap();
         }
-        window.notify_text_input_changed(&self.focus_handle);
+        self.notify_find_selection_changed(window);
     }
 
     fn toggle_find_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -711,6 +711,10 @@ impl Foundation {
         }
         bar.changed_since_navigation = true;
         self.reset_caret(cx);
+        self.notify_find_selection_changed(window);
+    }
+
+    fn notify_find_selection_changed(&self, window: &mut Window) {
         window.notify_text_input_changed(&self.focus_handle);
     }
 
