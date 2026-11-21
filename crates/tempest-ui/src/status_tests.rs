@@ -692,9 +692,15 @@ fn config_directory_alias_refreshes_comment_identity() {
         sender.send(paths).unwrap();
     });
     let directory = alias.clone();
-    let paths = std::thread::spawn(move || tempest_syntax::CommentConfigPaths::resolve(&directory))
-        .join()
-        .unwrap();
+    let mut poll = std::thread::spawn(move || {
+        poll(&directory);
+        poll
+    })
+    .join()
+    .unwrap();
+    let paths = receiver
+        .try_recv()
+        .expect("initial identity poll did not publish");
     let enabled = |paths: &tempest_syntax::CommentConfigPaths, path: &std::path::Path| {
         tempest_syntax::comment_tokens_for_path(path, Some(paths)).is_some()
     };
