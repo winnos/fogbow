@@ -17,6 +17,11 @@ use tempest_text::{
 };
 
 #[cfg(test)]
+thread_local! {
+    pub(crate) static FIND_SELECTION_NOTIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 pub(crate) type FindGate = (
     futures::channel::oneshot::Receiver<()>,
     std::rc::Rc<std::cell::Cell<bool>>,
@@ -715,7 +720,11 @@ impl Foundation {
     }
 
     fn notify_find_selection_changed(&self, window: &mut Window) {
-        window.notify_text_input_changed(&self.focus_handle);
+        window.notify_text_input_changed({
+            #[cfg(test)]
+            FIND_SELECTION_NOTIFICATIONS.with(|calls| calls.set(calls.get() + 1));
+            &self.focus_handle
+        });
     }
 
     fn escape_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {

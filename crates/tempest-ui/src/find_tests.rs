@@ -1162,25 +1162,83 @@ fn find_navigation_hides_tooltips_and_diagnostic_hover(cx: &mut TestAppContext) 
     }
 }
 
-#[test]
-fn selecting_a_find_match_notifies_platform_text_input() {
-    // GPUI's native notification log is private to its test context. Guard the
-    // platform call at the shared selection boundary used by find navigation.
-    let selection = include_str!("find.rs")
-        .split_once("    fn notify_find_selection_changed(")
-        .unwrap()
-        .1
-        .split_once("    fn escape_find(")
-        .unwrap()
-        .0;
+fn find_selection_notifications() -> usize {
+    crate::find::FIND_SELECTION_NOTIFICATIONS.with(std::cell::Cell::get)
+}
+
+#[gpui::test]
+fn find_next_notifies_platform_text_input(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    let before = find_selection_notifications();
+    v.dispatch_action(crate::actions::FindNext);
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    assert_eq!(find_selection_notifications() - before, 1);
+}
+
+#[gpui::test]
+fn find_previous_notifies_platform_text_input(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    let before = find_selection_notifications();
+    v.dispatch_action(crate::actions::FindPrevious);
+    assert_eq!(state(&o, &v).1.range(), 6..8);
+    assert_eq!(find_selection_notifications() - before, 1);
+}
+
+#[gpui::test]
+fn enter_in_find_field_notifies_platform_text_input(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    let before = find_selection_notifications();
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    o.read_with(&v, |s, _| assert!(s.find_focused()));
+    assert_eq!(find_selection_notifications() - before, 1);
+}
+
+#[gpui::test]
+fn closed_bar_cmd_g_notifies_platform_text_input(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("escape");
+    let before = find_selection_notifications();
+    v.simulate_keystrokes("cmd-g");
+    assert_eq!(state(&o, &v).1.range(), 0..2);
+    o.read_with(&v, |s, _| assert!(!s.find_open() && s.editor_focused()));
+    assert_eq!(find_selection_notifications() - before, 1);
+}
+
+#[gpui::test]
+fn select_all_matches_notifies_platform_text_input(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    let before = find_selection_notifications();
+    v.dispatch_action(crate::actions::SelectAllMatches);
     assert_eq!(
-        selection
-            .lines()
-            .filter(|line| line.trim() == "window.notify_text_input_changed(&self.focus_handle);")
-            .count(),
-        1,
-        "the shared find selection boundary must notify native text services"
+        selections(&o, &v).selections,
+        vec![
+            Selection { anchor: 0, head: 2 },
+            Selection { anchor: 3, head: 5 },
+            Selection { anchor: 6, head: 8 },
+        ]
     );
+    assert_eq!(find_selection_notifications() - before, 1);
+}
+
+#[gpui::test]
+fn replace_one_notifies_platform_text_input(cx: &mut TestAppContext) {
+    for (text, expected, range) in [("aa aa", "z aa", 2..4), ("aa", "z", 1..1)] {
+        let (_t, o, mut v) = setup(cx, text.as_bytes());
+        v.simulate_keystrokes("alt-cmd-f tab");
+        v.simulate_input("z");
+        v.run_until_parked();
+        let before = find_selection_notifications();
+        v.dispatch_action(crate::actions::ReplaceOne);
+        assert_eq!(state(&o, &v).0, expected);
+        assert_eq!(state(&o, &v).1.range(), range);
+        assert_eq!(find_selection_notifications() - before, 1, "{text}");
+    }
 }
 
 #[gpui::test]
