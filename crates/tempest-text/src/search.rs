@@ -10,6 +10,29 @@ use crate::{
     commands::{Class, classify},
 };
 
+/// Per-thread counts of full-buffer search operations for integration tests.
+#[cfg(feature = "test-support")]
+pub mod search_calls {
+    use std::cell::Cell;
+    thread_local! {
+        static CALLS: Cell<usize> = const { Cell::new(0) };
+        static REPLACEMENTS: Cell<usize> = const { Cell::new(0) };
+    }
+    pub(super) fn record() {
+        CALLS.with(|calls| calls.set(calls.get() + 1));
+    }
+    pub fn count() -> usize {
+        CALLS.with(Cell::get)
+    }
+    pub(super) fn record_replacement() {
+        record();
+        REPLACEMENTS.with(|calls| calls.set(calls.get() + 1));
+    }
+    pub fn replacements() -> usize {
+        REPLACEMENTS.with(Cell::get)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct SearchOptions {
     pub case_sensitive: bool,
@@ -89,6 +112,8 @@ impl SearchQuery {
         limit: usize,
         cancelled: &dyn Fn() -> bool,
     ) -> Option<Matches> {
+        #[cfg(feature = "test-support")]
+        search_calls::record();
         if cancelled() {
             return None;
         }
@@ -126,6 +151,8 @@ impl SearchQuery {
         from: usize,
         seek: Seek,
     ) -> Option<Range<usize>> {
+        #[cfg(feature = "test-support")]
+        search_calls::record();
         let text = buffer.to_string();
         let mut scan = Scan::new(self, buffer, &text, scope);
         let mut first = None;
@@ -155,6 +182,8 @@ impl SearchQuery {
         range: Range<usize>,
         template: &ReplaceTemplate,
     ) -> Option<String> {
+        #[cfg(feature = "test-support")]
+        search_calls::record_replacement();
         let text = buffer.to_string();
         let mut scan = Scan::new(self, buffer, &text, scope);
         while let Some(found) = scan.next(&mut || false).unwrap() {
@@ -168,6 +197,34 @@ impl SearchQuery {
         None
     }
 
+    /// Expand a match already validated against this buffer's canonical sequence.
+    /// One surrounding scalar on each side preserves assertions within the match.
+    /// If truncating the suffix changes the winning alternative, use full context.
+    pub fn replacement_for_match(
+        &self,
+        buffer: &Buffer,
+        range: Range<usize>,
+        template: &ReplaceTemplate,
+    ) -> Option<String> {
+        buffer.validate_range(&range).ok()?;
+        let start_char = buffer.rope.byte_to_char(range.start).saturating_sub(1);
+        let end_char = (buffer.rope.byte_to_char(range.end) + 1).min(buffer.rope.len_chars());
+        let start = buffer.rope.char_to_byte(start_char);
+        let end = buffer.rope.char_to_byte(end_char);
+        let text = buffer.slice(start..end).ok()?.to_string();
+        let local = range.start - start..range.end - start;
+        if let Some(captures) = self.regex.captures_at(&text, local.start)
+            && captures.get(0)?.range() == local
+        {
+            return Some(template.expand(&captures));
+        }
+        #[cfg(feature = "test-support")]
+        search_calls::record();
+        let text = buffer.to_string();
+        let captures = self.regex.captures_at(&text, range.start)?;
+        (captures.get(0)?.range() == range).then(|| template.expand(&captures))
+    }
+
     pub fn replacements(
         &self,
         buffer: &Buffer,
@@ -175,6 +232,8 @@ impl SearchQuery {
         template: &ReplaceTemplate,
         limit: usize,
     ) -> Replacements {
+        #[cfg(feature = "test-support")]
+        search_calls::record();
         let text = buffer.to_string();
         let mut scan = Scan::new(self, buffer, &text, scope);
         let mut edits = Vec::new();

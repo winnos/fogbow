@@ -91,6 +91,18 @@ fn hold(
 }
 
 #[gpui::test]
+fn fresh_replace_one_uses_marks_before_editing(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    replacement(&mut v, "X");
+    let before = tempest_text::search_calls::replacements();
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).0, "X aa");
+    // The fresh current match needs no canonical rescan before replacement.
+    assert_eq!(tempest_text::search_calls::replacements() - before, 0);
+}
+
+#[gpui::test]
 fn replace_one_honours_an_overlapping_scoped_match(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"aaa");
     select(&o, &mut v, &[(1, 3)]);

@@ -8,6 +8,9 @@ mod position;
 mod search;
 mod transaction;
 
+#[cfg(feature = "test-support")]
+pub use search::search_calls;
+
 pub use buffer::{Buffer, LineEnding, TextError, TextSlice};
 pub use commands::{
     EditCommand, MovedSelection, Movement, Replacement, edit_selections, edit_transaction,

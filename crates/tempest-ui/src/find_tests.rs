@@ -1070,6 +1070,18 @@ fn cmd_g_with_the_bar_closed_uses_the_last_query(cx: &mut TestAppContext) {
     o.read_with(&v, |s, _| assert!(!s.find_open() && s.editor_focused()));
 }
 #[gpui::test]
+fn fresh_find_navigation_uses_marks_without_engine_calls(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    let before = tempest_text::search_calls::count();
+    for (key, expected) in [("cmd-g", 3..5), ("cmd-shift-g", 0..2), ("enter", 3..5)] {
+        v.simulate_keystrokes(key);
+        assert_eq!(state(&o, &v).1.range(), expected);
+    }
+    assert_eq!(tempest_text::search_calls::count() - before, 0);
+}
+
+#[gpui::test]
 fn find_navigation_hides_tooltips_and_diagnostic_hover(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"aa aa");
     open(&mut v);

@@ -74,6 +74,36 @@ pub struct Marks {
 impl Marks {
     pub const LIMIT: usize = 20_000;
 
+    /// Err means the answer may lie beyond a capped prefix and needs the engine.
+    pub fn seek(&self, from: usize, seek: Seek) -> Result<Option<Range<usize>>, ()> {
+        let ranges = &self.ranges;
+        let found = match seek {
+            Seek::AtOrAfter | Seek::After => {
+                let index = ranges.partition_point(|range| {
+                    range.start < from || (seek == Seek::After && range.start == from)
+                });
+                ranges
+                    .get(index)
+                    .or_else(|| (!self.capped).then(|| ranges.first()).flatten())
+            }
+            Seek::Before => {
+                if self.capped && ranges.last().is_none_or(|range| from > range.start) {
+                    return Err(());
+                }
+                let index = ranges.partition_point(|range| range.start < from);
+                index
+                    .checked_sub(1)
+                    .and_then(|index| ranges.get(index))
+                    .or_else(|| (!self.capped).then(|| ranges.last()).flatten())
+            }
+        };
+        if found.is_none() && self.capped {
+            Err(())
+        } else {
+            Ok(found.cloned())
+        }
+    }
+
     pub fn publish(&mut self, key: Key, matches: Matches) {
         self.ranges = Arc::new(matches.ranges);
         self.capped = matches.capped;
@@ -571,6 +601,30 @@ pub fn line_target_mut<'a>(
 mod tests {
     use super::*;
     use tempest_text::{Change, EditCommand, EditKind, SelectionSet, Transaction};
+
+    #[test]
+    fn seeking_marks_agrees_with_the_engine_or_requests_the_missing_tail() {
+        let buffer = Buffer::new("aa aa aa");
+        let query = SearchQuery::new("aa", SearchOptions::default())
+            .unwrap()
+            .unwrap();
+        for limit in [0, 1, 2, 3] {
+            let mut marks = Marks::default();
+            marks.publish(
+                key("aa"),
+                query.find(&buffer, &[], limit, &|| false).unwrap(),
+            );
+            for from in 0..=buffer.len_bytes() + 1 {
+                for seek in [Seek::AtOrAfter, Seek::After, Seek::Before] {
+                    if let Ok(found) = marks.seek(from, seek) {
+                        assert_eq!(found, query.seek(&buffer, &[], from, seek));
+                    } else {
+                        assert!(marks.capped);
+                    }
+                }
+            }
+        }
+    }
 
     fn key(pattern: &str) -> Key {
         Key {

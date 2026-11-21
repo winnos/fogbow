@@ -245,12 +245,9 @@ impl Foundation {
         let Some(current) = doc.find.current.clone() else {
             return;
         };
-        let Some(text) = query.replacement(
-            doc.buffer.as_ref().unwrap(),
-            &doc.find.scope,
-            current.clone(),
-            template,
-        ) else {
+        let Some(text) =
+            query.replacement_for_match(doc.buffer.as_ref().unwrap(), current.clone(), template)
+        else {
             return;
         };
         let end = current.start + text.len();
@@ -317,15 +314,19 @@ impl Foundation {
         let Some(current) = &doc.find.current else {
             return;
         };
-        let mut ranges = query
-            .find(
-                doc.buffer.as_ref().unwrap(),
-                &doc.find.scope,
-                usize::MAX,
-                &|| false,
-            )
-            .unwrap()
-            .ranges;
+        let mut ranges = if !doc.find.capped {
+            doc.find.ranges.as_ref().clone()
+        } else {
+            query
+                .find(
+                    doc.buffer.as_ref().unwrap(),
+                    &doc.find.scope,
+                    usize::MAX,
+                    &|| false,
+                )
+                .unwrap()
+                .ranges
+        };
         let Some(index) = ranges.iter().position(|range| range == current) else {
             return;
         };
@@ -577,7 +578,9 @@ impl Foundation {
             (None, false) => (doc.find.anchor, Seek::AtOrAfter),
             (None, true) => (doc.find.anchor, Seek::Before),
         };
-        let found = query.seek(doc.buffer.as_ref().unwrap(), &doc.find.scope, from, seek);
+        let found = doc.find.seek(from, seek).unwrap_or_else(|()| {
+            query.seek(doc.buffer.as_ref().unwrap(), &doc.find.scope, from, seek)
+        });
         if let Some(found) = found {
             self.select_find_match(found, window, cx);
         }
@@ -649,12 +652,17 @@ impl Foundation {
             doc.find.current = current;
         }
         if doc.find.current.is_none() {
-            doc.find.current = query.seek(
-                doc.buffer.as_ref()?,
-                &doc.find.scope,
-                doc.find.anchor,
-                Seek::AtOrAfter,
-            );
+            doc.find.current = doc
+                .find
+                .seek(doc.find.anchor, Seek::AtOrAfter)
+                .unwrap_or_else(|()| {
+                    query.seek(
+                        doc.buffer.as_ref()?,
+                        &doc.find.scope,
+                        doc.find.anchor,
+                        Seek::AtOrAfter,
+                    )
+                });
         }
         bar.compiled = Some(CompiledQuery {
             text: key.query,

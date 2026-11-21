@@ -446,6 +446,29 @@ fn case_operators_handle_vietnamese_letters() {
 }
 
 #[test]
+fn trusted_match_expansion_preserves_capture_context() {
+    for (pattern, text, replacement) in [
+        (r"(a)$|(a)", "ab", "$1<$2>"),
+        (r"\A(a)|(a)", "ba", "$1<$2>"),
+        (r"(a.*\z)|(a)", "ab\ncd", "$1<$2>"),
+        (r"(ế)\b", "ế Ế", r"\U$1\E"),
+        (r"^|$|\b", "ab\ncd", "<$0>"),
+        (r"(a*)", "baac", "$1"),
+    ] {
+        let query = regex(pattern);
+        let buffer = Buffer::new(text);
+        let template = ReplaceTemplate::parse(replacement, &query).unwrap();
+        for range in query.find(&buffer, &[], 100, &|| false).unwrap().ranges {
+            assert_eq!(
+                query.replacement_for_match(&buffer, range.clone(), &template),
+                query.replacement(&buffer, &[], range.clone(), &template),
+                "{pattern} in {text:?} at {range:?}",
+            );
+        }
+    }
+}
+
+#[test]
 fn replacement_uses_the_scoped_canonical_sequence() {
     let query = literal("aa");
     let buffer = Buffer::new("aaa");
