@@ -350,6 +350,7 @@ impl Foundation {
                     .cancelled
                     .store(true, std::sync::atomic::Ordering::Relaxed);
             }
+            crate::measurement::record(|m| m.find_match_count = 0);
             return;
         }
         if doc
@@ -437,6 +438,15 @@ impl Foundation {
                     if bar.apply_results(results, &key, &mut doc.find) {
                         bar.reveal_current.set(scroll);
                         bar.last_applied = Some(key);
+                        let target = Target::FindField {
+                            replace: false,
+                            revision: bar.query.revision,
+                            generation: this.input.composition_generation,
+                        };
+                        let at = crate::measurement::now();
+                        crate::measurement::record(|m| {
+                            m.find_results_applied(target, at, doc.find.ranges.len())
+                        });
                     }
                 }
                 let next = this.find.as_mut().and_then(|bar| bar.requests.finished(id));

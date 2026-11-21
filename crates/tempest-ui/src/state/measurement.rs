@@ -137,6 +137,49 @@ mod find_target_tests {
             generation: 0,
         });
     }
+    fn find_target(revision: u64) -> Target {
+        Target::FindField {
+            replace: false,
+            revision,
+            generation: 0,
+        }
+    }
+    #[test]
+    fn find_phase_records_its_match_count() {
+        let mut m = Measurement::default();
+        m.find_phase = Some(FindPhaseKind::Editor);
+        m.find_results_applied(find_target(1), 1., 20_000);
+        m.edited(2., Target::Document(1, 1, 0));
+        m.edit_painted(Target::Document(1, 1, 0), 3.);
+        m.submitted(2.5, 4., None, None);
+        assert_eq!(m.find_phases[2].match_count, 20_000);
+        assert_eq!(m.find_phases[2].keystroke_samples, [2.]);
+    }
+    #[test]
+    fn find_result_sample_ends_when_results_for_that_query_apply() {
+        let mut m = Measurement::default();
+        m.find_phase = Some(FindPhaseKind::Results);
+        m.edited(1., find_target(2));
+        m.edit_painted(find_target(2), 3.);
+        m.submitted(2., 4., None, None);
+        m.find_results_applied(find_target(1), 5., 1);
+        assert!(m.find_phases[1].result_samples.is_empty());
+        m.find_results_applied(find_target(2), 8., 12);
+        assert_eq!(m.find_phases[1].result_samples, [7.]);
+        assert_eq!(m.find_phases[1].match_count, 12);
+        assert!(m.keystroke_samples.is_empty());
+    }
+    #[test]
+    fn find_results_do_not_enter_the_quick_open_bucket() {
+        let mut m = Measurement::default();
+        m.picker_phase = Some(PickerPhase::QuickOpen);
+        m.find_phase = Some(FindPhaseKind::Results);
+        m.edited(1., find_target(1));
+        m.find_results_applied(find_target(1), 6., 10);
+        assert_eq!(m.find_phases[1].result_samples, [5.]);
+        assert!(m.quick_open_results_samples.is_empty());
+        assert!(m.pending_results.is_empty());
+    }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PickerPhase {
@@ -149,12 +192,26 @@ pub struct CaretPhase {
     pub selection_count: usize,
     pub samples: Vec<f64>,
 }
+#[derive(Debug, Default, Serialize)]
+pub struct FindPhase {
+    pub match_count: usize,
+    pub keystroke_samples: Vec<f64>,
+    pub result_samples: Vec<f64>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindPhaseKind {
+    Field,
+    Results,
+    Editor,
+    Huge,
+}
 #[derive(Debug)]
 struct PendingKey {
     start: f64,
     target: Target,
     phase: Option<PickerPhase>,
     caret_phase: Option<(usize, usize)>,
+    find_phase: Option<usize>,
     painted: Vec<f64>,
 }
 #[derive(Debug, Default, Serialize)]
@@ -181,6 +238,18 @@ pub struct Measurement {
     pub input_samples: Vec<f64>,
     pub keystroke_samples: Vec<f64>,
     pub caret_phases: [CaretPhase; 3],
+    pub find_phases: [FindPhase; 3],
+    pub find_huge_results_samples: Vec<f64>,
+    pub find_huge_match_count: usize,
+    pub find_next_sync_huge_ms: Option<f64>,
+    pub find_huge_resident_before_mb: Option<f64>,
+    pub find_huge_resident_after_mb: Option<f64>,
+    #[serde(skip)]
+    pub find_phase: Option<FindPhaseKind>,
+    #[serde(skip)]
+    pub find_match_count: usize,
+    #[serde(skip)]
+    pending_find_results: Vec<(Target, f64, FindPhaseKind)>,
     #[serde(skip)]
     pub caret_phase: Option<(usize, usize)>,
     pub palette_keystroke_samples: Vec<f64>,
@@ -241,6 +310,26 @@ impl Measurement {
                 self.pending_results.push((target, start));
             }
         }
+        if matches!(target, Target::FindField { replace: false, .. })
+            && let Some(find_phase @ (FindPhaseKind::Results | FindPhaseKind::Huge)) =
+                self.find_phase
+        {
+            if let Some(entry) = self
+                .pending_find_results
+                .iter_mut()
+                .find(|(_, at, _)| *at == start)
+            {
+                entry.0 = target;
+            } else {
+                self.pending_find_results.push((target, start, find_phase));
+            }
+        }
+        if matches!(
+            self.find_phase,
+            Some(FindPhaseKind::Results | FindPhaseKind::Huge)
+        ) {
+            return;
+        }
         if self.picker_results_only {
             return;
         }
@@ -255,6 +344,13 @@ impl Measurement {
                 caret_phase: matches!(target, Target::Document(..))
                     .then_some(self.caret_phase)
                     .flatten(),
+                find_phase: match (self.find_phase, target) {
+                    (Some(FindPhaseKind::Field), Target::FindField { replace: false, .. }) => {
+                        Some(0)
+                    }
+                    (Some(FindPhaseKind::Editor), Target::Document(..)) => Some(2),
+                    _ => None,
+                },
                 painted: Vec::new(),
             });
         }
@@ -269,6 +365,35 @@ impl Measurement {
     }
     pub fn has_pending_results(&self) -> bool {
         !self.pending_results.is_empty()
+    }
+    pub fn find_results_applied(&mut self, target: Target, at: f64, matches: usize) {
+        self.find_match_count = matches;
+        match self.find_phase {
+            Some(FindPhaseKind::Field) => {
+                self.find_phases[0].match_count = self.find_phases[0].match_count.max(matches)
+            }
+            Some(FindPhaseKind::Editor) => {
+                self.find_phases[2].match_count = self.find_phases[2].match_count.max(matches)
+            }
+            _ => {}
+        }
+        self.pending_find_results.retain(|(pending, start, phase)| {
+            if *pending == target {
+                match phase {
+                    FindPhaseKind::Results => {
+                        self.find_phases[1].result_samples.push(at - start);
+                        self.find_phases[1].match_count =
+                            self.find_phases[1].match_count.max(matches);
+                    }
+                    FindPhaseKind::Huge => {
+                        self.find_huge_results_samples.push(at - start);
+                        self.find_huge_match_count = self.find_huge_match_count.max(matches);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            !pending.painted_by(target)
+        });
     }
     pub fn results_applied(&mut self, target: Target, at: f64) {
         self.pending_results.retain(|(pending, start)| {
@@ -320,7 +445,12 @@ impl Measurement {
                 .any(|at| *at >= draw_start && *at <= submitted)
             {
                 let elapsed = submitted - key.start;
-                if let Some((phase, count)) = key.caret_phase {
+                if let Some(phase) = key.find_phase {
+                    self.find_phases[phase].keystroke_samples.push(elapsed);
+                    self.find_phases[phase].match_count = self.find_phases[phase]
+                        .match_count
+                        .max(self.find_match_count);
+                } else if let Some((phase, count)) = key.caret_phase {
                     let record = &mut self.caret_phases[phase];
                     record.selection_count = if record.samples.is_empty() {
                         count

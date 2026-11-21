@@ -47,13 +47,16 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-busy"
                 || scene == "perf-palette"
                 || scene == "perf-carets"
+                || scene == "perf-find"
             {
-                let path =
-                    if scene == "perf-busy" || scene == "perf-palette" || scene == "perf-carets" {
-                        "src/compiler/checker.ts".into()
-                    } else {
-                        std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path")
-                    };
+                let path = if matches!(
+                    scene,
+                    "perf-busy" | "perf-palette" | "perf-carets" | "perf-find"
+                ) {
+                    "src/compiler/checker.ts".into()
+                } else {
+                    std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path")
+                };
                 cx.update(|_, cx| {
                     view.update(cx, |view, cx| {
                         view.open_document(
@@ -93,6 +96,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     if Instant::now() >= deadline {
                         fail("first submitted file text");
                     }
+                }
+                if scene == "perf-find" {
+                    run_find(view.clone(), cx, deadline).await;
+                    return;
                 }
                 if scene == "perf-carets" {
                     run_carets(view.clone(), cx, deadline).await;
@@ -542,7 +549,34 @@ fn picker_result_frame(window: &mut Window, key: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::picker_result_stroke;
+    use super::{find_result_stroke, picker_result_stroke};
+
+    #[test]
+    fn every_gated_find_key_leaves_a_nonempty_changed_query() {
+        let mut query = String::new();
+        let mut queries = Vec::new();
+        for key in 0..100 {
+            let before = query.clone();
+            let (replace, stroke) = find_result_stroke(key);
+            if replace {
+                query.clear();
+            }
+            if stroke == "backspace" {
+                assert!(query.pop().is_some());
+            } else {
+                query.push_str(stroke);
+            }
+            assert!(!query.is_empty(), "empty find query at {key}");
+            assert_ne!(query, before, "unchanged find query at {key}");
+            queries.push(query.clone());
+        }
+        for required in ["a", "interface", "zzz"] {
+            assert!(
+                queries.iter().any(|query| query == required),
+                "missing query {required}"
+            );
+        }
+    }
 
     #[test]
     fn every_gated_result_key_matches_a_nonempty_changed_query() {
@@ -663,4 +697,213 @@ fn caret_frame(window: &mut Window, view: Entity<Foundation>, phase: usize, key:
             caret_frame(window, view, phase, key + 1);
         }
     });
+}
+
+fn find_result_stroke(key: usize) -> (bool, &'static str) {
+    // A capped one-letter query, a few-hundred-hit word, then a no-hit word.
+    const STROKES: [&str; 23] = [
+        "a",
+        "i",
+        "n",
+        "t",
+        "e",
+        "r",
+        "f",
+        "a",
+        "c",
+        "e",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "z",
+        "z",
+        "z",
+        "backspace",
+        "backspace",
+    ];
+    let step = key % STROKES.len();
+    (matches!(step, 0 | 1 | 18), STROKES[step])
+}
+
+fn find_result_frame(window: &mut Window, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let (replace, stroke) = find_result_stroke(key);
+        if replace {
+            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-a").unwrap(), cx);
+        }
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+    });
+}
+
+fn find_frame(window: &mut Window, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        window.dispatch_keystroke(
+            gpui::Keystroke::parse(if key.is_multiple_of(2) {
+                "a"
+            } else {
+                "backspace"
+            })
+            .unwrap(),
+            cx,
+        );
+        if key + 1 < 100 {
+            find_frame(window, key + 1);
+        }
+    });
+}
+
+async fn wait_find_samples(
+    cx: &mut gpui::AsyncWindowContext,
+    phase: tempest_ui::state::measurement::FindPhaseKind,
+    count: usize,
+    deadline: Instant,
+) {
+    use tempest_ui::state::measurement::FindPhaseKind;
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        let found = measurement::record(|m| match phase {
+            FindPhaseKind::Field => m.find_phases[0].keystroke_samples.len(),
+            FindPhaseKind::Results => m.find_phases[1].result_samples.len(),
+            FindPhaseKind::Editor => m.find_phases[2].keystroke_samples.len(),
+            FindPhaseKind::Huge => m.find_huge_results_samples.len(),
+        })
+        .unwrap_or(0);
+        if found >= count {
+            return;
+        }
+        if Instant::now() >= deadline {
+            fail("find phase samples");
+        }
+    }
+}
+
+async fn run_find(view: Entity<Foundation>, cx: &mut gpui::AsyncWindowContext, deadline: Instant) {
+    use tempest_ui::state::measurement::FindPhaseKind;
+    cx.update(|window, cx| {
+        require_foreground(window);
+        for stroke in ["cmd-f", "cmd-a", "backspace"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        }
+        measurement::record(|m| m.find_phase = Some(FindPhaseKind::Field));
+        find_frame(window, 0);
+    })
+    .expect("find field phase");
+    wait_find_samples(cx, FindPhaseKind::Field, 100, deadline).await;
+    measurement::record(|m| m.find_phase = Some(FindPhaseKind::Results));
+    for key in 0..100 {
+        cx.update(|window, _| find_result_frame(window, key))
+            .expect("find result frame");
+        wait_find_samples(cx, FindPhaseKind::Results, key + 1, deadline).await;
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        measurement::record(|m| {
+            m.find_phase = None;
+            m.find_match_count = 0;
+        });
+        for stroke in ["cmd-a", "a"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        }
+    })
+    .expect("capped find query");
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if measurement::record(|m| m.find_match_count >= 20_000).unwrap_or(false) {
+            break;
+        }
+        if Instant::now() >= deadline {
+            fail("capped find query before editor phase");
+        }
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.focus_editor(window, cx);
+            view.select_at(0, false, false, cx);
+        });
+        measurement::record(|m| m.find_phase = Some(FindPhaseKind::Editor));
+        find_frame(window, 0);
+    })
+    .expect("find-open editor phase");
+    wait_find_samples(cx, FindPhaseKind::Editor, 100, deadline).await;
+    measurement::record(|m| m.find_phase = None);
+    measurement::memory("find-huge-before");
+    measurement::record(|m| {
+        m.find_huge_resident_before_mb = m.memory.last().map(|mark| mark.resident_mb)
+    });
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.open_document(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/ts-sample/perf/huge.js"),
+                cx,
+            )
+        });
+    })
+    .expect("huge find document");
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if measurement::record(|m| {
+            m.files
+                .iter()
+                .any(|file| file.path.ends_with("/perf/huge.js") && file.text.is_some())
+        })
+        .unwrap_or(false)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            fail("submitted huge find document");
+        }
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        for stroke in ["cmd-f", "cmd-a", "backspace"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        }
+        measurement::record(|m| m.find_phase = Some(FindPhaseKind::Huge));
+    })
+    .expect("huge find field");
+    for key in 0..100 {
+        cx.update(|window, _| find_result_frame(window, key))
+            .expect("huge find result frame");
+        wait_find_samples(cx, FindPhaseKind::Huge, key + 1, deadline).await;
+    }
+    measurement::record(|m| m.find_phase = None);
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.focus_editor(window, cx);
+            view.select_at(0, false, false, cx);
+        });
+        // No frame or executor park between the edit and Enter: the marks are stale.
+        for stroke in ["x", "cmd-f"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        }
+        let started = Instant::now();
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+        measurement::record(|m| {
+            m.find_next_sync_huge_ms = Some(started.elapsed().as_secs_f64() * 1000.)
+        });
+    })
+    .expect("synchronous huge find navigation");
+    measurement::memory("find-huge-after");
+    measurement::record(|m| {
+        m.find_huge_resident_after_mb = m.memory.last().map(|mark| mark.resident_mb)
+    });
+    cx.update(|_, cx| cx.quit()).ok();
 }
