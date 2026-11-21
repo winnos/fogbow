@@ -944,3 +944,217 @@ fn matches_in_a_crlf_document_are_highlighted_at_the_right_columns(cx: &mut Test
     assert_eq!(matches(&o, &v), [0..2, 3..5]);
     assert_eq!(find_fills(&mut v), (1, 1));
 }
+
+#[gpui::test]
+fn enter_goes_to_the_match_after_the_current_one_and_selects_it(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    o.read_with(&v, |s, _| assert!(s.find_focused()));
+}
+#[gpui::test]
+fn shift_enter_goes_to_the_previous_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    select(&o, &mut v, &[(3, 3)]);
+    open(&mut v);
+    v.simulate_keystrokes("shift-enter");
+    assert_eq!(state(&o, &v).1.range(), 0..2);
+}
+#[gpui::test]
+fn navigation_wraps_at_both_ends(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("shift-enter");
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).1.range(), 0..2);
+}
+#[gpui::test]
+fn navigation_lands_only_on_highlighted_matches(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aaaaa");
+    open(&mut v);
+    set_query(&mut v, "aa");
+    assert_eq!(matches(&o, &v), [0..2, 2..4]);
+    for key in ["enter", "enter", "shift-enter", "shift-enter"] {
+        v.simulate_keystrokes(key);
+        assert!(matches(&o, &v).contains(&state(&o, &v).1.range()));
+    }
+}
+#[gpui::test]
+fn repeated_find_next_on_a_line_start_pattern_walks_line_by_line(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa\nbb\ncc");
+    open(&mut v);
+    o.update(&mut v, |s, _| s.find.as_mut().unwrap().options.regex = true);
+    set_query(&mut v, "^");
+    for from in [3, 6, 0] {
+        v.simulate_keystrokes("enter");
+        assert_eq!(state(&o, &v).1, Selection::caret(from));
+    }
+}
+#[gpui::test]
+fn cmd_g_with_the_bar_closed_uses_the_last_query(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("escape cmd-g");
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    v.simulate_keystrokes("cmd-g");
+    assert_eq!(state(&o, &v).1.range(), 6..8);
+    v.simulate_keystrokes("cmd-shift-g");
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    o.read_with(&v, |s, _| assert!(!s.find_open() && s.editor_focused()));
+}
+#[gpui::test]
+fn cmd_g_without_a_query_opens_the_bar(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    v.simulate_keystrokes("cmd-g");
+    o.read_with(&v, |s, _| assert!(s.find_open() && s.find_focused()));
+}
+#[gpui::test]
+fn find_next_before_results_arrive_still_lands_on_the_next_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    let (release, ready) = hold_find(&o, &mut v);
+    v.simulate_keystrokes("cmd-f enter");
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    assert!(ready.get());
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+}
+#[gpui::test]
+fn find_next_runs_a_pending_syntax_command_first(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    open(&mut v);
+    let held = hold_syntax(&o, &mut v);
+    o.update(&mut v, |s, cx| {
+        assert!(s.defer_syntax_command(crate::state::actions::ActionId::ToggleComment, cx))
+    });
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).0, "// aa aa");
+    assert_eq!(state(&o, &v).1.range(), 6..8);
+    drop(held);
+}
+#[gpui::test]
+fn find_next_collapses_three_carets_to_the_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    select(&o, &mut v, &[(0, 0), (3, 3), (6, 6)]);
+    open(&mut v);
+    v.simulate_keystrokes("enter");
+    assert_eq!(
+        selections(&o, &v),
+        SelectionSet {
+            selections: vec![Selection { anchor: 3, head: 5 }]
+        }
+    );
+}
+#[gpui::test]
+fn find_next_adds_no_back_forward_entry(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    v.simulate_keystrokes("enter enter shift-enter");
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.history
+                .target(crate::state::navigation::Direction::Back)
+                .is_none()
+        );
+        assert!(
+            s.history
+                .target(crate::state::navigation::Direction::Forward)
+                .is_none()
+        );
+    });
+}
+#[gpui::test]
+fn escape_after_typing_selects_the_current_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa bb bb");
+    open(&mut v);
+    set_query(&mut v, "bb");
+    v.simulate_keystrokes("escape");
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    o.read_with(&v, |s, _| assert!(!s.find_open() && s.editor_focused()));
+}
+#[gpui::test]
+fn escape_before_results_arrive_selects_the_match_for_the_typed_query(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa bb bb");
+    open(&mut v);
+    let (release, ready) = hold_find(&o, &mut v);
+    v.simulate_keystrokes("cmd-a b b escape");
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    assert!(ready.get());
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+}
+#[gpui::test]
+fn escape_without_typing_or_navigating_keeps_the_selections(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    select(&o, &mut v, &[(0, 2), (3, 5), (6, 8)]);
+    let before = selections(&o, &v);
+    open(&mut v);
+    v.simulate_keystrokes("escape");
+    assert_eq!(selections(&o, &v), before);
+}
+fn beyond_limit(cx: &mut TestAppContext, paint: bool) {
+    let (_t, o, mut v) = setup(cx, "a\n".repeat(20_002).as_bytes());
+    open(&mut v);
+    o.update(&mut v, |s, _| {
+        let d = s
+            .documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap();
+        d.find.current = Some(39_998..39_999);
+        d.find.anchor = 39_998;
+    });
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).1.range(), 40_000..40_001);
+    assert_eq!(matches(&o, &v).len(), 20_000);
+    assert_eq!(counter(&o, &v), "20000+");
+    if paint {
+        assert!(!matches(&o, &v).contains(&(40_000..40_001)));
+        assert_eq!(find_fills(&mut v).1, 1);
+    }
+}
+#[gpui::test]
+fn find_next_past_the_limit_reaches_a_match_beyond_the_list(cx: &mut TestAppContext) {
+    beyond_limit(cx, false);
+}
+#[gpui::test]
+fn current_match_beyond_the_limit_is_still_painted_as_current(cx: &mut TestAppContext) {
+    beyond_limit(cx, true);
+}
+#[gpui::test]
+fn find_next_in_a_read_only_document_selects_the_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa");
+    o.update(&mut v, |s, _| {
+        s.documents
+            .active
+            .and_then(|id| s.documents.get_mut(id))
+            .unwrap()
+            .read_only_reason = Some("locked".into())
+    });
+    open(&mut v);
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).1.range(), 3..5);
+    assert_eq!(state(&o, &v).0, "aa aa");
+}
+#[gpui::test]
+fn zero_length_match_places_a_caret(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa\nbb");
+    open(&mut v);
+    o.update(&mut v, |s, _| s.find.as_mut().unwrap().options.regex = true);
+    set_query(&mut v, "^");
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).1, Selection::caret(3));
+}
+#[gpui::test]
+fn navigation_never_lands_inside_a_grapheme_cluster(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "e\u{301} e".as_bytes());
+    open(&mut v);
+    set_query(&mut v, "e");
+    for key in ["enter", "shift-enter"] {
+        v.simulate_keystrokes(key);
+        assert_eq!(state(&o, &v).1.range(), 4..5);
+    }
+}

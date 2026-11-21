@@ -177,6 +177,8 @@ fn enabled_rule_table() {
     use ActionId::*;
     let live: HashSet<_> = [
         Find,
+        FindNext,
+        FindPrevious,
         LastEditLocation,
         ReindentLines,
         ToggleBlockComment,
@@ -390,6 +392,8 @@ fn enabled_rule_table() {
                     InsertNewline,
                     Indent,
                     Find,
+                    FindNext,
+                    FindPrevious,
                     Save,
                     CloseTab,
                     Undo,
@@ -658,6 +662,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         SelectAll,
         Find,
         FindNext,
+        FindPrevious,
         Replace,
         ToggleComment,
         Project,

@@ -4,7 +4,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
-        find::{Counter, Field, FindBar, Key, Marks, Request},
+        find::{CompiledQuery, Counter, Field, FindBar, Key, Marks, Request},
         focus::FocusRegion,
         measurement::Target,
         tooltip::{Content, Rect},
@@ -12,7 +12,7 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length, rotation},
 };
 use gpui::{prelude::*, *};
-use tempest_text::{Buffer, Selection, SelectionSet};
+use tempest_text::{Buffer, SearchQuery, Seek, Selection, SelectionSet};
 
 #[cfg(test)]
 pub(crate) type FindGate = (
@@ -30,7 +30,7 @@ macro_rules! find_actions {
         }
     };
 }
-find_actions! { Find => open_find }
+find_actions! { Find => open_find, FindNext => find_next, FindPrevious => find_previous }
 
 impl Foundation {
     pub fn find_open(&self) -> bool {
@@ -129,6 +129,170 @@ impl Foundation {
         }
         self.input.line_bounds = None;
         self.focus_editor(window, cx);
+    }
+
+    fn find_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate_find(false, window, cx);
+    }
+    fn find_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate_find(true, window, cx);
+    }
+    fn navigate_find(&mut self, previous: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_syntax(cx);
+        self.commit_composition();
+        if self
+            .find
+            .as_ref()
+            .is_none_or(|bar| bar.query.text().is_empty())
+        {
+            self.open_find(window, cx);
+            return;
+        }
+        if !self.find_open()
+            && let Some(doc) = self
+                .documents
+                .active
+                .and_then(|id| self.documents.get_mut(id))
+        {
+            doc.find.anchor = doc.selections.selections[0].range().start;
+            doc.find.current = None;
+        }
+        let Some(query) = self.fresh_find_query() else {
+            return;
+        };
+        let doc = self.documents.active().unwrap();
+        let (from, seek) = match (&doc.find.current, previous) {
+            (Some(current), false) => (current.start, Seek::After),
+            (Some(current), true) => (current.start, Seek::Before),
+            (None, false) => (doc.find.anchor, Seek::AtOrAfter),
+            (None, true) => (doc.find.anchor, Seek::Before),
+        };
+        let found = query.seek(doc.buffer.as_ref().unwrap(), &doc.find.scope, from, seek);
+        if let Some(found) = found {
+            self.select_find_match(found, cx);
+        }
+    }
+
+    fn fresh_find_query(&mut self) -> Option<SearchQuery> {
+        let bar = self.find.as_mut()?;
+        let doc = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))?;
+        let key = Key {
+            document: doc.id,
+            version: doc.version,
+            query: bar.query.text(),
+            options: bar.options,
+            scope: if bar.closed {
+                Vec::new()
+            } else {
+                doc.find.scope.clone()
+            },
+        };
+        let query = if let Some(compiled) = &bar.compiled
+            && compiled.text == key.query
+            && compiled.options == key.options
+        {
+            Some(compiled.query.clone())
+        } else {
+            match SearchQuery::new(&key.query, key.options) {
+                Ok(query) => query,
+                Err(error) => {
+                    bar.counter = Counter::Invalid(error.message);
+                    doc.find.ranges = Default::default();
+                    doc.find.current = None;
+                    return None;
+                }
+            }
+        };
+        let Some(query) = query else {
+            bar.counter = Counter::Empty;
+            return None;
+        };
+        if doc.find.key.as_ref() != Some(&key) {
+            let buffer = doc.buffer.as_ref()?;
+            let keep_current = doc
+                .find
+                .key
+                .as_ref()
+                .is_some_and(|old| old.query == key.query && old.options == key.options);
+            let current = doc
+                .find
+                .current
+                .as_ref()
+                .filter(|_| keep_current)
+                .filter(|current| {
+                    query
+                        .seek(buffer, &key.scope, current.start, Seek::AtOrAfter)
+                        .as_ref()
+                        == Some(*current)
+                })
+                .cloned()
+                .or_else(|| query.seek(buffer, &key.scope, doc.find.anchor, Seek::AtOrAfter));
+            let matches = query
+                .find(buffer, &key.scope, Marks::LIMIT, &|| false)
+                .unwrap();
+            doc.find.publish(key.clone(), matches);
+            doc.find.current = current;
+        }
+        if doc.find.current.is_none() {
+            doc.find.current = query.seek(
+                doc.buffer.as_ref()?,
+                &doc.find.scope,
+                doc.find.anchor,
+                Seek::AtOrAfter,
+            );
+        }
+        bar.compiled = Some(CompiledQuery {
+            text: key.query,
+            options: key.options,
+            query: query.clone(),
+        });
+        bar.counter = Counter::from_marks(&doc.find);
+        Some(query)
+    }
+
+    fn select_find_match(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        self.break_edit_run();
+        let doc = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            .unwrap();
+        doc.selections = SelectionSet {
+            selections: vec![Selection {
+                anchor: range.start,
+                head: range.end,
+            }],
+        };
+        doc.find.anchor = range.start;
+        doc.find.current = Some(range);
+        doc.viewport.borrow_mut().reveal_caret = true;
+        let bar = self.find.as_mut().unwrap();
+        bar.counter = Counter::from_marks(&doc.find);
+        bar.changed_since_navigation = true;
+        self.reset_caret(cx);
+    }
+
+    fn escape_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_syntax(cx);
+        self.commit_composition();
+        let changed = self.find.as_ref().is_some_and(|bar| {
+            bar.changed_since_navigation
+                || bar.query.text() != bar.opened_query
+                || bar.options != bar.opened_options
+        });
+        if changed
+            && self.fresh_find_query().is_some()
+            && let Some(current) = self
+                .documents
+                .active()
+                .and_then(|doc| doc.find.current.clone())
+        {
+            self.select_find_match(current, cx);
+        }
+        self.close_find(window, cx);
     }
 
     pub(crate) fn sync_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -296,10 +460,17 @@ impl Foundation {
         }
         if self.find_focused() {
             match event.keystroke.key.as_str() {
-                "escape" => self.close_find(window, cx),
+                "escape" => self.escape_find(window, cx),
                 "enter" => {
-                    self.commit_composition();
-                    self.reset_caret(cx);
+                    if self
+                        .text_target()
+                        .is_some_and(|input| input.composition().is_some())
+                    {
+                        self.commit_composition();
+                        self.reset_caret(cx);
+                    } else {
+                        self.navigate_find(event.keystroke.modifiers.shift, window, cx);
+                    }
                 }
                 "tab" => {
                     self.commit_composition();
@@ -427,8 +598,32 @@ impl Foundation {
             Counter::Invalid(_) | Counter::Refused(_) => c.diag_error,
             _ => c.text_secondary,
         };
-        let previous = find_navigation_button(true, counter, a);
-        let next = find_navigation_button(false, counter, a);
+        let previous = find_navigation_button(true, counter, a)
+            .on_click(cx.listener(|this, _, window, cx| this.find_previous(window, cx)));
+        let next = find_navigation_button(false, counter, a)
+            .on_click(cx.listener(|this, _, window, cx| this.find_next(window, cx)));
+        let previous = self.tooltips.anchor(
+            "find-previous",
+            Content::Text(
+                ActionId::FindPrevious
+                    .spec()
+                    .effective_tooltip_lines(&actions::effective_keymap(cx))
+                    .join("\n"),
+            ),
+            previous,
+            a,
+        );
+        let next = self.tooltips.anchor(
+            "find-next",
+            Content::Text(
+                ActionId::FindNext
+                    .spec()
+                    .effective_tooltip_lines(&actions::effective_keymap(cx))
+                    .join("\n"),
+            ),
+            next,
+            a,
+        );
         let close = find_button("find-close", "icons/x.svg", 0., true, a)
             .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx)));
         let close = self.tooltips.anchor(

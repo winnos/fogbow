@@ -236,7 +236,8 @@ closed with Escape or a selection.
 | `ShrinkSelection` | Shrink Selection | `ctrl-shift-left` | Built |
 | `CopyReference` | Copy Reference | `alt-shift-cmd-c` | Built |
 | `Find` | Find… | `cmd-f` | Built |
-| `FindNext` | Find Next | `cmd-g` | Not built |
+| `FindNext` | Find Next | `cmd-g` | Built |
+| `FindPrevious` | Find Previous | `shift-cmd-g` | Built |
 | `Replace` | Replace… | `alt-cmd-f` | Not built |
 | `ReindentLines` | Reindent Lines | `ctrl-alt-i` | Built |
 | `ToggleBlockComment` | Toggle Block Comment | `alt-shift-a` | Built |
