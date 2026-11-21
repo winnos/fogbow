@@ -1,5 +1,6 @@
 //! Whole-line edits build one ordered transaction for the selection set.
 use crate::{Buffer, Change, Selection, SelectionSet, TextError, Transaction};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LineCommand {
@@ -93,7 +94,13 @@ pub fn line_transaction(
                 };
                 let target = (from as isize + delta) as usize;
                 for index in block.indices {
-                    let column = buffer.line_col(selections.selections[index].head).1 - 1;
+                    let head = selections.selections[index].head;
+                    let line_start = buffer.line_to_byte(buffer.byte_to_line(head));
+                    let column = buffer
+                        .slice(line_start..head)?
+                        .to_string()
+                        .graphemes(true)
+                        .count();
                     deleted.push((index, target, column));
                 }
                 Change::new(from..end, "")
@@ -184,7 +191,7 @@ pub fn line_transaction(
             let line = staged.line(row).unwrap().to_string();
             let content = line.trim_end_matches('\n');
             let column = content
-                .char_indices()
+                .grapheme_indices(true)
                 .nth(column)
                 .map_or(content.len(), |(byte, _)| byte);
             after.selections[index] = Selection::caret(staged.line_to_byte(row) + column);

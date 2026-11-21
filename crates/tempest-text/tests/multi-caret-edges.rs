@@ -292,7 +292,6 @@ fn moving_a_block_whose_neighbour_is_another_block_moves_them_together() {
 }
 
 #[test]
-#[ignore = "bug: delete line restores the caret by char column and can land inside a grapheme cluster"]
 fn delete_line_puts_the_caret_on_a_grapheme_boundary_of_the_next_line() {
     // The caret is at char column one; the next line's first cluster is two chars.
     let (buffer, selections) = lines("ab\ne\u{301}x", &[Selection::caret(1)], LineCommand::Delete);
@@ -302,6 +301,17 @@ fn delete_line_puts_the_caret_on_a_grapheme_boundary_of_the_next_line() {
         "caret at byte {} splits a cluster",
         selections.selections[0].head
     );
+}
+
+#[test]
+fn delete_line_keeps_the_grapheme_column_when_the_deleted_line_has_clusters() {
+    let (buffer, selections) = lines(
+        "e\u{301}b\nxyz",
+        &[Selection::caret(3)],
+        LineCommand::Delete,
+    );
+    assert_eq!(buffer.to_string(), "xyz");
+    assert_eq!(selections, SelectionSet::caret(1));
 }
 
 #[test]
