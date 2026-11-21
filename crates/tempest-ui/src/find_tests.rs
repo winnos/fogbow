@@ -1927,3 +1927,111 @@ fn select_all_matches_without_matches_changes_nothing(cx: &mut TestAppContext) {
         o.read_with(&v, |s, _| assert!(s.find_open() && s.find_focused()));
     }
 }
+
+#[gpui::test]
+fn counter_at_exactly_the_limit_shows_no_plus(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "a ".repeat(20_000).as_bytes());
+    open(&mut v);
+    set_query(&mut v, "a");
+    assert_eq!(matches(&o, &v).len(), 20_000);
+    assert_eq!(counter(&o, &v), "1 of 20000");
+    v.simulate_keystrokes("shift-enter");
+    assert_eq!(counter(&o, &v), "20000 of 20000");
+}
+#[gpui::test]
+fn find_in_selection_ignores_carets_mixed_with_selections(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    scoped_query(&o, &mut v, &[(0, 0), (3, 5)], "aa");
+    assert_eq!(scope(&o, &v), [3..5]);
+    assert_eq!(matches(&o, &v), [3..5]);
+}
+#[gpui::test]
+fn changing_the_selection_after_setting_the_scope_keeps_the_scope(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    scoped_query(&o, &mut v, &[(0, 5)], "aa");
+    select(&o, &mut v, &[(6, 8)]);
+    v.run_until_parked();
+    assert_eq!(scope(&o, &v), [0..5]);
+    assert_eq!(matches(&o, &v), [0..2, 3..5]);
+}
+#[gpui::test]
+fn typing_at_three_carets_keeps_matches_on_their_text(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    set_query(&mut v, "aa");
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    select(&o, &mut v, &[(0, 0), (3, 3), (6, 6)]);
+    v.run_until_parked();
+    v.simulate_input("x");
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).0, "xaa xaa xaa");
+    assert_eq!(matches(&o, &v), [1..3, 5..7, 9..11]);
+}
+#[gpui::test]
+fn typing_inside_matches_at_two_carets_splits_both(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa aa aa");
+    open(&mut v);
+    set_query(&mut v, "aa");
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    select(&o, &mut v, &[(1, 1), (4, 4)]);
+    v.run_until_parked();
+    let (release, _) = hold_find(&o, &mut v);
+    v.simulate_input("x");
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).0, "axa axa aa");
+    // Before new results arrive, the edited marks are dropped and the third one shifts.
+    assert_eq!(matches(&o, &v), [8..10]);
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v), [8..10]);
+    assert_eq!(counter(&o, &v), "1 of 1");
+}
+#[gpui::test]
+fn deleting_the_current_match_moves_current_to_the_next_one(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa bb aa");
+    open(&mut v);
+    set_query(&mut v, "aa");
+    assert_eq!(counter(&o, &v), "1 of 2");
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    select(&o, &mut v, &[(0, 2)]);
+    v.run_until_parked();
+    let (release, _) = hold_find(&o, &mut v);
+    v.simulate_keystrokes("backspace");
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).0, " bb aa");
+    assert_eq!(matches(&o, &v), [4..6]);
+    release.send(()).unwrap();
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v), [4..6]);
+    assert_eq!(counter(&o, &v), "1 of 1");
+    o.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().find.current, Some(4..6))
+    });
+}
+#[gpui::test]
+fn closing_the_active_tab_searches_the_remaining_document(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"aa aa aa");
+    let p = t.path().join("b.ts");
+    std::fs::write(&p, "xx aa").unwrap();
+    o.update(&mut v, |s, cx| s.open_document(p, cx));
+    v.run_until_parked();
+    open(&mut v);
+    set_query(&mut v, "aa");
+    assert_eq!(matches(&o, &v), [3..5]);
+    v.update(|w, app| o.update(app, |s, cx| s.focus_editor(w, cx)));
+    v.simulate_keystrokes("cmd-w");
+    v.run_until_parked();
+    o.read_with(&v, |s, _| assert!(s.find_open()));
+    assert_eq!(matches(&o, &v), [0..2, 3..5, 6..8]);
+    assert_eq!(counter(&o, &v), "1 of 3");
+}
+#[gpui::test]
+fn case_insensitive_find_matches_vietnamese_capitals_in_the_document(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "Trường trường TRƯỜNG truong".as_bytes());
+    open(&mut v);
+    set_query(&mut v, "trường");
+    assert_eq!(matches(&o, &v).len(), 3);
+    v.simulate_keystrokes("alt-cmd-c");
+    v.run_until_parked();
+    assert_eq!(matches(&o, &v).len(), 1);
+}

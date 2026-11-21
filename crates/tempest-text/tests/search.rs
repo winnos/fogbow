@@ -649,3 +649,124 @@ fn replace_transaction_rejects_invalid_and_overlapping_ranges() {
         assert!(replace_transaction(&buffer, &SelectionSet::caret(0), &edits).is_err());
     }
 }
+
+#[test]
+fn matches_at_the_very_start_and_end_of_the_text_are_found() {
+    assert_eq!(ranges(&literal("ab"), "ab x ab"), vec![0..2, 5..7]);
+    assert_eq!(ranges(&whole("ab"), "ab x ab"), vec![0..2, 5..7]);
+    assert_eq!(ranges(&regex("b$"), "ab\nab"), vec![1..2, 4..5]);
+    let buffer = Buffer::new("ab x ab");
+    assert_eq!(
+        literal("ab").seek(&buffer, &[], 0, Seek::Before),
+        Some(5..7)
+    );
+    assert_eq!(literal("ab").seek(&buffer, &[], 5, Seek::After), Some(0..2));
+    assert_eq!(
+        literal("ab").seek(&buffer, &[], 7, Seek::AtOrAfter),
+        Some(0..2)
+    );
+}
+
+#[test]
+fn zero_width_patterns_report_every_boundary_once() {
+    assert_eq!(ranges(&regex(r"\b"), "ab cd"), vec![0..0, 2..2, 3..3, 5..5]);
+    assert_eq!(ranges(&regex("$"), "a\nb"), vec![1..1, 3..3]);
+    assert_eq!(ranges(&regex("$"), "a\n"), vec![1..1, 2..2]);
+    let buffer = Buffer::new("ab cd");
+    assert_eq!(regex(r"\b").seek(&buffer, &[], 2, Seek::After), Some(3..3));
+    assert_eq!(regex(r"\b").seek(&buffer, &[], 5, Seek::After), Some(0..0));
+    assert_eq!(regex(r"\b").seek(&buffer, &[], 0, Seek::Before), Some(5..5));
+}
+
+#[test]
+fn replacements_of_zero_width_matches_insert_at_each_position() {
+    let applied = |query: &SearchQuery, text: &str, replacement: &str| {
+        let buffer = Buffer::new(text);
+        let template = ReplaceTemplate::parse(replacement, query).unwrap();
+        let edits = query
+            .replacements(&buffer, &[], &template, usize::MAX)
+            .edits;
+        apply_edits(text, SelectionSet::caret(0), &edits)
+            .0
+            .to_string()
+    };
+    assert_eq!(applied(&regex("$"), "one\ntwo", ";"), "one;\ntwo;");
+    assert_eq!(applied(&regex(r"\b"), "ab cd", "|"), "|ab| |cd|");
+    assert_eq!(applied(&regex("a*"), "baac", "-"), "-b--c-");
+    assert_eq!(expanded(&regex("^"), "abc", "[$0]"), "[]");
+}
+
+#[test]
+fn regex_replacement_mixes_groups_with_literal_dollars() {
+    let query = regex(r"(\d+) (\w+)");
+    assert_eq!(expanded(&query, "12 cats", "$2=$1$"), "cats=12$");
+    assert_eq!(expanded(&query, "12 cats", "$ $x"), "$ $x");
+    assert_eq!(expanded(&query, "12 cats", "${1}0"), "120");
+    assert_eq!(expanded(&query, "12 cats", "$10"), "120");
+    assert_eq!(expanded(&query, "12 cats", "\\$1 $$1"), "$1 $1");
+}
+
+#[test]
+fn case_insensitive_matching_covers_non_ascii_and_combining_marks() {
+    assert_eq!(ranges(&literal("đ"), "Đ đ"), vec![0..2, 3..5]);
+    assert_eq!(ranges(&literal("ƯỜNG"), "trường"), vec![2..9]);
+    let nfd = "e\u{302}\u{301} E\u{302}\u{301}";
+    assert_eq!(ranges(&literal("E\u{302}\u{301}"), nfd), vec![0..5, 6..11]);
+    // Case folding never bridges normalisation forms.
+    assert!(ranges(&literal("Ế"), nfd).is_empty());
+    assert!(ranges(&literal("E\u{302}\u{301}"), "ế Ế").is_empty());
+}
+
+#[test]
+fn whole_word_treats_digits_underscores_and_letters_as_word_characters() {
+    assert_eq!(
+        ranges(&whole("x"), "x1 1x x_ _x x. (x) x-y"),
+        vec![12..13, 16..17, 19..20]
+    );
+    assert_eq!(ranges(&whole("v2"), "v2 v22 v2.0"), vec![0..2, 7..9]);
+    assert_eq!(ranges(&whole("n"), "ăn n"), vec![4..5]);
+}
+
+#[test]
+fn overlapping_candidates_yield_non_overlapping_matches() {
+    assert_eq!(ranges(&literal("aba"), "ababa"), vec![0..3]);
+    assert_eq!(ranges(&literal("aa"), "aaa"), vec![0..2]);
+    let buffer = Buffer::new("ababa");
+    for from in 0..=5 {
+        assert_eq!(
+            literal("aba").seek(&buffer, &[], from, Seek::After),
+            Some(0..3)
+        );
+    }
+}
+
+#[test]
+fn match_at_the_end_of_a_very_long_line_is_found() {
+    let text = format!("{} Needle", "ế".repeat(400_000));
+    let start = text.len() - "Needle".len();
+    assert_eq!(ranges(&whole("needle"), &text), vec![start..text.len()]);
+    let buffer = Buffer::new(&text);
+    assert_eq!(
+        literal("needle").seek(&buffer, &[], 0, Seek::AtOrAfter),
+        Some(start..text.len())
+    );
+    assert_eq!(
+        literal("needle").seek(&buffer, &[], 0, Seek::Before),
+        Some(start..text.len())
+    );
+}
+
+#[test]
+fn scope_made_of_several_ranges_keeps_matches_in_each() {
+    let buffer = Buffer::new("aa aa aa aa");
+    let query = literal("aa");
+    let found = query.find(&buffer, &[0..2, 6..11], 100, &|| false).unwrap();
+    assert_eq!(found.ranges, vec![0..2, 6..8, 9..11]);
+    assert!(
+        query
+            .find(&buffer, &[1..4], 100, &|| false)
+            .unwrap()
+            .ranges
+            .is_empty()
+    );
+}

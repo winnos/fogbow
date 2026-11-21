@@ -750,3 +750,84 @@ fn replace_all_button_and_invalid_template_keep_the_document_contract(cx: &mut T
     v.simulate_click(bounds.center(), Modifiers::default());
     assert_eq!(state(&o, &v).0, "z z z");
 }
+
+#[gpui::test]
+fn replace_all_at_exactly_the_cap_replaces_every_match(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, "aa ".repeat(100_000).as_bytes());
+    open(&mut v);
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).0, "z ".repeat(100_000));
+    assert_ne!(counter(&o, &v), "Too many matches to replace (100000+)");
+    o.read_with(&v, |s, _| {
+        assert!(s.documents.active().unwrap().history.can_undo())
+    });
+}
+#[gpui::test]
+fn redo_after_undoing_replace_all_restores_text_and_carets(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa X aa Y aa Z");
+    select(&o, &mut v, &[(6, 6), (3, 3), (13, 13)]);
+    open(&mut v);
+    text(&mut v, "aa");
+    replacement(&mut v, "z");
+    v.simulate_keystrokes("alt-cmd-enter");
+    let replaced = (state(&o, &v).0, selections(&o, &v));
+    assert_eq!(replaced.0, "z X z Y z Z");
+    undo_document(&o, &mut v);
+    v.simulate_keystrokes("shift-cmd-z");
+    v.run_until_parked();
+    assert_eq!((state(&o, &v).0, selections(&o, &v)), replaced);
+}
+#[gpui::test]
+fn replace_all_with_a_line_end_pattern_appends_to_every_line(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"one\ntwo");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    text(&mut v, "$");
+    replacement(&mut v, ";");
+    v.simulate_keystrokes("alt-cmd-enter");
+    assert_eq!(state(&o, &v).0, "one;\ntwo;");
+}
+#[gpui::test]
+#[ignore = "bug: Replace One on a zero-width match re-matches at the inserted text's end and never advances"]
+fn replace_one_on_a_line_end_pattern_moves_to_the_next_line(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    text(&mut v, "$");
+    replacement(&mut v, ";");
+    v.simulate_keystrokes("enter enter");
+    assert_eq!(state(&o, &v).0, "ab;\ncd;");
+}
+#[gpui::test]
+#[ignore = "bug: Replace One on a zero-width match re-matches at the inserted text's end and never advances"]
+fn replace_one_on_a_word_boundary_pattern_moves_to_the_next_boundary(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab cd");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    text(&mut v, "\\b");
+    replacement(&mut v, "|");
+    v.simulate_keystrokes("enter enter");
+    assert_eq!(state(&o, &v).0, "|ab| cd");
+}
+#[gpui::test]
+fn replace_one_on_a_line_start_pattern_moves_to_the_next_line(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"ab\ncd");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    text(&mut v, "^");
+    replacement(&mut v, "// ");
+    v.simulate_keystrokes("enter enter");
+    assert_eq!(state(&o, &v).0, "// ab\n// cd");
+}
+#[gpui::test]
+fn replace_with_regex_groups_and_literal_dollars(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"12 cats");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-r");
+    text(&mut v, "(\\d+) (\\w+)");
+    replacement(&mut v, "$2 cost $$$1");
+    v.simulate_keystrokes("enter");
+    assert_eq!(state(&o, &v).0, "cats cost $12");
+}
