@@ -446,12 +446,12 @@ fn matching_bracket_default_matches_the_keystroke_macos_reports(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn matching_bracket_with_a_stale_tree_scans_without_waiting(cx: &mut TestAppContext) {
+fn matching_bracket_with_a_stale_tree_waits_for_the_current_tree(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"g(a);");
     select(&o, &mut v, &[(2, 2)]);
     let held = hold_job(&o, &mut v);
     v.simulate_keystrokes("x cmd-|");
-    assert_eq!(state(&o, &v).1, Selection::caret(4));
+    assert_eq!(state(&o, &v).1, Selection::caret(3));
     o.read_with(&v, |s, _| {
         assert!(
             s.documents
@@ -459,10 +459,11 @@ fn matching_bracket_with_a_stale_tree_scans_without_waiting(cx: &mut TestAppCont
                 .unwrap()
                 .syntax
                 .pending_command
-                .is_none()
+                .is_some()
         )
     });
     finish_job(&o, &mut v, held);
+    assert_eq!(state(&o, &v).1, Selection::caret(4));
 }
 
 #[gpui::test]
@@ -978,4 +979,115 @@ fn comment_commands_are_disabled_in_a_file_with_no_language(cx: &mut TestAppCont
     });
     v.simulate_keystrokes("cmd-a cmd-/ alt-shift-a");
     assert_eq!(state(&o, &v).0, "plain\ntext");
+}
+
+#[gpui::test]
+fn structural_navigation_waits_for_fresh_syntax_before_skipping_string_brackets(
+    cx: &mut TestAppContext,
+) {
+    for (source, key, from, to) in [
+        ("f(\")\")", "cmd-|", 1, 5),
+        ("function f() { const s = \"}\"; }", "ctrl-alt-]", 13, 30),
+        ("function f() { const s = \"}\"; }", "ctrl-alt-[", 30, 13),
+    ] {
+        let (_t, o, mut v) = setup(cx, source.as_bytes());
+        select(&o, &mut v, &[(from, from)]);
+        let held = hold_job(&o, &mut v);
+        o.update(&mut v, |s, _| {
+            let doc = s.documents.get_mut(s.documents.active.unwrap()).unwrap();
+            let end = doc.buffer.as_ref().unwrap().len_bytes();
+            doc.apply(
+                &tempest_text::Transaction::new(
+                    vec![tempest_text::Change::new(end..end, " ")],
+                    doc.selections.clone(),
+                    doc.selections.clone(),
+                ),
+                tempest_text::EditKind::Isolated,
+                Duration::ZERO,
+            )
+            .unwrap();
+        });
+        v.simulate_keystrokes(key);
+        assert_eq!(state(&o, &v).1, Selection::caret(from), "{key}");
+        o.read_with(&v, |s, _| {
+            assert!(
+                s.documents
+                    .active()
+                    .unwrap()
+                    .syntax
+                    .pending_command
+                    .is_some(),
+                "{key}"
+            );
+        });
+        finish_job(&o, &mut v, held);
+        assert_eq!(state(&o, &v).1, Selection::caret(to), "{key}");
+    }
+}
+
+#[gpui::test]
+fn structural_navigation_uses_the_text_scan_only_at_the_deadline(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"f(\")\")");
+    select(&o, &mut v, &[(1, 1)]);
+    let held = hold_job(&o, &mut v);
+    o.update(&mut v, |s, _| {
+        let doc = s.documents.get_mut(s.documents.active.unwrap()).unwrap();
+        let end = doc.buffer.as_ref().unwrap().len_bytes();
+        doc.apply(
+            &tempest_text::Transaction::new(
+                vec![tempest_text::Change::new(end..end, " ")],
+                doc.selections.clone(),
+                doc.selections.clone(),
+            ),
+            tempest_text::EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+    });
+    v.simulate_keystrokes("cmd-|");
+    assert_eq!(state(&o, &v).1, Selection::caret(1));
+    v.executor().advance_clock(Duration::from_millis(99));
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).1, Selection::caret(1));
+    v.executor().advance_clock(Duration::from_millis(1));
+    v.run_until_parked();
+    assert_eq!(state(&o, &v).1, Selection::caret(3));
+    finish_job(&o, &mut v, held);
+    assert_eq!(state(&o, &v).1, Selection::caret(3));
+}
+
+#[gpui::test]
+fn typing_interrupts_structural_navigation_by_running_it_before_the_text(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"f(\")\")");
+    select(&o, &mut v, &[(1, 1)]);
+    let held = hold_job(&o, &mut v);
+    o.update(&mut v, |s, _| {
+        let doc = s.documents.get_mut(s.documents.active.unwrap()).unwrap();
+        let end = doc.buffer.as_ref().unwrap().len_bytes();
+        doc.apply(
+            &tempest_text::Transaction::new(
+                vec![tempest_text::Change::new(end..end, " ")],
+                doc.selections.clone(),
+                doc.selections.clone(),
+            ),
+            tempest_text::EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+    });
+    v.simulate_keystrokes("cmd-| x");
+    // An intervening key flushes the pending navigation with the available scan.
+    assert_eq!(state(&o, &v), ("f(\"x)\") ".into(), Selection::caret(4)));
+    o.read_with(&v, |s, _| {
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        );
+    });
+    finish_job(&o, &mut v, held);
+    assert_eq!(state(&o, &v).1, Selection::caret(4));
 }

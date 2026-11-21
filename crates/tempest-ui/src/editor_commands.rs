@@ -110,6 +110,9 @@ impl Foundation {
         if !matches!(
             id,
             ActionId::ExpandSelection
+                | ActionId::MoveToMatchingBracket
+                | ActionId::MoveToBlockStart
+                | ActionId::MoveToBlockEnd
                 | ActionId::ToggleComment
                 | ActionId::ToggleBlockComment
                 | ActionId::ReindentLines
