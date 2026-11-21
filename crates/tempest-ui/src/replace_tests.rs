@@ -805,7 +805,6 @@ fn replace_all_with_a_line_end_pattern_appends_to_every_line(cx: &mut TestAppCon
     assert_eq!(state(&o, &v).0, "one;\ntwo;");
 }
 #[gpui::test]
-#[ignore = "bug: Replace One on a zero-width match re-matches at the inserted text's end and never advances"]
 fn replace_one_on_a_line_end_pattern_moves_to_the_next_line(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"ab\ncd");
     open(&mut v);
@@ -816,7 +815,6 @@ fn replace_one_on_a_line_end_pattern_moves_to_the_next_line(cx: &mut TestAppCont
     assert_eq!(state(&o, &v).0, "ab;\ncd;");
 }
 #[gpui::test]
-#[ignore = "bug: Replace One on a zero-width match re-matches at the inserted text's end and never advances"]
 fn replace_one_on_a_word_boundary_pattern_moves_to_the_next_boundary(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"ab cd");
     open(&mut v);

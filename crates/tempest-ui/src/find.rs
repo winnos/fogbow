@@ -255,6 +255,11 @@ impl Foundation {
             return;
         };
         let end = current.start + text.len();
+        let seek = if current.is_empty() {
+            Seek::After
+        } else {
+            Seek::AtOrAfter
+        };
         let tx = replace_transaction(
             doc.buffer.as_ref().unwrap(),
             &doc.selections,
@@ -277,12 +282,7 @@ impl Foundation {
         doc.apply(&tx, EditKind::Isolated, now)
             .expect("writable replacement");
         doc.viewport.borrow_mut().reveal_caret = true;
-        let next = query.seek(
-            doc.buffer.as_ref().unwrap(),
-            &doc.find.scope,
-            end,
-            Seek::AtOrAfter,
-        );
+        let next = query.seek(doc.buffer.as_ref().unwrap(), &doc.find.scope, end, seek);
         // This edit targets the document even while a bar field owns input.
         let target = Target::Document(doc.id, doc.version, self.input.composition_generation);
         crate::measurement::record(|m| m.edited(start, target));
