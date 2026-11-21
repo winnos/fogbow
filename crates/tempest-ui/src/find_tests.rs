@@ -1268,6 +1268,72 @@ fn toggles_are_disabled_with_the_bar_closed(cx: &mut TestAppContext) {
     });
 }
 #[gpui::test]
+fn invalid_fields_use_the_focus_ring_only_while_focused(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"word word");
+    open(&mut v);
+    v.simulate_keystrokes("alt-cmd-f alt-cmd-r");
+    set_query(&mut v, "[");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        v.update(|_, app| app.set_global(ThemeAdapter::new(appearance)));
+        v.run_until_parked();
+        for focused in [Some(Field::Find), Some(Field::Replace), None] {
+            if let Some(field) = focused {
+                let selector = if field == Field::Find {
+                    "find-field"
+                } else {
+                    "replace-field"
+                };
+                let bounds = v.debug_bounds(selector).unwrap();
+                v.simulate_click(
+                    bounds.origin + point(length(10.), length(10.)),
+                    Modifiers::default(),
+                );
+            } else {
+                v.update(|w, app| {
+                    o.update(app, |s, cx| s.focus_editor(w, cx));
+                });
+            }
+            v.run_until_parked();
+            o.read_with(&v, |s, _| {
+                assert!(matches!(
+                    s.find.as_ref().unwrap().counter,
+                    crate::state::find::Counter::Invalid(_)
+                ));
+                assert_eq!(s.find_focused(), focused.is_some());
+            });
+            for (field, selector) in [
+                (Field::Find, "find-field"),
+                (Field::Replace, "replace-field"),
+            ] {
+                let bounds = v.debug_bounds(selector).unwrap();
+                v.update(|w, app| {
+                    let a = app.global::<ThemeAdapter>();
+                    let focused = focused == Some(field);
+                    assert!(
+                        w.painted_quads().iter().any(|q| {
+                            q.bounds == bounds.scale(w.scale_factor())
+                                && q.border_color
+                                    == color(if focused {
+                                        a.theme.color.focus_ring
+                                    } else {
+                                        a.theme.color.diag_error
+                                    })
+                                && q.border_widths.top
+                                    == length(if focused {
+                                        a.scales.border.focus
+                                    } else {
+                                        a.scales.border.hairline
+                                    })
+                                    .scale(w.scale_factor())
+                        }),
+                        "{appearance:?} {selector}: focused={focused}"
+                    );
+                });
+            }
+        }
+    }
+}
+#[gpui::test]
 fn invalid_pattern_shows_its_message_and_no_highlights(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"word word");
     open(&mut v);

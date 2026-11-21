@@ -998,10 +998,10 @@ impl Foundation {
             } else {
                 s.border.hairline
             }))
-            .border_color(color(if invalid {
-                c.diag_error
-            } else if focused {
+            .border_color(color(if focused {
                 c.focus_ring
+            } else if invalid {
+                c.diag_error
             } else {
                 c.border_default
             }))
