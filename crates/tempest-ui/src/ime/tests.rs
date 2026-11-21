@@ -669,11 +669,11 @@ fn composition_remembers_that_it_began_over_the_primary_selection(cx: &mut TestA
         })
     });
     v.simulate_keystrokes("t->tiếng");
-    assert_eq!(state(&o, &v).0, "tiếng tiếngtiếng");
+    assert_eq!(state(&o, &v).0, "tiếngtiếngtiếng");
 }
 
 #[gpui::test]
-fn composition_mirrors_the_range_recorded_when_it_began(cx: &mut TestAppContext) {
+fn composition_mirrors_the_widened_range(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"tieng tieng tieng");
     prove_input(&o, &mut v, "tieng tieng tieng");
     set_many(&o, &mut v, &[11, 5, 17]);
@@ -684,5 +684,67 @@ fn composition_mirrors_the_range_recorded_when_it_began(cx: &mut TestAppContext)
         })
     });
     v.simulate_keystrokes("t->tiếng");
-    assert_eq!(state(&o, &v).0, "tiếng tiếngtiếng");
+    // The final caret has no following separator, so its mirrored range overflows.
+    assert_eq!(state(&o, &v).0, "tiếngtiếngtieng");
+}
+
+#[gpui::test]
+fn unmark_mirrors_a_mark_update_that_also_replaced_the_separator(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"a a ");
+    prove_input(&o, &mut v, "a a ");
+    set_many(&o, &mut v, &[1, 3]);
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            s.replace_and_mark_text_in_range(Some(0..1), "x", None, w, cx);
+            s.replace_and_mark_text_in_range(Some(0..2), "z", None, w, cx);
+            s.unmark_text(w, cx);
+        })
+    });
+    assert_eq!(state(&o, &v).0, "zz");
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&o, &v).0, "a a ");
+}
+
+#[gpui::test]
+fn unsafe_widening_still_replaces_owned_secondary_selections(cx: &mut TestAppContext) {
+    use tempest_text::Selection;
+    for (source, selections, expected) in [
+        (
+            "a bb\n",
+            vec![
+                Selection { anchor: 0, head: 1 },
+                Selection { anchor: 2, head: 4 },
+            ],
+            "zz\n",
+        ),
+        (
+            "a b😀",
+            vec![
+                Selection { anchor: 0, head: 1 },
+                Selection { anchor: 2, head: 3 },
+            ],
+            "zz😀",
+        ),
+        (
+            "a bc",
+            vec![
+                Selection { anchor: 0, head: 1 },
+                Selection { anchor: 2, head: 3 },
+                Selection { anchor: 3, head: 4 },
+            ],
+            "zzz",
+        ),
+    ] {
+        let (_t, o, mut v) = setup(cx, source.as_bytes());
+        prove_input(&o, &mut v, source);
+        crate::caret_tests::set_selections(&o, &mut v, &selections);
+        v.update(|w, app| {
+            o.update(app, |s, cx| {
+                s.replace_and_mark_text_in_range(None, "x", None, w, cx);
+                s.replace_and_mark_text_in_range(Some(0..2), "z", None, w, cx);
+                s.unmark_text(w, cx);
+            })
+        });
+        assert_eq!(state(&o, &v).0, expected, "{source:?}");
+    }
 }

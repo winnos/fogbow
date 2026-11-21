@@ -85,28 +85,6 @@ impl Composition {
         explicit_range: bool,
     ) -> tempest_text::Transaction {
         let own_ranges = !explicit_range && self.replaces_selections;
-        if own_ranges {
-            let replacements: Vec<_> = self
-                .before
-                .selections
-                .iter()
-                .enumerate()
-                .map(|(index, selection)| tempest_text::Replacement {
-                    range: if index == 0 {
-                        self.range.clone()
-                    } else {
-                        selection.range()
-                    },
-                    text: self.text.clone(),
-                    selection_in_text: tempest_text::Selection {
-                        anchor: self.selected.start,
-                        head: self.selected.end,
-                    },
-                })
-                .collect();
-            return tempest_text::replace_each(buffer, &self.before, &replacements)
-                .expect("validated input replacements");
-        }
         let candidates: Vec<_> = self
             .before
             .selections
@@ -116,16 +94,36 @@ impl Composition {
                 if index == 0 {
                     return Some(self.range.clone());
                 }
-                let head = buffer.byte_to_utf16_offset(selection.head) as i128;
-                let start = usize::try_from(head + self.replacement_utf16.start).ok()?;
-                let end = usize::try_from(head + self.replacement_utf16.end).ok()?;
+                let (start, end) = if own_ranges {
+                    let primary = self.before.selections[0].range();
+                    let own = selection.range();
+                    let prefix = buffer.byte_to_utf16_offset(primary.start)
+                        - buffer.byte_to_utf16_offset(self.range.start);
+                    let suffix = buffer.byte_to_utf16_offset(self.range.end)
+                        - buffer.byte_to_utf16_offset(primary.end);
+                    (
+                        buffer
+                            .byte_to_utf16_offset(own.start)
+                            .saturating_sub(prefix),
+                        buffer
+                            .byte_to_utf16_offset(own.end)
+                            .saturating_add(suffix)
+                            .min(buffer.byte_to_utf16_offset(buffer.len_bytes())),
+                    )
+                } else {
+                    let head = buffer.byte_to_utf16_offset(selection.head) as i128;
+                    (
+                        usize::try_from(head + self.replacement_utf16.start).ok()?,
+                        usize::try_from(head + self.replacement_utf16.end).ok()?,
+                    )
+                };
                 let range = buffer.utf16_offset_to_byte(start)..buffer.utf16_offset_to_byte(end);
                 if buffer.byte_to_utf16_offset(range.start) != start
                     || buffer.byte_to_utf16_offset(range.end) != end
                     || !grapheme_boundary(buffer, range.start)
                     || !grapheme_boundary(buffer, range.end)
                 {
-                    return None;
+                    return own_ranges.then(|| selection.range());
                 }
                 if !self.replacement_has_newline
                     && buffer
@@ -134,12 +132,12 @@ impl Composition {
                         .chunks()
                         .any(|chunk| chunk.contains('\n'))
                 {
-                    return None;
+                    return own_ranges.then(|| selection.range());
                 }
                 Some(range)
             })
             .collect();
-        let targets = candidates
+        let targets: Vec<_> = candidates
             .iter()
             .enumerate()
             .filter_map(|(index, candidate)| {
@@ -153,11 +151,26 @@ impl Composition {
                                 || ranges_overlap(range, &self.before.selections[other].range()))
                     })
                 {
-                    return None;
+                    return own_ranges.then(|| (index, self.before.selections[index].range()));
                 }
                 Some((index, range.clone()))
             })
             .collect();
+        if own_ranges {
+            let replacements: Vec<_> = targets
+                .into_iter()
+                .map(|(_, range)| tempest_text::Replacement {
+                    range,
+                    text: self.text.clone(),
+                    selection_in_text: tempest_text::Selection {
+                        anchor: self.selected.start,
+                        head: self.selected.end,
+                    },
+                })
+                .collect();
+            return tempest_text::replace_each(buffer, &self.before, &replacements)
+                .expect("validated input replacements");
+        }
         self.transaction_at(targets, true)
     }
     fn transaction_at(
@@ -222,27 +235,11 @@ impl Composition {
                     .unwrap_or_else(|| selections.selections[0].range())
             });
         let replaced = replaced.start.min(replaced.end)..replaced.end.max(replaced.start);
-        // Updates are expressed in the preview, but secondary commits retain
-        // the original UTF-16 deltas and the initial own-selection rule.
-        let (replacement_utf16, replaces_selections, replacement_has_newline) = previous
-            .map(|old| {
-                (
-                    old.replacement_utf16.clone(),
-                    old.replaces_selections,
-                    old.replacement_has_newline,
-                )
-            })
-            .unwrap_or_else(|| {
-                let head = buffer.byte_to_utf16_offset(selections.selections[0].head) as i128;
-                (
-                    buffer.byte_to_utf16_offset(replaced.start) as i128 - head
-                        ..buffer.byte_to_utf16_offset(replaced.end) as i128 - head,
-                    replaced == selections.selections[0].range(),
-                    buffer
-                        .slice(replaced.clone())
-                        .is_ok_and(|text| text.chunks().any(|chunk| chunk.contains('\n'))),
-                )
-            });
+        // Keep each original selection's extent when composition began over it.
+        let replaces_selections = previous.map_or_else(
+            || replaced == selections.selections[0].range(),
+            |old| old.replaces_selections,
+        );
         let (range, prefix, suffix) = if let Some(old) = previous {
             let mark = old.range.start..old.range.start + old.text.len();
             let union = mark.start.min(replaced.start)..mark.end.max(replaced.end);
@@ -257,6 +254,14 @@ impl Composition {
         } else {
             (replaced, String::new(), String::new())
         };
+        // The union is in original-document coordinates, even when the IME
+        // widens its replacement beyond the previous provisional mark.
+        let head = buffer.byte_to_utf16_offset(selections.selections[0].head) as i128;
+        let replacement_utf16 = buffer.byte_to_utf16_offset(range.start) as i128 - head
+            ..buffer.byte_to_utf16_offset(range.end) as i128 - head;
+        let replacement_has_newline = buffer
+            .slice(range.clone())
+            .is_ok_and(|text| text.chunks().any(|chunk| chunk.contains('\n')));
         let change = tempest_text::Change::new(0..0, text);
         let text = change.text();
         let local = tempest_text::Buffer::new(text);
