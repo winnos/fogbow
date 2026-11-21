@@ -46,6 +46,7 @@ pub struct Document {
     pub valid_utf8: bool,
     pub syntax: super::syntax::DocumentSyntax,
     pub diagnostics: super::diagnostics::Diagnostics,
+    pub find: super::find::Marks,
     pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
     pub(crate) editorconfig: Option<EditorConfig>,
 }
@@ -125,6 +126,7 @@ impl Document {
             self.dirty = self.history.version() != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
+            self.find.edited(&records);
             if let Some(key) = self.key() {
                 let mut pending = self.history_edits.borrow_mut();
                 for (index, record) in records
@@ -274,6 +276,7 @@ impl Documents {
             valid_utf8: false,
             syntax: Default::default(),
             diagnostics: Default::default(),
+            find: Default::default(),
             lsp_edits: None,
             editorconfig: None,
         });
@@ -520,6 +523,58 @@ impl Documents {
 mod tests {
     use super::*;
     use tempest_text::{Change, SelectionSet};
+
+    #[test]
+    fn undo_shifts_the_marks_back() {
+        let mut documents = Documents::default();
+        let id = documents.request_open("marks.txt".into(), None).unwrap().id;
+        let doc = documents.get_mut(id).unwrap();
+        doc.buffer = Some(Buffer::new("a a"));
+        let query = tempest_text::SearchQuery::new("a", Default::default())
+            .unwrap()
+            .unwrap();
+        doc.find.anchor = 2;
+        doc.find.publish(
+            super::super::find::Key {
+                document: id,
+                version: doc.version,
+                query: "a".into(),
+                options: Default::default(),
+                scope: vec![0..3],
+            },
+            query
+                .find(
+                    doc.buffer.as_ref().unwrap(),
+                    &[],
+                    super::super::find::Marks::LIMIT,
+                    &|| false,
+                )
+                .unwrap(),
+        );
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..0, "xx")],
+                SelectionSet::caret(0),
+                SelectionSet::caret(2),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(*doc.find.ranges, [2..3, 4..5]);
+        assert_eq!(doc.find.current, Some(4..5));
+        assert_eq!(doc.find.anchor, 4);
+        assert_eq!(doc.find.scope, [0..5]);
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(*doc.find.ranges, [0..1, 2..3]);
+        assert_eq!(doc.find.current, Some(2..3));
+        assert_eq!(doc.find.anchor, 2);
+        assert_eq!(doc.find.scope, [0..3]);
+        doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(*doc.find.ranges, [2..3, 4..5]);
+    }
     fn open(docs: &mut Documents, path: &Path) -> DocumentId {
         let req = docs.request_open(path.into(), None).unwrap();
         docs.complete_open(
