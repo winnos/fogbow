@@ -499,3 +499,120 @@ were not selected for this run; they provide no picker or M1 measurement.
 Physical-key p95, Gõ Nhanh/Telex behavior, formal performance acceptance and the
 CP-3B user verdict remain **pending-user**. The visual/input checklist and the
 separate gate before PR-4 are in [the PR-3 visual record](visual-review.md#pr-3-multi-caret-review--2026-11-21).
+
+## PR-4 record — 2026-11-22, formal batches NOT RUN
+
+The formal three-batch record remains deferred under the standing manual-session
+decision. The required **DELL P2425H main at 100 Hz is unavailable**: actual
+main display **GIGABYTE G24F, 1920×1080 at 60 Hz, scale 1×**; the other attached
+display is DELL P2419H at 60 Hz. No display setting, target or fixture pin was
+changed. Functional readings on this display cannot establish formal acceptance
+under the controlled protocol above, so no native performance batch was launched.
+
+Release source: `a01fec1274ae982d9258f5c97206808b615e20e7`, including the three
+find-bar fixes after the screenshot-scene item. Frozen `target/release/tempest`
+SHA-256:
+`5b7b8350378089d058acf6fd1be76c65076b1d645696409e3bea5f2858360e42`.
+The same unchanged binary produced the ten PR-4 screenshots. Its hash was
+checked before and after native capture and at each formal-slot preflight.
+Native scripts built no application binary; no frozen binary under the reports
+directory was modified. The large fixture is clean at the unchanged pin
+`c63de15a992d37f0d6cec03ac7631872838602cb`.
+
+| Formal batch | Required command | Preflight load1 | Status / reason |
+|---|---|---:|---|
+| pr4-a | `scripts/perf.sh pr4-a` | 46.03 | NOT RUN — required 100 Hz main display unavailable; not launched |
+| pr4-b | `scripts/perf.sh pr4-b` | 46.03 | NOT RUN — required 100 Hz main display unavailable; not launched |
+| pr4-c | `scripts/perf.sh pr4-c` | 46.03 | NOT RUN — required 100 Hz main display unavailable; not launched |
+
+These are preflight snapshots, not attempted-batch readings. HID idle was
+1060.50–1060.63 seconds; idle eligibility alone did not supply the required
+display. The display inventory, per-slot UTC time, load1, HID idle, source and
+binary hash are retained in `formal-perf-preflight.json` under
+`<plans>/reports/cook-b28-evidence/`.
+No comparator table or timing sample exists for an unlaunched slot. No separate
+informational `perf-find` run was taken. The one complete three-batch re-run
+allowance remains unused.
+
+### PR-4 formal measurement slots
+
+Every `NOT RUN` cell below has the display-unavailability reason above. Limits
+are unchanged; neither new-row acceptance nor no-regression is inferred.
+
+| Metric | Limit / role | pr4-a | pr4-b | pr4-c |
+|---|---|---|---|---|
+| folder_interactive | 400 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_over_sample | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_listings_before_interactive | 1 count | NOT RUN | NOT RUN | NOT RUN |
+| huge_directory_expand | 250 ms | NOT RUN | NOT RUN | NOT RUN |
+| input_frame_max | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_open | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| minified_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| huge_open | 800 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_coloured | 3000 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_coloured | 10000 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_max | 20 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_ticks_missed | 1 percent | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident | 300 MB | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident_over_sample | 30 MB | NOT RUN | NOT RUN | NOT RUN |
+| source_tabs_resident | 700 MB | NOT RUN | NOT RUN | NOT RUN |
+| performance_tabs_resident | 1200 MB | NOT RUN | NOT RUN | NOT RUN |
+| closed_tabs_resident_over_idle | 100 MB | NOT RUN | NOT RUN | NOT RUN |
+| tsserver_memory_default | 4096 MB | NOT RUN | NOT RUN | NOT RUN |
+| keystroke_submitted_p95 | 10 ms; physical-key evidence separate | NOT RUN | NOT RUN | NOT RUN |
+| palette_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_results_p95 | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| multi_caret_keystroke_p95 | 10 ms; 100 live carets | NOT RUN | NOT RUN | NOT RUN |
+| find_keystroke_p95 | 10 ms; checker.ts, phase 1 | NOT RUN | NOT RUN | NOT RUN |
+| find_results_p95 | 50 ms; checker.ts, phase 2 | NOT RUN | NOT RUN | NOT RUN |
+
+The two find rows, three picker rows and 100-caret row must each meet their
+limits in **3/3** completed formal batches on one frozen release binary.
+Find phases 1–3 each require at least 100 samples, kept apart, and their match
+counts; results and editor phases must observe matches. The huge-file results
+phase also requires at least 100 applied samples and a nonzero match count.
+Picker phases retain their separate sample buckets; caret phase 1 must retain
+100 live selections and at least 100 submitted samples in every batch.
+
+A row met in all three M1 batches must not miss in at least two current
+batches. Previously met rows include startup, file-open/colour, directory,
+memory and server-limit rows; no such decision is evaluated here. Existing M1
+misses (`input_frame_max`, the three scroll rows and
+`closed_tabs_resident_over_idle`) must still be reported without treating them
+as new regressions. Preserve every attempt and comparator table. One complete
+three-batch re-run is allowed; if a gated row still fails, stop and hand back
+all six comparator tables. No target is relaxed.
+
+### PR-4 informational measurement slots
+
+All readings are absent for the same display reason. Apply duration, undo
+duration and match count are separate values; no apply or undo was timed.
+
+| Metric | Report threshold / role | pr4-a | pr4-b | pr4-c |
+|---|---|---|---|---|
+| find_open_editor_keystroke_p95 | Report above 10 ms; checker.ts, bar open on capped query, phase 3 | NOT RUN | NOT RUN | NOT RUN |
+| find_results_huge_p95 | Report above 500 ms; huge.js, large-file mode | NOT RUN | NOT RUN | NOT RUN |
+| find_next_sync_huge_ms | Report above 250 ms; edit then Enter before results arrive | NOT RUN | NOT RUN | NOT RUN |
+| find_huge_resident_before_mb | Decimal MB RSS before opening huge.js; no threshold | NOT RUN | NOT RUN | NOT RUN |
+| find_huge_resident_after_mb | Decimal MB RSS after huge-file phases; no threshold | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_ms | Report above 250 ms; checker.ts, `const` → `let` apply | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_undo_ms | Undo duration, ms; informational, no threshold | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_match_count | Real `const` match count; must be nonzero | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_line_start_ms | Report above 250 ms; checker.ts, regex `^` → `// ` apply | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_line_start_undo_ms | Undo duration, ms; informational, no threshold | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_line_start_match_count | Real line-start match count; about 53,777 expected, not measured | NOT RUN | NOT RUN | NOT RUN |
+| occurrence_caret_keystroke_p95 | Caret phase 2; informational, no threshold | NOT RUN | NOT RUN | NOT RUN |
+| capped_caret_keystroke_p95 | Caret phase 3; investigate above 50 ms | NOT RUN | NOT RUN | NOT RUN |
+
+### Report to the user
+
+The **250 ms, 500 ms and 10 ms informational comparisons are NOT RUN**;
+there is no measured exceedance or pass to report. Formal find acceptance,
+picker/multi-caret acceptance and no-regression remain unevaluated because the
+required 100 Hz main display is unavailable. Physical-key p95 and Gõ Nhanh /
+Telex behavior remain **pending-user**. The six input checks that gate PR-5
+and the remaining CP-4B visual/live checks are in
+[the PR-4 visual record](visual-review.md#pr-4-find-and-replace-review--2026-11-22).
