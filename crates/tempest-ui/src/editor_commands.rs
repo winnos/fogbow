@@ -89,6 +89,17 @@ commands! {
     Outdent => Command::Indent(true),
 }
 impl Foundation {
+    pub(crate) fn flush_document_syntax(
+        &mut self,
+        document: crate::state::documents::DocumentId,
+        cx: &mut Context<Self>,
+    ) {
+        let active = self.documents.active;
+        self.documents.active = Some(document);
+        self.flush_pending_syntax(cx);
+        self.documents.active = active;
+    }
+
     pub(crate) fn editor_command(
         &mut self,
         id: ActionId,
@@ -124,9 +135,8 @@ impl Foundation {
     }
 
     pub(crate) fn run_editor_command(&mut self, id: ActionId, cx: &mut Context<Self>) {
-        if !id.spec().enabled(&self.action_context(), true) {
-            return;
-        }
+        // Eligibility was checked at dispatch. A queued command still runs if
+        // a save/conflict dialog has appeared before its mutation-boundary flush.
         let Some(command) = command(id) else {
             return;
         };

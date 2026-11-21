@@ -1140,3 +1140,67 @@ fn cmd_slash_uncomments_an_empty_jsx_comment(cx: &mut TestAppContext) {
     v.simulate_keystrokes("cmd-z");
     assert_eq!(state(&o, &v).0, source);
 }
+
+#[gpui::test]
+fn save_cleanup_runs_pending_bracket_navigation_before_mutating(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"f(a);   ");
+    select(&o, &mut v, &[(1, 1)]);
+    let held = hold_job(&o, &mut v);
+    o.update(&mut v, |s, _| {
+        let doc = s.documents.get_mut(s.documents.active.unwrap()).unwrap();
+        let end = doc.buffer.as_ref().unwrap().len_bytes();
+        doc.apply(
+            &tempest_text::Transaction::new(
+                vec![tempest_text::Change::new(end..end, " ")],
+                doc.selections.clone(),
+                doc.selections.clone(),
+            ),
+            tempest_text::EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+        doc.editorconfig = Some(tempest_project::editorconfig::EditorConfig {
+            trim_trailing_whitespace: Some(true),
+            ..Default::default()
+        });
+    });
+    v.simulate_keystrokes("cmd-| cmd-s");
+    assert_eq!(state(&o, &v), ("f(a);".into(), Selection::caret(3)));
+    finish_job(&o, &mut v, held);
+    assert_eq!(state(&o, &v).1, Selection::caret(3));
+}
+
+#[gpui::test]
+fn reload_runs_an_already_pending_command_through_the_conflict_dialog(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"f(a);");
+    select(&o, &mut v, &[(1, 1)]);
+    o.update(&mut v, |s, cx| {
+        let id = s.documents.active.unwrap();
+        let doc = s.documents.get_mut(id).unwrap();
+        doc.syntax.pending_command = Some(PendingCommand {
+            id: ActionId::MoveToMatchingBracket,
+            version: doc.version,
+            deadline: Duration::MAX,
+        });
+        s.dialog = Some(crate::state::dialog::Dialog::conflict(
+            id,
+            "a.ts",
+            "a.ts".into(),
+            false,
+        ));
+        s.respond_dialog(crate::state::dialog::Choice::Reload, cx);
+        assert_eq!(
+            s.documents.active().unwrap().selections.selections[0],
+            Selection::caret(3)
+        );
+        assert!(
+            s.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_none()
+        );
+    });
+    v.run_until_parked();
+}

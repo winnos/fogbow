@@ -58,9 +58,13 @@ impl DocumentSyntax {
 
     pub fn take_pending(&mut self, version: u64, now: Duration, force: bool) -> Option<ActionId> {
         let pending = self.pending_command?;
-        if force || self.tree(version).is_some() || now >= pending.deadline {
+        if force
+            || pending.version != version
+            || self.tree(version).is_some()
+            || now >= pending.deadline
+        {
             self.pending_command = None;
-            (pending.version == version).then_some(pending.id)
+            Some(pending.id)
         } else {
             None
         }
@@ -331,6 +335,21 @@ mod snapshot_tests {
             Some(ActionId::DuplicateLine)
         );
         assert!(syntax.pending_command.is_none());
+    }
+    #[test]
+    fn pending_command_survives_a_document_version_change() {
+        for force in [false, true] {
+            let mut syntax = DocumentSyntax::default();
+            syntax.pending_command = Some(PendingCommand {
+                id: ActionId::MoveToMatchingBracket,
+                version: 7,
+                deadline: Duration::from_millis(100),
+            });
+            assert_eq!(
+                syntax.take_pending(8, Duration::from_millis(100), force),
+                Some(ActionId::MoveToMatchingBracket)
+            );
+        }
     }
     #[test]
     fn pending_command_falls_back_at_the_deadline() {
