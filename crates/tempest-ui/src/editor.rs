@@ -206,6 +206,8 @@ fn find_bounds(
     bounds: Bounds<Pixels>,
     text_left: Pixels,
 ) -> Option<Bounds<Pixels>> {
+    #[cfg(test)]
+    FIND_BOUNDS_CALLS.with(|calls| calls.set(calls.get() + 1));
     let end = buffer.line_to_byte(row.index + 1);
     if (range.start >= end
         && !(range.is_empty() && range.start == end && row.index + 1 == buffer.line_count()))
@@ -231,6 +233,11 @@ fn find_bounds(
             length(layout.line_height),
         ),
     ))
+}
+
+#[cfg(test)]
+thread_local! {
+    static FIND_BOUNDS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Foundation {
@@ -2005,5 +2012,81 @@ mod unnecessary_tests {
             store.entries[0].severity,
             crate::state::diagnostics::Severity::Error
         );
+    }
+}
+
+#[cfg(test)]
+mod find_walk_tests {
+    use super::FIND_BOUNDS_CALLS;
+    use crate::{
+        input::tests::setup,
+        theme_adapter::{ThemeAdapter, color},
+    };
+    use gpui::TestAppContext;
+    use tempest_text::{Selection, SelectionSet};
+
+    #[gpui::test]
+    fn find_paint_visits_only_intersecting_rows_and_ranges(cx: &mut TestAppContext) {
+        let (_t, owner, mut visual) = setup(cx, "aa\n".repeat(200).as_bytes());
+        visual.simulate_keystrokes("cmd-f");
+        for scoped in [false, true] {
+            if scoped {
+                owner.update(&mut visual, |view, cx| {
+                    view.documents.get_mut(1).unwrap().selections = SelectionSet {
+                        selections: (0..200)
+                            .map(|row| Selection {
+                                anchor: row * 3,
+                                head: row * 3 + 2,
+                            })
+                            .collect(),
+                    };
+                    cx.notify();
+                });
+                visual.simulate_keystrokes("alt-cmd-l");
+            }
+            visual.run_until_parked();
+            owner.read_with(&visual, |view, _| {
+                let marks = &view.documents.active().unwrap().find;
+                assert_eq!(marks.ranges.len(), 200);
+                assert_eq!(marks.scope.len(), if scoped { 200 } else { 0 });
+            });
+            visual.update(|window, app| {
+                FIND_BOUNDS_CALLS.with(|calls| calls.set(0));
+                window.refresh();
+                window.draw(app).clear(app);
+                let visits = FIND_BOUNDS_CALLS.with(|calls| calls.get());
+                let rows = owner
+                    .read(app)
+                    .documents
+                    .active()
+                    .unwrap()
+                    .viewport
+                    .borrow()
+                    .visible
+                    .len();
+                assert!(rows > 1 && rows < 200);
+                let layers = if scoped { 2 } else { 1 };
+                assert!(
+                    visits >= rows && visits <= rows * layers + 1,
+                    "{visits} range/row bounds lookups for {rows} rows (scoped={scoped})"
+                );
+                let colors = &app.global::<ThemeAdapter>().theme.color;
+                let quads = window.painted_quads();
+                for ink in [colors.editor_find_match, colors.editor_find_match_current] {
+                    assert!(
+                        quads
+                            .iter()
+                            .any(|quad| quad.background == color(ink).into())
+                    );
+                }
+                if scoped {
+                    assert!(
+                        quads
+                            .iter()
+                            .any(|quad| quad.background == color(colors.editor_find_scope).into())
+                    );
+                }
+            });
+        }
     }
 }
