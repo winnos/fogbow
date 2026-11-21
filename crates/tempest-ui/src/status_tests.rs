@@ -678,7 +678,7 @@ fn config_directory_alias_refreshes_comment_identity(cx: &mut TestAppContext) {
     let second = temp.path().join("second");
     for directory in [&first, &second] {
         std::fs::create_dir(directory).unwrap();
-        std::fs::write(directory.join("settings.json"), "{}").unwrap();
+        std::fs::write(directory.join("settings.json"), r#"{"editor.fontSize":18}"#).unwrap();
     }
     let alias = temp.path().join("config");
     std::os::unix::fs::symlink(&first, &alias).unwrap();
@@ -704,7 +704,12 @@ fn config_directory_alias_refreshes_comment_identity(cx: &mut TestAppContext) {
     let enabled = |view: &crate::foundation::Foundation, path: &std::path::Path| {
         tempest_syntax::comment_tokens_for_path(path, view.config_comment_paths.as_ref()).is_some()
     };
-    wait_for_settings(&owner, &mut v, |view| enabled(view, &old));
+    // Startup receives defaults; only the watcher initial publish can apply
+    // this value. Drain both startup tasks and that publish before retargeting.
+    wait_for_settings(&owner, &mut v, |view| {
+        view.settings.font_size == 18 && enabled(view, &old)
+    });
+    eprintln!("initial watcher publish applied before retargeting the alias");
     std::fs::remove_file(&alias).unwrap();
     std::os::unix::fs::symlink(&second, &alias).unwrap();
     wait_for_settings(&owner, &mut v, |view| enabled(view, &new));
