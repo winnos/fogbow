@@ -119,3 +119,27 @@ fn documented_action_titles_bindings_and_availability_match_the_table() {
         );
     }
 }
+
+#[test]
+fn every_setting_row_belongs_to_the_single_markdown_table() {
+    let section = GUIDE
+        .split_once("<!-- settings -->")
+        .unwrap()
+        .1
+        .split_once("<!-- /settings -->")
+        .unwrap()
+        .0
+        .trim();
+    let table: Vec<_> = section
+        .lines()
+        .take_while(|line| line.starts_with('|'))
+        .collect();
+    assert_eq!(
+        table.len(),
+        SETTINGS.len() + 2,
+        "all settings must follow one header and separator without a blank line"
+    );
+    for row in &table[2..] {
+        assert_eq!(cells(row).len(), 3, "{row}");
+    }
+}

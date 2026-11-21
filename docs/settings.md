@@ -41,12 +41,10 @@ use their defaults. For example:
 | `editor.tabSize` | `4` | Integer from 1 through 16; indentation size and displayed tab width |
 | `editor.insertSpaces` | `true` | Boolean; Tab inserts indentation spaces when true, a literal tab when false |
 | `editor.camelHumps` | `false` | Boolean; word movement, word deletion and double-click stop inside camelCase, acronym, underscore and letter/digit runs |
-
 | `editor.autoClosingBrackets` | `true` | Boolean; automatically close typed brackets |
 | `editor.autoClosingQuotes` | `true` | Boolean; automatically close typed quotes using line text rules |
 | `editor.autoSurround` | `true` | Boolean; wrap selected text with a typed bracket or quote |
 | `editor.autoIndent` | `true` | Boolean; keep and adjust indentation on Enter and typed closing brackets |
-
 <!-- /settings -->
 
 `theme` follows macOS appearance by default, including live appearance changes.
