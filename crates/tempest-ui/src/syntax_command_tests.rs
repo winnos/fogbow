@@ -1272,3 +1272,85 @@ fn config_identity_counter_covers_filesystem_boundary() {
     }
     assert_eq!(tempest_syntax::config_identity_reads() - before, 3);
 }
+
+#[gpui::test]
+fn save_batch_pending_command_preserves_active_composition(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"f(a);");
+    let first = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    let second_path = t.path().join("second.ts");
+    std::fs::write(&second_path, "active").unwrap();
+    o.update(&mut v, |s, cx| s.open_document(second_path, cx));
+    v.run_until_parked();
+    let second = o.read_with(&v, |s, _| s.documents.active.unwrap());
+    v.update(|w, app| o.update(app, |s, cx| s.switch_document(first, w, cx)));
+    select(&o, &mut v, &[(1, 1)]);
+    let held = hold_job(&o, &mut v);
+    o.update(&mut v, |s, _| {
+        let doc = s.documents.get_mut(first).unwrap();
+        let end = doc.buffer.as_ref().unwrap().len_bytes();
+        doc.apply(
+            &tempest_text::Transaction::new(
+                vec![tempest_text::Change::new(end..end, " ")],
+                doc.selections.clone(),
+                doc.selections.clone(),
+            ),
+            tempest_text::EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+    });
+    v.simulate_keystrokes("cmd-|");
+    v.update(|w, app| o.update(app, |s, cx| s.switch_document(second, w, cx)));
+    v.update(|w, app| {
+        o.update(app, |s, cx| {
+            // Pin the inactive pending slot at the batch callback boundary so
+            // tab-switch flushing cannot mask a composition-owner regression.
+            let doc = s.documents.get_mut(first).unwrap();
+            doc.selections = tempest_text::SelectionSet::caret(1);
+            doc.syntax.pending_command = Some(PendingCommand {
+                id: ActionId::MoveToMatchingBracket,
+                version: doc.version,
+                deadline: Duration::MAX,
+            });
+            s.replace_and_mark_text_in_range(None, "é", None, w, cx);
+            assert!(s.composition().is_some());
+            // State at completion of an earlier Save All item, with first still queued.
+            s.save_batch = Some(crate::state::documents::SaveBatch {
+                pending: std::collections::VecDeque::from([first]),
+                purpose: crate::state::documents::SavePurpose::KeepOpen,
+            });
+            let generation = s.input.composition_generation;
+            s.advance_save_batch(cx);
+            assert!(
+                s.composition().is_some(),
+                "saving inactive document discarded active IME"
+            );
+            assert_eq!(s.documents.active, Some(second));
+            assert_eq!(s.input.composition_generation, generation);
+            assert_eq!(s.visible_snapshot().unwrap().0.serialize(), "éactive");
+            assert_eq!(
+                s.documents.get(first).unwrap().selections.selections[0],
+                Selection::caret(3)
+            );
+            s.unmark_text(w, cx);
+            assert_eq!(
+                s.documents
+                    .get(second)
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .serialize(),
+                "éactive"
+            );
+        })
+    });
+    let result = std::thread::spawn(move || held.run()).join().unwrap();
+    o.update(&mut v, |s, cx| {
+        let doc = s.documents.get_mut(first).unwrap();
+        doc.syntax.finish(result, doc.version);
+        let ranges = doc.syntax.desired();
+        s.request_syntax(first, ranges, cx);
+    });
+    v.run_until_parked();
+}

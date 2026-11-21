@@ -95,9 +95,18 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         let active = self.documents.active;
+        // Background commands operate on document state, not the active input
+        // session (including a picker composition) owned by this window.
+        let inactive = active != Some(document);
+        let composition = inactive.then(|| self.input.composition.take()).flatten();
+        let line_input = inactive.then(|| self.line_input.take()).flatten();
         self.documents.active = Some(document);
         self.flush_pending_syntax(cx);
         self.documents.active = active;
+        if inactive {
+            self.input.composition = composition;
+            self.line_input = line_input;
+        }
     }
 
     pub(crate) fn editor_command(
