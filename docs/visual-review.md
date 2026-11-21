@@ -292,3 +292,118 @@ do not fill a physical-input result or a user verdict.
 | Type at many carets in a large file; highlight colors do not flicker. | pending-user |
 | Review both scenes in both themes against their approved mocks and every bar clause; record Approve or Fix by clause. | pending-user |
 | Capture untouched originals on a 2× display and record their native scale and dimensions. | pending-user |
+
+## PR-4 find and replace review — 2026-11-22
+
+Author self-check only; every user verdict and live-input line remains
+**pending-user**. CP-4B review and reconciliation remain open. The six input
+lines labelled **Gate before PR-5** below must be checked by the user before
+PR-5 planning or implementation starts.
+
+Release source: `a01fec1274ae982d9258f5c97206808b615e20e7`, including the glyph
+colours, focused-edge precedence and scene-caret fixes. One unchanged
+`target/release/tempest` produced all ten originals, SHA-256:
+`5b7b8350378089d058acf6fd1be76c65076b1d645696409e3bea5f2858360e42`.
+`scripts/shots.sh pr4-b28 find-bar replace find-no-results find-invalid-regex find-in-selection`
+exited 0. The shell runner used an evidence-local `python3` wrapper that adds
+`-B`; no native script built the application.
+
+Actual display: **GIGABYTE G24F main, 1920×1080 at 60 Hz, scale 1×**; the
+other attached display is DELL P2419H, also 1920×1080 at 60 Hz. All ten PNGs
+are **1440×900 at 1×**. No 2× display is attached; 2× capture remains
+pending-user. No display setting was changed. Originals retain their embedded
+ICC profiles and were copied byte-for-byte, with their app logs, to
+`<plans>/reports/cook-b28-evidence/pr4/`.
+None was resized, cropped, repainted, re-encoded or colour-converted on disk.
+The evidence directory holds the capture log, display inventory, SHA-256
+manifest, per-image audit and a side-by-side comparison HTML. Pixel checks
+convert the ICC profile to sRGB in memory before comparing theme tokens.
+
+### PR-4 scene inventory and mock comparison
+
+The five scenes are `find-bar`, `replace`, `find-no-results`,
+`find-invalid-regex` and `find-in-selection`, each in both themes. Every
+native original below was opened against its approved mock. The real fixture
+has extra tree entries, a `typescript.d.ts` definition tab and an existing
+unused-constant diagnostic. Its text metrics also differ slightly from the
+mock; none of these differences fails a bar clause. No static clause miss was
+found. The reference-only `find-controls` mocks ([dark](design/reference/tempest-m2-dark-find-controls.png),
+[light](design/reference/tempest-m2-light-find-controls.png)) have no scene.
+
+| Scene / theme | Approved mock | Untouched native original | User verdict |
+|---|---|---|---|
+| find-bar / dark | [Mock](design/reference/tempest-m2-dark-find.png) | [PNG](../target/shots/pr4-b28/find-bar-dark.png) | pending-user |
+| find-bar / light | [Mock](design/reference/tempest-m2-light-find.png) | [PNG](../target/shots/pr4-b28/find-bar-light.png) | pending-user |
+| replace / dark | [Mock](design/reference/tempest-m2-dark-replace.png) | [PNG](../target/shots/pr4-b28/replace-dark.png) | pending-user |
+| replace / light | [Mock](design/reference/tempest-m2-light-replace.png) | [PNG](../target/shots/pr4-b28/replace-light.png) | pending-user |
+| find-no-results / dark | [Mock](design/reference/tempest-m2-dark-find-no-results.png) | [PNG](../target/shots/pr4-b28/find-no-results-dark.png) | pending-user |
+| find-no-results / light | [Mock](design/reference/tempest-m2-light-find-no-results.png) | [PNG](../target/shots/pr4-b28/find-no-results-light.png) | pending-user |
+| find-invalid-regex / dark | [Mock](design/reference/tempest-m2-dark-find-invalid-regex.png) | [PNG](../target/shots/pr4-b28/find-invalid-regex-dark.png) | pending-user |
+| find-invalid-regex / light | [Mock](design/reference/tempest-m2-light-find-invalid-regex.png) | [PNG](../target/shots/pr4-b28/find-invalid-regex-light.png) | pending-user |
+| find-in-selection / dark | [Mock](design/reference/tempest-m2-dark-find-in-selection.png) | [PNG](../target/shots/pr4-b28/find-in-selection-dark.png) | pending-user |
+| find-in-selection / light | [Mock](design/reference/tempest-m2-light-find-in-selection.png) | [PNG](../target/shots/pr4-b28/find-in-selection-light.png) | pending-user |
+
+### PR-4 bar sheet
+
+Static self-checks apply to both themes. UNIT evidence names the tests run
+with the workspace gates; it does not settle a LIVE observation. The native
+glyph regression also passes all 72 rest/on/disabled glyph appearances.
+
+| Clause | Author self-check / remaining live check | Evidence | User verdict |
+|---|---|---|---|
+| FB-1 | Pass — the chrome bar spans the editor column between tabs and text. One find row or two replace rows precede the same first document line. | [Find dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [replace dark](../target/shots/pr4-b28/replace-dark.png), [light](../target/shots/pr4-b28/replace-light.png) | pending-user |
+| FB-2 | Pass — only the focused field has the 2 px ring and a visible caret. The replace scene's find field has a normal hairline and no caret. The image audit measures a 2×18 px caret in every focused field, including invalid regex. | [Find dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [replace dark](../target/shots/pr4-b28/replace-dark.png), [light](../target/shots/pr4-b28/replace-light.png); `invalid_fields_use_the_focus_ring_only_while_focused` | pending-user |
+| FB-3 | Pass — the selected regex/scope glyph has an active box and inset outline; rest toggles have no box. | [Regex dark](../target/shots/pr4-b28/find-invalid-regex-dark.png), [light](../target/shots/pr4-b28/find-invalid-regex-light.png); [scope dark](../target/shots/pr4-b28/find-in-selection-dark.png), [light](../target/shots/pr4-b28/find-in-selection-light.png); `toggle_by_key_and_by_click_agree` | pending-user |
+| FB-4 | Pass — scenes read `3 of 12`, `2 of 3`, `2 of 4` and `No results`. Empty and capped states are covered by `counter_shows_the_current_index_and_total`, `match_list_stops_at_the_limit_and_the_counter_says_so` and `empty_query_clears_highlights_and_counter`. | [Find](../target/shots/pr4-b28/find-bar-dark.png), [replace](../target/shots/pr4-b28/replace-light.png), [scope](../target/shots/pr4-b28/find-in-selection-dark.png), [no results](../target/shots/pr4-b28/find-no-results-light.png); [tests](../crates/tempest-ui/src/find_tests.rs) | pending-user |
+| FB-5 | Pass — `No results` is plain secondary text; invalid regex has a red circle-x and `Look-around is not supported`. Both have no highlights and dim arrows. | [No results dark](../target/shots/pr4-b28/find-no-results-dark.png), [light](../target/shots/pr4-b28/find-no-results-light.png); [invalid dark](../target/shots/pr4-b28/find-invalid-regex-dark.png), [light](../target/shots/pr4-b28/find-invalid-regex-light.png); `lookaround_pattern_says_it_is_not_supported`, `invalid_pattern_shows_its_message_and_no_highlights` | pending-user |
+| FB-6 UNIT / LIVE | Pass (UNIT) — `toggle_tooltip_shows_the_effective_shortcut` and `regex_tooltip_states_the_limit` check effective keys and the regex limit. Hover every control to check native tooltip placement, title/key and the regex second line. | [Tests](../crates/tempest-ui/src/find_tests.rs); LIVE pending-user | pending-user |
+| FB-7 UNIT / LIVE | Pass (UNIT) — `marked_text_in_the_find_field_is_underlined_and_not_in_the_document` and `marked_text_in_the_find_field_searches_the_visible_query` cover the underline and visible-query results. Check native Telex underline, candidate placement and updates while marked. | [Tests](../crates/tempest-ui/src/find_tests.rs); LIVE pending-user | pending-user |
+| FM-1 | Pass — visible noncurrent matches have the warm match fill; `typing_a_query_highlights_every_visible_match` and `matches_outside_the_viewport_paint_nothing` cover completeness/clipping. | [Dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [tests](../crates/tempest-ui/src/find_tests.rs) | pending-user |
+| FM-2 | Pass — exactly one match has the current fill and accent outline; `current_match_uses_its_own_tokens` checks both themes. | [Find dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [replace](../target/shots/pr4-b28/replace-dark.png), [scope](../target/shots/pr4-b28/find-in-selection-light.png) | pending-user |
+| FM-3 | Pass — type/identifier, comment and local-variable matches retain their syntax colours inside the fill. | [Dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png) | pending-user |
+| FM-4 | Pass — the inactive-selected current `cached`/`this` keeps its accent outline above the selection. `current_match_outline_is_painted_above_selections` verifies paint order. | [Replace dark](../target/shots/pr4-b28/replace-dark.png), [light](../target/shots/pr4-b28/replace-light.png); [scope dark](../target/shots/pr4-b28/find-in-selection-dark.png), [light](../target/shots/pr4-b28/find-in-selection-light.png) | pending-user |
+| FM-5 UNIT | Pass — `match_fill_is_painted_below_selections_and_text` verifies that a focused-editor selection covers the match fill while the current outline stays above it. | [Test](../crates/tempest-ui/src/find_tests.rs) | pending-user |
+| FS-1 | Pass — the faint indigo scope covers method lines 18–34, including blank lines and line ends, without entering the gutter. Only the four `this` matches inside it are highlighted. `scope_ranges_paint_the_scope_token`, `scope_tint_covers_blank_lines_inside_the_scope` and `find_in_selection_keeps_only_matches_inside_the_selection` verify geometry and filtering. | [Dark](../target/shots/pr4-b28/find-in-selection-dark.png), [light](../target/shots/pr4-b28/find-in-selection-light.png); [tests](../crates/tempest-ui/src/find_tests.rs) | pending-user |
+| FR-1 UNIT | Pass — `replace_row_is_hidden_for_a_read_only_document` checks the absent replace row. | [Test](../crates/tempest-ui/src/replace_tests.rs) | pending-user |
+
+The capped-counter root ruling is also self-checked: `counter_marks_a_capped_list`
+expects `3 of 20000+`; `counter_beyond_the_list_has_no_index` expects `20000+`.
+Both use the same Count renderer as the pictured counters: `ui.sm`,
+`text.secondary`, tabular figures and the reserved counter width, with no
+error glyph. The shorter no-index text fits that approved counter style.
+This combines the [state tests](../crates/tempest-ui/src/state/find.rs) and
+[shared renderer](../crates/tempest-ui/src/find.rs) with the pictured style;
+there is no separate capped-counter scene or new mock. The refusal text
+`Too many matches to replace (100000+)` is covered by
+`replace_all_above_the_cap_changes_nothing_and_says_so` in the
+[replace tests](../crates/tempest-ui/src/replace_tests.rs).
+
+### PR-4 live input checklist
+
+The first **six lines are the Gate before PR-5**, to be performed by the user
+in an approximately five-minute Gõ Nhanh / Telex session. The coordinator
+records the result in `decisions-pr4-user-check.md` in the plan directory.
+No PR-5 planning or cook starts before that record. The remaining lines
+belong to the deferred CP-4B live review. Automated tests and static PNGs do
+not fill a physical-input result or a user verdict.
+
+| Live input / observation line | User result |
+|---|---|
+| Gate before PR-5 — Gõ Nhanh on: type `tiếng việt` in the find field; it must give exactly that text. | pending-user |
+| Gate before PR-5 — Gõ Nhanh on: type `useState` in the find field; no diacritics are introduced. | pending-user |
+| Gate before PR-5 — replace `user` by `người dùng` typed in the replace field; the document must contain exactly that replacement. | pending-user |
+| Gate before PR-5 — macOS Telex: the underline appears in the field, the candidate window sits under it, and highlights update while the word is still underlined (FB-7). | pending-user |
+| Gate before PR-5 — Tab to the replace field in the middle of a Telex word; the find-field word is committed first. | pending-user |
+| Gate before PR-5 — type Vietnamese in the editor with the bar open; every highlight stays on its letters. | pending-user |
+| ⌥⌘C reaches Tempest and toggles Match Case on this machine. | pending-user |
+| ⌥⌘W reaches Tempest and toggles Match Whole Word on this machine. | pending-user |
+| ⌥⌘R reaches Tempest and toggles Use Regular Expression on this machine. | pending-user |
+| ⌥⌘L reaches Tempest and toggles Find in Selection on this machine. | pending-user |
+| ⌥⏎ reaches Tempest and selects all matches on this machine. | pending-user |
+| ⌥⌘⏎ reaches Tempest and runs Replace All on this machine. | pending-user |
+| Type in the editor with the bar open on a large file; highlights do not flicker. | pending-user |
+| Type a query; the counter does not flicker or show `Searching…` before 200 ms. | pending-user |
+| Replace All on `checker.ts` does not visibly freeze. | pending-user |
+| Hover every toggle, arrow, replace button and close control; verify title/effective key, placement and the regex limit line (FB-6). | pending-user |
+| Review all five scenes in both themes against their approved mocks and every bar clause; record Approve or Fix by clause. | pending-user |
+| Capture untouched originals on a 2× display and record their native scale and dimensions. | pending-user |
