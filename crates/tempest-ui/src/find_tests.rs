@@ -1162,6 +1162,27 @@ fn find_navigation_hides_tooltips_and_diagnostic_hover(cx: &mut TestAppContext) 
     }
 }
 
+#[test]
+fn selecting_a_find_match_notifies_platform_text_input() {
+    // GPUI's native notification log is private to its test context. Guard the
+    // platform call at the shared selection boundary used by find navigation.
+    let selection = include_str!("find.rs")
+        .split_once("    fn select_find_match(")
+        .unwrap()
+        .1
+        .split_once("    fn escape_find(")
+        .unwrap()
+        .0;
+    assert_eq!(
+        selection
+            .lines()
+            .filter(|line| line.trim() == "window.notify_text_input_changed(&self.focus_handle);")
+            .count(),
+        1,
+        "the shared find selection boundary must notify native text services"
+    );
+}
+
 #[gpui::test]
 fn cmd_g_without_a_query_opens_the_bar(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"aa aa");
