@@ -1056,6 +1056,35 @@ fn closed_bar_find_previous_seeks_from_the_selection_start(cx: &mut TestAppConte
     }
 }
 
+fn closed_bar_zero_width_navigation(cx: &mut TestAppContext, pattern: &str, positions: &[usize]) {
+    let (_t, o, mut v) = setup(cx, b"aa\nbb\ncc");
+    open(&mut v);
+    o.update(&mut v, |s, _| s.find.as_mut().unwrap().options.regex = true);
+    set_query(&mut v, pattern);
+    v.simulate_keystrokes("escape");
+    select(&o, &mut v, &[(0, 0)]);
+    for &position in positions {
+        v.simulate_keystrokes("cmd-g");
+        assert_eq!(state(&o, &v).1, Selection::caret(position), "{pattern}");
+        o.read_with(&v, |s, _| assert!(!s.find_open() && s.editor_focused()));
+    }
+}
+
+#[gpui::test]
+fn closed_bar_find_next_advances_and_wraps_line_starts(cx: &mut TestAppContext) {
+    closed_bar_zero_width_navigation(cx, "^", &[3, 6, 0]);
+}
+
+#[gpui::test]
+fn closed_bar_find_next_advances_and_wraps_line_ends(cx: &mut TestAppContext) {
+    closed_bar_zero_width_navigation(cx, "$", &[2, 5, 8, 2]);
+}
+
+#[gpui::test]
+fn closed_bar_find_next_advances_and_wraps_word_boundaries(cx: &mut TestAppContext) {
+    closed_bar_zero_width_navigation(cx, "\\b", &[2, 3, 5, 6, 8, 0]);
+}
+
 #[gpui::test]
 fn cmd_g_with_the_bar_closed_uses_the_last_query(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"aa aa aa");

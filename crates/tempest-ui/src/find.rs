@@ -578,9 +578,15 @@ impl Foundation {
             (None, false) => (doc.find.anchor, Seek::AtOrAfter),
             (None, true) => (doc.find.anchor, Seek::Before),
         };
-        let found = doc.find.seek(from, seek).unwrap_or_else(|()| {
-            query.seek(doc.buffer.as_ref().unwrap(), &doc.find.scope, from, seek)
-        });
+        let seek_match = |from, seek| {
+            doc.find.seek(from, seek).unwrap_or_else(|()| {
+                query.seek(doc.buffer.as_ref().unwrap(), &doc.find.scope, from, seek)
+            })
+        };
+        let mut found = seek_match(from, seek);
+        if closed && !previous && found.as_ref() == Some(&doc.selections.selections[0].range()) {
+            found = seek_match(from, Seek::After);
+        }
         if let Some(found) = found {
             self.select_find_match(found, window, cx);
         }
