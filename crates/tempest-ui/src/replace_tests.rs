@@ -414,6 +414,23 @@ fn replace_inside_the_scope_stays_inside_it(cx: &mut TestAppContext) {
     assert_eq!(state(&o, &v).0, "aa z z");
 }
 #[gpui::test]
+fn save_and_paste_stay_disabled_in_a_read_only_find_field(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"aa");
+    read_only(&o, &mut v);
+    open(&mut v);
+    o.read_with(&v, |s, _| {
+        assert!(s.find_focused());
+        let context = s.action_context();
+        for id in [ActionId::Save, ActionId::Paste] {
+            assert!(
+                !id.spec().enabled(&context, true),
+                "{id:?} must respect document read-only state"
+            );
+        }
+    });
+}
+
+#[gpui::test]
 fn replace_stays_disabled_on_a_read_only_document_while_the_find_field_has_focus(
     cx: &mut TestAppContext,
 ) {
@@ -422,7 +439,7 @@ fn replace_stays_disabled_on_a_read_only_document_while_the_find_field_has_focus
     open(&mut v);
     o.read_with(&v, |s, _| {
         let context = s.action_context();
-        assert!(!context.read_only && !context.document_writable);
+        assert!(context.read_only && !context.document_writable);
         assert!(!ActionId::ReplaceOne.spec().enabled(&context, true));
         // Isolate the document rule from row visibility for its named falsifier.
         let context = crate::state::actions::ActionContext {

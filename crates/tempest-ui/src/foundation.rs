@@ -1001,7 +1001,11 @@ impl Foundation {
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             ..Default::default()
         };
-        crate::state::find::line_action_context(&mut context, self.text_target());
+        crate::state::find::line_action_context(
+            &mut context,
+            self.text_target(),
+            self.line_input.is_some(),
+        );
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
