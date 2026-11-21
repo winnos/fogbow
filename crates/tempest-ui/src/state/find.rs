@@ -555,16 +555,10 @@ struct Hold {
     release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
-pub fn line_action_context(
-    context: &mut super::actions::ActionContext,
-    input: Option<&LineInput>,
-    picker_open: bool,
-) {
+pub fn line_action_context(context: &mut super::actions::ActionContext, input: Option<&LineInput>) {
     if let Some(input) = input {
         context.has_active_tab = true;
-        if picker_open {
-            context.read_only = false;
-        }
+        context.read_only = false;
         context.has_selection = !input.visible_snapshot().1.selections[0].is_empty();
         context.can_undo = input.history.can_undo() || input.composition().is_some();
         context.can_redo = input.history.can_redo();

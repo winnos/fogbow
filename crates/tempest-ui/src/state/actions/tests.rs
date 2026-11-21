@@ -33,7 +33,7 @@ fn document_writable_ignores_the_single_line_input_override() {
             read_only: !document_writable,
             ..Default::default()
         };
-        super::super::find::line_action_context(&mut context, Some(&Default::default()), true);
+        super::super::find::line_action_context(&mut context, Some(&Default::default()));
         assert!(context.has_active_tab && !context.read_only);
         assert_eq!(context.document_writable, document_writable);
     }
@@ -56,7 +56,7 @@ fn document_has_selection_ignores_the_single_line_input_override() {
                 has_selection: document_has_selection,
                 ..Default::default()
             };
-            super::super::find::line_action_context(&mut context, Some(&input), true);
+            super::super::find::line_action_context(&mut context, Some(&input));
             assert_eq!(context.has_selection, selected);
             assert_eq!(context.document_has_selection, document_has_selection);
         }

@@ -213,6 +213,9 @@ fn replace_command(c: &ActionContext) -> bool {
 fn writable(c: &ActionContext) -> bool {
     active(c) && !c.read_only
 }
+fn save(c: &ActionContext) -> bool {
+    writable(c) && c.document_writable
+}
 fn selected(c: &ActionContext) -> bool {
     active(c) && (c.has_selection || c.editor_focused)
 }
