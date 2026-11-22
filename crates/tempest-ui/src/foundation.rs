@@ -97,6 +97,7 @@ pub struct Foundation {
     pub(crate) lsp_environment: crate::state::lsp::Environment,
     pub(crate) lsp_shutdown_started: bool,
     pub(crate) lsp_epoch: u64,
+    pub(crate) lsp_restart_running: bool,
     pub(crate) lsp_session: Option<crate::state::lsp::Session>,
     pub(crate) lsp_status: crate::state::lsp::Status,
     pub(crate) lsp_attached: std::collections::HashMap<
@@ -185,6 +186,7 @@ impl Foundation {
             lsp_session: None,
             lsp_shutdown_started: false,
             lsp_epoch: 0,
+            lsp_restart_running: false,
             lsp_status: Default::default(),
             lsp_attached: Default::default(),
             lsp_versions: Default::default(),
@@ -1016,6 +1018,12 @@ impl Foundation {
             .documents
             .active()
             .is_some_and(|doc| !doc.diagnostics.entries.is_empty());
+        context.server_restartable = self.server_trust().is_some()
+            && self.project_root.is_some()
+            && !self.quit_started
+            && !self.lsp_shutdown_started
+            && self.lsp_session.is_some()
+            && !self.lsp_restart_running;
         crate::state::find::line_action_context(&mut context, self.text_target());
         context
     }
@@ -1112,6 +1120,7 @@ impl Render for Foundation {
             .key_context("Tempest")
             .map(|el| crate::editor_commands::register(el, &context, cx))
             .map(|el| crate::find::register(el, &context, cx))
+            .map(|el| crate::language::register(el, &context, cx))
             .when(
                 ActionId::CommandPalette.spec().enabled(&context, true),
                 |el| {

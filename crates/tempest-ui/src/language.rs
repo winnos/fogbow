@@ -1,6 +1,24 @@
 //! Language features share one per-frame synchronization and input notification path.
 use crate::foundation::Foundation;
+use crate::{
+    actions,
+    state::actions::{ActionContext, ActionId},
+};
 use gpui::*;
+
+macro_rules! language_actions {
+    ($($id:ident => $handler:ident,)*) => {
+        pub(crate) fn register(mut element: Stateful<Div>, context: &ActionContext, cx: &Context<Foundation>) -> Stateful<Div> {
+            $(if ActionId::$id.spec().enabled(context, true) {
+                element = element.on_action(cx.listener(|this, _: &actions::$id, _, cx| { this.$handler(cx); }));
+            })*
+            element
+        }
+    }
+}
+language_actions! {
+    RestartLanguageServer => restart_language_server,
+}
 
 #[cfg(test)]
 thread_local! {
@@ -8,6 +26,38 @@ thread_local! {
 }
 
 impl Foundation {
+    pub fn restart_language_server(&mut self, cx: &mut Context<Self>) -> bool {
+        if !ActionId::RestartLanguageServer
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return false;
+        }
+        let old = self.lsp_session.take().unwrap();
+        self.lsp_epoch = self.lsp_epoch.wrapping_add(1);
+        self.navigation.invalidate();
+        self.diagnostic_hover.hide();
+        self.lsp_status = Default::default();
+        self.lsp_attached.clear();
+        self.lsp_versions.clear();
+        for doc in &mut self.documents.tabs {
+            doc.diagnostics.entries = Default::default();
+            doc.lsp_edits = None;
+        }
+        self.lsp_restart_running = true;
+        cx.spawn(async move |this, cx| {
+            old.shutdown().await;
+            let _ = this.update(cx, |this, cx| {
+                this.lsp_restart_running = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        self.sync_language_server(cx);
+        cx.notify();
+        true
+    }
+
     pub(crate) fn sync_language_features(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
     }
 

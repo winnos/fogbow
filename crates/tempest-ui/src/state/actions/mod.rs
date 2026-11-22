@@ -245,6 +245,9 @@ fn forward(c: &ActionContext) -> bool {
 fn definition(c: &ActionContext) -> bool {
     active(c) && c.server_ready && !c.large_file
 }
+fn restart_server(c: &ActionContext) -> bool {
+    c.server_restartable
+}
 fn dirty(c: &ActionContext) -> bool {
     c.dirty_count > 0
 }

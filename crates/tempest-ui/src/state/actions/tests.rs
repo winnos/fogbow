@@ -54,6 +54,30 @@ fn language_fields_default_to_false_and_survive_the_line_input_override() {
 }
 
 #[test]
+fn restart_is_built_palette_only_and_uses_its_availability_field() {
+    let spec = ActionId::RestartLanguageServer.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert!(spec.shortcut.is_none());
+    let mut context = ready();
+    assert!(spec.enabled(&context, true));
+    context.server_restartable = false;
+    assert!(!spec.enabled(&context, true));
+    for context in [
+        ActionContext {
+            popup_open: true,
+            ..ready()
+        },
+        ActionContext {
+            dialog_open: true,
+            ..ready()
+        },
+    ] {
+        assert!(!spec.enabled(&context, true));
+    }
+    assert!(!spec.enabled(&ready(), false));
+}
+
+#[test]
 fn document_writable_ignores_the_single_line_input_override() {
     for document_writable in [false, true] {
         let mut context = ActionContext {
@@ -295,6 +319,7 @@ fn enabled_rule_table() {
         Back,
         Forward,
         GoToDefinition,
+        RestartLanguageServer,
         ProjectMenu,
         Open,
         Expand,
@@ -730,6 +755,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Back,
         Forward,
         GoToDefinition,
+        RestartLanguageServer,
         GoToFile,
         GoToLine,
         RecentFiles,
