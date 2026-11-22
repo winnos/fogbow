@@ -260,6 +260,83 @@ impl Theme {
             color("editor.find-match"),
             1.05,
         );
+        for background in [
+            "editor.usage-read",
+            "editor.usage-write",
+            "hover.code-background",
+        ] {
+            add(
+                "text.primary",
+                color("text.primary"),
+                background,
+                color(background),
+                4.5,
+            );
+            for (name, foreground) in self.syntax.entries() {
+                add(name, foreground, background, color(background), 4.5);
+            }
+        }
+        for background in ["editor.usage-read", "editor.usage-write"] {
+            for foreground in [
+                "editor.caret",
+                "editor.caret-secondary",
+                "diag.error",
+                "diag.warning",
+                "diag.info",
+                "diag.hint",
+            ] {
+                add(
+                    foreground,
+                    color(foreground),
+                    background,
+                    color(background),
+                    3.,
+                );
+            }
+        }
+        add(
+            "hover.link",
+            color("hover.link"),
+            "surface.raised",
+            color("surface.raised"),
+            4.5,
+        );
+        for foreground in ["diag.error", "diag.warning", "diag.info"] {
+            add(
+                foreground,
+                color(foreground),
+                "surface.editor",
+                color("surface.editor"),
+                3.,
+            );
+        }
+        for name in [
+            "type", "keyword", "function", "property", "constant", "variable",
+        ] {
+            for background in ["surface.raised", "fill.selected"] {
+                add(
+                    name,
+                    self.syntax.color_for(name),
+                    background,
+                    color(background),
+                    3.,
+                );
+            }
+        }
+        for (foreground, background, minimum) in [
+            ("editor.usage-write", "editor.usage-read", 1.05),
+            ("editor.usage-read", "surface.editor", 1.10),
+            ("editor.usage-write", "surface.editor", 1.10),
+            ("hover.code-background", "surface.raised", 1.05),
+        ] {
+            add(
+                foreground,
+                color(foreground),
+                background,
+                color(background),
+                minimum,
+            );
+        }
         pairs
     }
 }

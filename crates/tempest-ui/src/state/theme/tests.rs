@@ -1,6 +1,89 @@
 use super::*;
 use serde_json::Value;
 
+#[test]
+fn language_feature_pairs_are_listed() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let theme = Theme::load(appearance).unwrap();
+        let pairs = theme.contrast_pairs();
+        let has = |fg, bg, minimum| {
+            assert!(
+                pairs
+                    .iter()
+                    .any(|p| p.foreground == fg && p.background == bg && p.minimum == minimum),
+                "{fg} on {bg} at {minimum}"
+            );
+        };
+        for background in [
+            "editor.usage-read",
+            "editor.usage-write",
+            "hover.code-background",
+        ] {
+            for foreground in
+                std::iter::once("text.primary").chain(theme.syntax.entries().map(|(name, _)| name))
+            {
+                has(foreground, background, 4.5);
+            }
+        }
+        for background in ["editor.usage-read", "editor.usage-write"] {
+            for foreground in [
+                "editor.caret",
+                "editor.caret-secondary",
+                "diag.error",
+                "diag.warning",
+                "diag.info",
+                "diag.hint",
+            ] {
+                has(foreground, background, 3.);
+            }
+        }
+        has("hover.link", "surface.raised", 4.5);
+        for foreground in ["diag.error", "diag.warning", "diag.info"] {
+            has(foreground, "surface.editor", 3.);
+        }
+        for foreground in [
+            "type", "keyword", "function", "property", "constant", "variable",
+        ] {
+            for background in ["surface.raised", "fill.selected"] {
+                has(foreground, background, 3.);
+            }
+        }
+        for (foreground, background, minimum) in [
+            ("editor.usage-write", "editor.usage-read", 1.05),
+            ("editor.usage-read", "surface.editor", 1.10),
+            ("editor.usage-write", "surface.editor", 1.10),
+            ("hover.code-background", "surface.raised", 1.05),
+        ] {
+            has(foreground, background, minimum);
+            let pair = pairs
+                .iter()
+                .find(|p| {
+                    p.foreground == foreground && p.background == background && p.minimum == minimum
+                })
+                .unwrap();
+            eprintln!(
+                "{appearance:?}: {foreground} on {background}: {:.6} >= {minimum}",
+                pair.ratio
+            );
+        }
+        let lowest = pairs
+            .iter()
+            .filter(|p| {
+                p.minimum == 4.5
+                    && [
+                        "editor.usage-read",
+                        "editor.usage-write",
+                        "hover.code-background",
+                    ]
+                    .contains(&p.background)
+            })
+            .map(|p| p.ratio)
+            .min_by(f64::total_cmp)
+            .unwrap();
+        eprintln!("{appearance:?}: lowest language text ratio {lowest:.6} >= 4.5");
+    }
+}
+
 fn sources() -> [&'static str; 3] {
     [
         Theme::source(Appearance::Dark),

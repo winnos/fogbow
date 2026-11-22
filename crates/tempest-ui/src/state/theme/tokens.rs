@@ -10,6 +10,11 @@ macro_rules! tokens {
 }
 
 tokens!(Colors {
+    editor_usage_read: Color => "editor.usage-read",
+    editor_usage_write: Color => "editor.usage-write",
+    hover_code_background: Color => "hover.code-background",
+    hover_link: Color => "hover.link",
+
     surface_chrome: Color => "surface.chrome",
     surface_editor: Color => "surface.editor",
     surface_raised: Color => "surface.raised",
@@ -151,6 +156,8 @@ tokens!(Border {
 });
 
 tokens!(Motion {
+    usage_delay_ms: f32 => "usage.delay.ms",
+
     find_searching_delay_ms: f32 => "find.searching.delay.ms",
     instant: f32 => "instant",
     hover_ms: f32 => "hover.ms",
@@ -172,6 +179,14 @@ tokens!(Motion {
 });
 
 tokens!(Metric {
+    anchored_gap: f32 => "anchored.gap",
+    signature_max_width: f32 => "signature.max-width",
+    hovercard_max_height: f32 => "hovercard.max-height",
+    problems_widget_height: f32 => "problems.widget.height",
+    problems_widget_button: f32 => "problems.widget.button",
+    scrollbar_mark_width: f32 => "scrollbar.mark.width",
+    scrollbar_mark_height: f32 => "scrollbar.mark.height",
+
     find_row_height: f32 => "find.row.height",
     find_field_height: f32 => "find.field.height",
     find_field_width: f32 => "find.field.width",
@@ -315,8 +330,12 @@ impl Syntax {
 }
 
 impl Colors {
-    pub fn entries(&self) -> [(&'static str, Color); 54] {
+    pub fn entries(&self) -> [(&'static str, Color); 58] {
         [
+            ("editor.usage-read", self.editor_usage_read),
+            ("editor.usage-write", self.editor_usage_write),
+            ("hover.code-background", self.hover_code_background),
+            ("hover.link", self.hover_link),
             ("surface.chrome", self.surface_chrome),
             ("surface.editor", self.surface_editor),
             ("surface.raised", self.surface_raised),

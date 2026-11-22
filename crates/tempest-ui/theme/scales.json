@@ -95,6 +95,7 @@
     "focus-offset": 2
   },
   "motion": {
+    "usage.delay.ms": 150,
     "find.searching.delay.ms": 200,
     "instant": 0,
     "hover.ms": 80,
@@ -115,6 +116,13 @@
     "spinner.period.ms": 1000
   },
   "metric": {
+    "anchored.gap": 2,
+    "signature.max-width": 520,
+    "hovercard.max-height": 360,
+    "problems.widget.height": 22,
+    "problems.widget.button": 18,
+    "scrollbar.mark.width": 6,
+    "scrollbar.mark.height": 3,
     "find.row.height": 36,
     "find.field.height": 28,
     "find.field.width": 360,
