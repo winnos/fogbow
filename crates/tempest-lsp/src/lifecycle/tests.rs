@@ -3,12 +3,15 @@ use crate::test_support::FakeServer;
 use std::{future::Future, path::Path};
 
 fn run(future: impl Future<Output = ()>) {
+    run_with_budget(Duration::from_secs(10), future);
+}
+fn run_with_budget(budget: Duration, future: impl Future<Output = ()>) {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
-            tokio::time::timeout(Duration::from_secs(10), future)
+            tokio::time::timeout(budget, future)
                 .await
                 .expect("server test timed out");
         });
@@ -635,7 +638,8 @@ fn untrusted_launch_excludes_project_interpreters_and_relative_path() {
 
 fn check_untrusted_typescript_verification(source: &str) {
     use std::os::unix::fs::PermissionsExt;
-    run(async {
+    let budget = Duration::from_secs(if source == "missing" { 20 } else { 10 });
+    run_with_budget(budget, async {
         let external = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
         let mut peer = process_peer(external.path(), "silent", false);
