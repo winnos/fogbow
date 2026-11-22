@@ -32,6 +32,7 @@ pub mod input;
 pub mod keymap;
 pub mod line_input;
 pub mod lsp;
+pub mod markdown;
 pub mod navigation;
 pub mod popup;
 pub mod recent;

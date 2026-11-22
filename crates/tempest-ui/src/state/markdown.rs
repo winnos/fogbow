@@ -1,0 +1,605 @@
+//! Bounded documentation model. Callers parse on their background executor.
+use markdown::{ParseOptions, mdast::Node};
+use std::{collections::HashMap, ops::Range};
+use tempest_lsp::hover::{Markup, MarkupKind};
+use tempest_syntax::Token;
+
+pub const INPUT_LIMIT: usize = 100_000;
+pub const DEPTH_LIMIT: usize = 16;
+pub const PAINT_LIMIT: usize = 16_384;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Document {
+    pub blocks: Vec<Block>,
+    pub truncated: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Block {
+    Paragraph(Vec<Inline>),
+    Heading(u8, Vec<Inline>),
+    Code {
+        language: Option<String>,
+        text: String,
+        spans: Vec<(Range<usize>, Token)>,
+    },
+    List {
+        ordered: bool,
+        items: Vec<Vec<Block>>,
+    },
+    Quote(Vec<Block>),
+    Rule,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inline {
+    Text(String),
+    Code(String),
+    Strong(Vec<Inline>),
+    Emphasis(Vec<Inline>),
+    Link { text: Vec<Inline>, url: String },
+    Break,
+}
+
+fn prefix(text: &str, limit: usize) -> &str {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+// A conservative upper bound, before any parser/tree allocation or recursive drop.
+// Container markers and indentation bound blocks; possible inline openers bound
+// phrasing, including ambiguous delimiters that could open or close emphasis.
+// Code-looking text is scanned too: an unmatched fence/backtick is literal
+// markdown and must not allow deeper content to bypass this bound.
+fn too_deep(text: &str) -> bool {
+    let mut containers_max = 0;
+    let mut inline_max = 0;
+    let mut open = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            open.clear();
+        }
+        let bytes = line.as_bytes();
+        let mut at = 0;
+        let mut containers = 0;
+        loop {
+            let start = at;
+            let mut spaces = 0;
+            while at < bytes.len() && matches!(bytes[at], b' ' | b'\t') {
+                spaces += if bytes[at] == b'\t' { 4 } else { 1 };
+                at += 1;
+            }
+            containers += spaces / 2;
+            if bytes.get(at) == Some(&b'>') {
+                containers += 1;
+                at += 1;
+            } else {
+                let marker = at;
+                if bytes
+                    .get(at)
+                    .is_some_and(|b| matches!(b, b'-' | b'+' | b'*'))
+                {
+                    at += 1;
+                } else {
+                    while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+                        at += 1;
+                    }
+                    if at == marker || !bytes.get(at).is_some_and(|b| matches!(b, b'.' | b')')) {
+                        at = marker;
+                    } else {
+                        at += 1;
+                    }
+                }
+                if at > marker && bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+                    containers += 1;
+                } else {
+                    at = marker;
+                    break;
+                }
+            }
+            if at == start {
+                break;
+            }
+        }
+        containers_max = containers_max.max(containers);
+        if containers_max + inline_max > DEPTH_LIMIT {
+            return true;
+        }
+        while at < bytes.len() {
+            let marker = bytes[at];
+            if marker == b'\\' {
+                at += 2;
+                continue;
+            }
+            match marker {
+                b'[' | b'(' => open.push(marker),
+                b']' | b')' => {
+                    let opener = if marker == b']' { b'[' } else { b'(' };
+                    if open.last() == Some(&opener) {
+                        open.pop();
+                    }
+                }
+                b'*' | b'_' | b'~' => {
+                    let run = bytes[at..].iter().take_while(|b| **b == marker).count();
+                    let previous = line[..at].chars().next_back();
+                    let next = line[at + run..].chars().next();
+                    let opening = next.is_some_and(|c| !c.is_whitespace())
+                        && (marker != b'_' || previous.is_none_or(|c| !c.is_alphanumeric()));
+                    if opening {
+                        if run.div_ceil(2) + open.len() + containers_max > DEPTH_LIMIT {
+                            return true;
+                        }
+                        open.extend(std::iter::repeat_n(marker, run.div_ceil(2)));
+                    } else if previous.is_some_and(|c| !c.is_whitespace()) {
+                        for _ in 0..run.div_ceil(2) {
+                            if open.last() == Some(&marker) {
+                                open.pop();
+                            }
+                        }
+                    }
+                    at += run;
+                    inline_max = inline_max.max(open.len());
+                    if containers_max + inline_max > DEPTH_LIMIT {
+                        return true;
+                    }
+                    continue;
+                }
+                _ => (),
+            }
+            inline_max = inline_max.max(open.len());
+            if containers_max + inline_max > DEPTH_LIMIT {
+                return true;
+            }
+            at += 1;
+        }
+    }
+    false
+}
+
+struct Builder {
+    remaining: usize,
+    truncated: bool,
+}
+impl Builder {
+    fn text(&mut self, text: &str) -> String {
+        let cut = prefix(text, self.remaining);
+        let clipped = cut.len() < text.len();
+        self.truncated |= clipped;
+        self.remaining = if clipped {
+            0
+        } else {
+            self.remaining - cut.len()
+        };
+        cut.into()
+    }
+    fn plain(&mut self, text: &str) -> Vec<Block> {
+        let mut blocks = Vec::new();
+        for line in text.lines() {
+            if self.remaining == 0 {
+                self.truncated = true;
+                break;
+            }
+            blocks.push(Block::Paragraph(vec![Inline::Text(self.text(line))]));
+        }
+        blocks
+    }
+    fn inlines(&mut self, nodes: &[Node], definitions: &HashMap<String, String>) -> Vec<Inline> {
+        let mut result = Vec::new();
+        for node in nodes {
+            if self.remaining == 0 {
+                self.truncated = true;
+                break;
+            }
+            result.push(match node {
+                Node::Text(n) => Inline::Text(self.text(&n.value)),
+                Node::Html(n) => Inline::Text(self.text(&n.value)),
+                Node::InlineCode(n) => Inline::Code(self.text(&n.value)),
+                Node::Strong(n) => Inline::Strong(self.inlines(&n.children, definitions)),
+                Node::Emphasis(n) => Inline::Emphasis(self.inlines(&n.children, definitions)),
+                Node::Link(n) => Inline::Link {
+                    text: self.inlines(&n.children, definitions),
+                    url: n.url.clone(),
+                },
+                Node::LinkReference(n) => Inline::Link {
+                    text: self.inlines(&n.children, definitions),
+                    url: definitions.get(&n.identifier).cloned().unwrap_or_default(),
+                },
+                Node::Image(n) => Inline::Text(self.text(&n.alt)),
+                Node::ImageReference(n) => Inline::Text(self.text(&n.alt)),
+                Node::Break(_) => {
+                    self.remaining -= 1;
+                    Inline::Break
+                }
+                _ => Inline::Text(self.text(&node.to_string())),
+            });
+        }
+        result
+    }
+    fn blocks(
+        &mut self,
+        nodes: &[Node],
+        source: &str,
+        definitions: &HashMap<String, String>,
+    ) -> Vec<Block> {
+        let mut result = Vec::new();
+        for node in nodes {
+            if self.remaining == 0 {
+                self.truncated = true;
+                break;
+            }
+            match node {
+                Node::Paragraph(n) => {
+                    result.push(Block::Paragraph(self.inlines(&n.children, definitions)))
+                }
+                Node::Heading(n) => result.push(Block::Heading(
+                    n.depth,
+                    self.inlines(&n.children, definitions),
+                )),
+                Node::Code(n) => result.push(Block::Code {
+                    language: n.lang.clone(),
+                    text: self.text(&n.value),
+                    spans: Vec::new(),
+                }),
+                Node::List(n) => {
+                    let mut items = Vec::new();
+                    for item in &n.children {
+                        if self.remaining == 0 {
+                            self.truncated = true;
+                            break;
+                        }
+                        if let Node::ListItem(item) = item {
+                            items.push(self.blocks(&item.children, source, definitions));
+                        }
+                    }
+                    result.push(Block::List {
+                        ordered: n.ordered,
+                        items,
+                    });
+                }
+                Node::Blockquote(n) => {
+                    result.push(Block::Quote(self.blocks(&n.children, source, definitions)))
+                }
+                Node::ThematicBreak(_) => result.push(Block::Rule),
+                Node::Table(_) => {
+                    let text = node
+                        .position()
+                        .and_then(|p| source.get(p.start.offset..p.end.offset))
+                        .unwrap_or_default();
+                    result.push(Block::Code {
+                        language: None,
+                        text: self.text(text),
+                        spans: Vec::new(),
+                    });
+                }
+                Node::Definition(_) => (),
+                _ => result.push(Block::Paragraph(vec![Inline::Text(
+                    self.text(&node.to_string()),
+                )])),
+            }
+        }
+        result
+    }
+}
+
+/// Build only display data; parsing and future code colouring share a background job.
+pub fn parse(markup: &[Markup]) -> Document {
+    let mut builder = Builder {
+        remaining: PAINT_LIMIT,
+        truncated: false,
+    };
+    let mut input_left = INPUT_LIMIT;
+    let mut blocks = Vec::new();
+    for markup in markup {
+        if builder.remaining == 0 {
+            builder.truncated = true;
+            break;
+        }
+        let source = prefix(&markup.text, input_left);
+        input_left -= source.len();
+        builder.truncated |= source.len() < markup.text.len();
+        match &markup.kind {
+            MarkupKind::PlainText => blocks.extend(builder.plain(source)),
+            MarkupKind::Code(language) => blocks.push(Block::Code {
+                language: Some(language.clone()),
+                text: builder.text(source),
+                spans: Vec::new(),
+            }),
+            MarkupKind::Markdown if too_deep(source) => blocks.extend(builder.plain(source)),
+            MarkupKind::Markdown => match markdown::to_mdast(source, &ParseOptions::gfm()) {
+                Ok(root) => {
+                    let mut definitions = HashMap::new();
+                    let mut pending = vec![&root];
+                    while let Some(node) = pending.pop() {
+                        if let Node::Definition(n) = node {
+                            definitions.insert(n.identifier.clone(), n.url.clone());
+                        }
+                        if let Some(children) = node.children() {
+                            pending.extend(children);
+                        }
+                    }
+                    if let Node::Root(root) = &root {
+                        blocks.extend(builder.blocks(&root.children, source, &definitions));
+                    }
+                }
+                Err(_) => blocks.extend(builder.plain(source)),
+            },
+        }
+        if source.len() < markup.text.len() {
+            break;
+        }
+    }
+    Document {
+        blocks,
+        truncated: builder.truncated,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn document(text: &str) -> Document {
+        parse(&[Markup {
+            kind: MarkupKind::Markdown,
+            text: text.into(),
+        }])
+    }
+    fn inline_text(inlines: &[Inline]) -> String {
+        inlines
+            .iter()
+            .map(|inline| match inline {
+                Inline::Text(text) | Inline::Code(text) => text.clone(),
+                Inline::Strong(text) | Inline::Emphasis(text) | Inline::Link { text, .. } => {
+                    inline_text(text)
+                }
+                Inline::Break => "\n".into(),
+            })
+            .collect()
+    }
+    fn text(blocks: &[Block]) -> String {
+        blocks
+            .iter()
+            .map(|block| match block {
+                Block::Paragraph(inlines) | Block::Heading(_, inlines) => inline_text(inlines),
+                Block::Code { text, .. } => text.clone(),
+                Block::List { items, .. } => items.iter().map(|item| text(item)).collect(),
+                Block::Quote(blocks) => text(blocks),
+                Block::Rule => String::new(),
+            })
+            .collect()
+    }
+    #[test]
+    fn paragraphs_inline_code_strong_emphasis_and_links_are_parsed() {
+        let result = document(
+            "# Heading\n\nA `code` **strong** *emphasis* [link](https://example.test).\n\n---\n\nLast.",
+        );
+        assert_eq!(
+            result.blocks,
+            vec![
+                Block::Heading(1, vec![Inline::Text("Heading".into())]),
+                Block::Paragraph(vec![
+                    Inline::Text("A ".into()),
+                    Inline::Code("code".into()),
+                    Inline::Text(" ".into()),
+                    Inline::Strong(vec![Inline::Text("strong".into())]),
+                    Inline::Text(" ".into()),
+                    Inline::Emphasis(vec![Inline::Text("emphasis".into())]),
+                    Inline::Text(" ".into()),
+                    Inline::Link {
+                        text: vec![Inline::Text("link".into())],
+                        url: "https://example.test".into()
+                    },
+                    Inline::Text(".".into())
+                ]),
+                Block::Rule,
+                Block::Paragraph(vec![Inline::Text("Last.".into())]),
+            ]
+        );
+        assert!(!result.truncated);
+    }
+    #[test]
+    fn fenced_code_keeps_its_language_and_text() {
+        let result = document("```typescript\nconst x = 'ế';\n```");
+        assert_eq!(
+            result.blocks,
+            vec![Block::Code {
+                language: Some("typescript".into()),
+                text: "const x = 'ế';".into(),
+                spans: vec![]
+            }]
+        );
+        let code = parse(&[Markup {
+            kind: MarkupKind::Code("ts".into()),
+            text: "a * b".into(),
+        }]);
+        assert_eq!(
+            code.blocks,
+            vec![Block::Code {
+                language: Some("ts".into()),
+                text: "a * b".into(),
+                spans: vec![]
+            }]
+        );
+    }
+    #[test]
+    fn plain_text_markup_is_never_parsed_as_markdown() {
+        let result = parse(&[Markup {
+            kind: MarkupKind::PlainText,
+            text: "*x*\n**y**".into(),
+        }]);
+        assert_eq!(
+            result.blocks,
+            vec![
+                Block::Paragraph(vec![Inline::Text("*x*".into())]),
+                Block::Paragraph(vec![Inline::Text("**y**".into())])
+            ]
+        );
+    }
+    #[test]
+    fn nested_lists_and_quotes_are_parsed() {
+        let result = document("> outer\n>\n> - first\n>   - nested\n>\n> 1. ordered");
+        let Block::Quote(blocks) = &result.blocks[0] else {
+            panic!("{:?}", result.blocks)
+        };
+        assert_eq!(text(blocks), "outerfirstnestedordered");
+        let Block::List {
+            ordered: false,
+            items,
+        } = &blocks[1]
+        else {
+            panic!()
+        };
+        assert!(matches!(items[0][1], Block::List { ordered: false, .. }));
+        assert!(matches!(blocks[2], Block::List { ordered: true, .. }));
+    }
+    #[test]
+    fn raw_html_is_literal_text_and_an_image_is_its_alt_text() {
+        let result = document("<b>raw</b> ![alt text](https://example.test/image.png)");
+        assert_eq!(text(&result.blocks), "<b>raw</b> alt text");
+    }
+    #[test]
+    fn a_table_becomes_a_code_block_of_its_source() {
+        let source = "| name | value |\n| --- | --- |\n| ế | `x` |";
+        let result = document(source);
+        assert_eq!(
+            result.blocks,
+            vec![Block::Code {
+                language: None,
+                text: source.into(),
+                spans: vec![]
+            }]
+        );
+    }
+    #[test]
+    fn input_over_the_limit_is_cut_on_a_character_boundary_and_marked_truncated() {
+        // A definition consumes parser input but paints no text, making the input
+        // cut observable independently of the much smaller display bound.
+        let mut source = "[id]: /".to_owned();
+        source.push_str(&"a".repeat(INPUT_LIMIT - 2 - source.len()));
+        source.push('\n');
+        assert_eq!(source.len(), INPUT_LIMIT - 1);
+        source.push('ế');
+        assert_eq!(prefix(&source, INPUT_LIMIT).len(), INPUT_LIMIT - 1);
+        let result = document(&source);
+        assert!(result.truncated);
+        assert!(result.blocks.is_empty(), "{:?}", result.blocks);
+    }
+    fn assert_plain(source: &str) {
+        let result = document(source);
+        assert!(
+            matches!(&result.blocks[0],Block::Paragraph(inlines) if matches!(&inlines[0],Inline::Text(value) if source.starts_with(value)))
+        );
+        assert_eq!(text(&result.blocks), prefix(source, PAINT_LIMIT));
+    }
+    #[test]
+    fn ten_thousand_nested_quotes_parse_without_overflow() {
+        assert_plain(&format!("{}leaf", "> ".repeat(10_000)));
+    }
+    #[test]
+    fn ten_thousand_nested_list_levels_parse_without_overflow() {
+        assert_plain(&format!("{}leaf", "- ".repeat(10_000)));
+    }
+    #[test]
+    fn ten_thousand_nested_emphasis_markers_parse_without_overflow() {
+        assert_plain(&format!("{}leaf{}", "*".repeat(10_000), "*".repeat(10_000)));
+    }
+    #[test]
+    fn sixteen_levels_parse_as_markdown_and_seventeen_as_plain_text() {
+        let sixteen = format!("{}leaf", "> ".repeat(16));
+        let mut result = document(&sixteen);
+        for _ in 0..16 {
+            let Block::Quote(nested) = result.blocks.remove(0) else {
+                panic!("{:?}", result.blocks)
+            };
+            result.blocks = nested;
+        }
+        assert_eq!(text(&result.blocks), "leaf");
+        assert_plain(&format!("{}leaf", "> ".repeat(17)));
+    }
+    #[test]
+    fn an_indented_or_invalid_fence_cannot_hide_nested_markdown() {
+        for opening in ["    ```\n", "```a`b\n"] {
+            let nested = format!("{}leaf", "> ".repeat(17));
+            let result = document(&format!("{opening}{nested}"));
+            assert_eq!(
+                result.blocks,
+                vec![
+                    Block::Paragraph(vec![Inline::Text(opening.trim_end_matches('\n').into())]),
+                    Block::Paragraph(vec![Inline::Text(nested)]),
+                ]
+            );
+        }
+    }
+    #[test]
+    fn a_100_kb_documentation_builds_at_most_the_paint_limit() {
+        let source = "ế".repeat(100_000 / 3 + 1);
+        let result = document(&source);
+        let visible = text(&result.blocks);
+        assert!(visible.len() <= PAINT_LIMIT);
+        assert_eq!(visible, prefix(&source, PAINT_LIMIT));
+        assert!(source.is_char_boundary(visible.len()));
+        assert!(result.truncated);
+        let result = parse(&[
+            Markup {
+                kind: MarkupKind::PlainText,
+                text: "a".repeat(PAINT_LIMIT - 1),
+            },
+            Markup {
+                kind: MarkupKind::PlainText,
+                text: "ế".repeat(100),
+            },
+        ]);
+        assert!(text(&result.blocks).len() <= PAINT_LIMIT);
+        assert!(result.truncated);
+    }
+
+    #[test]
+    fn paint_truncation_stops_before_later_markup() {
+        let before = "a".repeat(PAINT_LIMIT - 1);
+        let result = parse(&[
+            Markup {
+                kind: MarkupKind::PlainText,
+                text: before.clone(),
+            },
+            Markup {
+                kind: MarkupKind::PlainText,
+                text: "ế".into(),
+            },
+            Markup {
+                kind: MarkupKind::PlainText,
+                text: "z".into(),
+            },
+        ]);
+        assert_eq!(text(&result.blocks), before);
+        assert!(result.truncated);
+    }
+
+    #[test]
+    fn tsserver_jsdoc_tags_survive() {
+        // Untouched contents.value from the pinned server (TypeScript 5.9.3),
+        // hovering this project's double(reading) documentation example.
+        const HOVER: &str = "\n```typescript\nfunction double(reading: number): number\n```\nScale a reading.\n\n*@param* `reading` — original measurement  \n\n*@returns* — doubled measurement";
+        let result = document(HOVER);
+        assert_eq!(
+            result.blocks[0],
+            Block::Code {
+                language: Some("typescript".into()),
+                text: "function double(reading: number): number".into(),
+                spans: vec![]
+            }
+        );
+        let documentation = text(&result.blocks[1..]);
+        for expected in [
+            "@param",
+            "reading",
+            "original measurement",
+            "@returns",
+            "doubled measurement",
+        ] {
+            assert!(
+                documentation.contains(expected),
+                "{documentation:?} missing {expected:?}"
+            );
+        }
+    }
+}
