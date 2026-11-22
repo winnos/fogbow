@@ -4,6 +4,7 @@ pub mod anchored;
 pub mod find;
 pub mod focus;
 pub mod fuzzy;
+pub mod hover;
 pub mod scenes;
 pub mod theme;
 

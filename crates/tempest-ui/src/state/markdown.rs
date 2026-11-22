@@ -335,6 +335,51 @@ pub fn parse(markup: &[Markup]) -> Document {
     }
 }
 
+/// Run beside parsing on the background executor, never on a render path.
+pub fn color_code_blocks(document: &mut Document) {
+    fn blocks(children: &mut [Block]) {
+        for block in children {
+            match block {
+                Block::Code {
+                    language: Some(language),
+                    text,
+                    spans,
+                } if text.len() <= 20_000 => {
+                    let path = match language.as_str() {
+                        "ts" | "typescript" => "code.ts",
+                        "tsx" => "code.tsx",
+                        "js" | "javascript" => "code.js",
+                        "jsx" => "code.jsx",
+                        "json" => "code.json",
+                        _ => continue,
+                    };
+                    let config = tempest_syntax::language_for_path(path)
+                        .expect("supported documentation language");
+                    let buffer = tempest_text::Buffer::new(text.as_str());
+                    if let (Ok(syntax), Ok(mut highlighter)) = (
+                        tempest_syntax::SyntaxState::new(config, &buffer),
+                        tempest_syntax::Highlighter::new(config),
+                    ) {
+                        *spans = highlighter
+                            .spans(syntax.tree(), &buffer, 0..buffer.len_bytes())
+                            .into_iter()
+                            .map(|span| (span.range, span.token))
+                            .collect();
+                    }
+                }
+                Block::List { items, .. } => {
+                    for item in items {
+                        blocks(item);
+                    }
+                }
+                Block::Quote(children) => blocks(children),
+                _ => (),
+            }
+        }
+    }
+    blocks(&mut document.blocks);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

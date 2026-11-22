@@ -37,6 +37,7 @@ impl Foundation {
         self.lsp_epoch = self.lsp_epoch.wrapping_add(1);
         self.navigation.invalidate();
         self.diagnostic_hover.hide();
+        self.stop_hover_documentation();
         self.lsp_status = Default::default();
         self.lsp_attached.clear();
         self.lsp_versions.clear();
@@ -58,7 +59,8 @@ impl Foundation {
         true
     }
 
-    pub(crate) fn sync_language_features(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+    pub(crate) fn sync_language_features(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_hover(window, cx);
     }
 
     pub fn notify_selection_changed(&self, cx: &mut Context<Self>) {

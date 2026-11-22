@@ -84,6 +84,11 @@ pub struct Foundation {
     editor_font: Option<(SharedString, f32, f32)>,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
+    pub(crate) hover_documentation: crate::state::hover::Hover,
+    pub(crate) hover_request: Option<Task<()>>,
+    pub(crate) hover_scroll: ScrollHandle,
+    pub(crate) hover_window_active: bool,
+    _hover_activation: Subscription,
     pub(crate) diagnostic_targets: Vec<crate::state::diagnostics::Target>,
     pub(crate) diagnostic_card_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) definition_scene: crate::navigation::DefinitionScene,
@@ -181,6 +186,11 @@ impl Foundation {
             definition_pending: 0,
             definition_scene: Default::default(),
             diagnostic_hover: Default::default(),
+            hover_documentation: Default::default(),
+            hover_request: None,
+            hover_scroll: ScrollHandle::new(),
+            hover_window_active: window.is_window_active(),
+            _hover_activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
             diagnostic_targets: Vec::new(),
             diagnostic_card_bounds: Default::default(),
             lsp_session: None,
@@ -1350,17 +1360,25 @@ impl Render for Foundation {
                     // An occluding child can stop hovering the parent while
                     // the pointer is still inside the diagnostic card.
                     let position = window.mouse_position();
-                    if this.diagnostic_hover.visible().is_some()
+                    if this.diagnostic_hover.shown()
                         && this
                             .diagnostic_card_bounds
                             .get()
                             .contains(position.x.into(), position.y.into())
                     {
-                        this.hover_diagnostic_at(position.x.into(), position.y.into(), cx);
+                        this.hover_at(position, window, cx);
+                        let id = this
+                            .tooltips
+                            .target_at(position.x.into(), position.y.into());
+                        this.hover_tooltip(id.as_deref(), cx);
                     } else {
-                        this.hover_diagnostic_at(f32::NEG_INFINITY, f32::NEG_INFINITY, cx);
+                        this.hover_at(
+                            point(length(f32::NEG_INFINITY), length(f32::NEG_INFINITY)),
+                            window,
+                            cx,
+                        );
+                        this.hover_tooltip(None, cx);
                     }
-                    this.hover_tooltip(None, cx);
                 }
             }))
             .on_mouse_down(
@@ -1399,7 +1417,7 @@ impl Render for Foundation {
                     return;
                 }
                 if this.popup.is_none() {
-                    this.hover_diagnostic_at(event.position.x.into(), event.position.y.into(), cx);
+                    this.hover_at(event.position, window, cx);
                 }
                 let id = this
                     .tooltips
@@ -1424,15 +1442,29 @@ impl Render for Foundation {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     this.tooltips.hide_on_input();
+                    if !this
+                        .diagnostic_card_bounds
+                        .get()
+                        .contains(event.position.x.into(), event.position.y.into())
+                    {
+                        this.diagnostic_hover.hide();
+                    }
                     cx.notify();
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
                     this.tooltips.hide_on_input();
+                    if !this
+                        .diagnostic_card_bounds
+                        .get()
+                        .contains(event.position.x.into(), event.position.y.into())
+                    {
+                        this.diagnostic_hover.hide();
+                    }
                     cx.notify();
                 }),
             )
@@ -1607,7 +1639,7 @@ impl Render for Foundation {
             .when(self.line_input.is_some() && self.popup.is_none(), |el| {
                 el.child(self.line_input_element(cx))
             })
-            .children(self.render_diagnostic_hover(a, cx))
+            .children(self.render_diagnostic_hover(a, window, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_menu(a, cx))
             .when_some(

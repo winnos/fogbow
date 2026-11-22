@@ -1,0 +1,611 @@
+//! One documentation request consumer and the paintable markdown section.
+use crate::{
+    foundation::Foundation,
+    state::{
+        hover::{Documentation, WordKey},
+        lsp::{Answer, Command, Query},
+        markdown::{self, Block, Inline},
+        requests::{Current, Ticket},
+        tooltip::{Content, Rect},
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+};
+use gpui::{prelude::*, *};
+use std::{sync::Arc, time::Duration};
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OPENED_LINKS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static SHAPED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DOCUMENT_RUNS: std::cell::RefCell<Vec<TextRun>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static FAILED_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(crate) fn hover_answer(
+    outcome: Result<
+        Result<Answer, tempest_lsp::rpc::Error>,
+        tokio::sync::oneshot::error::RecvError,
+    >,
+    invoked: bool,
+) -> Option<crate::state::lsp::HoverAnswer> {
+    match outcome {
+        Ok(Ok(Answer::Hover(answer))) => answer,
+        _ => {
+            #[cfg(test)]
+            FAILED_REQUESTS.with(|count| count.set(count.get() + 1));
+            if invoked {
+                eprintln!("tempest-lsp-failed: hover request did not complete");
+            }
+            None
+        }
+    }
+}
+
+pub(crate) fn open_link(url: &str, cx: &mut App) {
+    if !url.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
+    }) {
+        return;
+    }
+    #[cfg(test)]
+    {
+        OPENED_LINKS.with(|links| links.borrow_mut().push(url.into()));
+        let _ = cx;
+    }
+    #[cfg(not(test))]
+    cx.open_url(url);
+}
+
+impl Foundation {
+    pub(crate) fn hover_word_at(
+        &self,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<WordKey> {
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let (_, area) = self.input.bounds.filter(|(id, _)| *id == doc.id)?;
+        if !area.contains(&position) {
+            return None;
+        }
+        let byte = buffer.utf16_offset_to_byte(self.input_index_at(position, window, cx)?);
+        let range = tempest_text::word_range_at_offset(buffer, byte).ok()?;
+        let first = buffer
+            .slice(range.clone())
+            .ok()?
+            .to_string()
+            .chars()
+            .next()?;
+        if !(first.is_alphanumeric() || first == '_') {
+            return None;
+        }
+        let glyphs = self.input_range_bounds(
+            buffer.byte_to_utf16_offset(range.start)..buffer.byte_to_utf16_offset(range.end),
+            area,
+            window,
+            cx,
+        )?;
+        if !glyphs.contains(&position) {
+            return None;
+        }
+        Some(WordKey {
+            document: doc.id,
+            version: doc.version,
+            range,
+            selections: doc.selections.clone(),
+        })
+    }
+
+    pub(crate) fn hover_at(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dialog.is_some()
+            || self.menu.is_some()
+            || self.popup.is_some()
+            || self.input.drag.is_some()
+        {
+            self.diagnostic_hover.hide();
+            return;
+        }
+        let x = position.x.into();
+        let y = position.y.into();
+        let target = self.diagnostic_target_at(x, y);
+        let word = self.hover_word_at(position, window, cx);
+        let over_card =
+            self.diagnostic_hover.shown() && self.diagnostic_card_bounds.get().contains(x, y);
+        let now = self.input.epoch.elapsed().as_millis() as u64;
+        if self.diagnostic_hover.point_at(target, word, over_card, now) {
+            self.schedule_hover_tick(cx);
+        }
+    }
+
+    pub(crate) fn schedule_hover_tick(&mut self, cx: &mut Context<Self>) {
+        let delay = cx
+            .global::<ThemeAdapter>()
+            .scales
+            .motion
+            .hover_card_delay_ms as u64;
+        let hide = cx.global::<ThemeAdapter>().scales.motion.hover_ms as u64;
+        self.diagnostic_hover
+            .tick(self.input.epoch.elapsed().as_millis() as u64, delay, hide);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(hide))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.diagnostic_hover.tick(
+                    this.input.epoch.elapsed().as_millis() as u64,
+                    delay,
+                    hide,
+                );
+                cx.notify();
+            });
+            cx.background_executor()
+                .timer(Duration::from_millis(delay.saturating_sub(hide)))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.diagnostic_hover.tick(
+                    this.input.epoch.elapsed().as_millis() as u64,
+                    delay,
+                    hide,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn hover_current(&self, key: &WordKey) -> Option<Current> {
+        let doc = self.documents.active()?;
+        if doc.id != key.document || doc.version != key.version || doc.selections != key.selections
+        {
+            return None;
+        }
+        Some(key.current(
+            self.lsp_epoch,
+            self.lsp_status.connection.as_ref().map(|c| c.generation),
+        ))
+    }
+
+    pub(crate) fn accept_hover_model(
+        &mut self,
+        key: WordKey,
+        ticket: Ticket,
+        model: markdown::Document,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.hover_ticket_current(&key, &ticket) {
+            return false;
+        }
+        self.hover_documentation.documentation = Some(Documentation {
+            key,
+            ticket,
+            model: Arc::new(model),
+        });
+        self.hover_scroll.set_offset(point(length(0.), length(0.)));
+        cx.notify();
+        true
+    }
+    fn hover_ticket_current(&self, key: &WordKey, ticket: &Ticket) -> bool {
+        self.hover_current(key).is_some_and(|current| {
+            self.hover_documentation
+                .accepts(ticket, key, &current, self.diagnostic_hover.word())
+        })
+    }
+
+    pub(crate) fn sync_hover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = window.is_window_active();
+        if self.hover_window_active && !active {
+            self.diagnostic_hover.hide();
+        }
+        self.hover_window_active = active;
+        let word = self.diagnostic_hover.word().cloned();
+        if self.hover_documentation.requested != word {
+            self.hover_request = None;
+            self.hover_documentation.clear();
+        }
+        if !self.settings.hover_enabled {
+            self.hover_request = None;
+            self.hover_documentation.clear();
+        }
+        let Some(key) = word else {
+            return;
+        };
+        if let Some(documentation) = &self.hover_documentation.documentation {
+            let valid = self
+                .hover_current(&documentation.key)
+                .is_some_and(|current| {
+                    self.hover_documentation.accepts(
+                        &documentation.ticket,
+                        &documentation.key,
+                        &current,
+                        self.diagnostic_hover.word(),
+                    )
+                });
+            if !valid {
+                self.hover_request = None;
+                self.hover_documentation.clear();
+            }
+        }
+        if !self.diagnostic_hover.shown()
+            || !self.settings.hover_enabled
+            || self.hover_documentation.requested.as_ref() == Some(&key)
+            || self.composition().is_some()
+            || self
+                .documents
+                .active()
+                .is_some_and(|doc| doc.syntax.pending_command.is_some())
+            || !self.lsp_attached.contains_key(&key.document)
+            || !self
+                .lsp_status
+                .connection
+                .as_ref()
+                .is_some_and(|c| c.capabilities.hover)
+        {
+            return;
+        }
+        self.request_hover(key, false, cx);
+    }
+
+    pub(crate) fn request_hover(&mut self, key: WordKey, invoked: bool, cx: &mut Context<Self>) {
+        self.sync_language_server(cx);
+        let Some(current) = self.hover_current(&key) else {
+            return;
+        };
+        let Some(connection) = &self.lsp_status.connection else {
+            return;
+        };
+        let Some(session) = &self.lsp_session else {
+            return;
+        };
+        let Some(document_key) = self.lsp_attached.get(&key.document).cloned() else {
+            return;
+        };
+        let ticket = self.hover_documentation.slot.begin(&current);
+        let (reply, incoming) = tokio::sync::oneshot::channel();
+        session.send(Command::Request {
+            key: Some(document_key),
+            version: key.version,
+            generation: connection.generation,
+            query: Query::Hover {
+                byte: key.range.start,
+            },
+            reply,
+        });
+        self.hover_documentation.requested = Some(key.clone());
+        self.hover_request = Some(cx.spawn(async move |this, cx| {
+            if let Some(answer) = hover_answer(incoming.await, invoked) {
+                if !this
+                    .update(cx, |this, _| this.hover_ticket_current(&key, &ticket))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let model = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut model = markdown::parse(&answer.contents);
+                        markdown::color_code_blocks(&mut model);
+                        model
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.accept_hover_model(key, ticket, model, cx);
+                });
+            }
+        }));
+    }
+
+    pub(crate) fn stop_hover_documentation(&mut self) {
+        self.hover_request = None;
+        self.hover_documentation.clear();
+        self.diagnostic_hover.remove_word();
+    }
+
+    pub(crate) fn hover_word_bounds(&self, window: &Window, cx: &App) -> Option<Rect> {
+        let key = self.diagnostic_hover.word()?;
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let (_, area) = self.input.bounds.filter(|(id, _)| *id == key.document)?;
+        let bounds = self.input_range_bounds(
+            buffer.byte_to_utf16_offset(key.range.start)
+                ..buffer.byte_to_utf16_offset(key.range.end),
+            area,
+            window,
+            cx,
+        )?;
+        Some(Rect {
+            x: bounds.origin.x.into(),
+            y: bounds.origin.y.into(),
+            width: bounds.size.width.into(),
+            height: bounds.size.height.into(),
+        })
+    }
+
+    pub(crate) fn documentation_section(
+        &self,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let documentation = self.hover_documentation.documentation.as_ref()?;
+        if !self.diagnostic_hover.shown()
+            || self.diagnostic_hover.word() != Some(&documentation.key)
+        {
+            return None;
+        }
+        let mut index = 0;
+        let mut section = div()
+            .id("hover-documentation")
+            .debug_selector(|| "hover-documentation".into())
+            .flex()
+            .flex_col()
+            .gap(length(a.scales.space.step_1_5))
+            .min_w(length(0.));
+        for block in &documentation.model.blocks {
+            section = section.child(self.markdown_block(
+                block,
+                a,
+                cx,
+                &mut index,
+                a.theme.color.text_primary,
+            ));
+        }
+        if documentation.model.truncated {
+            section = section.child(
+                div()
+                    .debug_selector(|| "hover-ellipsis".into())
+                    .text_color(color(a.theme.color.text_muted))
+                    .child("…"),
+            );
+        }
+        Some(section.into_any_element())
+    }
+
+    fn markdown_block(
+        &self,
+        block: &Block,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+        index: &mut usize,
+        ink: crate::state::theme::Color,
+    ) -> AnyElement {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        match block {
+            Block::Paragraph(inlines) => {
+                self.markdown_inlines(inlines, a, cx, index, false, false, ink)
+            }
+            Block::Heading(level, inlines) => div()
+                .mt(length(if *index == 0 {
+                    s.space.step_0
+                } else {
+                    s.space.step_2
+                }))
+                .mb(length(s.space.step_1))
+                .child(self.markdown_inlines(
+                    inlines,
+                    a,
+                    cx,
+                    index,
+                    true,
+                    false,
+                    if *level <= 2 {
+                        c.text_primary
+                    } else {
+                        c.text_secondary
+                    },
+                ))
+                .into_any_element(),
+            Block::Code { text, spans, .. } => {
+                let id = *index;
+                *index += 1;
+                let mut code = div()
+                    .id(("hover-code", id))
+                    .debug_selector(move || format!("hover-code-{id}"))
+                    .bg(color(c.hover_code_background))
+                    .rounded(length(s.radius.sm))
+                    .py(length(s.space.step_1_5))
+                    .px(length(s.space.step_2))
+                    .min_w(length(0.))
+                    .max_w_full()
+                    .text_size(length(s.typography.code_sm.size))
+                    .line_height(length(s.typography.code_sm.line));
+                for (line, offset) in text.split('\n').scan(0, |at, line| {
+                    let offset = *at;
+                    *at += line.len() + 1;
+                    Some((line, offset))
+                }) {
+                    let mut runs = Vec::new();
+                    let font = a.font(true, &s.typography.code_sm, false);
+                    let mut push = |len, ink| {
+                        if len > 0 {
+                            runs.push(TextRun {
+                                len,
+                                font: font.clone(),
+                                color: color(ink),
+                                ..Default::default()
+                            });
+                        }
+                    };
+                    let end = offset + line.len();
+                    let mut at = offset;
+                    let first = spans.partition_point(|(range, _)| range.end <= offset);
+                    for (range, token) in &spans[first..] {
+                        if range.start >= end {
+                            break;
+                        }
+                        let start = range.start.max(at);
+                        let stop = range.end.min(end);
+                        push(start - at, c.text_primary);
+                        push(stop - start, a.theme.syntax.color_for(token.capture()));
+                        at = stop;
+                    }
+                    push(end - at, c.text_primary);
+                    shaped_runs(&runs);
+                    code = code.child(
+                        div()
+                            .min_h(length(s.typography.code_sm.line))
+                            .min_w(length(0.))
+                            .max_w_full()
+                            .child(StyledText::new(line.to_owned()).with_runs(runs)),
+                    );
+                }
+                code.into_any_element()
+            }
+            Block::List { ordered, items } => {
+                let mut list = div().flex().flex_col().gap(length(s.space.step_0_5));
+                for (i, blocks) in items.iter().enumerate() {
+                    let mut item = div().flex().flex_col().min_w(length(0.)).flex_1();
+                    for block in blocks {
+                        item = item.child(self.markdown_block(block, a, cx, index, ink));
+                    }
+                    list = list.child(
+                        div()
+                            .flex()
+                            .child(
+                                div()
+                                    .w(length(s.space.step_4))
+                                    .text_color(color(c.text_muted))
+                                    .child(if *ordered {
+                                        format!("{}.", i + 1)
+                                    } else {
+                                        "•".into()
+                                    }),
+                            )
+                            .child(item),
+                    );
+                }
+                list.into_any_element()
+            }
+            Block::Quote(blocks) => {
+                let mut quote = div()
+                    .border_l(length(s.border.indicator))
+                    .border_color(color(c.border_strong))
+                    .pl(length(s.space.step_2))
+                    .text_color(color(c.text_secondary))
+                    .flex()
+                    .flex_col();
+                for block in blocks {
+                    quote = quote.child(self.markdown_block(block, a, cx, index, c.text_secondary));
+                }
+                quote.into_any_element()
+            }
+            Block::Rule => separator(a).into_any_element(),
+        }
+    }
+
+    fn markdown_inlines(
+        &self,
+        inlines: &[Inline],
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+        index: &mut usize,
+        strong: bool,
+        italic: bool,
+        ink: crate::state::theme::Color,
+    ) -> AnyElement {
+        let mut row = div().flex().flex_wrap().items_baseline().min_w(length(0.));
+        for inline in inlines {
+            let id = *index;
+            *index += 1;
+            match inline {
+                Inline::Strong(children) => {
+                    row =
+                        row.child(self.markdown_inlines(children, a, cx, index, true, italic, ink))
+                }
+                Inline::Emphasis(children) => {
+                    row =
+                        row.child(self.markdown_inlines(children, a, cx, index, strong, true, ink))
+                }
+                Inline::Link { text, url } => {
+                    let target = format!("hover-link-{id}");
+                    let url_click = url.clone();
+                    let label = self.markdown_inlines(
+                        text,
+                        a,
+                        cx,
+                        index,
+                        strong,
+                        italic,
+                        a.theme.color.hover_link,
+                    );
+                    let link = div()
+                        .id(target.clone())
+                        .debug_selector({
+                            let target = target.clone();
+                            move || target.clone()
+                        })
+                        .cursor_pointer()
+                        .border_b(length(a.scales.border.hairline))
+                        .border_color(color(a.theme.color.hover_link))
+                        .on_click(move |_, _, cx| open_link(&url_click, cx))
+                        .on_hover(cx.listener({
+                            let target = target.clone();
+                            move |this, hovered, _, cx| {
+                                this.hover_tooltip(if *hovered { Some(&target) } else { None }, cx);
+                            }
+                        }))
+                        .child(label);
+                    row = row.child(self.tooltips.anchor(
+                        &target,
+                        Content::Text(url.clone()),
+                        link,
+                        a,
+                    ));
+                }
+                Inline::Break => {
+                    row = row.child(div().w_full().h(length(a.scales.typography.ui_md.line)))
+                }
+                Inline::Text(text) | Inline::Code(text) => {
+                    let code = matches!(inline, Inline::Code(_));
+                    let style = if code {
+                        &a.scales.typography.code_sm
+                    } else if strong {
+                        &a.scales.typography.ui_md_strong
+                    } else {
+                        &a.scales.typography.ui_md
+                    };
+                    let run = TextRun {
+                        len: text.len(),
+                        font: a.font(code, style, italic),
+                        color: color(ink),
+                        ..Default::default()
+                    };
+                    shaped_runs(std::slice::from_ref(&run));
+                    row = row.child(
+                        div()
+                            .min_w(length(0.))
+                            .max_w_full()
+                            .text_size(length(style.size))
+                            .line_height(length(style.line))
+                            .child(StyledText::new(text.clone()).with_runs(vec![run])),
+                    );
+                }
+            }
+        }
+        row.into_any_element()
+    }
+}
+
+pub(crate) fn separator(a: &ThemeAdapter) -> Div {
+    div()
+        .my(length(a.scales.space.step_2))
+        .w_full()
+        .h(length(a.scales.border.hairline))
+        .bg(color(a.theme.color.border_default))
+}
+fn shaped_runs(runs: &[TextRun]) {
+    #[cfg(test)]
+    {
+        SHAPED_BYTES
+            .with(|count| count.set(count.get() + runs.iter().map(|run| run.len).sum::<usize>()));
+        DOCUMENT_RUNS.with(|recorded| recorded.borrow_mut().extend_from_slice(runs));
+    }
+    #[cfg(not(test))]
+    let _ = runs;
+}

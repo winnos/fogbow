@@ -1,0 +1,1039 @@
+use crate::{
+    foundation::Foundation,
+    hover::{OPENED_LINKS, SHAPED_BYTES},
+    input::tests::setup,
+    state::{
+        diagnostics::{Diagnostic, Severity, Target},
+        hover::WordKey,
+        lsp::tests::{Fixture, runtime},
+        markdown,
+        requests::Ticket,
+        theme::Appearance,
+        tooltip::Rect,
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+};
+use gpui::{
+    Entity, EntityInputHandler, Modifiers, MouseButton, TestAppContext, VisualTestContext, point,
+};
+use std::{
+    ops::Range,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tempest_lsp::{
+    hover::{Markup, MarkupKind},
+    lifecycle::ServerId,
+};
+
+struct Harness {
+    fixture: Fixture,
+    owner: Entity<Foundation>,
+    v: VisualTestContext,
+}
+impl Harness {
+    fn new(cx: &mut TestAppContext, text: &str, capability: bool) -> Self {
+        cx.executor().allow_parking();
+        let fixture = Fixture::new(false);
+        let script = fixture
+            .root
+            .join("node_modules/.bin/typescript-language-server");
+        let source = std::fs::read_to_string(&script).unwrap()
+            .replace("capabilities={}", if capability { "capabilities={'hoverProvider':True}" } else { "capabilities={}" })
+            .replace("    if method == 'shutdown':", r#"    if method == 'textDocument/hover':
+        mode = open(log + '.mode').read() if os.path.exists(log + '.mode') else 'normal'
+        if mode == 'error': send(dict(id=message['id'], error=dict(code=-32603,message='hover error')))
+        elif mode == 'closed': sys.exit(0)
+        elif mode != 'timeout': send(dict(id=message['id'], result=dict(contents=dict(kind='markdown',value='Symbol documentation'))))
+    if method == 'shutdown':"#);
+        std::fs::write(script, source).unwrap();
+        let path = fixture.root.join("a.ts");
+        std::fs::write(&path, text).unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+            app.bind_keys(crate::actions::key_bindings(app));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.lsp_environment = fixture.environment.clone();
+            view.open_project(fixture.root.clone(), cx);
+            view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
+            view.open_document(path, cx);
+            view.focus_editor(window, cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        let mut h = Self {
+            fixture,
+            owner,
+            v: VisualTestContext::from_window(window.into(), cx),
+        };
+        h.until(|view| view.trust_dialog_visible());
+        h.owner
+            .update(&mut h.v, |view, cx| view.answer_folder_trust(true, cx));
+        h.until(|view| {
+            view.language_server_ready()
+                && !view
+                    .documents
+                    .active()
+                    .unwrap()
+                    .diagnostics
+                    .entries
+                    .is_empty()
+        });
+        h.v.update(|window, _| window.activate_window());
+        h.v.run_until_parked();
+        h
+    }
+    #[track_caller]
+    fn until(&mut self, ready: impl Fn(&Foundation) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            self.v.run_until_parked();
+            if self.owner.read_with(&self.v, |view, _| ready(view)) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "hover integration did not settle: {:?}",
+                self.owner.read_with(&self.v, |view, _| view
+                    .documents
+                    .active()
+                    .map(|doc| (doc.id, doc.path.clone())))
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn requests(&self) -> usize {
+        self.fixture
+            .messages()
+            .iter()
+            .filter(|m| m["method"] == "textDocument/hover")
+            .count()
+    }
+    fn position(&mut self, range: Range<usize>) -> gpui::Point<gpui::Pixels> {
+        self.v.update(|window, app| {
+            self.owner.read_with(app, |view, cx| {
+                let area = view.input.bounds.unwrap().1;
+                let glyphs = view.input_range_bounds(range, area, window, cx).unwrap();
+                point(
+                    glyphs.origin.x + glyphs.size.width / 2.,
+                    glyphs.origin.y + glyphs.size.height / 2.,
+                )
+            })
+        })
+    }
+    fn point(&mut self, range: Range<usize>, due: bool) {
+        let position = self.position(range);
+        self.v.update(|window, app| {
+            self.owner.update(app, |view, cx| {
+                assert!(
+                    window.is_window_active(),
+                    "hover test window must be active"
+                );
+                assert!(
+                    view.hover_word_at(position, window, cx).is_some(),
+                    "hover point must hit a word"
+                );
+                view.hover_at(position, window, cx);
+                if due {
+                    view.diagnostic_hover.tick(
+                        view.input.epoch.elapsed().as_millis() as u64 + 350,
+                        350,
+                        80,
+                    );
+                    view.sync_hover(window, cx);
+                }
+                cx.notify();
+            })
+        });
+    }
+    fn pending(&mut self) -> (WordKey, Ticket) {
+        self.point(1..2, true);
+        self.owner.update(&mut self.v, |view, _| {
+            view.hover_request = None;
+            let key = view.diagnostic_hover.word().unwrap().clone();
+            let current = view.hover_current(&key).unwrap();
+            let ticket = view.hover_documentation.slot.begin(&current);
+            view.hover_documentation.requested = Some(key.clone());
+            (key, ticket)
+        })
+    }
+    fn model(&mut self, text: &str, diagnostic: bool) {
+        self.owner.update(&mut self.v, |view, cx| {
+            let doc = view
+                .documents
+                .active
+                .and_then(|id| view.documents.get_mut(id))
+                .unwrap();
+            doc.diagnostics.entries = if diagnostic {
+                Arc::new(vec![diagnostic_entry()])
+            } else {
+                Default::default()
+            };
+            cx.notify();
+        });
+        self.v.run_until_parked();
+        let (key, ticket) = self.pending();
+        let mut model = parse(text);
+        markdown::color_code_blocks(&mut model);
+        self.owner.update(&mut self.v, |view, cx| {
+            assert!(view.accept_hover_model(key, ticket, model, cx));
+        });
+        self.v.run_until_parked();
+    }
+    fn shown(&self) -> bool {
+        self.owner
+            .read_with(&self.v, |view, _| view.diagnostic_hover_visible())
+    }
+    fn docs(&self) -> bool {
+        self.owner.read_with(&self.v, |view, _| {
+            view.hover_documentation.documentation.is_some()
+        })
+    }
+    fn shutdown(&mut self) {
+        if let Some(session) = self.owner.update(&mut self.v, |view, _| {
+            view.take_language_server_for_shutdown()
+        }) {
+            runtime().block_on(session.shutdown());
+        }
+        self.v.run_until_parked();
+    }
+}
+fn parse(text: &str) -> markdown::Document {
+    markdown::parse(&[Markup {
+        kind: MarkupKind::Markdown,
+        text: text.into(),
+    }])
+}
+fn diagnostic_entry() -> Diagnostic {
+    Diagnostic {
+        server: ServerId(1),
+        range: 0..4,
+        severity: Severity::Error,
+        unnecessary: false,
+        source: Some("typescript".into()),
+        code: Some("2322".into()),
+        message: "Type mismatch".into(),
+    }
+}
+
+#[gpui::test]
+fn resting_on_a_word_requests_hover_after_the_delay(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.point(1..2, false);
+    assert_eq!(h.requests(), 0);
+    h.v.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            let word = view.diagnostic_hover.word().cloned();
+            let target = view.diagnostic_hover.target().cloned();
+            view.diagnostic_hover.hide();
+            view.diagnostic_hover.point_at(target, word, false, 1000);
+            view.diagnostic_hover.tick(1349, 350, 80);
+            assert!(!view.diagnostic_hover.shown());
+            view.sync_hover(window, cx);
+            assert!(view.hover_documentation.requested.is_none());
+            view.diagnostic_hover.tick(1350, 350, 80);
+            view.sync_hover(window, cx);
+        })
+    });
+    h.until(|view| view.hover_documentation.documentation.is_some());
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn moving_inside_the_same_word_sends_no_second_request(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.point(1..2, true);
+    h.until(|view| view.hover_documentation.documentation.is_some());
+    h.point(2..3, true);
+    h.v.run_until_parked();
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn moving_to_another_word_cancels_the_first_request(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    std::fs::write(h.fixture.log.with_extension("jsonl.mode"), "timeout").unwrap();
+    h.point(1..2, true);
+    h.point(6..7, false);
+    h.v.run_until_parked();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !h
+        .fixture
+        .messages()
+        .iter()
+        .any(|m| m["method"] == "$/cancelRequest")
+    {
+        h.v.run_until_parked();
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    h.shutdown();
+}
+fn rejected_point(cx: &mut TestAppContext, case: &str) {
+    let (_temp, owner, mut v) = setup(cx, b"word ; other");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let area = view.input.bounds.unwrap().1;
+            let glyphs = view
+                .input_range_bounds(
+                    if case == "punctuation" { 5..6 } else { 4..5 },
+                    area,
+                    window,
+                    cx,
+                )
+                .unwrap();
+            let mut position = point(
+                glyphs.origin.x + glyphs.size.width / 2.,
+                glyphs.origin.y + glyphs.size.height / 2.,
+            );
+            match case {
+                "gutter" => position.x = area.origin.x + length(1.),
+                "line-end" => position.x = area.right() - length(20.),
+                "last-line" => position.y = area.bottom() - length(20.),
+                _ => (),
+            }
+            view.hover_at(position, window, cx);
+            assert!(view.diagnostic_hover.word().is_none(), "{case}");
+            view.diagnostic_hover.tick(10000, 350, 80);
+            view.sync_hover(window, cx);
+            assert!(view.hover_documentation.requested.is_none());
+        })
+    });
+}
+#[gpui::test]
+fn resting_on_whitespace_requests_nothing(cx: &mut TestAppContext) {
+    rejected_point(cx, "whitespace");
+}
+#[gpui::test]
+fn resting_on_punctuation_requests_nothing(cx: &mut TestAppContext) {
+    rejected_point(cx, "punctuation");
+}
+#[gpui::test]
+fn resting_in_the_gutter_requests_nothing(cx: &mut TestAppContext) {
+    rejected_point(cx, "gutter");
+}
+#[gpui::test]
+fn resting_past_the_line_end_requests_nothing(cx: &mut TestAppContext) {
+    rejected_point(cx, "line-end");
+}
+#[gpui::test]
+fn resting_below_the_last_line_requests_nothing(cx: &mut TestAppContext) {
+    rejected_point(cx, "last-line");
+}
+#[gpui::test]
+fn an_answer_for_a_word_the_pointer_left_is_dropped(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    let (key, ticket) = h.pending();
+    h.point(6..7, false);
+    h.owner.update(&mut h.v, |view, cx| {
+        assert!(!view.accept_hover_model(key, ticket, parse("late answer"), cx));
+    });
+    assert!(!h.docs());
+    h.shutdown();
+}
+#[gpui::test]
+fn an_answer_after_an_edit_is_dropped(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    let (key, ticket) = h.pending();
+    h.v.simulate_input("x");
+    h.owner.update(&mut h.v, |view, cx| {
+        assert!(!view.accept_hover_model(key, ticket, parse("late answer"), cx));
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn an_answer_after_a_restart_is_dropped(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    let (key, ticket) = h.pending();
+    h.owner.update(&mut h.v, |view, cx| {
+        assert!(view.restart_language_server(cx));
+        assert!(!view.accept_hover_model(key, ticket, parse("old session"), cx));
+    });
+    h.until(|view| view.language_server_ready());
+    h.shutdown();
+}
+#[gpui::test]
+fn hover_sends_pending_edits_to_the_server_first(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.owner.update(&mut h.v, |view, cx| {
+        view.edit(
+            tempest_text::EditCommand::Insert("x"),
+            tempest_text::EditKind::Isolated,
+            cx,
+        );
+        assert!(
+            !view
+                .documents
+                .active()
+                .unwrap()
+                .lsp_edits
+                .as_ref()
+                .unwrap()
+                .is_empty()
+        );
+    });
+    h.point(1..2, true);
+    h.until(|view| view.hover_documentation.documentation.is_some());
+    let messages = h.fixture.messages();
+    let change = messages
+        .iter()
+        .position(|m| m["method"] == "textDocument/didChange")
+        .unwrap();
+    let request = messages
+        .iter()
+        .position(|m| m["method"] == "textDocument/hover")
+        .unwrap();
+    assert!(change < request);
+    assert_eq!(messages[change]["params"]["contentChanges"][0]["text"], "x");
+    h.shutdown();
+}
+#[gpui::test]
+fn hover_is_not_requested_while_a_syntax_command_is_pending(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.owner.update(&mut h.v, |view, _| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        doc.syntax.pending_command = Some(crate::state::syntax::PendingCommand {
+            id: crate::state::syntax::SyntaxCommand::MoveToMatchingBracket,
+            version: doc.version,
+            deadline: Duration::from_secs(1000),
+        });
+    });
+    h.point(1..2, true);
+    h.owner.read_with(&h.v, |view, _| {
+        assert!(
+            view.documents
+                .active()
+                .unwrap()
+                .syntax
+                .pending_command
+                .is_some()
+        );
+        assert!(view.hover_documentation.requested.is_none());
+    });
+    assert_eq!(h.requests(), 0);
+    h.owner.update(&mut h.v, |view, cx| {
+        view.flush_pending_command(cx);
+    });
+    h.point(1..2, true);
+    h.until(|view| view.hover_documentation.documentation.is_some());
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn hover_setting_off_requests_nothing_and_keeps_the_diagnostic_card(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.owner.update(&mut h.v, |view, cx| {
+        view.settings.hover_enabled = false;
+        view.documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap()
+            .diagnostics
+            .entries = Arc::new(vec![diagnostic_entry()]);
+        cx.notify();
+    });
+    h.v.run_until_parked();
+    h.point(1..2, true);
+    h.v.run_until_parked();
+    assert!(h.shown());
+    assert!(!h.docs());
+    assert_eq!(h.requests(), 0);
+    h.shutdown();
+}
+#[gpui::test]
+fn the_card_has_one_clock_for_both_sections(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"word other");
+    owner.update(&mut v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        let word = WordKey {
+            document: doc.id,
+            version: doc.version,
+            range: 0..4,
+            selections: doc.selections.clone(),
+        };
+        let target = Target {
+            document: doc.id,
+            version: doc.version,
+            diagnostic: diagnostic_entry(),
+            related: vec![],
+            bounds: Rect {
+                x: 0.,
+                y: 0.,
+                width: 1.,
+                height: 20.,
+            },
+        };
+        view.diagnostic_hover
+            .point_at(Some(target), Some(word.clone()), false, 0);
+        view.diagnostic_hover.tick(350, 350, 80);
+        assert!(view.diagnostic_hover.shown());
+        assert!(!view.diagnostic_hover.point_at(None, Some(word), false, 351));
+        view.diagnostic_hover.tick(431, 350, 80);
+        assert!(view.diagnostic_hover.shown());
+        assert!(view.diagnostic_hover.visible().is_some());
+    });
+}
+#[gpui::test]
+fn the_diagnostics_section_still_shows_after_the_existing_delay(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.owner.update(&mut h.v, |view, cx| {
+        view.documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap()
+            .diagnostics
+            .entries = Arc::new(vec![diagnostic_entry()]);
+        view.settings.hover_enabled = false;
+        cx.notify();
+    });
+    h.v.run_until_parked();
+    h.point(1..2, false);
+    assert!(!h.shown());
+    h.point(1..2, true);
+    h.v.run_until_parked();
+    assert!(h.v.debug_bounds("diagnostic-message-2322").is_some());
+    h.shutdown();
+}
+#[gpui::test]
+fn documentation_joins_a_visible_diagnostic_card_in_place(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model("Documentation", true);
+    assert!(h.v.debug_bounds("diagnostic-message-2322").is_some());
+    assert!(h.v.debug_bounds("hover-documentation").is_some());
+    assert!(h.v.debug_bounds("hover-section-separator").is_some());
+    h.shutdown();
+}
+#[gpui::test]
+fn card_shows_documentation_without_diagnostics(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model("Documentation", false);
+    assert!(h.shown());
+    assert!(h.v.debug_bounds("hover-documentation").is_some());
+    assert!(h.v.debug_bounds("hover-section-separator").is_none());
+    h.shutdown();
+}
+#[gpui::test]
+fn a_typescript_code_block_is_coloured_with_syntax_tokens(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    crate::hover::DOCUMENT_RUNS.with(|runs| runs.borrow_mut().clear());
+    h.model("```typescript\nconst count = 12;\n```", false);
+    h.owner.read_with(&h.v, |view, cx| {
+        let model = &view
+            .hover_documentation
+            .documentation
+            .as_ref()
+            .unwrap()
+            .model;
+        let markdown::Block::Code { spans, .. } = &model.blocks[0] else {
+            panic!()
+        };
+        assert!(spans.iter().any(|(_, token)| token.capture() == "keyword"));
+        assert!(spans.iter().any(|(_, token)| token.capture() == "number"));
+        let a = cx.global::<ThemeAdapter>();
+        crate::hover::DOCUMENT_RUNS.with(|runs| {
+            assert!(
+                runs.borrow()
+                    .iter()
+                    .any(|run| run.color == color(a.theme.syntax.keyword.color))
+            );
+            assert!(
+                runs.borrow()
+                    .iter()
+                    .any(|run| run.color == color(a.theme.syntax.number.color))
+            );
+        });
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn a_long_code_line_wraps_inside_the_card(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model(&format!("```text\n{}\n```", "x".repeat(500)), false);
+    let card = h.v.debug_bounds("diagnostic-hover").unwrap();
+    let code = h.v.debug_bounds("hover-code-0").unwrap();
+    let a = ThemeAdapter::new(Appearance::Dark);
+    assert!(f32::from(card.size.width) <= a.scales.metric.hovercard_max_width);
+    assert!(code.size.height > length(a.scales.typography.code_sm.line * 2.));
+    assert!(code.right() <= card.right());
+    h.shutdown();
+}
+#[gpui::test]
+fn truncated_documentation_ends_with_an_ellipsis_line(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model(&"x".repeat(100000), false);
+    assert!(h.owner.read_with(&h.v, |view, _| {
+        view.hover_documentation
+            .documentation
+            .as_ref()
+            .unwrap()
+            .model
+            .truncated
+    }));
+    assert!(h.v.debug_bounds("hover-ellipsis").is_some());
+    h.shutdown();
+}
+#[gpui::test]
+fn a_truncated_card_lays_out_at_most_the_paint_limit(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    SHAPED_BYTES.with(|count| count.set(0));
+    h.model(&"x".repeat(100000), false);
+    SHAPED_BYTES.with(|count| {
+        assert!(
+            count.get() <= markdown::PAINT_LIMIT,
+            "shaped {} bytes",
+            count.get()
+        )
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn clicking_an_https_link_opens_it_and_other_schemes_do_nothing(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    OPENED_LINKS.with(|links| links.borrow_mut().clear());
+    h.model(
+        "[safe](https://example.test) [inert](file:///tmp/secret)",
+        false,
+    );
+    let safe = h.v.debug_bounds("hover-link-0").unwrap();
+    h.v.simulate_click(safe.center(), Modifiers::default());
+    let inert = h.v.debug_bounds("hover-link-3").unwrap();
+    h.v.simulate_click(inert.center(), Modifiers::default());
+    OPENED_LINKS.with(|links| assert_eq!(*links.borrow(), vec!["https://example.test"]));
+    h.shutdown();
+}
+#[gpui::test]
+fn resting_on_a_link_shows_its_url(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model("[safe](https://example.test/real)", false);
+    assert_eq!(
+        h.owner
+            .read_with(&h.v, |view, _| view.tooltips.content_for("hover-link-0")),
+        Some(crate::state::tooltip::Content::Text(
+            "https://example.test/real".into()
+        ))
+    );
+    let link = h.v.debug_bounds("hover-link-0").unwrap();
+    h.v.simulate_mouse_move(link.center(), None, Modifiers::default());
+    h.v.run_until_parked();
+    std::thread::sleep(Duration::from_millis(650));
+    h.owner.update(&mut h.v, |view, cx| {
+        view.tooltips.tick();
+        cx.notify();
+    });
+    h.v.run_until_parked();
+    assert!(h.owner.read_with(&h.v, |view, _| view.tooltips.visible()));
+    h.shutdown();
+}
+
+fn hide_case(cx: &mut TestAppContext, cause: &str) {
+    let mut h = Harness::new(cx, "word other\n".repeat(30).as_str(), true);
+    h.model("Documentation", false);
+    assert!(h.shown());
+    match cause {
+        "key" => h.v.simulate_keystrokes("f3"),
+        "mouse-left" | "mouse-right" => {
+            let position = h.v.debug_bounds("statusbar").unwrap().center();
+            h.v.simulate_mouse_down(
+                position,
+                if cause == "mouse-left" {
+                    MouseButton::Left
+                } else {
+                    MouseButton::Right
+                },
+                Modifiers::default(),
+            );
+        }
+        "scroll" => h
+            .owner
+            .update(&mut h.v, |view, cx| view.scroll_editor(0., 30., cx)),
+        "selection" => h.owner.update(&mut h.v, |_, cx| {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |view, cx| {
+                    let id = view.documents.active.unwrap();
+                    view.place_navigation(id, 7, cx);
+                });
+            })
+            .detach();
+        }),
+        "edit" => h.owner.update(&mut h.v, |view, cx| {
+            view.edit(
+                tempest_text::EditCommand::Insert("x"),
+                tempest_text::EditKind::Isolated,
+                cx,
+            );
+        }),
+        "picker" => h.v.update(|window, app| {
+            h.owner.update(app, |view, cx| {
+                view.open_palette(window, cx);
+                assert!(!view.diagnostic_hover.shown());
+            })
+        }),
+        "composition" => {
+            h.v.simulate_input("x");
+            assert!(h.owner.read_with(&h.v, |view, _| {
+                view.documents
+                    .active()
+                    .unwrap()
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .serialize()
+                    .starts_with('x')
+            }));
+            h.model("Again", false);
+            h.v.update(|window, app| {
+                h.owner.update(app, |view, cx| {
+                    view.replace_and_mark_text_in_range(None, "tiế", None, window, cx)
+                })
+            });
+        }
+        "deactivate" => h.v.deactivate_window(),
+        _ => panic!("unknown hide cause"),
+    }
+    h.v.run_until_parked();
+    assert!(!h.shown(), "card stayed after {cause}");
+    assert!(!h.docs(), "documentation stayed after {cause}");
+    assert!(
+        h.owner
+            .read_with(&h.v, |view, _| view.diagnostic_hover.word().is_none()),
+        "word owner stayed after {cause}"
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn key_down_hides_the_card(cx: &mut TestAppContext) {
+    hide_case(cx, "key");
+}
+#[gpui::test]
+fn mouse_down_outside_hides_the_card(cx: &mut TestAppContext) {
+    hide_case(cx, "mouse-left");
+    hide_case(cx, "mouse-right");
+}
+#[gpui::test]
+fn editor_scroll_hides_the_card(cx: &mut TestAppContext) {
+    hide_case(cx, "scroll");
+}
+#[gpui::test]
+fn selection_change_hides_the_card(cx: &mut TestAppContext) {
+    hide_case(cx, "selection");
+}
+#[gpui::test]
+fn document_edit_hides_the_card(cx: &mut TestAppContext) {
+    hide_case(cx, "edit");
+}
+#[gpui::test]
+fn opening_a_picker_hides_the_card(cx: &mut TestAppContext) {
+    hide_case(cx, "picker");
+}
+#[gpui::test]
+fn composition_start_hides_the_card(cx: &mut TestAppContext) {
+    hide_case(cx, "composition");
+}
+#[gpui::test]
+fn window_deactivation_hides_the_card(cx: &mut TestAppContext) {
+    hide_case(cx, "deactivate");
+}
+
+#[gpui::test]
+fn server_stop_hides_the_documentation_section(cx: &mut TestAppContext) {
+    for diagnostic in [false, true] {
+        let mut h = Harness::new(cx, "word other", true);
+        h.model("Documentation", diagnostic);
+        h.owner.update(&mut h.v, |view, cx| {
+            view.receive_language_event(
+                view.lsp_epoch,
+                crate::state::lsp::Event::State {
+                    server: ServerId(999),
+                    state: tempest_lsp::lifecycle::State::Starting,
+                    connection: None,
+                },
+                cx,
+            );
+        });
+        h.v.run_until_parked();
+        assert!(!h.docs());
+        assert_eq!(h.shown(), diagnostic);
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn pointer_can_travel_from_the_word_to_the_card(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model("Documentation", false);
+    let card = h.v.debug_bounds("diagnostic-hover").unwrap();
+    let outside = point(card.left() + length(10.), card.top() - length(2.));
+    h.v.simulate_mouse_move(outside, None, Modifiers::default());
+    h.v.simulate_mouse_move(card.center(), None, Modifiers::default());
+    h.owner.update(&mut h.v, |view, cx| {
+        view.diagnostic_hover
+            .tick(view.input.epoch.elapsed().as_millis() as u64 + 81, 350, 80);
+        cx.notify();
+    });
+    h.v.run_until_parked();
+    assert!(h.shown());
+    h.shutdown();
+}
+#[gpui::test]
+fn absent_hover_capability_sends_nothing(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", false);
+    h.point(1..2, true);
+    h.v.run_until_parked();
+    assert_eq!(h.requests(), 0);
+    assert!(!h.docs());
+    h.shutdown();
+}
+#[gpui::test]
+fn no_server_shows_only_diagnostics(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"word other");
+    owner.update(&mut v, |view, cx| {
+        view.documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap()
+            .diagnostics
+            .entries = Arc::new(vec![diagnostic_entry()]);
+        cx.notify();
+    });
+    v.run_until_parked();
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let target = view.diagnostic_targets[0].clone();
+            view.hover_at(
+                point(length(target.bounds.x + 1.), length(target.bounds.y + 1.)),
+                window,
+                cx,
+            );
+            view.diagnostic_hover.tick(
+                view.input.epoch.elapsed().as_millis() as u64 + 350,
+                350,
+                80,
+            );
+            view.sync_hover(window, cx);
+            assert!(view.lsp_session.is_none());
+            assert!(view.diagnostic_hover.visible().is_some());
+            assert!(view.hover_request.is_none());
+        })
+    });
+}
+#[gpui::test]
+fn large_file_sends_nothing(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    let large = h.fixture.root.join("large.ts");
+    std::fs::File::create(&large)
+        .unwrap()
+        .set_len(20_000_001)
+        .unwrap();
+    h.owner
+        .update(&mut h.v, |view, cx| view.open_document(large, cx));
+    h.until(|view| {
+        view.documents
+            .active()
+            .is_some_and(|doc| !doc.mode.language_features_enabled())
+    });
+    let before = h.requests();
+    h.v.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            view.hover_at(point(length(100.), length(100.)), window, cx);
+            view.diagnostic_hover.tick(10000, 350, 80);
+            view.sync_hover(window, cx);
+            assert!(view.hover_request.is_none());
+        })
+    });
+    assert_eq!(h.requests(), before);
+    h.shutdown();
+}
+#[gpui::test]
+fn hover_works_in_a_read_only_document(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.owner.update(&mut h.v, |view, _| {
+        view.documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap()
+            .read_only_reason = Some("Dependency".into());
+    });
+    h.point(1..2, true);
+    h.until(|view| view.hover_documentation.documentation.is_some());
+    assert!(h.shown());
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn leaving_the_document_hides_the_card(cx: &mut TestAppContext) {
+    for cause in ["tab", "switcher", "quick-open", "close", "jump"] {
+        let mut h = Harness::new(cx, "word other", true);
+        let first = h
+            .owner
+            .read_with(&h.v, |view, _| view.documents.active.unwrap());
+        let other = h.fixture.root.join("b.ts");
+        std::fs::write(&other, "another").unwrap();
+        h.owner
+            .update(&mut h.v, |view, cx| view.open_document(other.clone(), cx));
+        let expected = std::fs::canonicalize(&other).unwrap();
+        h.until(|view| {
+            view.documents
+                .active()
+                .is_some_and(|doc| doc.path == expected && doc.buffer.is_some())
+        });
+        let second = h
+            .owner
+            .read_with(&h.v, |view, _| view.documents.active.unwrap());
+        h.v.update(|window, app| {
+            h.owner
+                .update(app, |view, cx| view.switch_document(first, window, cx))
+        });
+        h.v.run_until_parked();
+        h.model("Documentation", false);
+        match cause {
+            "tab" => {
+                let selector: &'static str =
+                    Box::leak(format!("document-tab-{second}").into_boxed_str());
+                let tab = h.v.debug_bounds(selector).unwrap();
+                h.v.simulate_click(tab.center(), Modifiers::default());
+            }
+            "switcher" => h.v.simulate_keystrokes("ctrl-tab enter"),
+            "quick-open" => {
+                // Exercise the accepted row's open path without a key hide masking freshness.
+                h.owner
+                    .update(&mut h.v, |view, cx| view.open_document(other.clone(), cx));
+            }
+            "close" => h
+                .owner
+                .update(&mut h.v, |view, cx| view.close_tab_action(cx)),
+            "jump" => {
+                let key = tempest_project::DocumentKey::new(&other).unwrap();
+                h.owner.update(&mut h.v, |_, cx| {
+                    cx.spawn(async move |this, cx| {
+                        let _ = this.update(cx, |view, cx| {
+                            let id = view.documents.activate_navigation(&key, None).unwrap();
+                            view.place_navigation(id, 0, cx);
+                        });
+                    })
+                    .detach();
+                });
+            }
+            _ => unreachable!(),
+        }
+        h.until(|view| view.documents.active == Some(second));
+        assert!(!h.shown(), "{cause}");
+        assert!(
+            h.owner
+                .read_with(&h.v, |view, _| view.diagnostic_hover.word().is_none()),
+            "{cause}: stale word owner"
+        );
+        assert!(!h.docs(), "{cause}");
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn markdown_blocks_paint_with_their_tokens(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    crate::hover::DOCUMENT_RUNS.with(|runs| runs.borrow_mut().clear());
+    h.model("**Strong** and *emphasis* with `inline`.\n\n[link](https://example.test)\n\n```text\ncode\n```", false);
+    h.v.update(|window, app| {
+        let a = app.global::<ThemeAdapter>();
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|q| q.background == color(a.theme.color.hover_code_background).into())
+        );
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|q| q.border_color == color(a.theme.color.hover_link))
+        );
+        crate::hover::DOCUMENT_RUNS.with(|runs| {
+            let runs = runs.borrow();
+            assert!(runs.iter().any(|run| run.font.weight.0 == 600.));
+            assert!(
+                runs.iter()
+                    .any(|run| run.font.style == gpui::FontStyle::Italic)
+            );
+            assert!(runs.iter().any(|run| run.font.family == a.code_family()));
+            assert!(runs.iter().all(|run| run.background_color.is_none()));
+            assert!(
+                runs.iter()
+                    .any(|run| run.color == color(a.theme.color.hover_link))
+            );
+        });
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn a_card_taller_than_the_limit_scrolls_under_the_pointer(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model(&"paragraph\n\n".repeat(100), false);
+    let card = h.v.debug_bounds("diagnostic-hover").unwrap();
+    let a = ThemeAdapter::new(Appearance::Dark);
+    assert!(f32::from(card.size.height) <= a.scales.metric.hovercard_max_height);
+    let maximum = h
+        .owner
+        .read_with(&h.v, |view, _| view.hover_scroll.max_offset().y);
+    assert!(maximum > length(0.));
+    let before = h
+        .owner
+        .read_with(&h.v, |view, _| view.hover_scroll.offset().y);
+    h.v.simulate_event(gpui::ScrollWheelEvent {
+        source: Default::default(),
+        position: card.center(),
+        delta: gpui::ScrollDelta::Pixels(point(length(0.), length(-60.))),
+        modifiers: Modifiers::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    h.v.run_until_parked();
+    let after = h
+        .owner
+        .read_with(&h.v, |view, _| view.hover_scroll.offset().y);
+    assert!(after < before);
+    assert!(h.shown());
+    h.v.update(|window, app| {
+        let a = app.global::<ThemeAdapter>();
+        assert!(
+            window
+                .painted_quads()
+                .iter()
+                .any(|q| q.background == color(a.theme.color.scrollbar_thumb).into())
+        );
+    });
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_failed_request_leaves_the_card_as_it_was(cx: &mut TestAppContext) {
+    for mode in ["error", "timeout"] {
+        let mut h = Harness::new(cx, "word other", true);
+        std::fs::write(h.fixture.log.with_extension("jsonl.mode"), mode).unwrap();
+        h.owner.update(&mut h.v, |view, cx| {
+            view.documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap()
+                .diagnostics
+                .entries = Arc::new(vec![diagnostic_entry()]);
+            cx.notify();
+        });
+        h.v.run_until_parked();
+        let before = crate::hover::FAILED_REQUESTS.with(|count| count.get());
+        h.point(1..2, true);
+        h.until(|_| crate::hover::FAILED_REQUESTS.with(|count| count.get()) > before);
+        assert!(h.shown(), "{mode}");
+        assert!(!h.docs(), "{mode}");
+        h.owner.read_with(&h.v, |view, _| {
+            assert_eq!(
+                view.diagnostic_hover.visible().unwrap().diagnostic,
+                diagnostic_entry()
+            );
+        });
+        // A closed UI reply is the same completion boundary, without a server-stop event.
+        let (reply, incoming) = tokio::sync::oneshot::channel();
+        drop(reply);
+        let closed = runtime().block_on(incoming);
+        assert!(crate::hover::hover_answer(closed, false).is_none());
+        assert!(h.shown());
+        h.shutdown();
+    }
+}

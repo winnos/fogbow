@@ -181,32 +181,56 @@ pub struct Target {
 #[derive(Default)]
 pub struct Hover {
     target: Option<Target>,
+    word: Option<super::hover::WordKey>,
+    caret_anchored: bool,
     since: u64,
     left: Option<u64>,
     visible: bool,
 }
 impl Hover {
     pub fn point(&mut self, target: Option<Target>, over_card: bool, now: u64) -> bool {
+        self.point_at(target, None, over_card, now)
+    }
+    pub fn point_at(
+        &mut self,
+        target: Option<Target>,
+        word: Option<super::hover::WordKey>,
+        over_card: bool,
+        now: u64,
+    ) -> bool {
+        if self.caret_anchored {
+            return false;
+        }
         if over_card && self.visible {
             self.left = None;
             return false;
         }
-        if let Some(target) = target {
-            let same = self.target.as_ref().is_some_and(|old| {
-                old.document == target.document
-                    && old.version == target.version
-                    && old.diagnostic == target.diagnostic
-                    && old.related == target.related
-            });
+        if target.is_some() || word.is_some() {
+            let same_word = word.is_some() && self.word == word;
+            let same_target = match (&self.target, &target) {
+                (Some(old), Some(target)) => {
+                    old.document == target.document
+                        && old.version == target.version
+                        && old.diagnostic == target.diagnostic
+                        && old.related == target.related
+                }
+                (None, None) => true,
+                (Some(_), None) => same_word,
+                _ => false,
+            };
+            let same = same_target && self.word == word;
             if !same {
                 self.since = now;
                 self.visible = false;
             }
             let schedule = !same;
-            self.target = Some(target);
+            if target.is_some() || !same_word {
+                self.target = target;
+            }
+            self.word = word;
             self.left = None;
             return schedule;
-        } else if self.target.is_some() && self.left.is_none() {
+        } else if (self.target.is_some() || self.word.is_some()) && self.left.is_none() {
             self.left = Some(now);
             return true;
         }
@@ -219,7 +243,7 @@ impl Hover {
         {
             self.hide();
         } else if self.left.is_none()
-            && self.target.is_some()
+            && (self.target.is_some() || self.word.is_some())
             && now.saturating_sub(self.since) >= delay
         {
             self.visible = true;
@@ -233,6 +257,40 @@ impl Hover {
     }
     pub fn visible(&self) -> Option<&Target> {
         self.target.as_ref().filter(|_| self.visible)
+    }
+    pub fn shown(&self) -> bool {
+        self.visible
+    }
+    pub fn word(&self) -> Option<&super::hover::WordKey> {
+        self.word.as_ref()
+    }
+    pub fn caret_anchored(&self) -> bool {
+        self.caret_anchored
+    }
+    pub fn show_at_caret(
+        &mut self,
+        target: Option<Target>,
+        word: Option<super::hover::WordKey>,
+        now: u64,
+    ) {
+        self.hide();
+        self.target = target;
+        self.word = word;
+        self.since = now;
+        self.visible = true;
+        self.caret_anchored = true;
+    }
+    pub fn remove_word(&mut self) {
+        self.word = None;
+        if self.target.is_none() {
+            self.hide();
+        }
+    }
+    pub fn remove_target(&mut self) {
+        self.target = None;
+        if self.word.is_none() {
+            self.hide();
+        }
     }
 }
 pub fn place_hover(

@@ -8,7 +8,8 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
 use gpui::{prelude::*, *};
-use std::{cell::Cell, rc::Rc, time::Duration};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
+use std::{cell::Cell, rc::Rc};
 
 impl Foundation {
     pub(crate) fn receive_diagnostics(
@@ -45,6 +46,20 @@ impl Foundation {
             })
         });
 
+        if let Some(word) = self.diagnostic_hover.word() {
+            let valid = self.dialog.is_none()
+                && self.menu.is_none()
+                && self.popup.is_none()
+                && self.composition().is_none()
+                && self.documents.active().is_some_and(|doc| {
+                    doc.id == word.document
+                        && doc.version == word.version
+                        && doc.selections == word.selections
+                });
+            if !valid {
+                self.diagnostic_hover.hide();
+            }
+        }
         if let Some(target) = self.diagnostic_hover.target() {
             let valid = self.dialog.is_none()
                 && self.menu.is_none()
@@ -59,7 +74,7 @@ impl Foundation {
                             .all(|d| doc.diagnostics.entries.contains(d))
                 });
             if !valid {
-                self.diagnostic_hover.hide();
+                self.diagnostic_hover.remove_target();
             }
         }
     }
@@ -68,8 +83,17 @@ impl Foundation {
             self.diagnostic_hover.hide();
             return;
         }
-        let target = self
-            .diagnostic_targets
+        let target = self.diagnostic_target_at(x, y);
+        let over_card = self.diagnostic_hover.visible().is_some()
+            && self.diagnostic_card_bounds.get().contains(x, y);
+        let now = self.input.epoch.elapsed().as_millis() as u64;
+        if !self.diagnostic_hover.point(target, over_card, now) {
+            return;
+        }
+        self.schedule_hover_tick(cx);
+    }
+    pub(crate) fn diagnostic_target_at(&self, x: f32, y: f32) -> Option<Target> {
+        self.diagnostic_targets
             .iter()
             .filter(|t| t.bounds.contains(x, y))
             .min_by_key(|t| t.diagnostic.severity)
@@ -82,49 +106,11 @@ impl Foundation {
                     .map(|t| t.diagnostic.clone())
                     .collect();
                 target
-            });
-        let over_card = self.diagnostic_hover.visible().is_some()
-            && self.diagnostic_card_bounds.get().contains(x, y);
-        let now = self.input.epoch.elapsed().as_millis() as u64;
-        if !self.diagnostic_hover.point(target, over_card, now) {
-            return;
-        }
-        let delay = cx
-            .global::<ThemeAdapter>()
-            .scales
-            .motion
-            .hover_card_delay_ms as u64;
-        let hide = cx.global::<ThemeAdapter>().scales.motion.hover_ms as u64;
-        self.diagnostic_hover.tick(now, delay, hide);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(hide))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.diagnostic_hover.tick(
-                    this.input.epoch.elapsed().as_millis() as u64,
-                    delay,
-                    hide,
-                );
-                cx.notify();
-            });
-            cx.background_executor()
-                .timer(Duration::from_millis(delay.saturating_sub(hide)))
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.diagnostic_hover.tick(
-                    this.input.epoch.elapsed().as_millis() as u64,
-                    delay,
-                    hide,
-                );
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+            })
     }
     pub fn diagnostic_hover_visible(&self) -> bool {
         self.diagnostic_hover.visible().is_some()
+            || (self.diagnostic_hover.shown() && self.hover_documentation.documentation.is_some())
     }
     pub fn active_diagnostic_codes(&self) -> Vec<String> {
         self.documents
@@ -157,17 +143,24 @@ impl Foundation {
     pub(crate) fn render_diagnostic_hover(
         &self,
         a: &ThemeAdapter,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<HoverLayer> {
-        let target = self.diagnostic_hover.visible()?;
+        let target = self.diagnostic_hover.visible();
+        let documentation = self.documentation_section(a, cx);
+        if target.is_none() && documentation.is_none() {
+            return None;
+        }
+        let anchor = target
+            .map(|t| t.bounds)
+            .or_else(|| self.hover_word_bounds(window, cx))?;
         let s = &a.scales;
         let mut panel = div()
             .id("diagnostic-hover")
             .debug_selector(|| "diagnostic-hover".into())
             .occlude()
             .on_hover(cx.listener(|this, _, window, cx| {
-                let position = window.mouse_position();
-                this.hover_diagnostic_at(position.x.into(), position.y.into(), cx);
+                this.hover_at(window.mouse_position(), window, cx);
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -186,7 +179,10 @@ impl Foundation {
             .flex()
             .flex_col()
             .gap(length(s.space.step_1));
-        for d in std::iter::once(&target.diagnostic).chain(&target.related) {
+        for d in target
+            .into_iter()
+            .flat_map(|target| std::iter::once(&target.diagnostic).chain(&target.related))
+        {
             panel = panel.child(
                 div()
                     .debug_selector({
@@ -243,8 +239,48 @@ impl Foundation {
                 panel = panel.child(row);
             }
         }
+        if let Some(documentation) = documentation {
+            if target.is_some() {
+                panel = panel.child(
+                    crate::hover::separator(a).debug_selector(|| "hover-section-separator".into()),
+                );
+            }
+            panel = panel.child(documentation);
+        }
+        let panel = div()
+            .id("hover-scroll-frame")
+            .relative()
+            .max_w(length(s.metric.hovercard_max_width))
+            .child(
+                panel
+                    .max_h(length(s.metric.hovercard_max_height))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.hover_scroll),
+            )
+            .child(
+                Scrollbar::vertical(&self.hover_scroll)
+                    .mode(ScrollbarMode::Always)
+                    .styles(|style| {
+                        style
+                            .track(|style| {
+                                style
+                                    .width(length(s.metric.scrollbar_width))
+                                    .bg(crate::theme_adapter::no_fill())
+                                    .border_color(crate::theme_adapter::no_fill())
+                            })
+                            .thumb(|style| {
+                                style
+                                    .width(length(
+                                        s.metric.scrollbar_width - s.metric.scrollbar_inset,
+                                    ))
+                                    .inset(length(s.metric.scrollbar_inset))
+                                    .radius(length(s.radius.full))
+                                    .bg(color(a.theme.color.scrollbar_thumb))
+                            })
+                    }),
+            );
         Some(HoverLayer {
-            target: target.clone(),
+            anchor,
             bounds: self.diagnostic_card_bounds.clone(),
             child: panel.into_any_element(),
             offset: s.space.step_3,
@@ -254,7 +290,7 @@ impl Foundation {
     }
 }
 pub(crate) struct HoverLayer {
-    target: Target,
+    anchor: Rect,
     bounds: Rc<Cell<Rect>>,
     child: AnyElement,
     offset: f32,
@@ -308,7 +344,7 @@ impl Element for HoverLayer {
         let bounds = window.layout_bounds(*child);
         let viewport = window.viewport_size();
         let [x, y] = place_hover(
-            self.target.bounds,
+            self.anchor,
             [bounds.size.width.into(), bounds.size.height.into()],
             [viewport.width.into(), viewport.height.into()],
             self.offset,

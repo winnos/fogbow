@@ -28,6 +28,9 @@ mod input;
 
 mod diagnostics;
 mod history;
+mod hover;
+#[cfg(test)]
+mod hover_tests;
 mod ime;
 mod lsp;
 mod navigation;

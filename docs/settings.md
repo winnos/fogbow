@@ -34,6 +34,7 @@ use their defaults. For example:
 
 | Setting | Default | Allowed values |
 |---|---|---|
+| `editor.hover.enabled` | `true` | Boolean; show documentation when the pointer rests on a symbol |
 | `theme` | `"system"` | `"system"`, `"light"`, or `"dark"` |
 | `editor.fontFamily` | `"IBM Plex Mono"` | Font family string; unavailable fonts fall back to bundled IBM Plex Mono |
 | `editor.fontSize` | `13` | Integer from 10 through 32, in pixels |
