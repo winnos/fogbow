@@ -590,7 +590,7 @@ fn enabled_rule_table() {
             .filter(|spec| spec.is_built())
             .map(|spec| spec.id)
             .collect::<HashSet<_>>(),
-        live
+        live.union(&HashSet::from([ShowHover])).copied().collect()
     );
     for (context, expected) in cases {
         for spec in ACTIONS {
@@ -756,6 +756,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Forward,
         GoToDefinition,
         RestartLanguageServer,
+        ShowHover,
         GoToFile,
         GoToLine,
         RecentFiles,

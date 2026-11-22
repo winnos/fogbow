@@ -252,6 +252,11 @@ impl Hover {
     pub fn hide(&mut self) {
         *self = Self::default();
     }
+    pub fn hide_on_scroll(&mut self) {
+        if !self.caret_anchored {
+            self.hide();
+        }
+    }
     pub fn target(&self) -> Option<&Target> {
         self.target.as_ref()
     }

@@ -245,6 +245,9 @@ fn forward(c: &ActionContext) -> bool {
 fn definition(c: &ActionContext) -> bool {
     active(c) && c.server_ready && !c.large_file
 }
+fn hover_command(c: &ActionContext) -> bool {
+    caret_plain(c) && c.server_ready && c.can_hover && c.selection_count == 1
+}
 fn restart_server(c: &ActionContext) -> bool {
     c.server_restartable
 }

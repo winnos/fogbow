@@ -320,7 +320,7 @@ impl Foundation {
         }
     }
     pub fn scroll_editor(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
-        self.diagnostic_hover.hide();
+        self.diagnostic_hover.hide_on_scroll();
         if let Some(doc) = self.documents.active() {
             doc.viewport.borrow_mut().scroll_to(x, y);
             cx.notify();
@@ -1287,7 +1287,7 @@ impl Element for EditorElement {
                     if this.dialog.is_some() || this.menu.is_some() {
                         return;
                     }
-                    this.diagnostic_hover.hide();
+                    this.diagnostic_hover.hide_on_scroll();
                     if let Some(doc) = this.documents.active() {
                         let mut v = doc.viewport.borrow_mut();
                         let (x, y) = (v.x - f32::from(delta.x), v.y - f32::from(delta.y));

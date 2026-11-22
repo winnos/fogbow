@@ -57,6 +57,64 @@ pub(crate) fn open_link(url: &str, cx: &mut App) {
 }
 
 impl Foundation {
+    pub fn show_hover(&mut self, cx: &mut Context<Self>) -> bool {
+        if !crate::state::actions::ActionId::ShowHover
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return false;
+        }
+        self.flush_pending_command(cx);
+        let doc = self.documents.active().unwrap();
+        let byte = doc.selections.selections[0].head;
+        let word = WordKey {
+            document: doc.id,
+            version: doc.version,
+            range: byte..byte,
+            selections: doc.selections.clone(),
+        };
+        let mut diagnostics = doc
+            .diagnostics
+            .entries
+            .iter()
+            .filter(|d| d.range.contains(&byte) || (d.range.is_empty() && d.range.start == byte))
+            .cloned()
+            .collect::<Vec<_>>();
+        diagnostics.sort_by_key(|d| d.severity);
+        let target = if diagnostics.is_empty() {
+            None
+        } else {
+            Some(crate::state::diagnostics::Target {
+                document: doc.id,
+                version: doc.version,
+                diagnostic: diagnostics.remove(0),
+                related: diagnostics,
+                bounds: Rect::default(),
+            })
+        };
+        self.hover_request = None;
+        self.hover_documentation.clear();
+        self.diagnostic_hover.show_at_caret(
+            target,
+            Some(word.clone()),
+            self.input.epoch.elapsed().as_millis() as u64,
+        );
+        self.tooltips.hide_on_input();
+        self.request_hover(word, true, cx);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn hover_editor_area(&self) -> Option<Rect> {
+        let doc = self.documents.active()?;
+        let (_, area) = self.input.bounds.filter(|(id, _)| *id == doc.id)?;
+        Some(Rect {
+            x: area.origin.x.into(),
+            y: area.origin.y.into(),
+            width: area.size.width.into(),
+            height: area.size.height.into(),
+        })
+    }
     pub(crate) fn hover_word_at(
         &self,
         position: Point<Pixels>,
@@ -204,12 +262,31 @@ impl Foundation {
             self.diagnostic_hover.hide();
         }
         self.hover_window_active = active;
+        if self.diagnostic_hover.caret_anchored() {
+            let visible = self
+                .hover_word_bounds(window, cx)
+                .zip(self.hover_editor_area())
+                .is_some_and(|(anchor, area)| {
+                    crate::state::anchored::place(
+                        anchor,
+                        [0., 0.],
+                        area,
+                        crate::state::anchored::Side::Below,
+                        cx.global::<ThemeAdapter>().scales.metric.anchored_gap,
+                        cx.global::<ThemeAdapter>().scales.space.step_2,
+                    )
+                    .is_some()
+                });
+            if !visible {
+                self.diagnostic_hover.hide();
+            }
+        }
         let word = self.diagnostic_hover.word().cloned();
         if self.hover_documentation.requested != word {
             self.hover_request = None;
             self.hover_documentation.clear();
         }
-        if !self.settings.hover_enabled {
+        if !self.settings.hover_enabled && !self.diagnostic_hover.caret_anchored() {
             self.hover_request = None;
             self.hover_documentation.clear();
         }
@@ -233,7 +310,7 @@ impl Foundation {
             }
         }
         if !self.diagnostic_hover.shown()
-            || !self.settings.hover_enabled
+            || (!self.settings.hover_enabled && !self.diagnostic_hover.caret_anchored())
             || self.hover_documentation.requested.as_ref() == Some(&key)
             || self.composition().is_some()
             || self

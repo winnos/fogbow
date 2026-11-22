@@ -145,16 +145,43 @@ impl Foundation {
         a: &ThemeAdapter,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Option<HoverLayer> {
+    ) -> Option<AnyElement> {
         let target = self.diagnostic_hover.visible();
         let documentation = self.documentation_section(a, cx);
         if target.is_none() && documentation.is_none() {
             return None;
         }
-        let anchor = target
-            .map(|t| t.bounds)
-            .or_else(|| self.hover_word_bounds(window, cx))?;
+        let caret = self.diagnostic_hover.caret_anchored();
+        let anchor = if caret {
+            self.hover_word_bounds(window, cx)?
+        } else {
+            target
+                .map(|t| t.bounds)
+                .or_else(|| self.hover_word_bounds(window, cx))?
+        };
         let s = &a.scales;
+        let area = self.hover_editor_area()?;
+        let max_height = if caret {
+            use crate::state::anchored::{Side, room};
+            s.metric.hovercard_max_height.min(
+                room(
+                    anchor,
+                    area,
+                    Side::Above,
+                    s.metric.anchored_gap,
+                    s.space.step_2,
+                )
+                .max(room(
+                    anchor,
+                    area,
+                    Side::Below,
+                    s.metric.anchored_gap,
+                    s.space.step_2,
+                )),
+            )
+        } else {
+            s.metric.hovercard_max_height
+        };
         let mut panel = div()
             .id("diagnostic-hover")
             .debug_selector(|| "diagnostic-hover".into())
@@ -251,9 +278,16 @@ impl Foundation {
             .id("hover-scroll-frame")
             .relative()
             .max_w(length(s.metric.hovercard_max_width))
+            .when(caret, |el| {
+                el.w(length(
+                    s.metric
+                        .hovercard_max_width
+                        .min((area.width - s.space.step_2 * 2.).max(0.)),
+                ))
+            })
             .child(
                 panel
-                    .max_h(length(s.metric.hovercard_max_height))
+                    .max_h(length(max_height))
                     .overflow_y_scroll()
                     .track_scroll(&self.hover_scroll),
             )
@@ -279,14 +313,31 @@ impl Foundation {
                             })
                     }),
             );
-        Some(HoverLayer {
-            anchor,
-            bounds: self.diagnostic_card_bounds.clone(),
-            child: panel.into_any_element(),
-            offset: s.space.step_3,
-            gap: s.space.step_1,
-            margin: s.space.step_2,
-        })
+        if caret {
+            return Some(
+                crate::anchored::AnchoredLayer {
+                    anchor,
+                    area,
+                    prefer: crate::state::anchored::Side::Below,
+                    gap: s.metric.anchored_gap,
+                    margin: s.space.step_2,
+                    bounds: self.diagnostic_card_bounds.clone(),
+                    child: panel.into_any_element(),
+                }
+                .into_any_element(),
+            );
+        }
+        Some(
+            HoverLayer {
+                anchor,
+                bounds: self.diagnostic_card_bounds.clone(),
+                child: panel.into_any_element(),
+                offset: s.space.step_3,
+                gap: s.space.step_1,
+                margin: s.space.step_2,
+            }
+            .into_any_element(),
+        )
     }
 }
 pub(crate) struct HoverLayer {

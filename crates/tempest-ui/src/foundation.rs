@@ -1469,6 +1469,7 @@ impl Render for Foundation {
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let hover_was_shown = this.diagnostic_hover.shown();
                 this.tooltips.hide_on_input();
                 this.diagnostic_hover.hide();
                 cx.notify();
@@ -1486,6 +1487,13 @@ impl Render for Foundation {
                     ) {
                         this.respond_dialog(choice, cx);
                     }
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.composition().is_none()
+                    && hover_was_shown
+                {
                     cx.stop_propagation();
                     return;
                 }

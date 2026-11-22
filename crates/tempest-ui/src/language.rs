@@ -18,6 +18,7 @@ macro_rules! language_actions {
 }
 language_actions! {
     RestartLanguageServer => restart_language_server,
+    ShowHover => show_hover,
 }
 
 #[cfg(test)]
