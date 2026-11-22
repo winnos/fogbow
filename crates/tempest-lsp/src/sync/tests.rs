@@ -21,6 +21,7 @@ fn connection(encoding: Encoding, generation: u64) -> (Connection, FakeServer) {
     (
         Connection {
             router,
+            capabilities: std::sync::Arc::default(),
             encoding,
             generation,
             process_id: 0,

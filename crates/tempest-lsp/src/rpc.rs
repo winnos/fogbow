@@ -22,6 +22,7 @@ pub struct ResponseError {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
+    Unsupported,
     Closed,
     Transport(String),
     Protocol(String),

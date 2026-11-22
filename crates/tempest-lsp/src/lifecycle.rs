@@ -1,5 +1,6 @@
 //! A single stdio server, with one crash restart and explicit shutdown.
 use crate::{
+    capabilities::{self, ServerCapabilities},
     discovery::{Discovery, Found},
     rpc::{self, Router, TraceRecord, TraceSink},
 };
@@ -86,6 +87,7 @@ pub fn memory_limit(value: Option<&str>) -> u32 {
 pub struct Connection {
     pub router: Router,
     pub encoding: Encoding,
+    pub capabilities: Arc<ServerCapabilities>,
     pub generation: u64,
     pub process_id: u32,
 }
@@ -155,15 +157,7 @@ fn initialize_params(options: &Options, found: &Found) -> Value {
     }
     json!({
         "processId": std::process::id(), "rootUri": options.root_uri,
-        "capabilities": {
-            "general": {"positionEncodings":["utf-8","utf-16"]},
-            "textDocument": {
-                "synchronization":{"didSave":true},
-                "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1]}},
-                "definition":{"linkSupport":true}
-            },
-            "window":{"workDoneProgress":true}
-        },
+        "capabilities": capabilities::client(),
         "initializationOptions":init
     })
 }
@@ -171,7 +165,7 @@ async fn handshake(
     router: &Router,
     options: &Options,
     found: &Found,
-) -> Result<Encoding, rpc::Error> {
+) -> Result<(Encoding, ServerCapabilities), rpc::Error> {
     let result = router
         .request("initialize", initialize_params(options, found))
         .await?;
@@ -188,7 +182,7 @@ async fn handshake(
         }
     };
     router.notify("initialized", json!({})).await?;
-    Ok(encoding)
+    Ok((encoding, ServerCapabilities::parse(&result["capabilities"])))
 }
 struct Transport {
     router: Router,
@@ -321,7 +315,7 @@ async fn supervise(
             }),
         };
         let protocol = async {
-            let encoding = handshake(&router, &options, &found).await?;
+            let (encoding, capabilities) = handshake(&router, &options, &found).await?;
             if let Some(forced) = &found.forced_tsserver_path {
                 let expected = std::fs::read(
                     forced
@@ -365,6 +359,7 @@ async fn supervise(
             *connection.lock().unwrap() = Some(Connection {
                 router: router.clone(),
                 encoding,
+                capabilities: Arc::new(capabilities),
                 generation,
                 process_id,
             });

@@ -1,3 +1,4 @@
+pub mod capabilities;
 pub mod definition;
 pub mod diagnostics;
 pub mod discovery;

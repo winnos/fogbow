@@ -40,7 +40,7 @@ async fn handshake_with(capabilities: Value) -> Encoding {
         );
         peer
     });
-    let encoding = handshake(&router, &options(Path::new("/test")), &found())
+    let (encoding, _) = handshake(&router, &options(Path::new("/test")), &found())
         .await
         .unwrap();
     task.await.unwrap();
@@ -62,7 +62,7 @@ fn handshake_uses_utf8_when_server_picks_it() {
     });
 }
 #[test]
-fn initialize_advertises_only_the_minimal_capabilities() {
+fn initialize_advertises_exactly_the_supported_capabilities() {
     assert_eq!(
         initialize_params(&options(Path::new("/test")), &found())["capabilities"],
         json!({
@@ -70,8 +70,22 @@ fn initialize_advertises_only_the_minimal_capabilities() {
             "textDocument":{
                 "synchronization":{"didSave":true},
                 "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1]}},
-                "definition":{"linkSupport":true}
+                "definition":{"linkSupport":true},
+                "hover":{"contentFormat":["markdown","plaintext"]},
+                "signatureHelp":{
+                    "signatureInformation":{
+                        "documentationFormat":["markdown","plaintext"],
+                        "parameterInformation":{"labelOffsetSupport":true},
+                        "activeParameterSupport":true
+                    },
+                    "contextSupport":true
+                },
+                "typeDefinition":{"linkSupport":true},
+                "implementation":{"linkSupport":true},
+                "documentHighlight":{},
+                "documentSymbol":{"hierarchicalDocumentSymbolSupport":true}
             },
+            "workspace":{"symbol":{}},
             "window":{"workDoneProgress":true}
         })
     );
@@ -737,5 +751,24 @@ fn server_cleanup_kills_descendants_on_drop_shutdown_and_restart() {
                 "descendants survived {action}: {survivors:?}"
             );
         }
+    });
+}
+
+#[test]
+fn ready_connection_carries_the_server_capabilities() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let peer = process_peer(root.path(), "silent", false);
+        let script = std::fs::read_to_string(&peer.command).unwrap().replace(
+            "caps = {} if config['encoding'] == 'silent' else {'positionEncoding':config['encoding']}",
+            "caps = {'hoverProvider': True}",
+        );
+        std::fs::write(&peer.command, script).unwrap();
+        let (mut server, mut events) = Server::start(Discovery::Found(peer), options(root.path()));
+        ready(&mut events, server.id(), 1).await;
+        let capabilities = server.connection().unwrap().capabilities;
+        assert!(capabilities.hover);
+        assert!(!capabilities.implementation);
+        server.shutdown().await;
     });
 }
