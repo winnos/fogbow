@@ -96,6 +96,7 @@ pub struct Foundation {
     pub(crate) navigation: crate::state::navigation::Navigation,
     pub(crate) lsp_environment: crate::state::lsp::Environment,
     pub(crate) lsp_shutdown_started: bool,
+    pub(crate) lsp_epoch: u64,
     pub(crate) lsp_session: Option<crate::state::lsp::Session>,
     pub(crate) lsp_status: crate::state::lsp::Status,
     pub(crate) lsp_attached: std::collections::HashMap<
@@ -183,6 +184,7 @@ impl Foundation {
             diagnostic_card_bounds: Default::default(),
             lsp_session: None,
             lsp_shutdown_started: false,
+            lsp_epoch: 0,
             lsp_status: Default::default(),
             lsp_attached: Default::default(),
             lsp_versions: Default::default(),
@@ -1001,6 +1003,19 @@ impl Foundation {
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             ..Default::default()
         };
+        if let Some(connection) = &self.lsp_status.connection {
+            let capabilities = &connection.capabilities;
+            context.can_hover = capabilities.hover;
+            context.can_signature = capabilities.signature_help.is_some();
+            context.can_type_definition = capabilities.type_definition;
+            context.can_implementation = capabilities.implementation;
+            context.can_document_symbols = capabilities.document_symbol;
+            context.can_workspace_symbols = capabilities.workspace_symbol;
+        }
+        context.has_problems = self
+            .documents
+            .active()
+            .is_some_and(|doc| !doc.diagnostics.entries.is_empty());
         crate::state::find::line_action_context(&mut context, self.text_target());
         context
     }
@@ -1070,6 +1085,7 @@ impl Render for Foundation {
         self.sync_navigation_history();
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
+        self.sync_language_features(window, cx);
         if self.dialog.is_some() && self.popup.is_some() {
             self.close_popup(window, cx);
         }

@@ -478,3 +478,111 @@ fn wait_owner(
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+#[gpui::test]
+fn events_of_a_superseded_session_are_ignored(cx: &mut TestAppContext) {
+    use crate::state::lsp::Event;
+    use tempest_lsp::lifecycle::{ServerId, State};
+    let fixture = Fixture::new(false);
+    let path = fixture.root.join("epoch.ts");
+    std::fs::write(&path, "const x = 1;").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(path, cx);
+        view.respond_dialog(Choice::Trust, cx);
+    });
+    wait_owner(&owner, &mut v, |view| {
+        view.language_server_ready()
+            && !view
+                .documents
+                .active()
+                .unwrap()
+                .diagnostics
+                .entries
+                .is_empty()
+    });
+    owner.update(&mut v, |view, cx| {
+        let epoch = view.lsp_epoch;
+        let doc = view.documents.active().unwrap();
+        let key = doc.key().unwrap().clone();
+        let buffer = doc.buffer.as_ref().unwrap().snapshot();
+        let local = doc.version;
+        let connection = view.lsp_status.connection.clone().unwrap();
+        let server = view.lsp_status.server.unwrap();
+        view.lsp_epoch += 1;
+        view.documents.get_mut(view.documents.active.unwrap()).unwrap().diagnostics.entries = Default::default();
+        view.receive_language_event(epoch, Event::State {server: ServerId(999),state: State::Stopped("old session".into()), connection: None}, cx);
+        assert!(view.language_server_ready());
+        assert_eq!(view.lsp_status.server,Some(server));
+        let batch = tempest_lsp::diagnostics::Batch {server, uri:tempest_lsp::sync::key_to_uri(&key).unwrap(), version:None, diagnostics:vec![serde_json::from_value(serde_json::json!({"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"message":"old session"})).unwrap()]};
+        view.receive_language_event(epoch,Event::Diagnostics {batch,key,local,buffer,encoding:connection.encoding},cx);
+        assert!(view.documents.active().unwrap().diagnostics.entries.is_empty());
+    });
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn capability_fields_follow_the_connection(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    let path = fixture.root.join("capabilities.ts");
+    std::fs::write(&path, "const x=1;").unwrap();
+    let (owner, mut v) = setup(cx, &fixture);
+    owner.update(&mut v, |view, cx| {
+        view.open_document(path, cx);
+        view.respond_dialog(Choice::Trust, cx);
+    });
+    wait_owner(&owner, &mut v, |view| view.language_server_ready());
+    owner.update(&mut v, |view, _| {
+        for supported in [true, false] {
+            let c = std::sync::Arc::make_mut(
+                &mut view.lsp_status.connection.as_mut().unwrap().capabilities,
+            );
+            c.hover = supported;
+            c.type_definition = supported;
+            c.implementation = supported;
+            c.document_symbol = supported;
+            c.workspace_symbol = supported;
+            c.signature_help = supported.then(|| tempest_lsp::capabilities::SignatureOptions {
+                trigger: vec!['('],
+                retrigger: vec![','],
+            });
+            let context = view.action_context();
+            assert_eq!(
+                [
+                    context.can_hover,
+                    context.can_signature,
+                    context.can_type_definition,
+                    context.can_implementation,
+                    context.can_document_symbols,
+                    context.can_workspace_symbols
+                ],
+                [supported; 6]
+            );
+        }
+        view.lsp_status.connection = None;
+        let context = view.action_context();
+        assert_eq!(
+            [
+                context.can_hover,
+                context.can_signature,
+                context.can_type_definition,
+                context.can_implementation,
+                context.can_document_symbols,
+                context.can_workspace_symbols
+            ],
+            [false; 6]
+        );
+    });
+    shutdown(&owner, &mut v);
+}
+
+#[gpui::test]
+fn selection_notification_reaches_the_focused_window_once(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(true);
+    let (owner, mut v) = setup(cx, &fixture);
+    crate::language::SELECTION_NOTIFICATIONS.with(|count| count.set(0));
+    owner.update(&mut v, |view, cx| view.notify_selection_changed(cx));
+    v.run_until_parked();
+    crate::language::SELECTION_NOTIFICATIONS.with(|count| assert_eq!(count.get(), 1));
+    shutdown(&owner, &mut v);
+}

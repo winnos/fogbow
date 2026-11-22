@@ -18,11 +18,39 @@ fn ready() -> ActionContext {
         can_go_to_edit: true,
         can_go_forward: true,
         server_ready: true,
+        can_hover: true,
+        can_signature: true,
+        can_type_definition: true,
+        can_implementation: true,
+        can_document_symbols: true,
+        can_workspace_symbols: true,
+        has_problems: true,
+        server_restartable: true,
         dirty_count: 2,
         tab_count: 2,
         project_visible: true,
         ..Default::default()
     }
+}
+
+#[test]
+fn language_fields_default_to_false_and_survive_the_line_input_override() {
+    let flags = |c: ActionContext| {
+        [
+            c.can_hover,
+            c.can_signature,
+            c.can_type_definition,
+            c.can_implementation,
+            c.can_document_symbols,
+            c.can_workspace_symbols,
+            c.has_problems,
+            c.server_restartable,
+        ]
+    };
+    assert_eq!(flags(ActionContext::default()), [false; 8]);
+    let mut context = ready();
+    super::super::find::line_action_context(&mut context, Some(&Default::default()));
+    assert_eq!(flags(context), [true; 8]);
 }
 
 #[test]

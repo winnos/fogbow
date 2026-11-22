@@ -8,9 +8,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tempest_lsp::{
+    highlight, hover,
     lifecycle::{Connection, Encoding, Event as ServerEvent, Options, Server, ServerId, State},
+    locations,
     progress::Progress,
     rpc::{TraceRecord, TraceSink},
+    signature,
     sync::{Documents, uri_to_key},
 };
 use tempest_project::DocumentKey;
@@ -36,13 +39,80 @@ pub enum Command {
         generation: u64,
         reply: oneshot::Sender<Result<Option<DefinitionTarget>, tempest_lsp::rpc::Error>>,
     },
+    Request {
+        key: Option<DocumentKey>,
+        version: u64,
+        generation: u64,
+        query: Query,
+        reply: oneshot::Sender<Result<Answer, tempest_lsp::rpc::Error>>,
+    },
     Save(DocumentKey),
     Close(DocumentKey),
 }
+#[derive(Clone, Debug)]
 pub struct DefinitionTarget {
     pub key: DocumentKey,
     pub position: tempest_lsp::sync::Position,
     pub encoding: Encoding,
+}
+pub enum Query {
+    Locations {
+        kind: locations::Kind,
+        byte: usize,
+    },
+    Hover {
+        byte: usize,
+    },
+    Signature {
+        byte: usize,
+        trigger: signature::Trigger,
+        active: Option<Arc<signature::Help>>,
+    },
+    Highlights {
+        byte: usize,
+    },
+    DocumentSymbols,
+    WorkspaceSymbols {
+        text: String,
+    },
+}
+#[derive(Debug)]
+pub struct HoverAnswer {
+    pub contents: Vec<hover::Markup>,
+    pub range: Option<std::ops::Range<usize>>,
+}
+#[derive(Debug)]
+pub struct SymbolNode {
+    pub name: String,
+    pub detail: Option<String>,
+    pub kind: u32,
+    pub deprecated: bool,
+    pub range: std::ops::Range<usize>,
+    pub selection: std::ops::Range<usize>,
+    pub depth: u16,
+}
+#[derive(Debug)]
+pub struct SymbolTarget {
+    pub name: String,
+    pub kind: u32,
+    pub container: Option<String>,
+    pub target: DefinitionTarget,
+}
+#[derive(Debug)]
+pub enum Answer {
+    Locations(Vec<DefinitionTarget>),
+    Hover(Option<HoverAnswer>),
+    Signature(Option<signature::Help>),
+    Highlights(Vec<(std::ops::Range<usize>, highlight::Kind)>),
+    DocumentSymbols {
+        nodes: Vec<SymbolNode>,
+        truncated: bool,
+    },
+    WorkspaceSymbols {
+        rows: Vec<SymbolTarget>,
+        truncated: bool,
+    },
+    Stale,
 }
 pub enum Event {
     State {
@@ -73,10 +143,12 @@ pub struct Environment {
     pub path: OsString,
     pub log: Option<PathBuf>,
     pub memory_mb: u32,
+    pub request_timeout: std::time::Duration,
 }
 impl Default for Environment {
     fn default() -> Self {
         Self {
+            request_timeout: std::time::Duration::from_secs(10),
             path: std::env::var_os("PATH").unwrap_or_default(),
             log: std::env::var_os("TEMPEST_LSP_LOG").map(PathBuf::from),
             memory_mb: tempest_lsp::lifecycle::memory_limit(
@@ -250,6 +322,7 @@ async fn run(
                             && let Some(buffer) = documents.buffer(&key)
                         {
                             let position = connection.encoding.position(buffer, byte);
+                            let timeout = environment.request_timeout;
                             tokio::spawn(async move {
                                 let request = async {
                                     let uri = tempest_lsp::sync::key_to_uri(&key)?;
@@ -270,10 +343,7 @@ async fn run(
                                         .transpose()
                                 };
                                 let result = match select(
-                                    Box::pin(tokio::time::timeout(
-                                        std::time::Duration::from_secs(10),
-                                        request,
-                                    )),
+                                    Box::pin(tokio::time::timeout(timeout, request)),
                                     Box::pin(reply.closed()),
                                 )
                                 .await
@@ -290,6 +360,51 @@ async fn run(
                             });
                         } else {
                             let _ = reply.send(Ok(None));
+                        }
+                        Ok(())
+                    }
+                    Command::Request {
+                        key,
+                        version,
+                        generation,
+                        query,
+                        mut reply,
+                    } => {
+                        let connection = documents
+                            .connection()
+                            .filter(|c| c.generation == generation)
+                            .cloned();
+                        let snapshot = key.as_ref().and_then(|key| {
+                            (versions.get(key) == Some(&version))
+                                .then(|| documents.buffer(key).map(Buffer::snapshot))
+                                .flatten()
+                        });
+                        let workspace =
+                            matches!(query, Query::WorkspaceSymbols { .. }) && key.is_none();
+                        if let Some(connection) = connection
+                            && (workspace || snapshot.is_some())
+                        {
+                            let timeout = environment.request_timeout;
+                            tokio::spawn(async move {
+                                let request = request(connection, key, snapshot, query);
+                                let result = match select(
+                                    Box::pin(tokio::time::timeout(timeout, request)),
+                                    Box::pin(reply.closed()),
+                                )
+                                .await
+                                {
+                                    Either::Left((Ok(result), _)) => result,
+                                    Either::Left((Err(_), _)) => {
+                                        Err(tempest_lsp::rpc::Error::Protocol(
+                                            "Language request timed out".into(),
+                                        ))
+                                    }
+                                    Either::Right(_) => return,
+                                };
+                                let _ = reply.send(result);
+                            });
+                        } else {
+                            let _ = reply.send(Ok(Answer::Stale));
                         }
                         Ok(())
                     }
@@ -374,6 +489,134 @@ async fn run(
         }
     }
     server.shutdown().await;
+}
+
+fn byte_range(
+    buffer: &Buffer,
+    encoding: Encoding,
+    range: tempest_lsp::sync::Range,
+) -> std::ops::Range<usize> {
+    let start = encoding.byte(buffer, range.start);
+    start..encoding.byte(buffer, range.end).max(start)
+}
+async fn request(
+    connection: Connection,
+    key: Option<DocumentKey>,
+    buffer: Option<Buffer>,
+    query: Query,
+) -> Result<Answer, tempest_lsp::rpc::Error> {
+    let encoding = connection.encoding;
+    if let Query::WorkspaceSymbols { text } = query {
+        let symbols = tempest_lsp::symbols::workspace(connection, text).await?;
+        let truncated = symbols.len() > 500;
+        let rows = symbols
+            .into_iter()
+            .take(500)
+            .filter_map(|symbol| {
+                Some(SymbolTarget {
+                    name: symbol.name,
+                    kind: symbol.kind,
+                    container: symbol.container,
+                    target: DefinitionTarget {
+                        key: uri_to_key(&symbol.uri).ok()?,
+                        position: symbol.range.start,
+                        encoding,
+                    },
+                })
+            })
+            .collect();
+        return Ok(Answer::WorkspaceSymbols { rows, truncated });
+    }
+    let (Some(key), Some(buffer)) = (key, buffer) else {
+        return Ok(Answer::Stale);
+    };
+    let uri = tempest_lsp::sync::key_to_uri(&key)?;
+    let position = |byte| encoding.position(&buffer, byte);
+    Ok(match query {
+        Query::Locations { kind, byte } => Answer::Locations(
+            locations::request(connection, kind, uri, position(byte))
+                .await?
+                .into_iter()
+                .filter_map(|target| {
+                    Some(DefinitionTarget {
+                        key: uri_to_key(&target.uri).ok()?,
+                        position: target.range.start,
+                        encoding,
+                    })
+                })
+                .collect(),
+        ),
+        Query::Hover { byte } => Answer::Hover(
+            hover::request(connection, uri, position(byte))
+                .await?
+                .map(|hover| HoverAnswer {
+                    contents: hover.contents,
+                    range: hover
+                        .range
+                        .map(|range| byte_range(&buffer, encoding, range)),
+                }),
+        ),
+        Query::Signature {
+            byte,
+            trigger,
+            active,
+        } => Answer::Signature(
+            signature::request(connection, uri, position(byte), trigger, active.as_deref()).await?,
+        ),
+        Query::Highlights { byte } => {
+            let mut highlights = highlight::request(connection, uri, position(byte)).await?;
+            highlights.sort_by_key(|h| {
+                (
+                    h.range.start.line,
+                    h.range.start.character,
+                    h.range.end.line,
+                    h.range.end.character,
+                )
+            });
+            Answer::Highlights(
+                highlights
+                    .into_iter()
+                    .take(20_000)
+                    .map(|h| (byte_range(&buffer, encoding, h.range), h.kind))
+                    .collect(),
+            )
+        }
+        Query::DocumentSymbols => {
+            let mut roots = tempest_lsp::symbols::document(connection, uri).await?;
+            roots.sort_by_key(|s| (s.range.start.line, s.range.start.character));
+            let mut pending: Vec<_> = roots.into_iter().rev().map(|s| (s, 0u16)).collect();
+            let mut nodes = Vec::new();
+            while nodes.len() < 50_000 {
+                let Some((mut symbol, depth)) = pending.pop() else {
+                    break;
+                };
+                symbol
+                    .children
+                    .sort_by_key(|s| (s.range.start.line, s.range.start.character));
+                pending.extend(
+                    symbol
+                        .children
+                        .into_iter()
+                        .rev()
+                        .map(|s| (s, depth.saturating_add(1))),
+                );
+                nodes.push(SymbolNode {
+                    name: symbol.name,
+                    detail: symbol.detail,
+                    kind: symbol.kind,
+                    deprecated: symbol.deprecated,
+                    range: byte_range(&buffer, encoding, symbol.range),
+                    selection: byte_range(&buffer, encoding, symbol.selection_range),
+                    depth,
+                });
+            }
+            Answer::DocumentSymbols {
+                nodes,
+                truncated: !pending.is_empty(),
+            }
+        }
+        Query::WorkspaceSymbols { .. } => unreachable!(),
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

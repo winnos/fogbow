@@ -40,6 +40,7 @@ impl Fixture {
             path: bin.into_os_string(),
             log: Some(temp.path().join("trace.jsonl")),
             memory_mb: 768,
+            request_timeout: Duration::from_secs(2),
         };
         Self {
             temp,
@@ -380,5 +381,461 @@ fn stale_protocol_diagnostics_are_dropped_before_local_version_mapping() {
         session.shutdown().await;
         assert_eq!(message,"real framed diagnostic");
         assert_eq!(local,42);
+    });
+}
+
+fn request_fixture(capable: bool, response: Option<serde_json::Value>) -> Fixture {
+    let mut fixture = Fixture::new(false);
+    fixture.environment.log = None;
+    let command = fixture
+        .root
+        .join("node_modules/.bin/typescript-language-server");
+    let capabilities = if capable {
+        serde_json::json!({"hoverProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]}})
+    } else {
+        serde_json::json!({})
+    };
+    let response_path = fixture.temp.path().join("answer.json");
+    std::fs::write(&response_path, serde_json::to_vec(&response).unwrap()).unwrap();
+    let source = std::fs::read_to_string(&command).unwrap()
+        .replace("result=dict(capabilities={})", &format!("result=dict(capabilities=json.loads({:?}))", capabilities.to_string()))
+        .replace("    if method == 'shutdown':", &format!("    if method in ('textDocument/hover','textDocument/documentHighlight','textDocument/documentSymbol','workspace/symbol','textDocument/typeDefinition','textDocument/definition'):\n        with open({}) as answer: result = json.load(answer)\n        if result is not None: send(dict(id=message['id'], result=result))\n    if method == 'shutdown':", serde_json::to_string(&response_path).unwrap()));
+    std::fs::write(command, source).unwrap();
+    fixture
+}
+async fn open_request_session(fixture: &Fixture, text: &str) -> (Session, DocumentKey, u64) {
+    let path = fixture.root.join("request.ts");
+    std::fs::write(&path, text).unwrap();
+    let key = DocumentKey::new(path).unwrap();
+    let (session, mut events) =
+        Session::start(fixture.root.clone(), true, fixture.environment.clone());
+    session.send(Command::Open {
+        key: key.clone(),
+        language: "typescript".into(),
+        buffer: Buffer::new(text),
+        version: 7,
+    });
+    let generation = loop {
+        if let Event::State {
+            connection: Some(connection),
+            ..
+        } = next(&mut events).await
+        {
+            break connection.generation;
+        }
+    };
+    (session, key, generation)
+}
+async fn query(
+    session: &Session,
+    key: Option<DocumentKey>,
+    version: u64,
+    generation: u64,
+    query: Query,
+) -> Result<Answer, tempest_lsp::rpc::Error> {
+    let (reply, incoming) = oneshot::channel();
+    session.send(Command::Request {
+        key,
+        version,
+        generation,
+        query,
+        reply,
+    });
+    tokio::time::timeout(Duration::from_secs(5), incoming)
+        .await
+        .unwrap()
+        .unwrap()
+}
+fn protocol_range(start: usize, end: usize) -> serde_json::Value {
+    serde_json::json!({"start":{"line":0,"character":start},"end":{"line":0,"character":end}})
+}
+#[test]
+fn request_for_an_old_document_version_answers_stale() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, Some(serde_json::json!({"contents":"current"})));
+        let (session, key, generation) = open_request_session(&fixture, "ếx").await;
+        assert!(matches!(
+            query(
+                &session,
+                Some(key.clone()),
+                6,
+                generation,
+                Query::Hover { byte: 3 }
+            )
+            .await
+            .unwrap(),
+            Answer::Stale
+        ));
+        assert!(matches!(
+            query(&session, Some(key), 7, generation, Query::Hover { byte: 3 })
+                .await
+                .unwrap(),
+            Answer::Hover(Some(_))
+        ));
+        session.shutdown().await;
+        assert_eq!(
+            fixture
+                .messages()
+                .iter()
+                .filter(|m| m["method"] == "textDocument/hover")
+                .count(),
+            1
+        );
+    });
+}
+#[test]
+fn request_for_an_old_generation_answers_stale() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, Some(serde_json::json!({"contents":"current"})));
+        let (session, key, generation) = open_request_session(&fixture, "x").await;
+        assert!(matches!(
+            query(
+                &session,
+                Some(key),
+                7,
+                generation + 1,
+                Query::Hover { byte: 0 }
+            )
+            .await
+            .unwrap(),
+            Answer::Stale
+        ));
+        session.shutdown().await;
+        assert!(
+            !fixture
+                .messages()
+                .iter()
+                .any(|m| m["method"] == "textDocument/hover")
+        );
+    });
+}
+#[test]
+fn request_without_the_capability_answers_unsupported_and_sends_nothing() {
+    runtime().block_on(async {
+        let fixture = request_fixture(false, Some(serde_json::json!({"contents":"unused"})));
+        let (session, key, generation) = open_request_session(&fixture, "x").await;
+        assert!(matches!(
+            query(&session, Some(key), 7, generation, Query::Hover { byte: 0 }).await,
+            Err(tempest_lsp::rpc::Error::Unsupported)
+        ));
+        session.shutdown().await;
+        assert!(
+            !fixture
+                .messages()
+                .iter()
+                .any(|m| m["method"] == "textDocument/hover")
+        );
+    });
+}
+#[test]
+fn hover_position_uses_the_synced_snapshot_and_encoding() {
+    runtime().block_on(async {
+        let fixture = request_fixture(
+            true,
+            Some(serde_json::json!({"contents":"doc","range":protocol_range(1,2)})),
+        );
+        let (session, key, generation) = open_request_session(&fixture, "ếx\n").await;
+        let Answer::Hover(Some(answer)) =
+            query(&session, Some(key), 7, generation, Query::Hover { byte: 3 })
+                .await
+                .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(answer.range, Some(3..4));
+        session.shutdown().await;
+        let messages = fixture.messages();
+        let message = messages
+            .iter()
+            .find(|m| m["method"] == "textDocument/hover")
+            .unwrap();
+        assert_eq!(
+            message["params"]["position"],
+            serde_json::json!({"line":0,"character":1})
+        );
+    });
+}
+#[test]
+fn highlight_ranges_come_back_as_bytes_on_character_boundaries() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, Some(serde_json::json!([{"range":protocol_range(1,2),"kind":3},{"range":protocol_range(3,4),"kind":2}])));
+        let (session, key, generation) = open_request_session(&fixture, "ế😀x").await;
+        let Answer::Highlights(answer) = query(&session, Some(key), 7, generation, Query::Highlights {byte:0}).await.unwrap() else {panic!()};
+        assert_eq!(answer, [(3..3, highlight::Kind::Write), (7..8, highlight::Kind::Read)]);
+        session.shutdown().await;
+    });
+}
+#[test]
+fn a_position_past_the_line_end_is_clamped() {
+    runtime().block_on(async {
+        for range in [
+            protocol_range(100, 999),
+            serde_json::json!({"start":{"line":99,"character":99},"end":{"line":0,"character":0}}),
+        ] {
+            let fixture = request_fixture(
+                true,
+                Some(serde_json::json!({"contents":"doc","range":range})),
+            );
+            let (session, key, generation) = open_request_session(&fixture, "ếx").await;
+            let Answer::Hover(Some(answer)) = query(
+                &session,
+                Some(key),
+                7,
+                generation,
+                Query::Hover { byte: 100 },
+            )
+            .await
+            .unwrap() else {
+                panic!()
+            };
+            assert_eq!(answer.range, Some(4..4));
+            session.shutdown().await;
+        }
+    });
+}
+#[test]
+fn highlights_are_sorted_then_cut_then_converted() {
+    runtime().block_on(async {
+        let response: Vec<_> = (0..20_001)
+            .rev()
+            .map(|i| serde_json::json!({"range":protocol_range(i,i+1)}))
+            .collect();
+        let fixture = request_fixture(true, Some(serde_json::json!(response)));
+        let (session, key, generation) = open_request_session(&fixture, &"ế".repeat(20_001)).await;
+        let Answer::Highlights(answer) = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::Highlights { byte: 0 },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(answer.len(), 20_000);
+        for (i, (range, _)) in answer.iter().enumerate() {
+            assert_eq!(range, &(i * 3..(i + 1) * 3));
+        }
+        session.shutdown().await;
+    });
+}
+#[test]
+fn document_symbols_are_flattened_depth_first_and_stop_at_the_limit() {
+    runtime().block_on(async {
+        let node = |name: String, start| serde_json::json!({"name":name,"kind":12,"range":protocol_range(start,start+1),"selectionRange":protocol_range(start,start+1)});
+        let mut parent = node("parent".into(), 0);
+        parent["children"] = serde_json::json!([node("child".into(),1)]);
+        let mut response = vec![parent];
+        response.extend((2..50_001).rev().map(|i| node(i.to_string(),i)));
+        let fixture = request_fixture(true, Some(serde_json::json!(response)));
+        let (session, key, generation) = open_request_session(&fixture, &"ế".repeat(50_001)).await;
+        let (reply, incoming) = oneshot::channel();
+        let started = std::time::Instant::now();
+        session.send(Command::Request {key:Some(key),version:7,generation,query:Query::DocumentSymbols,reply});
+        let result = tokio::time::timeout(Duration::from_secs(8), incoming).await;
+        println!("50001-symbol reply wait: {:?}", started.elapsed());
+        let Answer::DocumentSymbols {nodes,truncated} = result.unwrap().unwrap().unwrap() else {panic!()};
+        assert!(truncated);
+        assert_eq!(nodes.len(), 50_000);
+        assert_eq!((&*nodes[0].name,nodes[0].depth), ("parent",0));
+        assert_eq!((&*nodes[1].name,nodes[1].depth), ("child",1));
+        assert_eq!((&*nodes[49_999].name,nodes[49_999].depth), ("49999",0));
+        assert_eq!(nodes[1].selection, 3..6);
+        session.shutdown().await;
+    });
+}
+fn workspace_row(name: &str, uri: &str) -> serde_json::Value {
+    serde_json::json!({"name":name,"kind":12,"location":{"uri":uri,"range":protocol_range(0,1)}})
+}
+#[test]
+fn workspace_rows_are_cut_to_the_limit_before_conversion() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, None);
+        let path = fixture.root.join("target.ts");
+        std::fs::write(&path, "x").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&path).unwrap();
+        let mut response: Vec<_> = (0..500)
+            .map(|i| workspace_row(&i.to_string(), &uri))
+            .collect();
+        response.push(workspace_row("bad", "zipfile:bad"));
+        std::fs::write(
+            fixture.temp.path().join("answer.json"),
+            serde_json::to_vec(&response).unwrap(),
+        )
+        .unwrap();
+        let (session, _, generation) = open_request_session(&fixture, "x").await;
+        let Answer::WorkspaceSymbols { rows, truncated } = query(
+            &session,
+            None,
+            999,
+            generation,
+            Query::WorkspaceSymbols { text: "x".into() },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert!(truncated);
+        assert_eq!(rows.len(), 500);
+        assert_eq!(rows[499].name, "499");
+        session.shutdown().await;
+    });
+}
+#[test]
+fn one_bad_uri_drops_only_its_row() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, None);
+        let path = fixture.root.join("target.ts");
+        std::fs::write(&path, "x").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&path).unwrap();
+        let deleted_path = fixture.root.join("deleted.ts");
+        std::fs::write(&deleted_path, "x").unwrap();
+        let deleted = tempest_lsp::sync::path_to_uri(&deleted_path).unwrap();
+        std::fs::remove_file(deleted_path).unwrap();
+        let mut response = vec![
+            workspace_row("first", &uri),
+            workspace_row("zip", "zipfile:bad"),
+            workspace_row("deleted", &deleted),
+            workspace_row("last", &uri),
+        ];
+        response.extend((4..500).map(|_| workspace_row("padding", "zipfile:bad")));
+        response.push(workspace_row("beyond-cut", &uri));
+        std::fs::write(
+            fixture.temp.path().join("answer.json"),
+            serde_json::to_vec(&response).unwrap(),
+        )
+        .unwrap();
+        let (session, _, generation) = open_request_session(&fixture, "x").await;
+        let Answer::WorkspaceSymbols { rows, truncated } = query(
+            &session,
+            None,
+            0,
+            generation,
+            Query::WorkspaceSymbols { text: "x".into() },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert!(truncated);
+        assert_eq!(
+            rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["first", "last"]
+        );
+        session.shutdown().await;
+    });
+}
+#[test]
+fn a_location_with_a_bad_uri_is_dropped_and_the_rest_kept() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, None);
+        let path = fixture.root.join("target.ts");
+        std::fs::write(&path, "x").unwrap();
+        let uri = tempest_lsp::sync::path_to_uri(&path).unwrap();
+        let good = serde_json::json!({"uri":uri,"range":protocol_range(0,1)});
+        let response =
+            serde_json::json!([{"uri":"zipfile:bad","range":protocol_range(0,1)},good,good]);
+        std::fs::write(
+            fixture.temp.path().join("answer.json"),
+            serde_json::to_vec(&response).unwrap(),
+        )
+        .unwrap();
+        let (session, key, generation) = open_request_session(&fixture, "x").await;
+        let Answer::Locations(targets) = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::Locations {
+                kind: locations::Kind::TypeDefinition,
+                byte: 0,
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].key.path(), path.canonicalize().unwrap());
+        session.shutdown().await;
+    });
+}
+#[test]
+fn dropping_the_reply_sends_cancel_request() {
+    runtime().block_on(async {
+        let fixture = request_fixture(true, None);
+        let (session, key, generation) = open_request_session(&fixture, "x").await;
+        let (reply, incoming) = oneshot::channel();
+        session.send(Command::Request {
+            key: Some(key),
+            version: 7,
+            generation,
+            query: Query::Hover { byte: 0 },
+            reply,
+        });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !fixture
+                .messages()
+                .iter()
+                .any(|m| m["method"] == "textDocument/hover")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(incoming);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !fixture
+                .messages()
+                .iter()
+                .any(|m| m["method"] == "$/cancelRequest")
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        session.shutdown().await;
+        let messages = fixture.messages();
+        assert_eq!(
+            messages
+                .iter()
+                .find(|m| m["method"] == "$/cancelRequest")
+                .unwrap()["params"]["id"],
+            messages
+                .iter()
+                .find(|m| m["method"] == "textDocument/hover")
+                .unwrap()["id"]
+        );
+    });
+}
+#[test]
+fn a_request_times_out_as_an_error() {
+    runtime().block_on(async {
+        let mut fixture = request_fixture(true,None);
+        fixture.environment.request_timeout = Duration::from_millis(50);
+        let (session,key,generation) = open_request_session(&fixture,"x").await;
+        let started=std::time::Instant::now();
+        let answer=query(&session,Some(key),7,generation,Query::Hover {byte:0}).await;
+        assert!(matches!(answer,Err(tempest_lsp::rpc::Error::Protocol(message)) if message.contains("timed out")));
+        assert!(started.elapsed()<Duration::from_secs(1));
+        session.shutdown().await;
+    });
+}
+#[test]
+fn the_definition_request_uses_the_same_timeout() {
+    runtime().block_on(async {
+        let mut fixture = request_fixture(true,None);
+        fixture.environment.request_timeout = Duration::from_millis(50);
+        let (session,key,generation) = open_request_session(&fixture,"x").await;
+        let (reply,incoming)=oneshot::channel();
+        let started=std::time::Instant::now();
+        session.send(Command::Definition {key,version:7,generation,byte:0,reply});
+        let answer=tokio::time::timeout(Duration::from_secs(1),incoming).await.unwrap().unwrap();
+        assert!(matches!(answer,Err(tempest_lsp::rpc::Error::Protocol(message)) if message.contains("timed out")));
+        assert!(started.elapsed()<Duration::from_secs(1));
+        session.shutdown().await;
     });
 }
