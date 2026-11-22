@@ -252,6 +252,8 @@ fn session_sync_reopens_current_snapshots_and_maps_protocol_versions() {
                 _ => (),
             }
         }
+        // Finish the new peer's progress setup before asserting adjacent shutdown frames.
+        while !matches!(next(&mut rx).await, Event::Progress(progress) if !progress.done) {}
         assert!(second_protocol.unwrap() > first_protocol.unwrap());
         session.send(Command::Save(key.clone()));
         session.send(Command::Close(key));

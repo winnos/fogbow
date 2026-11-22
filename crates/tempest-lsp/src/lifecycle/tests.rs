@@ -383,13 +383,16 @@ fn not_found_and_shutdown_before_ready_do_not_restart() {
                 ..
             }
         ));
-        while !root.path().join("pid").exists() {
+        let pid = loop {
+            if root.path().join("pid").exists() {
+                let pid = std::fs::read_to_string(root.path().join("pid")).unwrap();
+                if !pid.is_empty() {
+                    break pid;
+                }
+            }
             tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let pid: u32 = std::fs::read_to_string(root.path().join("pid"))
-            .unwrap()
-            .parse()
-            .unwrap();
+        };
+        let pid: u32 = pid.parse().unwrap();
         server.shutdown().await;
         assert!(!alive(pid));
         assert!(matches!(
