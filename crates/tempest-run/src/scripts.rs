@@ -47,7 +47,10 @@ pub fn discover_scripts(project_root: &Path) -> Vec<Package> {
     packages
 }
 
-fn with_manifest<T>(dir: &Path, read: impl FnOnce(&Value<'_>) -> Option<T>) -> Option<T> {
+pub(crate) fn with_manifest<T>(
+    dir: &Path,
+    read: impl FnOnce(&Value<'_>) -> Option<T>,
+) -> Option<T> {
     let path = dir.join("package.json");
     let metadata = path.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > MANIFEST_BYTES {
