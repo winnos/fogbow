@@ -10,7 +10,7 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
 };
@@ -21,6 +21,9 @@ use crate::{
 };
 
 const FD_SWEEP_LIMIT: libc::rlim_t = 10240;
+const MAX_INPUT_BYTES: usize = 64 * 1024;
+const INPUT_CAPACITY: usize = 16;
+const OUTPUT_CAPACITY: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Size {
@@ -58,7 +61,7 @@ struct Control {
 
 struct Terminal {
     _wake: OwnedFd,
-    input: Sender<Vec<u8>>,
+    input: SyncSender<Vec<u8>>,
     master: Arc<OwnedFd>,
 }
 
@@ -69,15 +72,20 @@ impl Session {
     }
 
     /// Queue input for delivery without waiting for the child to read it.
+    /// Returns WouldBlock if the queue is full, or InvalidInput above 64 KiB.
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
         let control = self.control.lock().unwrap();
-        control
-            .terminal
-            .as_ref()
-            .ok_or(io::ErrorKind::BrokenPipe)?
+        let terminal = control.terminal.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
+        if bytes.len() > MAX_INPUT_BYTES {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        terminal
             .input
-            .send(bytes.to_vec())
-            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+            .try_send(bytes.to_vec())
+            .map_err(|error| match error {
+                TrySendError::Full(_) => io::ErrorKind::WouldBlock.into(),
+                TrySendError::Disconnected(_) => io::ErrorKind::BrokenPipe.into(),
+            })
     }
 
     /// Set the terminal window size.
@@ -155,8 +163,8 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     drop(command);
     drop(slave);
 
-    let (input, pending) = mpsc::channel();
-    let (sender, events) = mpsc::channel();
+    let (input, pending) = mpsc::sync_channel(INPUT_CAPACITY);
+    let (sender, events) = mpsc::sync_channel(OUTPUT_CAPACITY);
     let (status, exit) = mpsc::channel();
     let master = Arc::new(master);
     let control = Arc::new(Mutex::new(Control {
@@ -171,8 +179,13 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     let read_master = Arc::clone(&master);
     let read_stop = Arc::clone(&stop);
     thread::spawn(move || {
-        read_output(&read_master, &read_stop, &sender);
+        let final_output = read_output(&read_master, &read_stop, &sender);
         drop(read_master);
+        for event in final_output {
+            if sender.send(event).is_err() {
+                return;
+            }
+        }
         if let Ok(status) = exit.recv() {
             let _ = sender.send(Event::Exited(status));
         }
@@ -323,48 +336,73 @@ fn poll_master(master: RawFd, stop: RawFd, interest: libc::c_short) -> io::Resul
     }
 }
 
-fn read_output(master: &OwnedFd, stop: &OwnedFd, sender: &Sender<Event>) {
+fn read_output(master: &OwnedFd, stop: &OwnedFd, sender: &SyncSender<Event>) -> Vec<Event> {
     let master = master.as_raw_fd();
     let stop = stop.as_raw_fd();
     let mut bytes = [0; 8192];
-    while let Ok(active) = poll_master(master, stop, libc::POLLIN) {
-        if !active {
-            // Limit the final drain even if a surviving background job keeps writing.
-            for _ in 0..128 {
-                if !send_output(master, &mut bytes, sender).unwrap_or(false) {
+    let mut final_output = Vec::new();
+    while matches!(poll_master(master, stop, libc::POLLIN), Ok(true)) {
+        match read_chunk(master, &mut bytes) {
+            Ok(Some(event)) => match send_output(sender, stop, event) {
+                Ok(()) => {}
+                Err(TrySendError::Full(event)) => {
+                    final_output.push(event);
                     break;
                 }
-            }
-            break;
-        }
-        match send_output(master, &mut bytes, sender) {
-            Ok(true) => {}
+                Err(TrySendError::Disconnected(_)) => return final_output,
+            },
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            _ => return final_output,
+        }
+    }
+    // Finish a bounded drain and release the master before waiting on a
+    // stalled consumer. The queued data still precedes the exit event.
+    for _ in 0..128 {
+        match read_chunk(master, &mut bytes) {
+            Ok(Some(event)) => final_output.push(event),
             _ => break,
+        }
+    }
+    final_output
+}
+
+fn send_output(
+    sender: &SyncSender<Event>,
+    stop: RawFd,
+    mut event: Event,
+) -> Result<(), TrySendError<Event>> {
+    let mut wake = libc::pollfd {
+        fd: stop,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        match sender.try_send(event) {
+            Err(TrySendError::Full(pending)) => event = pending,
+            result => return result,
+        }
+        // The channel has no selectable descriptor. Retry on a short timeout,
+        // or wake immediately on teardown even if the queue is still full.
+        match unsafe { libc::poll(&mut wake, 1, 5) } {
+            0 => {}
+            -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            _ => return Err(TrySendError::Full(event)),
         }
     }
 }
 
-fn send_output(master: RawFd, bytes: &mut [u8], sender: &Sender<Event>) -> io::Result<bool> {
+fn read_chunk(master: RawFd, bytes: &mut [u8]) -> io::Result<Option<Event>> {
     loop {
         let count = unsafe { libc::read(master, bytes.as_mut_ptr().cast(), bytes.len()) };
         match count {
-            0 => return Ok(false),
-            1.. => {
-                return Ok(sender
-                    .send(Event::Output(bytes[..count as usize].to_vec()))
-                    .is_ok());
-            }
+            0 => return Ok(None),
+            1.. => return Ok(Some(Event::Output(bytes[..count as usize].to_vec()))),
             _ => {
                 let error = io::Error::last_os_error();
                 if error.kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
-                return if is_eof(&error) {
-                    Ok(false)
-                } else {
-                    Err(error)
-                };
+                return if is_eof(&error) { Ok(None) } else { Err(error) };
             }
         }
     }

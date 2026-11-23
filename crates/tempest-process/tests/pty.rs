@@ -198,6 +198,53 @@ fn queues_a_large_write_while_the_child_is_not_reading() {
 }
 
 #[test]
+fn input_backpressure_keeps_kill_prompt_when_the_child_never_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = run(dir.path(), "stty raw; printf ready; exec sleep 60");
+    output_until(&session, b"ready");
+    let chunk = vec![b'x'; 64 * 1024];
+    let results: Vec<_> = (0..128).map(|_| session.write(&chunk)).collect();
+    assert!(results.iter().any(|result| {
+        result
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+    }));
+    assert_eq!(
+        session
+            .write(&[chunk.as_slice(), b"x"].concat())
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let started = Instant::now();
+    session.kill();
+    assert!(started.elapsed() < Duration::from_millis(100));
+    finish(&session, Duration::from_secs(5));
+}
+
+#[test]
+fn output_backpressure_stops_an_undrained_child_and_drop_is_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = run(
+        dir.path(),
+        "printf ready; head -c 4194304 /dev/zero; : > completed; exec sleep 60",
+    );
+    output_until(&session, b"ready");
+    let completed = dir.path().join("completed");
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while !completed.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !completed.exists(),
+        "child finished writing with no output consumer"
+    );
+    let started = Instant::now();
+    drop(session);
+    assert!(started.elapsed() < Duration::from_millis(100));
+}
+
+#[test]
 fn reports_initial_size_and_updates_the_slave_on_resize() {
     let dir = tempfile::tempdir().unwrap();
     let session = run(dir.path(), "stty size; read -r line; stty size");

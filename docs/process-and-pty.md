@@ -42,9 +42,10 @@ SIGALRM. The child closes inherited non-close-on-exec descriptors from 3 up
 to the lower of the soft descriptor limit and 10,240, exclusive. Callers
 that hold descriptors at or above that bound must mark them close-on-exec.
 
-`Session::write` queues input without waiting for the child to read it.
+`Session::write` queues up to 64 KiB per call without waiting for the child to
+read it. It returns `WouldBlock` while the input queue is full.
 `Session::resize` sets the terminal size. Drain `Session::events` regularly
-to consume raw `Event::Output` bytes. VT parsing and rendering belong to the
+to consume raw `Event::Output` bytes. A full output queue pauses PTY reads. VT parsing and rendering belong to the
 caller. The reader treats a zero-length read or EIO as terminal EOF.
 `Event::Exited` follows the final output drain and takes its status from
 the OS wait result, so a background job holding the slave does not delay
