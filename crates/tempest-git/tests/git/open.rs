@@ -65,6 +65,17 @@ fn uses_the_worktree_reported_by_git() {
 }
 
 #[test]
+fn revoking_trust_stops_an_open_repository_from_spawning_git() {
+    let fixture = Fixture::new();
+    let repo = fixture.open(&fixture.root);
+    fs::remove_file(&fixture.marker).unwrap();
+    fs::write(fixture.settings.join("trust.json"), b"[]").unwrap();
+    let result = repo.status();
+    assert!(!fixture.marker.exists());
+    assert!(matches!(result, Err(GitError::Untrusted)));
+}
+
+#[test]
 fn rejects_a_nested_repository_below_the_project_root() {
     let fixture = Fixture::new();
     let enclosing = fixture.root.parent().unwrap();

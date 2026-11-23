@@ -3,6 +3,7 @@
 mod discover;
 mod invoke;
 mod repo;
+mod status;
 
 #[cfg(test)]
 extern crate self as tempest_git;
@@ -16,6 +17,7 @@ use std::{fmt, path::PathBuf};
 
 pub use discover::{Discovered, discover};
 pub use repo::Repository;
+pub use status::{Change, ConflictKind, Entry, Head, Status};
 use tempest_process::ProcessError;
 
 #[derive(Debug)]

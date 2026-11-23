@@ -77,6 +77,16 @@ impl Repository {
     pub fn worktree(&self) -> &Path {
         &self.worktree
     }
+
+    pub(crate) fn project_pathspec(&self) -> Option<&Path> {
+        if self.git.cwd != self.worktree {
+            // With core.worktree, cwd still needs to locate the .git marker.
+            // An absolute pathspec keeps the query anchored to the project.
+            return Some(&self.git.project_root);
+        }
+        let relative = self.git.project_root.strip_prefix(&self.worktree).ok()?;
+        (!relative.as_os_str().is_empty()).then_some(relative)
+    }
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf, GitError> {

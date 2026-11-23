@@ -89,6 +89,11 @@ impl Fixture {
         output.stdout
     }
 
+    pub fn commit_all(&self, message: &str) {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-m", message]);
+    }
+
     pub fn git_output(&self, args: &[impl AsRef<OsStr>]) -> Output {
         let mut command = Command::new(&self.git);
         for (name, _) in env::vars_os() {
