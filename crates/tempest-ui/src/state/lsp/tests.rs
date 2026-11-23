@@ -451,6 +451,63 @@ fn protocol_range(start: usize, end: usize) -> serde_json::Value {
 }
 
 #[test]
+fn highlight_requests_batch_ranges_at_the_production_conversion_site() {
+    runtime().block_on(async {
+        let response = (0..1_000)
+            .map(|i| serde_json::json!({"range":protocol_range(i,i+1)}))
+            .collect::<Vec<_>>();
+        let answer = counted_request(Query::Highlights { byte: 0 }, response).await;
+        assert!(matches!(answer, Answer::Highlights(ranges) if ranges.len() == 1_000));
+        assert_eq!(
+            RANGE_POINT_QUERIES.with(|n| n.get()),
+            0,
+            "highlight request used per-range rope queries"
+        );
+        assert_eq!(RANGE_SCALARS_SCANNED.with(|n| n.get()), 1_000);
+    });
+}
+#[test]
+fn symbol_requests_batch_ranges_at_the_production_conversion_site() {
+    runtime().block_on(async {
+        let response = (0..1_000).map(|i| serde_json::json!({"name":i.to_string(),"kind":12,"range":protocol_range(i,i+1),"selectionRange":protocol_range(i,i+1)})).collect::<Vec<_>>();
+        let answer = counted_request(Query::DocumentSymbols, response).await;
+        assert!(matches!(answer, Answer::DocumentSymbols {nodes,..} if nodes.len() == 1_000));
+        assert_eq!(RANGE_POINT_QUERIES.with(|n| n.get()), 0, "symbol request used per-range rope queries");
+        assert_eq!(RANGE_SCALARS_SCANNED.with(|n| n.get()), 1_000);
+    });
+}
+// Run the actual request branch on this runtime thread so the conversion counters
+// measure that call site, while the scripted peer still travels through the router.
+async fn counted_request(query: Query, response: Vec<serde_json::Value>) -> Answer {
+    let fixture = request_fixture(true, Some(serde_json::json!(response)));
+    let path = fixture.root.join("request.ts");
+    std::fs::write(&path, "ế".repeat(1_001)).unwrap();
+    let key = DocumentKey::new(path).unwrap();
+    let (session, mut events) =
+        Session::start(fixture.root.clone(), true, fixture.environment.clone());
+    let connection = loop {
+        if let Event::State {
+            connection: Some(connection),
+            ..
+        } = next(&mut events).await
+        {
+            break connection;
+        }
+    };
+    RANGE_POINT_QUERIES.with(|n| n.set(0));
+    RANGE_SCALARS_SCANNED.with(|n| n.set(0));
+    let answer = request(
+        connection,
+        Some(key),
+        Some(Buffer::new(&"ế".repeat(1_001))),
+        query,
+    )
+    .await
+    .unwrap();
+    session.shutdown().await;
+    answer
+}
+#[test]
 fn range_batches_avoid_repeated_rope_position_queries() {
     let buffer = Buffer::new(&"ế😀".repeat(10_000));
     let ranges = (0..1_000)
