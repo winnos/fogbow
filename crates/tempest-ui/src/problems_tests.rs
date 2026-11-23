@@ -701,7 +701,16 @@ fn marks_disappear_after_a_restart(cx: &mut TestAppContext) {
     }
     receive(&o, &mut v, &[(1, 0, 1, 1, 1)]);
     assert_eq!(painted_marks(&mut v, Severity::Error).len(), 1);
-    o.update(&mut v, |view, cx| assert!(view.restart_language_server(cx)));
+    o.update(&mut v, |view, cx| {
+        assert!(
+            matches!(
+                view.lsp_status.state,
+                Some(tempest_lsp::lifecycle::State::Ready { .. })
+            ),
+            "the restart stops a ready server, not one that is still starting"
+        );
+        assert!(view.restart_language_server(cx))
+    });
     v.run_until_parked();
     assert!(painted_marks(&mut v, Severity::Error).is_empty());
     let session = o
