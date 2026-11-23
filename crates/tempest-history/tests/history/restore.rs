@@ -56,6 +56,21 @@ fn unknown_restore_revision_leaves_the_file_and_index_untouched() {
 }
 
 #[test]
+fn restore_preserves_an_oversized_current_file() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.open(Retention::default());
+    let path = sandbox.project.join("file.txt");
+    let revision = store.record(&path, b"saved").unwrap().unwrap();
+    let current = vec![b'x'; 8 * 1024 * 1024 + 1];
+    fs::write(&path, &current).unwrap();
+
+    let result = store.restore(&path, revision.id);
+    assert!(matches!(result, Err(HistoryError::TooLarge)), "{result:?}");
+    assert!(fs::read(&path).unwrap() == current);
+    assert_eq!(store.revisions(&path).unwrap(), [revision]);
+}
+
+#[test]
 fn diffs_revisions_and_caller_content_with_exact_line_bytes() {
     let sandbox = Sandbox::new();
     let store = sandbox.open(Retention::default());

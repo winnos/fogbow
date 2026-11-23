@@ -42,6 +42,7 @@ pub enum HistoryError {
     Corrupt(String),
     NoSuchRevision,
     Binary,
+    TooLarge,
 }
 
 impl fmt::Display for HistoryError {
@@ -50,6 +51,7 @@ impl fmt::Display for HistoryError {
             Self::Io(error) => write!(f, "local history: {error}"),
             Self::Corrupt(detail) => write!(f, "corrupt local history: {detail}"),
             Self::NoSuchRevision => f.write_str("no such local history revision"),
+            Self::TooLarge => f.write_str("current file is too large to snapshot before restore"),
             Self::Binary => f.write_str("cannot diff binary content"),
         }
     }

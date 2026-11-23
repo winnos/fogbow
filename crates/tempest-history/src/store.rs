@@ -126,7 +126,7 @@ impl HistoryStore {
         self.read_blob(&entry.object, entry.revision.len)
     }
 
-    /// Restore the selected bytes, snapshotting the current file when eligible.
+    /// Restore the selected bytes, snapshotting the current file first if it exists.
     pub fn restore(&self, path: &Path, id: u64) -> Result<(), HistoryError> {
         let index = self.index_path(path)?;
         let lock = self.lock_file()?;
@@ -136,9 +136,10 @@ impl HistoryStore {
             Ok(file) => {
                 let mut current = Vec::new();
                 file.take(MAX_FILE_BYTES + 1).read_to_end(&mut current)?;
-                if current.len() as u64 <= MAX_FILE_BYTES {
-                    self.record_locked(&index, &current)?;
+                if current.len() as u64 > MAX_FILE_BYTES {
+                    return Err(HistoryError::TooLarge);
                 }
+                self.record_locked(&index, &current)?;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
