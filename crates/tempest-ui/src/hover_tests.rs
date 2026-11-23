@@ -1749,3 +1749,17 @@ fn a_soft_break_between_bold_words_keeps_them_on_one_line(cx: &mut TestAppContex
     );
     h.shutdown();
 }
+#[gpui::test]
+fn a_right_click_on_a_link_does_not_open_it(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model("[safe](https://example.test)", false);
+    let link = h.link("hover-link-0");
+    OPENED_LINKS.with(|links| links.borrow_mut().clear());
+    h.v.simulate_mouse_move(link, None, Modifiers::default());
+    h.v.simulate_mouse_down(link, MouseButton::Right, Modifiers::default());
+    h.v.simulate_mouse_up(link, MouseButton::Right, Modifiers::default());
+    OPENED_LINKS.with(|links| assert!(links.borrow().is_empty(), "{:?}", links.borrow()));
+    h.v.simulate_click(link, Modifiers::default());
+    OPENED_LINKS.with(|links| assert_eq!(*links.borrow(), ["https://example.test"]));
+    h.shutdown();
+}

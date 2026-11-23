@@ -1105,6 +1105,42 @@ fn text_after_inline_code_flows_on_with_the_link_that_follows_it(cx: &mut TestAp
     h.shutdown();
 }
 #[gpui::test]
+fn a_right_click_on_a_signature_link_does_not_open_it(cx: &mut TestAppContext) {
+    use crate::hover::OPENED_LINKS;
+    use gpui::{Modifiers, MouseButton, point};
+    let mut h = Harness::new(cx, "f()", true);
+    h.open();
+    let documentation = futures::executor::block_on(crate::state::markdown::parse(vec![
+        tempest_lsp::hover::Markup {
+            kind: tempest_lsp::hover::MarkupKind::Markdown,
+            text: "[safe](https://example.test)".into(),
+        },
+    ]));
+    h.owner.update(&mut h.v, |view, cx| {
+        let showing = view.signature.showing.as_mut().unwrap();
+        showing.parameter = Default::default();
+        showing.documentation = documentation;
+        cx.notify();
+    });
+    h.frame();
+    let link = h
+        .owner
+        .read_with(&h.v, |view, _| view.tooltips.bounds_for("signature-link-0"))
+        .unwrap();
+    let link = point(
+        length(link.x + link.width / 2.),
+        length(link.y + link.height / 2.),
+    );
+    OPENED_LINKS.with(|links| links.borrow_mut().clear());
+    h.v.simulate_mouse_move(link, None, Modifiers::default());
+    h.v.simulate_mouse_down(link, MouseButton::Right, Modifiers::default());
+    h.v.simulate_mouse_up(link, MouseButton::Right, Modifiers::default());
+    OPENED_LINKS.with(|links| assert!(links.borrow().is_empty(), "{:?}", links.borrow()));
+    h.v.simulate_click(link, Modifiers::default());
+    OPENED_LINKS.with(|links| assert_eq!(*links.borrow(), ["https://example.test"]));
+    h.shutdown();
+}
+#[gpui::test]
 fn a_long_bold_run_in_signature_documentation_wraps_inside_its_paragraph(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "f()", true);
     h.open();

@@ -695,10 +695,20 @@ impl Foundation {
             })
             .collect();
         let urls: Vec<String> = links.into_iter().map(|(_, _, url)| url).collect();
+        // The text reports a click for any button. The release reaches this capture
+        // listener before the text's click, so only a left click opens a link.
+        let left = std::rc::Rc::new(std::cell::Cell::new(false));
         element
+            .capture_any_mouse_up({
+                let left = left.clone();
+                move |event, _, _| left.set(event.button == MouseButton::Left)
+            })
             .child(
-                InteractiveText::new(id, styled)
-                    .on_click(ranges, move |link, _, cx| open_link(&urls[link], cx)),
+                InteractiveText::new(id, styled).on_click(ranges, move |link, _, cx| {
+                    if left.get() {
+                        open_link(&urls[link], cx)
+                    }
+                }),
             )
             .child(self.tooltips.anchor_text(layout, anchors, a))
             .into_any_element()
