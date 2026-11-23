@@ -10,7 +10,9 @@ impl Foundation {
     pub(crate) fn problem_counts(&self) -> problems::Counts {
         self.documents
             .active()
-            .map_or_default(|doc| self.problems.borrow_mut().counts(doc.id, &doc.diagnostics))
+            .map_or_else(Default::default, |doc| {
+                self.problems.borrow_mut().counts(doc.id, &doc.diagnostics)
+            })
     }
 
     pub(crate) fn problem_widget(
