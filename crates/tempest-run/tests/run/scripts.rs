@@ -14,8 +14,7 @@ fn discovers_scripts_in_manifest_order_and_ignores_non_strings() {
         root.path(),
         r#"{
             "name": "root",
-            // Commands are displayed in the order they were written.
-            "scripts": {"z": "echo last", "numeric": 3, "a": "echo first",},
+            "scripts": {"z": "echo last", "numeric": 3, "a": "echo first"}
         }"#,
     );
     let packages = discover_scripts(root.path());
@@ -45,6 +44,29 @@ fn a_missing_scripts_key_still_yields_a_package() {
     assert_eq!(packages.len(), 1);
     assert_eq!(packages[0].name, None);
     assert!(packages[0].scripts.is_empty());
+}
+
+#[test]
+fn rejects_jsonc_extensions_in_package_manifests() {
+    let root = tempfile::tempdir().unwrap();
+    for source in [
+        r#"{"scripts": /* comment */ {"test": "echo ok"}}"#,
+        "{\n// comment\n\"scripts\": {\"test\": \"echo ok\"}}",
+        r#"{"scripts":{"test":"echo ok",}}"#,
+        r#"{"workspaces":["packages/a",]}"#,
+    ] {
+        manifest(root.path(), source);
+        assert!(discover_scripts(root.path()).is_empty(), "{source}");
+    }
+
+    manifest(
+        root.path(),
+        r#"{"scripts":{"test":"echo \"https://example.invalid/,}\""}}"#,
+    );
+    assert_eq!(
+        discover_scripts(root.path())[0].scripts[0].command,
+        "echo \"https://example.invalid/,}\""
+    );
 }
 
 #[test]

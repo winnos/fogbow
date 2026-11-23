@@ -62,11 +62,41 @@ pub(crate) fn with_manifest<T>(
         .take(MANIFEST_BYTES + 1)
         .read_to_string(&mut source)
         .ok()?;
-    if source.len() as u64 > MANIFEST_BYTES {
+    if source.len() as u64 > MANIFEST_BYTES || !strict_json_syntax(&source) {
         return None;
     }
     let manifest = jsonc::parse("package.json", &source).ok()?;
     read(&manifest)
+}
+
+// The shared parser validates JSON grammar with comments and trailing commas
+// enabled for project settings. Reject those extensions in package manifests.
+fn strict_json_syntax(source: &str) -> bool {
+    let mut quoted = false;
+    let mut trailing_comma = false;
+    let mut bytes = source.trim_start_matches('\u{feff}').bytes();
+    while let Some(byte) = bytes.next() {
+        if quoted {
+            match byte {
+                b'"' => quoted = false,
+                b'\\' => {
+                    bytes.next();
+                }
+                0..=0x1f => return false,
+                _ => {}
+            }
+        } else {
+            match byte {
+                b' ' | b'\t' | b'\r' | b'\n' => continue,
+                b'/' | 0..=0x1f | 0x80..=0xff => return false,
+                b']' | b'}' if trailing_comma => return false,
+                _ => {}
+            }
+            quoted = byte == b'"';
+            trailing_comma = byte == b',';
+        }
+    }
+    true
 }
 
 pub(crate) fn read_package(dir: &Path, manifest: &Value<'_>) -> Option<Package> {

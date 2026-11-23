@@ -7,7 +7,8 @@ projects. [Public exports](../crates/tempest-run/src/lib.rs)
 
 `discover_scripts` reads the root package and its declared workspace members
 without starting a process. It keeps named, string-valued scripts in manifest
-order. Manifests must be readable package.json objects of at most 1 MiB.
+order. Manifests must be readable JSON objects of at most 1 MiB. Comments and
+trailing commas are rejected.
 
 The root may declare workspaces as an array or as an object with a packages
 array. Literal relative directories and single-level patterns ending in
