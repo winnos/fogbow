@@ -1,10 +1,15 @@
+#![allow(dead_code)]
+
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use tempfile::TempDir;
+
+pub const REAL_TOOL_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub fn project() -> TempDir {
     tempfile::Builder::new()
@@ -40,5 +45,23 @@ pub fn real_tool_project() -> TempDir {
         project.path().join("node_modules"),
     )
     .unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for entry in fs::read_dir(fixtures).unwrap() {
+        let entry = entry.unwrap();
+        fs::copy(entry.path(), project.path().join(entry.file_name())).unwrap();
+    }
     project
+}
+
+pub fn stub_project() -> (TempDir, PathBuf) {
+    let project = project();
+    let root = project.path();
+    fs::write(
+        root.join("package.json"),
+        r#"{"devDependencies":{"prettier":"3.9.10","eslint":"10.14.0"}}"#,
+    )
+    .unwrap();
+    let node = stub_tool(root, "node", "exit 0");
+    let path = node.parent().unwrap().to_owned();
+    (project, path)
 }

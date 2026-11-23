@@ -1,0 +1,95 @@
+[
+  {
+    "filePath": "/fixture/lint.js",
+    "messages": [
+      {
+        "ruleId": "no-unused-vars",
+        "severity": 1,
+        "message": "'unused' is assigned a value but never used.",
+        "line": 1,
+        "column": 7,
+        "messageId": "unusedVar",
+        "endLine": 1,
+        "endColumn": 13,
+        "suggestions": [
+          {
+            "messageId": "removeVar",
+            "data": {
+              "varName": "unused"
+            },
+            "fix": {
+              "range": [
+                0,
+                31
+              ],
+              "text": ""
+            },
+            "desc": "Remove unused variable 'unused'."
+          }
+        ]
+      },
+      {
+        "ruleId": "no-undef",
+        "severity": 2,
+        "message": "'missing' is not defined.",
+        "line": 1,
+        "column": 33,
+        "messageId": "undef",
+        "endLine": 1,
+        "endColumn": 40
+      },
+      {
+        "ruleId": "semi",
+        "severity": 2,
+        "message": "Missing semicolon.",
+        "line": 1,
+        "column": 42,
+        "messageId": "missingSemi",
+        "endLine": 2,
+        "endColumn": 1,
+        "fix": {
+          "range": [
+            41,
+            41
+          ],
+          "text": ";"
+        }
+      }
+    ],
+    "suppressedMessages": [],
+    "errorCount": 2,
+    "fatalErrorCount": 0,
+    "warningCount": 1,
+    "fixableErrorCount": 1,
+    "fixableWarningCount": 0,
+    "source": "const unused = \"😀 Tiếng Việt\"; missing()\n",
+    "usedDeprecatedRules": [
+      {
+        "ruleId": "semi",
+        "replacedBy": [
+          "@stylistic/semi"
+        ],
+        "info": {
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/",
+          "deprecatedSince": "8.53.0",
+          "availableUntil": "11.0.0",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "url": "https://eslint.style/guide/migration",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "semi",
+                "url": "https://eslint.style/rules/semi"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

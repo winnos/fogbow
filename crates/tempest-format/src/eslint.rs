@@ -1,0 +1,304 @@
+use std::{ffi::OsStr, ops::Range, time::Duration};
+
+use serde::Deserialize;
+use tempest_text::{Buffer, Utf16Point};
+
+use crate::{Document, Tool, ToolError, process};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Severity {
+    Warning,
+    Error,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EslintFix {
+    pub utf16_range: Range<usize>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Diagnostic {
+    pub range: Range<usize>,
+    pub severity: Severity,
+    pub message: String,
+    pub rule: Option<String>,
+    pub fatal: bool,
+    pub fix: Option<EslintFix>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct LintReport {
+    pub diagnostics: Vec<Diagnostic>,
+    pub ignored: bool,
+}
+
+/// Lint on the calling thread. Run on a background executor.
+pub fn eslint_lint(document: &Document<'_>, timeout: Duration) -> Result<LintReport, ToolError> {
+    let output = run_eslint(document, timeout)?;
+    parse_results(&output.stdout, document.text).map(|(report, _)| report)
+}
+
+fn run_eslint(document: &Document<'_>, timeout: Duration) -> Result<process::Output, ToolError> {
+    let (tool, path) = document.resolve(Tool::Eslint)?;
+    let args = [
+        OsStr::new("--stdin"),
+        OsStr::new("--stdin-filename"),
+        path.as_os_str(),
+        OsStr::new("--format"),
+        OsStr::new("json"),
+        OsStr::new("--no-warn-ignored"),
+    ];
+    check_output(process::run(
+        &tool,
+        &args,
+        document.text.as_bytes(),
+        timeout,
+    )?)
+}
+
+fn check_output(output: process::Output) -> Result<process::Output, ToolError> {
+    match output.code {
+        Some(0 | 1) => Ok(output),
+        Some(2) if String::from_utf8_lossy(&output.stderr).contains("Invalid option") => {
+            Err(ToolError::Unsupported("Unsupported ESLint version".into()))
+        }
+        _ => Err(output.failure()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ResultFile {
+    messages: Vec<Message>,
+    output: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Message {
+    severity: u8,
+    message: String,
+    rule_id: Option<String>,
+    #[serde(default)]
+    fatal: bool,
+    line: Option<usize>,
+    column: Option<usize>,
+    end_line: Option<usize>,
+    end_column: Option<usize>,
+    fix: Option<Fix>,
+}
+
+#[derive(Deserialize)]
+struct Fix {
+    range: [usize; 2],
+    text: String,
+}
+
+pub(crate) fn parse_results(
+    json: &[u8],
+    text: &str,
+) -> Result<(LintReport, Option<String>), ToolError> {
+    let results: Vec<ResultFile> =
+        serde_json::from_slice(json).map_err(|error| ToolError::Output(error.to_string()))?;
+    let Some(result) = results.into_iter().next() else {
+        return Ok((
+            LintReport {
+                ignored: true,
+                ..LintReport::default()
+            },
+            None,
+        ));
+    };
+    let buffer = Buffer::new(text);
+    let diagnostics = result
+        .messages
+        .into_iter()
+        .map(|message| {
+            let severity = match message.severity {
+                1 => Severity::Warning,
+                2 => Severity::Error,
+                other => {
+                    return Err(ToolError::Output(format!(
+                        "Unexpected ESLint severity {other}"
+                    )));
+                }
+            };
+            let start = position(
+                &buffer,
+                message.line.unwrap_or(1),
+                message.column.unwrap_or(1),
+            );
+            let end = message
+                .end_line
+                .zip(message.end_column)
+                .map_or(start, |(line, column)| {
+                    position(&buffer, line, column).max(start)
+                });
+            Ok(Diagnostic {
+                range: start..end,
+                severity,
+                message: message.message,
+                rule: message.rule_id,
+                fatal: message.fatal,
+                fix: message.fix.map(|fix| EslintFix {
+                    utf16_range: fix.range[0]..fix.range[1],
+                    text: fix.text,
+                }),
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((
+        LintReport {
+            diagnostics,
+            ignored: false,
+        },
+        result.output,
+    ))
+}
+
+fn position(buffer: &Buffer, line: usize, column: usize) -> usize {
+    buffer.utf16_position_to_byte(Utf16Point {
+        row: line.saturating_sub(1),
+        column: column.saturating_sub(1),
+    })
+}
+
+#[cfg(all(test, unix))]
+#[path = "../tests/support/mod.rs"]
+mod support;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINT: &[u8] = include_bytes!("../tests/fixtures/eslint-lint-output.json");
+    const TEXT: &str = include_str!("../tests/fixtures/lint.js");
+
+    #[test]
+    fn messages_become_diagnostics_with_rule_and_severity() {
+        let (report, output) = parse_results(LINT, TEXT).unwrap();
+        assert!(!report.ignored);
+        assert!(output.is_none());
+        let diagnostics: Vec<_> = report
+            .diagnostics
+            .iter()
+            .map(|m| (m.rule.as_deref(), m.severity))
+            .collect();
+        assert_eq!(
+            diagnostics,
+            [
+                (Some("no-unused-vars"), Severity::Warning),
+                (Some("no-undef"), Severity::Error),
+                (Some("semi"), Severity::Error),
+            ]
+        );
+        let fix = report.diagnostics[2].fix.as_ref().unwrap();
+        assert_eq!(fix.utf16_range, 41..41);
+        assert_eq!(fix.text, ";");
+    }
+
+    #[test]
+    fn utf16_columns_map_to_bytes_after_astral_and_vietnamese_text() {
+        let (report, _) = parse_results(LINT, TEXT).unwrap();
+        let start = TEXT.find("missing").unwrap();
+        assert_eq!(report.diagnostics[1].range, start..start + "missing".len());
+    }
+
+    #[test]
+    fn crlf_document_maps_to_normalized_offsets() {
+        let raw = b"[{\"messages\":[{\"severity\":2,\"message\":\"'missing' is not defined.\",\"ruleId\":\"no-undef\",\"line\":2,\"column\":1,\"endLine\":2,\"endColumn\":8}]}]";
+        let (report, _) = parse_results(raw, "// comment\r\nmissing();\r\n").unwrap();
+        assert_eq!(report.diagnostics[0].range, 11..18);
+    }
+
+    #[test]
+    fn fatal_parse_error_has_an_empty_range_and_no_rule() {
+        let raw = br#"[{"messages":[{"ruleId":null,"fatal":true,"severity":2,"message":"Parsing error: Unexpected token ;","line":1,"column":11}]}]"#;
+        let (report, _) = parse_results(raw, "const x = ;\n").unwrap();
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(diagnostic.range, 10..10);
+        assert!(diagnostic.fatal);
+        assert_eq!(diagnostic.rule, None);
+    }
+
+    #[test]
+    fn out_of_range_position_is_clamped() {
+        let raw = br#"[{"messages":[{"severity":2,"message":"x","line":1,"column":99,"endLine":99,"endColumn":99}]}]"#;
+        let (report, _) = parse_results(raw, "x\ny").unwrap();
+        assert_eq!(report.diagnostics[0].range, 1..3);
+    }
+
+    #[test]
+    fn empty_result_array_means_ignored() {
+        let (report, output) = parse_results(b"[]", "anything").unwrap();
+        assert!(report.ignored);
+        assert!(report.diagnostics.is_empty());
+        assert!(output.is_none());
+    }
+
+    #[test]
+    fn malformed_json_is_an_output_error() {
+        assert!(matches!(
+            parse_results(b"not JSON", ""),
+            Err(ToolError::Output(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_eslint_reports_the_designed_diagnostics() {
+        let root = support::real_tool_project();
+        let path = root.path().join("lint.js");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let document = Document {
+            project_root: root.path(),
+            path: &path,
+            text: &text,
+            trusted: true,
+            path_env: None,
+        };
+        let output = run_eslint(&document, support::REAL_TOOL_TIMEOUT).unwrap();
+        assert_eq!(output.code, Some(1));
+        let report = eslint_lint(&document, support::REAL_TOOL_TIMEOUT).unwrap();
+        let start = text.find("missing").unwrap();
+        let diagnostics: Vec<_> = report
+            .diagnostics
+            .into_iter()
+            .map(|m| (m.rule.unwrap(), m.severity, m.range))
+            .collect();
+        assert_eq!(
+            diagnostics,
+            [
+                ("no-unused-vars".into(), Severity::Warning, 6..12),
+                ("no-undef".into(), Severity::Error, start..start + 7),
+                ("semi".into(), Severity::Error, text.len() - 1..text.len()),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn real_invalid_option_is_unsupported() {
+        let root = support::real_tool_project();
+        let tool = crate::discover(
+            Tool::Eslint,
+            root.path(),
+            &root.path().join("lint.js"),
+            true,
+            None,
+        )
+        .unwrap();
+        let output = process::run(
+            &tool,
+            &[OsStr::new("--unrecognized-tempest-flag")],
+            b"",
+            support::REAL_TOOL_TIMEOUT,
+        )
+        .unwrap();
+        assert_eq!(output.code, Some(2));
+        assert!(matches!(
+            check_output(output),
+            Err(ToolError::Unsupported(_))
+        ));
+    }
+}

@@ -1,7 +1,56 @@
 //! Project-local formatting and linting for trusted workspaces.
 
 mod discovery;
+mod eslint;
 mod process;
 
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
+
 pub use discovery::{ResolvedTool, Tool, Unavailable, discover};
+pub use eslint::{Diagnostic, EslintFix, LintReport, Severity, eslint_lint};
 pub use process::ToolError;
+
+pub struct Document<'a> {
+    pub project_root: &'a Path,
+    pub path: &'a Path,
+    /// Text in its on-disk line-ending form.
+    pub text: &'a str,
+    pub trusted: bool,
+    pub path_env: Option<&'a OsStr>,
+}
+
+impl Document<'_> {
+    fn resolve(&self, tool: Tool) -> Result<(ResolvedTool, PathBuf), ToolError> {
+        let tool = discover(
+            tool,
+            self.project_root,
+            self.path,
+            self.trusted,
+            self.path_env,
+        )?;
+        let root = self
+            .project_root
+            .canonicalize()
+            .map_err(|_| Unavailable::OutsideProject)?;
+        let path = discovery::project_file(&root, self.path)?;
+        Ok((tool, path))
+    }
+}
+
+impl process::Output {
+    fn failure(self) -> ToolError {
+        let message = String::from_utf8_lossy(&self.stderr)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .take(5)
+            .collect::<Vec<_>>()
+            .join("\n");
+        ToolError::Failed {
+            code: self.code,
+            message,
+        }
+    }
+}
