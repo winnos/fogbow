@@ -15,12 +15,8 @@ fn commits_only_the_index_with_the_exact_message() {
     fs::write(fixture.root.join("f"), "worktree\n").unwrap();
     let message = "Tiếng Việt  \n\nA body.\n\n";
 
-    let oid = repo.commit(message).unwrap();
-    assert_eq!(
-        fixture.git(&["rev-parse", "HEAD"]),
-        format!("{oid}\n").as_bytes()
-    );
-    let object = fixture.git(&["cat-file", "commit", &oid]);
+    repo.commit(message).unwrap();
+    let object = fixture.git(&["cat-file", "commit", "HEAD"]);
     let body = object.windows(2).position(|pair| pair == b"\n\n").unwrap() + 2;
     assert_eq!(&object[body..], message.as_bytes());
     assert_eq!(fixture.git(&["show", "HEAD:f"]), b"staged\n");
@@ -34,9 +30,27 @@ fn commits_on_an_unborn_branch() {
     let repo = fixture.open(&fixture.root);
     assert!(repo.status().unwrap().head.oid.is_none());
     repo.stage(&[Path::new("f")]).unwrap();
-    let oid = repo.commit("first commit").unwrap();
-    assert_eq!(repo.status().unwrap().head.oid, Some(oid));
+    repo.commit("first commit").unwrap();
+    assert_eq!(
+        fixture.git(&["log", "-1", "--format=%s"]),
+        b"first commit\n"
+    );
     assert_eq!(fixture.git(&["show", "HEAD:f"]), b"new\n");
+}
+
+#[test]
+fn reports_success_when_a_post_commit_hook_revokes_trust() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("f"), "staged\n").unwrap();
+    let repo = fixture.open(&fixture.root);
+    repo.stage(&[Path::new("f")]).unwrap();
+    fixture.hook("post-commit", "printf '[]' > ../settings/trust.json");
+
+    let result = repo.commit("published");
+    assert_eq!(fixture.git(&["log", "-1", "--format=%s"]), b"published\n");
+    assert_eq!(fixture.git(&["show", "HEAD:f"]), b"staged\n");
+    assert!(result.is_ok(), "{result:?}");
+    assert!(matches!(repo.status(), Err(GitError::Untrusted)));
 }
 
 #[test]

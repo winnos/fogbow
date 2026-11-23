@@ -25,7 +25,7 @@ Pass a current `WorktreeVsIndex` diff to `stage_hunk`, or an `IndexVsHead` diff 
 
 ## Commits and branches
 
-`commit(message)` commits the index, runs configured hooks and returns the new HEAD object ID. It submits the message on stdin with verbatim cleanup. Signing and hooks run under the write timeout. A timed-out checkout can have updated files before Git stopped. Refresh status after a timeout. [Commit API](../crates/tempest-git/src/commit.rs)
+`commit(message)` commits the index and runs configured hooks. It reports success from that command. Call `status()` to read the branch's current HEAD separately. It submits the message on stdin with verbatim cleanup. Signing and hooks run under the write timeout. A timed-out checkout can have updated files before Git stopped. Refresh status after a timeout. [Commit API](../crates/tempest-git/src/commit.rs)
 
 `branches()` lists local names and object IDs and marks the current branch. None is marked under detached HEAD. An unborn branch has no ref to list. `switch(name)` accepts existing local branches and surfaces Git's refusal to overwrite local changes. [Branch API](../crates/tempest-git/src/branch.rs)
 

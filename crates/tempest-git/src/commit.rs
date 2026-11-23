@@ -3,8 +3,8 @@ use std::{ffi::OsString, time::Duration};
 use crate::{GitError, Repository, invoke::Mode};
 
 impl Repository {
-    /// Commit the staged changes with the supplied message and return the new HEAD ID.
-    pub fn commit(&self, message: &str) -> Result<String, GitError> {
+    /// Commit the staged changes with the supplied message.
+    pub fn commit(&self, message: &str) -> Result<(), GitError> {
         self.commit_with_timeout(message, None)
     }
 
@@ -12,24 +12,14 @@ impl Repository {
         &self,
         message: &str,
         timeout: Option<Duration>,
-    ) -> Result<String, GitError> {
+    ) -> Result<(), GitError> {
         self.git.invoke(
-            &["commit", "--cleanup=verbatim", "-F", "-"].map(OsString::from),
+            &["commit", "--quiet", "--cleanup=verbatim", "-F", "-"].map(OsString::from),
             message.as_bytes(),
             Mode::Write,
             timeout,
         )?;
-        let output = self.git.invoke(
-            &["rev-parse", "--verify", "HEAD"].map(OsString::from),
-            &[],
-            Mode::Read,
-            None,
-        )?;
-        let oid = output.strip_suffix(b"\n").unwrap_or(&output);
-        if !matches!(oid.len(), 40 | 64) || !oid.iter().all(u8::is_ascii_hexdigit) {
-            return Err(GitError::Parse("invalid commit ID".into()));
-        }
-        Ok(String::from_utf8_lossy(oid).into_owned())
+        Ok(())
     }
 }
 
