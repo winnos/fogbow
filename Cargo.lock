@@ -6324,6 +6324,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-diff"
+version = "0.1.0"
+dependencies = [
+ "similar",
+]
+
+[[package]]
 name = "tempest-format"
 version = "0.1.0"
 dependencies = [
@@ -6332,6 +6339,29 @@ dependencies = [
  "serde",
  "serde_json",
  "tempest-text",
+ "tempfile",
+]
+
+[[package]]
+name = "tempest-git"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempest-diff",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
+]
+
+[[package]]
+name = "tempest-history"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempest-diff",
+ "tempest-project",
  "tempfile",
 ]
 
@@ -6351,6 +6381,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-process"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "tempest-project"
 version = "0.1.0"
 dependencies = [
@@ -6360,6 +6398,16 @@ dependencies = [
  "notify",
  "serde_json",
  "tempest-text",
+ "tempfile",
+]
+
+[[package]]
+name = "tempest-run"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempest-process",
+ "tempest-project",
  "tempfile",
 ]
 

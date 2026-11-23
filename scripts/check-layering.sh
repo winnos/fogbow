@@ -9,7 +9,10 @@ import subprocess
 import sys
 
 errors = []
-for package in ['tempest-text', 'tempest-syntax', 'tempest-lsp', 'tempest-project', 'tempest-format']:
+for package in [
+    'tempest-text', 'tempest-syntax', 'tempest-lsp', 'tempest-project', 'tempest-format',
+    'tempest-process', 'tempest-diff', 'tempest-git', 'tempest-history', 'tempest-run',
+]:
     tree = subprocess.check_output(['cargo', 'tree', '--locked', '--target', 'all', '--prefix', 'none', '--edges', 'normal,build,dev', '-p', package], text=True)
     names = {line.split()[0] for line in tree.splitlines() if line.strip()}
     forbidden = sorted(name for name in names if name.startswith('gpui'))
