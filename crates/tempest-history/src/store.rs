@@ -6,7 +6,8 @@ use std::{
     io::{self, Read},
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::Mutex,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tempest_project::atomic;
 
@@ -14,8 +15,10 @@ const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// A per-user history store shared by all projects under the given app-support directory.
 pub struct HistoryStore {
-    root: PathBuf,
-    clock: fn() -> SystemTime,
+    pub(crate) root: PathBuf,
+    pub(crate) retention: Retention,
+    pub(crate) clock: fn() -> SystemTime,
+    pub(crate) last_prune: Mutex<Option<Instant>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -26,7 +29,7 @@ pub(crate) struct Entry {
 }
 
 impl HistoryStore {
-    pub fn open(app_support: &Path, _retention: Retention) -> Result<Self, HistoryError> {
+    pub fn open(app_support: &Path, retention: Retention) -> Result<Self, HistoryError> {
         fs::create_dir_all(app_support)?;
         let history = app_support.join("local-history");
         fs::DirBuilder::new()
@@ -36,10 +39,16 @@ impl HistoryStore {
         let root = history.join("v1");
         fs::create_dir_all(root.join("files"))?;
         fs::create_dir_all(root.join("objects"))?;
-        Ok(Self {
+        let store = Self {
             root: root.canonicalize()?,
+            retention,
             clock: SystemTime::now,
-        })
+            last_prune: Mutex::new(None),
+        };
+        let lock = store.lock_file()?;
+        lock.lock()?;
+        store.prune_if_due_locked()?;
+        Ok(store)
     }
 
     pub fn record(&self, path: &Path, bytes: &[u8]) -> Result<Option<Revision>, HistoryError> {
@@ -49,7 +58,9 @@ impl HistoryStore {
         let index = self.index_path(path)?;
         let lock = self.lock_file()?;
         lock.lock()?;
-        self.record_locked(&index, bytes)
+        let recorded = self.record_locked(&index, bytes)?;
+        self.prune_if_due_locked()?;
+        Ok(recorded)
     }
 
     fn record_locked(&self, index: &Path, bytes: &[u8]) -> Result<Option<Revision>, HistoryError> {

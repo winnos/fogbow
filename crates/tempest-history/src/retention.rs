@@ -1,0 +1,255 @@
+use crate::{
+    HistoryError, HistoryStore,
+    store::{Entry, corrupt, read_index, write_index},
+};
+use std::{
+    collections::{HashMap, HashSet},
+    fs, io,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const DAY_MS: u64 = 86_400_000;
+const PRUNE_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+struct Index {
+    path: PathBuf,
+    entries: Vec<Entry>,
+    original_len: usize,
+    quarantined: bool,
+}
+
+impl HistoryStore {
+    /// Apply retention immediately. If any index is unreadable, preserve all objects
+    /// and return `Corrupt` after applying retention to readable active indexes.
+    pub fn prune(&self) -> Result<(), HistoryError> {
+        let lock = self.lock_file()?;
+        lock.lock()?;
+        self.start_prune(false)?;
+        self.prune_locked()
+    }
+
+    pub(crate) fn prune_if_due_locked(&self) -> Result<(), HistoryError> {
+        if self.start_prune(true)? {
+            match self.prune_locked() {
+                // Explicit prune reports the problem; open and record must stay usable
+                // so callers can still access healthy indexes and quarantine broken ones.
+                Err(HistoryError::Corrupt(_)) => Ok(()),
+                result => result,
+            }
+        } else {
+            Ok(())
+        }
+    }
+
+    fn start_prune(&self, throttle: bool) -> io::Result<bool> {
+        let mut last = self
+            .last_prune
+            .lock()
+            .map_err(|_| io::Error::other("history prune timer lock poisoned"))?;
+        let now = Instant::now();
+        if throttle && last.is_some_and(|then| now.duration_since(then) < PRUNE_INTERVAL) {
+            return Ok(false);
+        }
+        *last = Some(now);
+        Ok(true)
+    }
+
+    fn prune_locked(&self) -> Result<(), HistoryError> {
+        let mut indexes = Vec::new();
+        let mut unreadable = None;
+        for file in fs::read_dir(self.root.join("files"))? {
+            let path = file?.path();
+            let quarantined = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(".json.corrupt-"));
+            if !quarantined && path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            match read_index(&path) {
+                Ok(Some(entries)) => indexes.push(Index {
+                    path,
+                    original_len: entries.len(),
+                    entries,
+                    quarantined,
+                }),
+                Ok(None) => {
+                    unreadable.get_or_insert_with(|| corrupt(&path, "index disappeared"));
+                }
+                Err(error @ HistoryError::Corrupt(_)) => {
+                    unreadable.get_or_insert(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        let referenced = self.retain_revisions(&mut indexes)?;
+        for index in indexes {
+            if index.entries.len() != index.original_len {
+                write_index(&index.path, &index.entries)?;
+            }
+        }
+        if let Some(error) = unreadable {
+            return Err(error);
+        }
+        self.sweep_objects(referenced)?;
+        Ok(())
+    }
+
+    fn retain_revisions(&self, indexes: &mut [Index]) -> Result<HashSet<PathBuf>, HistoryError> {
+        if self.retention.max_age_days != 0 {
+            let cutoff = self
+                .now_ms()
+                .saturating_sub(u64::from(self.retention.max_age_days) * DAY_MS);
+            for index in indexes.iter_mut().filter(|index| !index.quarantined) {
+                if let Some(newest) = index.entries.first().map(|entry| entry.revision.id) {
+                    index.entries.retain(|entry| {
+                        entry.revision.id == newest || entry.revision.saved_at_ms >= cutoff
+                    });
+                }
+            }
+        }
+
+        let cap = self.retention.max_total_bytes;
+        let mut total = 0;
+        let mut referenced = HashMap::new();
+        let mut candidates = Vec::new();
+        for (file, index) in indexes.iter().enumerate() {
+            for (position, entry) in index.entries.iter().enumerate() {
+                let (count, len) = referenced.entry(entry.object.clone()).or_insert_with(|| {
+                    total += entry.revision.len;
+                    (0, entry.revision.len)
+                });
+                if *len != entry.revision.len {
+                    return Err(corrupt(
+                        &index.path,
+                        "inconsistent lengths for a shared object",
+                    ));
+                }
+                *count += 1;
+                if cap != 0 && position != 0 && !index.quarantined {
+                    candidates.push((
+                        entry.revision.saved_at_ms,
+                        entry.revision.id,
+                        file,
+                        position,
+                    ));
+                }
+            }
+        }
+        if cap != 0 && total > cap {
+            candidates.sort_unstable();
+            let mut evicted = HashSet::new();
+            for (_, id, file, position) in candidates {
+                let entry = &indexes[file].entries[position];
+                let (count, _) = referenced.get_mut(&entry.object).expect("counted above");
+                *count -= 1;
+                if *count == 0 {
+                    referenced.remove(&entry.object);
+                    total -= entry.revision.len;
+                }
+                evicted.insert((file, id));
+                if total <= cap {
+                    break;
+                }
+            }
+            for (file, index) in indexes.iter_mut().enumerate() {
+                index
+                    .entries
+                    .retain(|entry| !evicted.contains(&(file, entry.revision.id)));
+            }
+        }
+        Ok(referenced
+            .into_keys()
+            .map(|hash| self.object_path(&hash))
+            .collect())
+    }
+
+    fn sweep_objects(&self, keep: HashSet<PathBuf>) -> io::Result<()> {
+        for shard in fs::read_dir(self.root.join("objects"))? {
+            let shard = shard?;
+            if shard.file_type()?.is_dir() {
+                for object in fs::read_dir(shard.path())? {
+                    let object = object?;
+                    if object.file_type()?.is_file() && !keep.contains(&object.path()) {
+                        fs::remove_file(object.path())?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Retention;
+    use sha2::{Digest, Sha256};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn day<const N: u64>() -> SystemTime {
+        UNIX_EPOCH + Duration::from_millis(N * DAY_MS)
+    }
+
+    #[test]
+    fn expires_only_old_revisions_when_size_limit_is_disabled() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file.txt");
+        let other_path = directory.path().join("other.txt");
+        let mut store = HistoryStore::open(
+            directory.path(),
+            Retention {
+                max_age_days: 7,
+                max_total_bytes: 0,
+            },
+        )
+        .unwrap();
+        store.clock = day::<0>;
+        let only = store.record(&other_path, b"permanent").unwrap().unwrap();
+        store.clock = day::<22>;
+        let old = store.record(&path, b"eight days back").unwrap().unwrap();
+        store.clock = day::<24>;
+        let recent = store.record(&path, b"six days back").unwrap().unwrap();
+        store.clock = day::<30>;
+        let latest = store.record(&path, b"today").unwrap().unwrap();
+
+        store.prune().unwrap();
+
+        assert_eq!(store.revisions(&path).unwrap(), [latest, recent]);
+        assert_eq!(store.revisions(&other_path).unwrap(), [only]);
+        assert!(matches!(
+            store.content(&path, old.id),
+            Err(HistoryError::NoSuchRevision)
+        ));
+        let old_hash = format!("{:x}", Sha256::digest(b"eight days back"));
+        assert!(!store.object_path(&old_hash).exists());
+    }
+
+    #[test]
+    fn size_limit_works_with_age_limit_disabled_and_record_prunes_on_interval() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file.txt");
+        let mut store = HistoryStore::open(
+            directory.path(),
+            Retention {
+                max_age_days: 0,
+                max_total_bytes: 2,
+            },
+        )
+        .unwrap();
+        store.clock = day::<0>;
+        let old = store.record(&path, b"a").unwrap().unwrap();
+        store.clock = day::<30>;
+        let recent = store.record(&path, b"b").unwrap().unwrap();
+        store.prune().unwrap();
+        assert_eq!(store.revisions(&path).unwrap(), [recent, old]);
+
+        let newest = store.record(&path, b"c").unwrap().unwrap();
+        assert_eq!(store.revisions(&path).unwrap(), [newest, recent, old]);
+        *store.last_prune.get_mut().unwrap() = Some(Instant::now() - PRUNE_INTERVAL);
+        assert_eq!(store.record(&path, b"c").unwrap(), None);
+        assert_eq!(store.revisions(&path).unwrap(), [newest, recent]);
+    }
+}

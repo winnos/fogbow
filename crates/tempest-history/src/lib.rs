@@ -1,5 +1,6 @@
 //! Local file history for Tempest.
 
+mod retention;
 mod store;
 
 pub use store::HistoryStore;
