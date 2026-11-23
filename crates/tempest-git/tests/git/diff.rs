@@ -182,3 +182,48 @@ fn never_runs_external_diff_or_textconv() {
     assert_eq!(diffs.len(), 1);
     assert_eq!(edit(&diffs[0], LineKind::Added), [b"edited\n"]);
 }
+
+#[test]
+fn diffs_ordinary_changes_alongside_an_unmerged_path() {
+    let fixture = Fixture::new();
+    let conflict = fixture.root.join("conflict");
+    let ordinary = fixture.root.join("ordinary");
+    fs::write(&conflict, "base\n").unwrap();
+    fs::write(&ordinary, "base\n").unwrap();
+    fixture.commit_all("initial");
+    fixture.git(&["switch", "-c", "other"]);
+    fs::write(&conflict, "theirs\n").unwrap();
+    fixture.commit_all("theirs");
+    fixture.git(&["switch", "main"]);
+    fs::write(&conflict, "ours\n").unwrap();
+    fixture.commit_all("ours");
+    assert_eq!(
+        fixture.git_output(&["merge", "other"]).status.code(),
+        Some(1)
+    );
+    fs::write(&ordinary, "staged\n").unwrap();
+    fixture.git(&["add", "ordinary"]);
+    fs::write(&ordinary, "working\n").unwrap();
+
+    let repo = fixture.open(&fixture.root);
+    for (target, expected) in [
+        (WorktreeVsIndex, &b"working\n"[..]),
+        (IndexVsHead, &b"staged\n"[..]),
+        (WorktreeVsHead, &b"working\n"[..]),
+    ] {
+        let diffs = repo.diff(target, None).unwrap();
+        let ordinary = diffs
+            .iter()
+            .find(|diff| diff.new_path.as_deref() == Some(b"ordinary"))
+            .unwrap();
+        assert_eq!(edit(ordinary, LineKind::Added), [expected]);
+        if target != WorktreeVsHead {
+            assert_eq!(diffs.len(), 1);
+            assert!(
+                repo.diff(target, Some(Path::new("conflict")))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+    }
+}

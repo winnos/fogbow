@@ -13,7 +13,7 @@ pub enum DiffTarget {
 
 impl Repository {
     /// Return Git's patch as hunks, optionally filtered by a worktree-relative
-    /// or absolute path. Untracked files are omitted.
+    /// or absolute path. Untracked files and index conflicts are omitted.
     pub fn diff(&self, target: DiffTarget, path: Option<&Path>) -> Result<Vec<FileDiff>, GitError> {
         let mut args = [
             "diff",
@@ -41,7 +41,10 @@ impl Repository {
             args.push(self.pathspec(path));
         }
 
-        let output = self.git.invoke(&args, &[], Mode::Read, None)?;
+        let mut output = self.git.invoke(&args, &[], Mode::Read, None)?;
+        if target != DiffTarget::WorktreeVsHead {
+            omit_unmerged_patches(&mut output);
+        }
         parse_unified(&output).map_err(|error| GitError::Parse(error.to_string()))
     }
 
@@ -73,4 +76,29 @@ impl Repository {
         }
         Ok(String::from_utf8_lossy(oid).into_owned().into())
     }
+}
+
+// Git mixes combined worktree patches and cached unmerged notices into
+// ordinary patches. Hunk lines carry a prefix, so these markers occur
+// only outside ordinary hunks.
+fn omit_unmerged_patches(output: &mut Vec<u8>) {
+    let mut offset = 0;
+    let mut combined = false;
+    let mut start = 0;
+    while start < output.len() {
+        let line = output[start..]
+            .split_inclusive(|&byte| byte == b'\n')
+            .next()
+            .unwrap();
+        let end = start + line.len();
+        if line.starts_with(b"diff --") {
+            combined = line.starts_with(b"diff --cc ") || line.starts_with(b"diff --combined ");
+        }
+        if !combined && !line.starts_with(b"* Unmerged path ") {
+            output.copy_within(start..end, offset);
+            offset += end - start;
+        }
+        start = end;
+    }
+    output.truncate(offset);
 }
