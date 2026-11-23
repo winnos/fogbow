@@ -125,6 +125,7 @@ pub struct Foundation {
     >,
     pub(crate) folder_trust: Option<crate::state::trust::FolderTrust>,
     pub(crate) documents: crate::state::documents::Documents,
+    pub(crate) problems: std::rc::Rc<std::cell::RefCell<crate::state::problems::Cache>>,
     pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
     pub(crate) tab_scroll: ScrollHandle,
     pub(crate) project_root: Option<PathBuf>,
@@ -160,6 +161,7 @@ impl Foundation {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut shell = Self {
+            problems: Default::default(),
             occurrences: None,
             config_directory: None,
             config_comment_paths: None,
@@ -1629,6 +1631,8 @@ impl Render for Foundation {
                             .child(
                                 div()
                                     .id("editor-region")
+                                    .debug_selector(|| "editor-region".into())
+                                    .relative()
                                     .flex_1()
                                     .min_h(length(a.scales.space.step_0))
                                     .overflow_hidden()
@@ -1639,7 +1643,8 @@ impl Render for Foundation {
                                             && self.menu.is_none()
                                             && self.line_input.is_none(),
                                         cx,
-                                    )),
+                                    ))
+                                    .children(self.problem_widget(a, cx)),
                             ),
                     ),
             )

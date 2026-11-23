@@ -1,11 +1,117 @@
 //! Commands and controls over the active document's diagnostics.
 use crate::{
     foundation::Foundation,
-    state::{actions::ActionId, problems},
+    state::{actions::ActionId, diagnostics::Severity, problems, tooltip::Content},
+    theme_adapter::{ThemeAdapter, color, length, rotation},
 };
-use gpui::*;
+use gpui::{prelude::*, *};
 
 impl Foundation {
+    pub(crate) fn problem_counts(&self) -> problems::Counts {
+        self.documents
+            .active()
+            .map_or_default(|doc| self.problems.borrow_mut().counts(doc.id, &doc.diagnostics))
+    }
+
+    pub(crate) fn problem_widget(
+        &self,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let counts = self.problem_counts();
+        if counts.errors == 0 && counts.warnings == 0 {
+            return None;
+        }
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let mut widget = div()
+            .id("problems-widget")
+            .debug_selector(|| "problems-widget".into())
+            .absolute()
+            .top(length(s.space.step_2))
+            .right(length(s.metric.scrollbar_width + s.space.step_2))
+            .h(length(s.metric.problems_widget_height))
+            .px(length(s.space.step_1_5))
+            .gap(length(s.space.step_1))
+            .flex()
+            .items_center()
+            .bg(color(c.surface_raised))
+            .border(length(s.border.hairline))
+            .border_color(color(c.border_default))
+            .rounded(length(s.radius.sm))
+            .text_size(length(s.typography.ui_sm.size))
+            .line_height(length(s.typography.ui_sm.line))
+            .text_color(color(c.text_secondary))
+            .font_features(crate::theme_adapter::tabular_figures())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        for (id, severity, count) in [
+            ("problems-error-count", Severity::Error, counts.errors),
+            ("problems-warning-count", Severity::Warning, counts.warnings),
+        ] {
+            widget = widget.child(
+                div()
+                    .id(id)
+                    .debug_selector(move || id.into())
+                    .flex()
+                    .items_center()
+                    .gap(length(s.space.step_1))
+                    .h_full()
+                    .rounded(length(s.radius.sm))
+                    .hover(|style| {
+                        style
+                            .bg(color(c.fill_hover))
+                            .text_color(color(c.text_primary))
+                    })
+                    .active(|style| style.bg(color(c.fill_active)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.next_problem(cx);
+                    }))
+                    .child(
+                        svg()
+                            .path(severity.icon())
+                            .size(length(s.metric.icon_sm))
+                            .text_color(color(severity.color(c))),
+                    )
+                    .child(count.to_string()),
+            );
+        }
+        for (id, action, turns) in [
+            ("problems-previous", ActionId::PreviousProblem, 0.5),
+            ("problems-next", ActionId::NextProblem, 0.),
+        ] {
+            let button = div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .size(length(s.metric.problems_widget_button))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(length(s.radius.sm))
+                .text_color(color(c.text_secondary))
+                .hover(|style| {
+                    style
+                        .bg(color(c.fill_hover))
+                        .text_color(color(c.text_primary))
+                })
+                .active(|style| style.bg(color(c.fill_active)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if action == ActionId::PreviousProblem {
+                        this.previous_problem(cx);
+                    } else {
+                        this.next_problem(cx);
+                    }
+                }))
+                .child(
+                    svg()
+                        .path("icons/chevron-down.svg")
+                        .size(length(s.metric.icon_sm))
+                        .with_transformation(rotation(turns)),
+                );
+            widget = widget.child(self.tooltips.anchor(id, Content::Action(action), button, a));
+        }
+        Some(widget)
+    }
+
     pub fn next_problem(&mut self, cx: &mut Context<Self>) -> bool {
         self.step_problem(false, cx)
     }

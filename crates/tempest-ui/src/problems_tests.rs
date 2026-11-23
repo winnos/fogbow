@@ -3,7 +3,16 @@ use crate::{
     input::tests::{setup, state},
     state::{actions::ActionId, focus::FocusRegion, navigation::Direction},
 };
+use crate::{
+    state::{
+        problems::{Cache, Counts},
+        theme::Appearance,
+        tooltip::Content,
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+};
 use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
+use gpui::{Modifiers, point};
 use tempest_lsp::{
     diagnostics::Batch,
     lifecycle::{Encoding, ServerId},
@@ -253,4 +262,229 @@ fn f8_and_shift_f8_are_bound(cx: &mut TestAppContext) {
             .text(),
         "⇧F8"
     );
+}
+
+#[gpui::test]
+fn widget_shows_error_and_warning_counts_of_the_active_document(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc\ndef\nghi");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        v.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        receive(
+            &o,
+            &mut v,
+            &[(0, 0, 0, 1, 1), (1, 0, 1, 1, 1), (2, 0, 2, 1, 2)],
+        );
+        assert_eq!(
+            o.read_with(&v, |view, _| view.problem_counts()),
+            Counts {
+                errors: 2,
+                warnings: 1
+            }
+        );
+        assert!(v.debug_bounds("problems-error-count").is_some());
+        assert!(v.debug_bounds("problems-warning-count").is_some());
+        let widget = v.debug_bounds("problems-widget").unwrap();
+        let region = v.debug_bounds("editor-region").unwrap();
+        let a = ThemeAdapter::new(appearance);
+        assert_eq!(widget.top(), region.top() + length(a.scales.space.step_2));
+        assert_eq!(
+            widget.right(),
+            region.right() - length(a.scales.metric.scrollbar_width + a.scales.space.step_2)
+        );
+        assert_eq!(
+            widget.size.height,
+            length(a.scales.metric.problems_widget_height)
+        );
+        v.update(|window, _| {
+            assert!(window.painted_quads().iter().any(|q| {
+                q.background == color(a.theme.color.surface_raised).into()
+                    && q.bounds
+                        == window
+                            .pixel_snap_bounds(widget)
+                            .scale(window.scale_factor())
+            }))
+        });
+    }
+}
+#[gpui::test]
+fn hints_and_information_are_not_counted(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc\ndef");
+    receive(&o, &mut v, &[(0, 0, 0, 1, 3), (1, 0, 1, 1, 4)]);
+    assert_eq!(
+        o.read_with(&v, |view, _| view.problem_counts()),
+        Counts::default()
+    );
+    assert!(v.debug_bounds("problems-widget").is_none());
+}
+#[gpui::test]
+fn widget_is_hidden_without_errors_or_warnings(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    assert!(v.debug_bounds("problems-widget").is_none());
+    receive(&o, &mut v, &[(0, 0, 0, 1, 1)]);
+    assert!(v.debug_bounds("problems-widget").is_some());
+    receive(&o, &mut v, &[]);
+    assert!(v.debug_bounds("problems-widget").is_none());
+}
+#[gpui::test]
+fn a_zero_count_stays_visible_beside_a_nonzero_one(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    for severity in [1, 2] {
+        receive(&o, &mut v, &[(0, 0, 0, 1, severity)]);
+        assert!(v.debug_bounds("problems-error-count").is_some());
+        assert!(v.debug_bounds("problems-warning-count").is_some());
+        let count = o.read_with(&v, |view, _| view.problem_counts());
+        assert_eq!(
+            count,
+            Counts {
+                errors: usize::from(severity == 1),
+                warnings: usize::from(severity == 2)
+            }
+        );
+    }
+}
+#[gpui::test]
+fn counts_follow_a_new_diagnostics_batch_and_a_tab_switch(cx: &mut TestAppContext) {
+    let (t, o, mut v) = setup(cx, b"abc");
+    receive(&o, &mut v, &[(0, 0, 0, 1, 1)]);
+    receive(&o, &mut v, &[(0, 0, 0, 1, 2)]);
+    assert_eq!(
+        o.read_with(&v, |view, _| view.problem_counts()),
+        Counts {
+            errors: 0,
+            warnings: 1
+        }
+    );
+    let path = t.path().join("b.ts");
+    std::fs::write(&path, "abc").unwrap();
+    o.update(&mut v, |view, cx| view.open_document(path, cx));
+    v.run_until_parked();
+    assert!(v.debug_bounds("problems-widget").is_none());
+    receive(&o, &mut v, &[(0, 0, 0, 1, 1)]);
+    assert_eq!(
+        o.read_with(&v, |view, _| view.problem_counts()),
+        Counts {
+            errors: 1,
+            warnings: 0
+        }
+    );
+    v.update(|w, app| o.update(app, |view, cx| view.switch_document(1, w, cx)));
+    v.run_until_parked();
+    assert_eq!(
+        o.read_with(&v, |view, _| view.problem_counts()),
+        Counts {
+            errors: 0,
+            warnings: 1
+        }
+    );
+}
+#[gpui::test]
+fn counts_are_computed_once_per_revision(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    receive(&o, &mut v, &[(0, 0, 0, 1, 1)]);
+    o.update(&mut v, |view, _| {
+        *view.problems.borrow_mut() = Cache::default()
+    });
+    for _ in 0..100 {
+        o.update(&mut v, |_, cx| cx.notify());
+        v.run_until_parked();
+    }
+    assert_eq!(
+        o.read_with(&v, |view, _| view.problems.borrow().counts_computations),
+        1
+    );
+    receive(&o, &mut v, &[(0, 0, 0, 1, 2)]);
+    assert_eq!(
+        o.read_with(&v, |view, _| view.problems.borrow().counts_computations),
+        2
+    );
+}
+#[gpui::test]
+fn clicking_next_goes_to_the_next_problem(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc\ndef\nghi");
+    receive(&o, &mut v, &[(1, 0, 1, 1, 1), (2, 0, 2, 1, 1)]);
+    let button = v.debug_bounds("problems-next").unwrap();
+    v.simulate_click(button.center(), Modifiers::default());
+    assert_eq!(state(&o, &v).1.head, 4);
+}
+#[gpui::test]
+fn clicking_previous_goes_to_the_previous_problem(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc\ndef\nghi");
+    receive(&o, &mut v, &[(1, 0, 1, 1, 1), (2, 0, 2, 1, 1)]);
+    o.update(&mut v, |view, cx| view.select_at(8, false, false, cx));
+    v.run_until_parked();
+    let button = v.debug_bounds("problems-previous").unwrap();
+    v.simulate_click(button.center(), Modifiers::default());
+    assert_eq!(state(&o, &v).1.head, 4);
+}
+#[gpui::test]
+fn clicking_a_count_goes_to_the_next_problem(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc\ndef\nghi");
+    receive(&o, &mut v, &[(1, 0, 1, 1, 1), (2, 0, 2, 1, 1)]);
+    for (id, expected) in [("problems-error-count", 4), ("problems-warning-count", 8)] {
+        let button = v.debug_bounds(id).unwrap();
+        v.simulate_click(button.center(), Modifiers::default());
+        assert_eq!(state(&o, &v).1.head, expected);
+    }
+}
+#[gpui::test]
+fn a_click_on_the_widget_does_not_move_the_caret_to_the_click(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc\ndef\nghi");
+    receive(&o, &mut v, &[(1, 0, 1, 1, 1)]);
+    let widget = v.debug_bounds("problems-widget").unwrap();
+    let padding = ThemeAdapter::new(Appearance::Dark).scales.space.step_0_5;
+    v.simulate_click(
+        point(widget.left() + length(padding), widget.center().y),
+        Modifiers::default(),
+    );
+    assert_eq!(state(&o, &v).1.head, 0);
+}
+#[gpui::test]
+fn buttons_show_their_action_tooltips(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    receive(&o, &mut v, &[(0, 0, 0, 1, 1)]);
+    o.read_with(&v, |view, _| {
+        for (id, action, text) in [
+            (
+                "problems-previous",
+                ActionId::PreviousProblem,
+                "Previous Problem (⇧F8)",
+            ),
+            ("problems-next", ActionId::NextProblem, "Next Problem (F8)"),
+        ] {
+            let content = view.tooltips.content_for(id).unwrap();
+            assert_eq!(content, Content::Action(action));
+            assert_eq!(content.lines(), [text]);
+        }
+    });
+}
+#[gpui::test]
+fn widget_stays_inside_the_editor_region_with_the_find_bar_open(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    receive(&o, &mut v, &[(0, 0, 0, 1, 1)]);
+    v.simulate_keystrokes("cmd-f");
+    v.run_until_parked();
+    let widget = v.debug_bounds("problems-widget").unwrap();
+    let region = v.debug_bounds("editor-region").unwrap();
+    let find = v.debug_bounds("find-bar").unwrap();
+    assert!(widget.top() >= find.bottom());
+    assert!(region.contains(&widget.origin) && region.contains(&widget.bottom_right()));
+}
+#[gpui::test]
+fn server_stop_hides_the_widget(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc");
+    receive(&o, &mut v, &[(0, 0, 0, 1, 1)]);
+    assert!(v.debug_bounds("problems-widget").is_some());
+    o.update(&mut v, |view, cx| {
+        view.receive_language_event(
+            view.lsp_epoch,
+            crate::state::lsp::Event::State {
+                server: ServerId(1),
+                state: tempest_lsp::lifecycle::State::Stopped("stopped".into()),
+                connection: None,
+            },
+            cx,
+        )
+    });
+    v.run_until_parked();
+    assert!(v.debug_bounds("problems-widget").is_none());
 }

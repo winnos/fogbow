@@ -1,5 +1,42 @@
 //! Problem navigation and derived per-document display data.
-use super::diagnostics::Diagnostic;
+use super::{
+    diagnostics::{Diagnostic, Diagnostics, Severity},
+    documents::DocumentId,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub errors: usize,
+    pub warnings: usize,
+}
+#[derive(Default)]
+pub struct Cache {
+    counts_key: Option<(DocumentId, u64)>,
+    counts: Counts,
+    #[cfg(test)]
+    pub counts_computations: usize,
+}
+impl Cache {
+    pub fn counts(&mut self, document: DocumentId, diagnostics: &Diagnostics) -> Counts {
+        let key = (document, diagnostics.revision);
+        if self.counts_key != Some(key) {
+            #[cfg(test)]
+            {
+                self.counts_computations += 1;
+            }
+            self.counts = Counts::default();
+            for d in diagnostics.entries.iter() {
+                match d.severity {
+                    Severity::Error => self.counts.errors += 1,
+                    Severity::Warning => self.counts.warnings += 1,
+                    _ => (),
+                }
+            }
+            self.counts_key = Some(key);
+        }
+        self.counts
+    }
+}
 
 pub fn step(entries: &[Diagnostic], caret: usize, previous: bool) -> Option<&Diagnostic> {
     let severity = entries.iter().map(|d| d.severity).min()?;
