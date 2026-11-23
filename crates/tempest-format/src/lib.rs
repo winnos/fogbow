@@ -3,6 +3,7 @@
 mod discovery;
 mod edit;
 mod eslint;
+mod on_save;
 mod prettier;
 mod process;
 
@@ -14,6 +15,9 @@ use std::{
 pub use discovery::{ResolvedTool, Tool, Unavailable, discover};
 pub use edit::{Formatted, TextEdit, trimmed_edit};
 pub use eslint::{Diagnostic, EslintFix, Fixed, LintReport, Severity, eslint_fix, eslint_lint};
+pub use on_save::{
+    SaveOutcome, SaveRequest, Step, StepKind, StepOutcome, StepReport, run_on_save, start_on_save,
+};
 pub use prettier::prettier_format;
 pub use process::ToolError;
 
