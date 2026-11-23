@@ -1,6 +1,7 @@
 //! Project-local formatting and linting for trusted workspaces.
 
 mod discovery;
+mod edit;
 mod eslint;
 mod process;
 
@@ -10,6 +11,7 @@ use std::{
 };
 
 pub use discovery::{ResolvedTool, Tool, Unavailable, discover};
+pub use edit::{Formatted, TextEdit, trimmed_edit};
 pub use eslint::{Diagnostic, EslintFix, LintReport, Severity, eslint_lint};
 pub use process::ToolError;
 
