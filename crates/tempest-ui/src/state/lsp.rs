@@ -496,8 +496,83 @@ fn byte_range(
     encoding: Encoding,
     range: tempest_lsp::sync::Range,
 ) -> std::ops::Range<usize> {
+    #[cfg(test)]
+    RANGE_POINT_QUERIES.with(|count| count.set(count.get() + 2));
     let start = encoding.byte(buffer, range.start);
     start..encoding.byte(buffer, range.end).max(start)
+}
+
+#[cfg(test)]
+thread_local! {
+    static RANGE_POINT_QUERIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RANGE_SCALARS_SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn byte_ranges(
+    buffer: &Buffer,
+    encoding: Encoding,
+    ranges: &[tempest_lsp::sync::Range],
+) -> Vec<std::ops::Range<usize>> {
+    if ranges.len() == 1 {
+        return vec![byte_range(buffer, encoding, ranges[0])];
+    }
+    // Protocol order need not order the endpoints (nested ranges are common).
+    // Resolve each distinct position while walking each requested line once.
+    let mut positions = ranges
+        .iter()
+        .flat_map(|range| [range.start, range.end])
+        .map(|position| (position, 0))
+        .collect::<Vec<_>>();
+    positions.sort_unstable_by_key(|(position, _)| (position.line, position.character));
+    positions.dedup_by_key(|(position, _)| (position.line, position.character));
+    let mut first = 0;
+    while first < positions.len() {
+        let row = positions[first].0.line;
+        let end = first + positions[first..].partition_point(|(position, _)| position.line == row);
+        if row >= buffer.line_count() {
+            for (_, byte) in &mut positions[first..end] {
+                *byte = buffer.len_bytes();
+            }
+        } else {
+            let line = buffer.line(row).unwrap();
+            let mut characters = line.chunks().flat_map(str::chars).peekable();
+            let mut column = 0;
+            let mut byte = buffer.line_to_byte(row);
+            for (position, converted) in &mut positions[first..end] {
+                while let Some(&character) = characters.peek() {
+                    let width = match encoding {
+                        Encoding::Utf8 => character.len_utf8(),
+                        Encoding::Utf16 => character.len_utf16(),
+                    };
+                    if character == '\n' || width > position.character.saturating_sub(column) {
+                        break;
+                    }
+                    characters.next();
+                    #[cfg(test)]
+                    RANGE_SCALARS_SCANNED.with(|count| count.set(count.get() + 1));
+                    column += width;
+                    byte += character.len_utf8();
+                }
+                *converted = byte;
+            }
+        }
+        first = end;
+    }
+    let lookup = |position: tempest_lsp::sync::Position| {
+        let index = positions
+            .binary_search_by_key(&(position.line, position.character), |(position, _)| {
+                (position.line, position.character)
+            })
+            .unwrap();
+        positions[index].1
+    };
+    ranges
+        .iter()
+        .map(|range| {
+            let start = lookup(range.start);
+            start..lookup(range.end).max(start)
+        })
+        .collect()
 }
 async fn request(
     connection: Connection,
@@ -573,11 +648,18 @@ async fn request(
                     h.range.end.character,
                 )
             });
+            let ranges = highlights
+                .iter()
+                .take(20_000)
+                .map(|h| h.range)
+                .collect::<Vec<_>>();
+            let ranges = byte_ranges(&buffer, encoding, &ranges);
             Answer::Highlights(
                 highlights
                     .into_iter()
                     .take(20_000)
-                    .map(|h| (byte_range(&buffer, encoding, h.range), h.kind))
+                    .zip(ranges)
+                    .map(|(h, range)| (range, h.kind))
                     .collect(),
             )
         }
@@ -585,8 +667,8 @@ async fn request(
             let mut roots = tempest_lsp::symbols::document(connection, uri).await?;
             roots.sort_by_key(|s| (s.range.start.line, s.range.start.character));
             let mut pending: Vec<_> = roots.into_iter().rev().map(|s| (s, 0u16)).collect();
-            let mut nodes = Vec::new();
-            while nodes.len() < 50_000 {
+            let mut flattened = Vec::new();
+            while flattened.len() < 50_000 {
                 let Some((mut symbol, depth)) = pending.pop() else {
                     break;
                 };
@@ -594,22 +676,30 @@ async fn request(
                     .children
                     .sort_by_key(|s| (s.range.start.line, s.range.start.character));
                 pending.extend(
-                    symbol
-                        .children
+                    std::mem::take(&mut symbol.children)
                         .into_iter()
                         .rev()
                         .map(|s| (s, depth.saturating_add(1))),
                 );
-                nodes.push(SymbolNode {
+                flattened.push((symbol, depth));
+            }
+            let ranges = flattened
+                .iter()
+                .flat_map(|(symbol, _)| [symbol.range, symbol.selection_range])
+                .collect::<Vec<_>>();
+            let mut ranges = byte_ranges(&buffer, encoding, &ranges).into_iter();
+            let nodes = flattened
+                .into_iter()
+                .map(|(symbol, depth)| SymbolNode {
                     name: symbol.name,
                     detail: symbol.detail,
                     kind: symbol.kind,
                     deprecated: symbol.deprecated,
-                    range: byte_range(&buffer, encoding, symbol.range),
-                    selection: byte_range(&buffer, encoding, symbol.selection_range),
+                    range: ranges.next().unwrap(),
+                    selection: ranges.next().unwrap(),
                     depth,
-                });
-            }
+                })
+                .collect();
             Answer::DocumentSymbols {
                 nodes,
                 truncated: !pending.is_empty(),

@@ -449,6 +449,113 @@ async fn query(
 fn protocol_range(start: usize, end: usize) -> serde_json::Value {
     serde_json::json!({"start":{"line":0,"character":start},"end":{"line":0,"character":end}})
 }
+
+#[test]
+fn range_batches_avoid_repeated_rope_position_queries() {
+    let buffer = Buffer::new(&"ế😀".repeat(10_000));
+    let ranges = (0..1_000)
+        .map(|i| tempest_lsp::sync::Range {
+            start: tempest_lsp::sync::Position {
+                line: 0,
+                character: i,
+            },
+            end: tempest_lsp::sync::Position {
+                line: 0,
+                character: i + 1,
+            },
+        })
+        .collect::<Vec<_>>();
+    let expected = ranges
+        .iter()
+        .map(|range| byte_range(&buffer, Encoding::Utf16, *range))
+        .collect::<Vec<_>>();
+    RANGE_POINT_QUERIES.with(|count| count.set(0));
+    let actual = byte_ranges(&buffer, Encoding::Utf16, &ranges);
+    assert_eq!(actual, expected);
+    assert_eq!(
+        RANGE_POINT_QUERIES.with(|count| count.get()),
+        0,
+        "batch conversion must scan each requested line rather than query the rope for each endpoint"
+    );
+}
+
+#[test]
+fn batched_positions_preserve_encoding_clamps_order_and_reversed_ranges() {
+    let buffer = Buffer::new(&format!("ế😀e\u{0302}\n{}\nend", "ế😀".repeat(3_000)));
+    for encoding in [Encoding::Utf8, Encoding::Utf16] {
+        let mut positions = Vec::new();
+        for row in [0, 1, 2, 3, usize::MAX] {
+            for column in [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                31,
+                1023,
+                1024,
+                8191,
+                8192,
+                9000,
+                usize::MAX,
+            ] {
+                positions.push(tempest_lsp::sync::Position {
+                    line: row,
+                    character: column,
+                });
+            }
+        }
+        let ranges = positions
+            .iter()
+            .copied()
+            .zip(positions.iter().copied().rev())
+            .map(|(start, end)| tempest_lsp::sync::Range { start, end })
+            .collect::<Vec<_>>();
+        let expected = ranges
+            .iter()
+            .map(|range| byte_range(&buffer, encoding, *range))
+            .collect::<Vec<_>>();
+        assert_eq!(byte_ranges(&buffer, encoding, &ranges), expected);
+        assert!(byte_ranges(&buffer, encoding, &[]).is_empty());
+    }
+}
+
+#[test]
+fn dense_symbol_ranges_use_a_single_line_scan() {
+    let buffer = Buffer::new(&"ế".repeat(50_001));
+    let ranges = (0..50_000)
+        .flat_map(|i| {
+            let range = tempest_lsp::sync::Range {
+                start: tempest_lsp::sync::Position {
+                    line: 0,
+                    character: i,
+                },
+                end: tempest_lsp::sync::Position {
+                    line: 0,
+                    character: i + 1,
+                },
+            };
+            [range, range]
+        })
+        .collect::<Vec<_>>();
+    RANGE_POINT_QUERIES.with(|count| count.set(0));
+    RANGE_SCALARS_SCANNED.with(|count| count.set(0));
+    let converted = byte_ranges(&buffer, Encoding::Utf16, &ranges);
+    assert_eq!(converted.len(), 100_000);
+    for (index, range) in converted.iter().enumerate() {
+        let i = index / 2;
+        assert_eq!(range, &(i * 3..(i + 1) * 3));
+    }
+    assert_eq!(
+        converted.iter().map(|range| range.end).sum::<usize>(),
+        7_500_150_000
+    );
+    assert_eq!(RANGE_POINT_QUERIES.with(|count| count.get()), 0);
+    assert_eq!(RANGE_SCALARS_SCANNED.with(|count| count.get()), 50_000);
+}
 #[test]
 fn request_for_an_old_document_version_answers_stale() {
     runtime().block_on(async {

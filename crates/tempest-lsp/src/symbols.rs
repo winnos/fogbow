@@ -64,10 +64,11 @@ struct Information {
     location: crate::definition::Location,
 }
 fn array(value: Value) -> Result<Vec<Value>, Error> {
-    if value.is_null() {
-        return Ok(Vec::new());
+    match value {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(values) => Ok(values),
+        value => serde_json::from_value(value).map_err(|e| Error::Protocol(e.to_string())),
     }
-    serde_json::from_value(value).map_err(|e| Error::Protocol(e.to_string()))
 }
 pub async fn document(connection: Connection, uri: String) -> Result<Vec<DocumentSymbol>, Error> {
     if !connection.capabilities.document_symbol {
@@ -165,6 +166,19 @@ mod tests {
         lifecycle::Encoding,
         locations::tests::{answer, range, run},
     };
+
+    #[test]
+    fn symbol_payload_array_reuses_its_existing_allocation() {
+        let payload = json!([{"name":"symbol", "children":[{"name":"child"}]}]);
+        let allocation = payload.as_array().unwrap().as_ptr();
+        let symbols = array(payload).unwrap();
+        assert_eq!(
+            symbols.as_ptr(),
+            allocation,
+            "an already parsed array must not be rebuilt"
+        );
+        assert_eq!(symbols[0]["children"][0]["name"], "child");
+    }
     #[test]
     fn document_symbols_accept_the_hierarchical_and_the_flat_shape() {
         run(async {
