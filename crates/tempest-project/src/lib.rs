@@ -4,6 +4,7 @@ mod atomic;
 mod directory;
 pub mod editorconfig;
 pub mod jsonc;
+mod walk;
 pub mod watch;
 
 pub use directory::{DirectoryEntry, DirectoryProfile, list_dir, list_dir_profiled};

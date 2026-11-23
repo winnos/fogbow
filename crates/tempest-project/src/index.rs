@@ -23,20 +23,7 @@ pub fn index_files_with_skipped(root: impl AsRef<Path>) -> io::Result<(Vec<PathB
     std::fs::read_dir(root)?;
     let mut files = Vec::new();
     let mut skipped = 0;
-    let walker = ignore::WalkBuilder::new(root)
-        .hidden(false)
-        .parents(false)
-        .ignore(false)
-        .git_global(false)
-        .git_exclude(false)
-        .require_git(false)
-        .follow_links(false)
-        .filter_entry(|entry| {
-            entry.depth() == 0
-                || (entry.file_name() != ".git" && entry.file_name() != "node_modules")
-        })
-        .build();
-    for entry in walker {
+    for entry in crate::walk::builder(root, false).build() {
         let entry = match entry {
             Ok(entry) => entry,
             Err(_) => {
