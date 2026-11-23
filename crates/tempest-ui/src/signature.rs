@@ -179,16 +179,14 @@ impl Foundation {
                                 .or(help.active_parameter)
                                 .and_then(|i| signature.parameters.get(i))
                                 .and_then(|p| p.documentation.as_ref());
-                            let mut parameter = crate::state::markdown::parse(
-                                &parameter.cloned().into_iter().collect::<Vec<_>>(),
+                            let parameter = crate::state::markdown::parse(
+                                parameter.cloned().into_iter().collect(),
                             );
-                            let mut documentation = crate::state::markdown::parse(
-                                &signature
-                                    .documentation
-                                    .clone()
-                                    .into_iter()
-                                    .collect::<Vec<_>>(),
+                            let documentation = crate::state::markdown::parse(
+                                signature.documentation.clone().into_iter().collect(),
                             );
+                            let mut parameter = parameter.await;
+                            let mut documentation = documentation.await;
                             crate::state::markdown::color_code_blocks(&mut parameter);
                             crate::state::markdown::color_code_blocks(&mut documentation);
                             (Arc::new(help), parameter, documentation)

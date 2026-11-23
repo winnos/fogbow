@@ -204,10 +204,10 @@ impl Harness {
     }
 }
 fn parse(text: &str) -> markdown::Document {
-    markdown::parse(&[Markup {
+    futures::executor::block_on(markdown::parse(vec![Markup {
         kind: MarkupKind::Markdown,
         text: text.into(),
-    }])
+    }]))
 }
 fn diagnostic_entry() -> Diagnostic {
     Diagnostic {

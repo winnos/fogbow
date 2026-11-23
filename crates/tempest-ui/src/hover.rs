@@ -369,7 +369,7 @@ impl Foundation {
                 let model = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut model = markdown::parse(&answer.contents);
+                        let mut model = markdown::parse(answer.contents).await;
                         markdown::color_code_blocks(&mut model);
                         model
                     })
@@ -794,7 +794,7 @@ impl Foundation {
                 let model = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut model = markdown::parse(&answer.contents);
+                        let mut model = markdown::parse(answer.contents).await;
                         markdown::color_code_blocks(&mut model);
                         model
                     })

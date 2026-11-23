@@ -1,6 +1,10 @@
-//! Bounded documentation model. Callers parse on their background executor.
+//! Bounded documentation model, parsed on one dedicated thread.
 use markdown::{ParseOptions, mdast::Node};
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::HashMap,
+    ops::Range,
+    sync::{OnceLock, mpsc},
+};
 use tempest_lsp::hover::{Markup, MarkupKind};
 use tempest_syntax::Token;
 
@@ -62,11 +66,18 @@ fn too_deep(text: &str) -> bool {
     let mut fence: Option<(u8, usize)> = None;
     let mut code_until = 0;
     let mut offset = 0;
-    for full_line in text.split_inclusive('\n') {
-        let line = full_line.strip_suffix('\n').unwrap_or(full_line);
-        let line = line.strip_suffix('\r').unwrap_or(line);
+    // A bare carriage return ends a line for the parser too.
+    while offset < text.len() {
         let line_offset = offset;
-        offset += full_line.len();
+        let rest = &text[offset..];
+        let end = rest.find(['\n', '\r']).unwrap_or(rest.len());
+        let line = &rest[..end];
+        offset += end
+            + if rest[end..].starts_with("\r\n") {
+                2
+            } else {
+                1
+            };
         let trimmed = line.trim_start_matches(' ');
         let indent = line.len() - trimmed.len();
         if let Some((marker, length)) = fence {
@@ -403,8 +414,74 @@ fn dismantle(root: Node) {
     }
 }
 
-/// Build only display data; parsing and future code colouring share a background job.
-pub fn parse(markup: &[Markup]) -> Document {
+// The parser converts a link or image label to text recursively before the
+// tree bound can run, so every parse, bound and drop happens on this thread.
+// Emphasis inside a link or image label costs about 690 bytes of stack per
+// level in a debug build; the deepest label under the input cap needs 16 MiB
+// there and 2.7 MiB in release. Other shapes use a constant, small stack.
+const PARSE_STACK: usize = 72 << 20;
+
+type Job = Box<dyn FnOnce() + Send>;
+
+fn on_parse_thread<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = Option<T>> + Send + 'static {
+    static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+    let jobs = JOBS.get_or_init(|| {
+        let (jobs, queue) = mpsc::channel::<Job>();
+        std::thread::Builder::new()
+            .name("markdown".into())
+            .stack_size(PARSE_STACK)
+            .spawn(move || {
+                for job in queue {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                }
+            })
+            .expect("start the markdown thread");
+        jobs
+    });
+    let (reply, answer) = futures::channel::oneshot::channel();
+    let _ = jobs.send(Box::new(move || {
+        if !reply.is_canceled() {
+            let _ = reply.send(job());
+        }
+    }));
+    async move { answer.await.ok() }
+}
+
+/// Build only display data on the markdown thread; the result arrives asynchronously.
+pub fn parse(markup: Vec<Markup>) -> impl Future<Output = Document> + Send + 'static {
+    let parsed = on_parse_thread(move || parse_here(&markup));
+    async move { parsed.await.unwrap_or_default() }
+}
+
+fn markdown_blocks(builder: &mut Builder, source: &str) -> Vec<Block> {
+    match markdown::to_mdast(source, &ParseOptions::gfm()) {
+        Ok(root) if nesting(&root) > DEPTH_LIMIT => {
+            dismantle(root);
+            builder.plain(source)
+        }
+        Ok(root) => {
+            let mut definitions = HashMap::new();
+            let mut pending = vec![&root];
+            while let Some(node) = pending.pop() {
+                if let Node::Definition(n) = node {
+                    definitions.insert(n.identifier.clone(), n.url.clone());
+                }
+                if let Some(children) = node.children() {
+                    pending.extend(children);
+                }
+            }
+            match &root {
+                Node::Root(root) => builder.blocks(&root.children, source, &definitions),
+                _ => Vec::new(),
+            }
+        }
+        Err(_) => builder.plain(source),
+    }
+}
+
+fn parse_here(markup: &[Markup]) -> Document {
     let mut builder = Builder {
         remaining: PAINT_LIMIT,
         truncated: false,
@@ -427,28 +504,7 @@ pub fn parse(markup: &[Markup]) -> Document {
                 spans: Vec::new(),
             }),
             MarkupKind::Markdown if too_deep(source) => blocks.extend(builder.plain(source)),
-            MarkupKind::Markdown => match markdown::to_mdast(source, &ParseOptions::gfm()) {
-                Ok(root) if nesting(&root) > DEPTH_LIMIT => {
-                    dismantle(root);
-                    blocks.extend(builder.plain(source));
-                }
-                Ok(root) => {
-                    let mut definitions = HashMap::new();
-                    let mut pending = vec![&root];
-                    while let Some(node) = pending.pop() {
-                        if let Node::Definition(n) = node {
-                            definitions.insert(n.identifier.clone(), n.url.clone());
-                        }
-                        if let Some(children) = node.children() {
-                            pending.extend(children);
-                        }
-                    }
-                    if let Node::Root(root) = &root {
-                        blocks.extend(builder.blocks(&root.children, source, &definitions));
-                    }
-                }
-                Err(_) => blocks.extend(builder.plain(source)),
-            },
+            MarkupKind::Markdown => blocks.extend(markdown_blocks(&mut builder, source)),
         }
         if source.len() < markup.text.len() {
             break;
@@ -508,6 +564,9 @@ pub fn color_code_blocks(document: &mut Document) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn parse(markup: &[Markup]) -> Document {
+        futures::executor::block_on(super::parse(markup.to_vec()))
+    }
     fn document(text: &str) -> Document {
         parse(&[Markup {
             kind: MarkupKind::Markdown,
@@ -792,6 +851,73 @@ mod tests {
     fn a_fence_in_an_html_comment_survives_ten_thousand_levels() {
         let [.., (_, source)] = hidden_nesting(10_000);
         assert!(falls_back(&source));
+    }
+    #[test]
+    fn a_bare_carriage_return_ends_a_line_for_the_pre_scan() {
+        assert!(too_deep(&format!("a\r{}leaf", "> ".repeat(17))));
+    }
+    // The parser's time grows faster than linearly with depth, so these stay
+    // below the input cap; the stack they need grows linearly.
+    const QUOTE_LEVELS: usize = 12_000;
+    const LIST_LEVELS: usize = 2_000;
+    const EMPHASIS_LEVELS: usize = 12_000;
+    fn deep(levels: usize, before: &str, open: &str, close: &str, after: &str) -> String {
+        format!(
+            "{before}{}leaf{}{after}",
+            open.repeat(levels),
+            close.repeat(levels)
+        )
+    }
+    // Parse, bound and drop on the markdown thread with the pre-scan skipped.
+    fn without_the_pre_scan(source: &str) -> Document {
+        let source = source.to_owned();
+        futures::executor::block_on(on_parse_thread(move || {
+            let mut builder = Builder {
+                remaining: PAINT_LIMIT,
+                truncated: false,
+            };
+            let blocks = markdown_blocks(&mut builder, &source);
+            Document {
+                blocks,
+                truncated: builder.truncated,
+            }
+        }))
+        .expect("the markdown thread finished the parse")
+    }
+    fn plain(source: &str) -> Document {
+        parse(&[Markup {
+            kind: MarkupKind::PlainText,
+            text: source.into(),
+        }])
+    }
+    #[test]
+    fn deep_quotes_parse_on_the_markdown_thread_without_the_pre_scan() {
+        let source = deep(QUOTE_LEVELS, "", "> ", "", "");
+        assert_eq!(without_the_pre_scan(&source), plain(&source));
+    }
+    #[test]
+    fn deep_lists_parse_on_the_markdown_thread_without_the_pre_scan() {
+        let source = deep(LIST_LEVELS, "", "- ", "", "");
+        assert_eq!(without_the_pre_scan(&source), plain(&source));
+    }
+    #[test]
+    fn deep_emphasis_parses_on_the_markdown_thread_without_the_pre_scan() {
+        let source = deep(EMPHASIS_LEVELS, "", "**", "**", "");
+        assert_eq!(without_the_pre_scan(&source), plain(&source));
+    }
+    #[test]
+    fn deep_emphasis_in_a_link_label_parses_on_the_markdown_thread_without_the_pre_scan() {
+        let source = deep(EMPHASIS_LEVELS, "[", "**", "**", "](u)");
+        assert_eq!(without_the_pre_scan(&source), plain(&source));
+    }
+    #[test]
+    fn deep_emphasis_in_an_image_label_parses_on_the_markdown_thread_without_the_pre_scan() {
+        // The label becomes flat alt text, so the tree stays shallow.
+        let source = deep(EMPHASIS_LEVELS, "![", "**", "**", "](u)");
+        assert_eq!(
+            without_the_pre_scan(&source).blocks,
+            vec![Block::Paragraph(vec![Inline::Text("leaf".into())])]
+        );
     }
     #[test]
     fn sixteen_levels_parse_as_markdown_and_seventeen_as_plain_text() {

@@ -956,10 +956,12 @@ fn a_tall_signature_panel_scrolls_inside_the_available_editor_room(cx: &mut Test
     h.open();
     h.owner.update(&mut h.v, |view, cx| {
         view.signature.showing.as_mut().unwrap().documentation =
-            crate::state::markdown::parse(&[tempest_lsp::hover::Markup {
-                kind: tempest_lsp::hover::MarkupKind::PlainText,
-                text: "documentation\n".repeat(100),
-            }]);
+            futures::executor::block_on(crate::state::markdown::parse(vec![
+                tempest_lsp::hover::Markup {
+                    kind: tempest_lsp::hover::MarkupKind::PlainText,
+                    text: "documentation\n".repeat(100),
+                },
+            ]));
         cx.notify();
     });
     h.v.run_until_parked();
