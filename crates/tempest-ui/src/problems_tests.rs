@@ -685,8 +685,20 @@ fn marks_disappear_after_a_restart(cx: &mut TestAppContext) {
     v.run_until_parked();
     assert!(o.read_with(&v, |view, _| view.trust_dialog_visible()));
     o.update(&mut v, |view, cx| view.answer_folder_trust(true, cx));
-    v.run_until_parked();
-    assert!(o.read_with(&v, |view, _| view.lsp_session.is_some()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while !o.read_with(&v, |view, _| {
+        matches!(
+            view.lsp_status.state,
+            Some(tempest_lsp::lifecycle::State::Ready { .. })
+        )
+    }) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "server never became ready"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        v.run_until_parked();
+    }
     receive(&o, &mut v, &[(1, 0, 1, 1, 1)]);
     assert_eq!(painted_marks(&mut v, Severity::Error).len(), 1);
     o.update(&mut v, |view, cx| assert!(view.restart_language_server(cx)));
