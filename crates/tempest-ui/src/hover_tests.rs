@@ -1713,3 +1713,14 @@ fn the_run_probe_records_the_runs_of_the_painted_paragraph(cx: &mut TestAppConte
     });
     h.shutdown();
 }
+#[gpui::test]
+fn a_soft_break_between_bold_words_keeps_them_on_one_line(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    let a = ThemeAdapter::new(Appearance::Dark);
+    h.model("**one**\n**two**", false);
+    assert_eq!(
+        h.v.debug_bounds("hover-documentation").unwrap().size.height,
+        length(a.scales.typography.ui_md.line)
+    );
+    h.shutdown();
+}

@@ -734,19 +734,13 @@ impl Paragraph {
                     self.push(text, strong, italic, Some(number), index);
                     self.links[number].1.end = self.text.len();
                 }
-                Inline::Break => self.run("\n", false, strong, italic, link),
-                Inline::Text(text) => self.run(text, false, strong, italic, link),
-                Inline::Code(text) => self.run(text, true, strong, italic, link),
+                Inline::Break => self.run("\n".into(), false, strong, italic, link),
+                Inline::Text(text) => self.run(soft(text), false, strong, italic, link),
+                Inline::Code(text) => self.run(soft(text), true, strong, italic, link),
             }
         }
     }
-    // A line ending inside running text is a soft break and reads as a space.
-    fn run(&mut self, text: &str, code: bool, strong: bool, italic: bool, link: Option<usize>) {
-        let text = if text == "\n" {
-            text.to_owned()
-        } else {
-            text.replace(['\n', '\r'], " ")
-        };
+    fn run(&mut self, text: String, code: bool, strong: bool, italic: bool, link: Option<usize>) {
         if text.is_empty() {
             return;
         }
@@ -770,6 +764,11 @@ impl Paragraph {
             _ => self.spans.push(span),
         }
     }
+}
+
+// A line ending in text is a soft break and reads as a space; only a hard break ends a line.
+fn soft(text: &str) -> String {
+    text.replace(['\n', '\r'], " ")
 }
 
 #[cfg(test)]
@@ -1522,5 +1521,14 @@ mod tests {
         assert_eq!(url, "https://example.test");
         assert_eq!(*id, 8);
         assert_eq!(index, 15);
+    }
+    #[test]
+    fn a_soft_break_between_styled_runs_reads_as_a_space() {
+        let model = document("**one**\n**two**");
+        let Block::Paragraph(inlines) = &model.blocks[0] else {
+            panic!("{model:?}")
+        };
+        assert_eq!(inlines[1], Inline::Text("\n".into()));
+        assert_eq!(Paragraph::new(inlines, false, &mut 0).text, "one two");
     }
 }
