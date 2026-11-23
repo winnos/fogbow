@@ -3,6 +3,7 @@
 mod discovery;
 mod edit;
 mod eslint;
+mod prettier;
 mod process;
 
 use std::{
@@ -13,6 +14,7 @@ use std::{
 pub use discovery::{ResolvedTool, Tool, Unavailable, discover};
 pub use edit::{Formatted, TextEdit, trimmed_edit};
 pub use eslint::{Diagnostic, EslintFix, LintReport, Severity, eslint_lint};
+pub use prettier::prettier_format;
 pub use process::ToolError;
 
 pub struct Document<'a> {
