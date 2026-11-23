@@ -18,7 +18,7 @@ impl Foundation {
     pub(crate) fn accept_signature(
         &mut self,
         ticket: crate::state::requests::Ticket,
-        model: Option<Showing>,
+        mut model: Option<Showing>,
     ) -> bool {
         if self.composition().is_some()
             || !self
@@ -26,6 +26,9 @@ impl Foundation {
                 .is_some_and(|current| self.signature.slot.accepts(&ticket, &current))
         {
             return false;
+        }
+        if let Some(showing) = &mut model {
+            showing.label = crate::state::signature::label_layout(&showing.help);
         }
         self.signature.showing = model;
         true
@@ -205,6 +208,7 @@ impl Foundation {
                             help,
                             parameter,
                             documentation,
+                            label: Default::default(),
                         };
                         if this.accept_signature(ticket.clone(), Some(showing)) {
                             crate::measurement::record(|m| {
@@ -245,7 +249,8 @@ impl Foundation {
             height: bounds.size.height.into(),
         };
         let signature = &showing.help.signatures[showing.help.active_signature];
-        let range = crate::state::signature::active_range(&showing.help);
+        let layout = &showing.label;
+        let range = &layout.active;
         let s = &a.scales;
         let area = self.hover_editor_area()?;
         let room = [
@@ -259,24 +264,7 @@ impl Foundation {
         .fold(0., f32::max);
         let mut label = div().flex().flex_wrap().flex_1().min_w(length(0.));
         // Keeping parameter boundaries as individual elements gives wrapping a semantic edge.
-        let mut edges = vec![0, signature.label.len(), range.start, range.end];
-        edges.extend(
-            signature
-                .parameters
-                .iter()
-                .flat_map(|p| [p.label.start, p.label.end]),
-        );
-        use unicode_segmentation::UnicodeSegmentation;
-        edges.retain(|edge| {
-            *edge == signature.label.len()
-                || signature
-                    .label
-                    .grapheme_indices(true)
-                    .any(|(at, _)| at == *edge)
-        });
-        edges.sort_unstable();
-        edges.dedup();
-        for pair in edges.windows(2) {
+        for pair in layout.edges.windows(2) {
             let text = &signature.label[pair[0]..pair[1]];
             let active = !range.is_empty() && pair[0] >= range.start && pair[1] <= range.end;
             let mut font = a.font(true, &s.typography.code_sm, false);

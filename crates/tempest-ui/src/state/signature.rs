@@ -16,6 +16,36 @@ pub struct Showing {
     pub help: Arc<Help>,
     pub parameter: super::markdown::Document,
     pub documentation: super::markdown::Document,
+    pub label: Label,
+}
+#[derive(Clone, Default)]
+pub struct Label {
+    pub active: std::ops::Range<usize>,
+    pub edges: Vec<usize>,
+}
+pub fn label_layout(help: &Help) -> Label {
+    use unicode_segmentation::UnicodeSegmentation;
+    #[cfg(test)]
+    LABEL_LAYOUTS.with(|n| n.set(n.get() + 1));
+    let signature = &help.signatures[help.active_signature];
+    let active = active_range(help);
+    let mut edges = vec![0, signature.label.len(), active.start, active.end];
+    edges.extend(
+        signature
+            .parameters
+            .iter()
+            .flat_map(|p| [p.label.start, p.label.end]),
+    );
+    let boundaries = signature
+        .label
+        .grapheme_indices(true)
+        .map(|(at, _)| at)
+        .chain(std::iter::once(signature.label.len()))
+        .collect::<Vec<_>>();
+    edges.retain(|edge| boundaries.binary_search(edge).is_ok());
+    edges.sort_unstable();
+    edges.dedup();
+    Label { active, edges }
 }
 #[derive(Default)]
 pub struct Signature {
@@ -88,6 +118,8 @@ impl Signature {
 
 #[cfg(test)]
 thread_local! { pub(crate) static NOTE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static LABEL_LAYOUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 /// Emphasis edges cover whole graphemes, even when a server splits a combining sequence.
 pub fn active_range(help: &Help) -> std::ops::Range<usize> {

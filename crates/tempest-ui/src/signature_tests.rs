@@ -780,6 +780,23 @@ fn second_signature_shows_two_of_three(cx: &mut TestAppContext) {
     h.shutdown();
 }
 #[gpui::test]
+fn accepted_signature_label_edges_are_reused_across_frames(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "f()", true);
+    let before = crate::state::signature::LABEL_LAYOUTS.with(|n| n.get());
+    h.open();
+    let accepted = crate::state::signature::LABEL_LAYOUTS.with(|n| n.get());
+    assert_eq!(accepted, before + 1);
+    for _ in 0..5 {
+        h.frame();
+    }
+    assert_eq!(
+        crate::state::signature::LABEL_LAYOUTS.with(|n| n.get()),
+        accepted,
+        "signature paint recomputed label graphemes"
+    );
+    h.shutdown();
+}
+#[gpui::test]
 fn one_signature_shows_no_counter(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "f()", true);
     h.open();
@@ -797,6 +814,8 @@ fn a_parameter_label_with_vietnamese_text_is_emphasised_on_grapheme_boundaries(
         help.signatures[0].label = "f(e\u{0302}\u{0301}: string)".into();
         help.signatures[0].parameters[0].label = 3..7;
         assert_eq!(crate::state::signature::active_range(help), 2..7);
+        let showing = v.signature.showing.as_mut().unwrap();
+        showing.label = crate::state::signature::label_layout(&showing.help);
         cx.notify();
     });
     h.frame();
