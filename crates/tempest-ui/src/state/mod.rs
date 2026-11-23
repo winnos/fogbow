@@ -42,6 +42,7 @@ pub mod recent;
 pub mod requests;
 pub mod settings;
 pub mod signature;
+pub mod snippet;
 pub mod syntax;
 pub mod trust;
 pub mod usages;

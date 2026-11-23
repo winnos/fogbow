@@ -1,0 +1,413 @@
+//! Bounded, iterative completion-snippet parsing and mirror expansion.
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    ops::Range,
+};
+
+pub const INPUT_LIMIT: usize = 65_536;
+const DEPTH_LIMIT: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stop {
+    pub index: u32,
+    pub ranges: Vec<Range<usize>>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snippet {
+    pub text: String,
+    pub stops: Vec<Stop>,
+}
+enum Node {
+    Text(String),
+    Stop(u32, Option<Vec<usize>>),
+    Variable(Vec<usize>),
+}
+struct Frame {
+    index: Option<u32>,
+    children: Vec<usize>,
+}
+fn add(nodes: &mut Vec<Node>, frames: &mut [Frame], node: Node) {
+    let id = nodes.len();
+    nodes.push(node);
+    frames.last_mut().unwrap().children.push(id);
+}
+fn choice(input: &str, at: &mut usize) -> Option<String> {
+    let mut first = String::new();
+    let mut keeping = true;
+    while *at < input.len() {
+        let ch = input[*at..].chars().next()?;
+        *at += ch.len_utf8();
+        match ch {
+            '\\' => {
+                let escaped = input[*at..].chars().next()?;
+                if matches!(escaped, ',' | '|' | '\\' | '$' | '}') {
+                    *at += escaped.len_utf8();
+                    if keeping {
+                        first.push(escaped);
+                    }
+                } else if keeping {
+                    first.push('\\');
+                }
+            }
+            ',' => keeping = false,
+            '|' if input[*at..].starts_with('}') => {
+                *at += 1;
+                return Some(first);
+            }
+            '|' => return None,
+            _ if keeping => first.push(ch),
+            _ => (),
+        }
+    }
+    None
+}
+fn syntax(input: &str) -> Option<(Vec<Node>, Vec<usize>)> {
+    let mut nodes = Vec::new();
+    let mut frames = vec![Frame {
+        index: None,
+        children: Vec::new(),
+    }];
+    let mut at = 0;
+    while at < input.len() {
+        let ch = input[at..].chars().next()?;
+        at += ch.len_utf8();
+        match ch {
+            '\\' => {
+                let escaped = input[at..].chars().next();
+                if escaped.is_some_and(|ch| matches!(ch, '$' | '}' | '\\')) {
+                    let escaped = escaped.unwrap();
+                    at += escaped.len_utf8();
+                    add(&mut nodes, &mut frames, Node::Text(escaped.to_string()));
+                } else {
+                    add(&mut nodes, &mut frames, Node::Text("\\".into()));
+                }
+            }
+            '}' if frames.len() > 1 => {
+                let frame = frames.pop()?;
+                let node = match frame.index {
+                    Some(index) => Node::Stop(index, Some(frame.children)),
+                    None => Node::Variable(frame.children),
+                };
+                add(&mut nodes, &mut frames, node);
+            }
+            '$' => {
+                let braced = input[at..].starts_with('{');
+                if braced {
+                    at += 1;
+                }
+                let start = at;
+                let numeric = input[at..].starts_with(|ch: char| ch.is_ascii_digit());
+                if numeric {
+                    while at < input.len() && input.as_bytes()[at].is_ascii_digit() {
+                        at += 1;
+                    }
+                } else if input[at..].starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+                {
+                    while at < input.len()
+                        && (input.as_bytes()[at].is_ascii_alphanumeric()
+                            || input.as_bytes()[at] == b'_')
+                    {
+                        at += 1;
+                    }
+                } else if braced {
+                    return None;
+                } else {
+                    add(&mut nodes, &mut frames, Node::Text("$".into()));
+                    continue;
+                }
+                let index = if numeric {
+                    Some(input[start..at].parse::<u32>().ok()?)
+                } else {
+                    None
+                };
+                if !braced {
+                    let node = index.map_or_else(
+                        || Node::Variable(Vec::new()),
+                        |index| Node::Stop(index, None),
+                    );
+                    add(&mut nodes, &mut frames, node);
+                    continue;
+                }
+                match input.as_bytes().get(at).copied()? {
+                    b'}' => {
+                        at += 1;
+                        let node = index.map_or_else(
+                            || Node::Variable(Vec::new()),
+                            |index| Node::Stop(index, None),
+                        );
+                        add(&mut nodes, &mut frames, node);
+                    }
+                    b':' => {
+                        at += 1;
+                        if frames.len() > DEPTH_LIMIT {
+                            return None;
+                        }
+                        frames.push(Frame {
+                            index,
+                            children: Vec::new(),
+                        });
+                    }
+                    b'|' if index.is_some() => {
+                        at += 1;
+                        let text = choice(input, &mut at)?;
+                        let child = nodes.len();
+                        nodes.push(Node::Text(text));
+                        add(
+                            &mut nodes,
+                            &mut frames,
+                            Node::Stop(index.unwrap(), Some(vec![child])),
+                        );
+                    }
+                    _ => return None,
+                }
+            }
+            _ => {
+                let start = at - ch.len_utf8();
+                while at < input.len() && !matches!(input.as_bytes()[at], b'$' | b'\\' | b'}') {
+                    at += input[at..].chars().next()?.len_utf8();
+                }
+                add(&mut nodes, &mut frames, Node::Text(input[start..at].into()));
+            }
+        }
+    }
+    (frames.len() == 1).then(|| (nodes, frames.pop().unwrap().children))
+}
+enum Task {
+    Visit(usize, bool),
+    Finish(u32, usize, bool),
+}
+fn expand(nodes: &[Node], roots: &[usize]) -> Option<Snippet> {
+    let mut defaults = HashMap::new();
+    let mut pending: Vec<_> = roots.iter().rev().copied().collect();
+    while let Some(id) = pending.pop() {
+        match &nodes[id] {
+            Node::Stop(index, Some(children)) if !defaults.contains_key(index) => {
+                defaults.insert(*index, id);
+                pending.extend(children.iter().rev().copied());
+            }
+            Node::Variable(children) => pending.extend(children.iter().rev().copied()),
+            _ => (),
+        }
+    }
+    let mut text = String::new();
+    let mut stops: BTreeMap<u32, Vec<Range<usize>>> = BTreeMap::new();
+    let mut active = HashSet::new();
+    let mut pending: Vec<_> = roots
+        .iter()
+        .rev()
+        .map(|id| Task::Visit(*id, true))
+        .collect();
+    while let Some(task) = pending.pop() {
+        match task {
+            Task::Visit(id, record) => match &nodes[id] {
+                Node::Text(value) => text.push_str(value),
+                Node::Variable(children) => {
+                    pending.extend(children.iter().rev().map(|id| Task::Visit(*id, record)))
+                }
+                Node::Stop(index, _) => {
+                    if !active.insert(*index) {
+                        return None;
+                    }
+                    pending.push(Task::Finish(*index, text.len(), record));
+                    if let Some(&default) = defaults.get(index)
+                        && let Node::Stop(_, Some(children)) = &nodes[default]
+                    {
+                        let nested = record && default == id;
+                        pending.extend(children.iter().rev().map(|id| Task::Visit(*id, nested)));
+                    }
+                }
+            },
+            Task::Finish(index, start, record) => {
+                active.remove(&index);
+                if record {
+                    let start = if index == 0 { text.len() } else { start };
+                    stops.entry(index).or_default().push(start..text.len());
+                }
+            }
+        }
+    }
+    let final_stop = stops
+        .remove(&0)
+        .unwrap_or_else(|| vec![text.len()..text.len()]);
+    let mut stops: Vec<_> = stops
+        .into_iter()
+        .map(|(index, ranges)| Stop { index, ranges })
+        .collect();
+    stops.push(Stop {
+        index: 0,
+        ranges: final_stop,
+    });
+    Some(Snippet { text, stops })
+}
+pub fn parse(input: &str) -> Snippet {
+    if input.len() <= INPUT_LIMIT
+        && let Some((nodes, roots)) = syntax(input)
+        && let Some(snippet) = expand(&nodes, &roots)
+    {
+        return snippet;
+    }
+    Snippet {
+        text: input.into(),
+        stops: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tab_stops_and_placeholders_are_parsed() {
+        let result = parse("f(${2:arg}, $1, ${3})$0");
+        assert_eq!(result.text, "f(arg, , )");
+        assert_eq!(
+            result.stops,
+            vec![
+                Stop {
+                    index: 1,
+                    ranges: vec![7..7]
+                },
+                Stop {
+                    index: 2,
+                    ranges: vec![2..5]
+                },
+                Stop {
+                    index: 3,
+                    ranges: vec![9..9]
+                },
+                Stop {
+                    index: 0,
+                    ranges: vec![10..10]
+                }
+            ]
+        );
+    }
+    #[test]
+    fn zero_is_last_and_added_when_absent() {
+        for input in ["$0${1:a}", "${1:a}"] {
+            let result = parse(input);
+            assert_eq!(
+                result.stops.iter().map(|s| s.index).collect::<Vec<_>>(),
+                [1, 0]
+            );
+            assert!(result.stops[1].ranges.iter().all(Range::is_empty));
+        }
+        assert_eq!(parse("abc").stops[0].ranges, vec![3..3]);
+    }
+    #[test]
+    fn a_choice_becomes_its_first_option() {
+        let result = parse(r"${1|a\,b\|c,d|}");
+        assert_eq!(result.text, "a,b|c");
+        assert_eq!(result.stops[0].ranges, vec![0..5]);
+    }
+    #[test]
+    fn variables_become_their_default_or_nothing() {
+        let result = parse("$NAME:${NAME}:${NAME:default}");
+        assert_eq!(result.text, "::default");
+        assert_eq!(result.stops.len(), 1);
+    }
+    #[test]
+    fn a_variable_default_may_hold_a_stop() {
+        let result = parse("${NAME:${1:value}}");
+        assert_eq!(result.text, "value");
+        assert_eq!(result.stops[0].ranges, vec![0..5]);
+    }
+    #[test]
+    fn escapes_are_literal() {
+        assert_eq!(parse(r"\$1 \} \\").text, "$1 } \\");
+    }
+    #[test]
+    fn a_transformation_makes_the_input_literal() {
+        let input = "${1/a/b/}";
+        assert_eq!(
+            parse(input),
+            Snippet {
+                text: input.into(),
+                stops: vec![]
+            }
+        );
+    }
+    #[test]
+    fn a_repeated_index_expands_every_mirror_to_its_default() {
+        let result = parse("${1:name} = $1");
+        assert_eq!(result.text, "name = name");
+        assert_eq!(result.stops[0].ranges, vec![0..4, 7..11]);
+    }
+    #[test]
+    fn a_forward_reference_takes_the_later_default() {
+        let result = parse("$1 = ${1:name}");
+        assert_eq!(result.text, "name = name");
+        assert_eq!(result.stops[0].ranges, vec![0..4, 7..11]);
+    }
+    #[test]
+    fn a_conflicting_later_default_is_ignored_with_its_nested_stops() {
+        let result = parse("${1:a${2:b}} $1 ${1:wrong${3:dropped}}");
+        assert_eq!(result.text, "ab ab ab");
+        assert_eq!(
+            result.stops.iter().map(|s| s.index).collect::<Vec<_>>(),
+            [1, 2, 0]
+        );
+        assert_eq!(result.stops[1].ranges, vec![1..2]);
+        assert_eq!(result.stops[0].ranges, vec![0..2, 3..5, 6..8]);
+    }
+    #[test]
+    fn nested_placeholders_give_an_inner_range_inside_the_outer() {
+        let result = parse("${1:outer ${2:inner}}");
+        assert_eq!(result.text, "outer inner");
+        assert_eq!(result.stops[0].ranges, vec![0..11]);
+        assert_eq!(result.stops[1].ranges, vec![6..11]);
+    }
+    #[test]
+    fn an_unclosed_placeholder_is_literal_text() {
+        let result = parse("${1:unfinished");
+        assert_eq!(result.text, "${1:unfinished");
+        assert!(result.stops.is_empty());
+    }
+    #[test]
+    fn seventeen_levels_of_nesting_are_literal_text() {
+        // Distinct indices avoid cyclic mirror defaults while testing the grammar limit.
+        let allowed =
+            (1..=16).map(|i| format!("${{{i}:")).collect::<String>() + "x" + &"}".repeat(16);
+        assert_eq!(parse(&allowed).text, "x");
+        let input =
+            (1..=17).map(|i| format!("${{{i}:")).collect::<String>() + "x" + &"}".repeat(17);
+        assert_eq!(
+            parse(&input),
+            Snippet {
+                text: input,
+                stops: vec![]
+            }
+        );
+    }
+    #[test]
+    fn ten_thousand_nested_placeholders_parse_without_overflow() {
+        let input = "${1:".repeat(10_000) + &"}".repeat(10_000);
+        assert_eq!(
+            parse(&input),
+            Snippet {
+                text: input,
+                stops: vec![]
+            }
+        );
+    }
+    #[test]
+    fn input_over_the_limit_is_literal_text() {
+        let input = "a".repeat(INPUT_LIMIT + 1);
+        assert_eq!(
+            parse(&input),
+            Snippet {
+                text: input,
+                stops: vec![]
+            }
+        );
+        assert_eq!(parse(&"a".repeat(INPUT_LIMIT)).stops.len(), 1);
+    }
+    #[test]
+    fn ranges_land_on_character_boundaries() {
+        let result = parse("${1:tiếng} $1");
+        assert_eq!(result.text, "tiếng tiếng");
+        for range in result.stops.iter().flat_map(|s| &s.ranges) {
+            assert!(result.text.is_char_boundary(range.start));
+            assert!(result.text.is_char_boundary(range.end));
+        }
+    }
+}
