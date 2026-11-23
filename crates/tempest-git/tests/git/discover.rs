@@ -19,6 +19,21 @@ fn finds_root_and_nested_file() {
 }
 
 #[test]
+fn finds_the_repository_for_missing_files_and_directories() {
+    let fixture = Fixture::new();
+    let existing = fixture.root.join("existing");
+    fs::create_dir(&existing).unwrap();
+    let expected = discover(&fixture.root).unwrap();
+    for file in [
+        existing.join("deleted.txt"),
+        existing.join("new/sub/file.txt"),
+    ] {
+        assert!(!file.exists());
+        assert_eq!(discover(&file), Some(expected.clone()));
+    }
+}
+
+#[test]
 fn finds_linked_worktrees_with_absolute_and_relative_gitdirs() {
     let fixture = Fixture::new();
     fixture.git(&["commit", "--allow-empty", "-m", "initial"]);

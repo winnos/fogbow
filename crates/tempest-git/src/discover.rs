@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -11,7 +11,23 @@ pub struct Discovered {
 
 /// Find the nearest worktree marker without launching Git.
 pub fn discover(path: &Path) -> Option<Discovered> {
-    let path = path.canonicalize().ok()?;
+    let mut canonical = None;
+    for ancestor in path.ancestors() {
+        let ancestor = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        match ancestor.canonicalize() {
+            Ok(path) => {
+                canonical = Some(path);
+                break;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        }
+    }
+    let path = canonical?;
     for worktree in path.ancestors() {
         let marker = worktree.join(".git");
         let git_dir = if marker.is_dir() {
