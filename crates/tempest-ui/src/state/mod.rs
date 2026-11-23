@@ -51,6 +51,7 @@ pub mod occurrences;
 
 pub mod clipboard;
 pub mod completion;
+pub mod completion_accept;
 
 pub mod expand;
 
