@@ -1038,3 +1038,41 @@ fn a_tall_signature_panel_scrolls_inside_the_available_editor_room(cx: &mut Test
     });
     h.shutdown();
 }
+
+#[gpui::test]
+fn closing_the_tab_with_a_request_in_flight_keeps_signature_help_working(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "f()", true);
+    let first = h.owner.read_with(&h.v, |v, _| v.documents.active.unwrap());
+    let other = h.fixture.root.join("b.ts");
+    std::fs::write(&other, "g()").unwrap();
+    h.owner
+        .update(&mut h.v, |v, cx| v.open_document(other.clone(), cx));
+    let expected = std::fs::canonicalize(&other).unwrap();
+    h.until(|v| {
+        v.documents
+            .active()
+            .is_some_and(|d| d.path == expected && d.buffer.is_some())
+    });
+    h.v.update(|w, app| h.owner.update(app, |v, cx| v.switch_document(first, w, cx)));
+    h.caret(2);
+    h.mode("hold");
+    h.owner
+        .update(&mut h.v, |v, cx| assert!(v.signature_help(cx)));
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while h.requests() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "held request never reached the server"
+        );
+        h.v.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let held = h.requests();
+    h.owner.update(&mut h.v, |v, cx| v.close_tab_action(cx));
+    h.until(|v| v.documents.active().is_some_and(|d| d.path == expected));
+    h.mode("normal");
+    h.caret(2);
+    h.open();
+    assert_eq!(h.requests(), held + 1);
+    h.shutdown();
+}
