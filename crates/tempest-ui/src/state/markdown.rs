@@ -1293,7 +1293,7 @@ mod tests {
     #[test]
     fn the_worst_case_under_both_limits_parses_in_bounded_time() {
         let bound =
-            std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 500 });
+            std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 250 });
         for (name, source) in worst_cases(INPUT_LIMIT) {
             assert!(
                 !over_marker_budget(&source, &mut { MARKER_LIMIT }),
