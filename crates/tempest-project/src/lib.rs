@@ -15,7 +15,8 @@ mod file;
 mod search;
 
 pub use search::{
-    FileMatches, SearchError, SearchMatch, SearchRequest, SearchSummary, search_project,
+    FileFingerprint, FileMatches, SearchError, SearchMatch, SearchRequest, SearchSummary,
+    search_project,
 };
 
 pub use file::{

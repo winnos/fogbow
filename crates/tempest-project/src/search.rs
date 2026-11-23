@@ -1,6 +1,8 @@
 use std::{
     borrow::Cow,
-    fmt, fs, io,
+    fmt, fs,
+    hash::{DefaultHasher, Hasher},
+    io,
     io::Read,
     ops::Range,
     path::{Path, PathBuf},
@@ -11,7 +13,7 @@ use ignore::{
     WalkState,
     overrides::{Override, OverrideBuilder},
 };
-use tempest_text::{Buffer, Matches, SearchOptions, SearchQuery};
+use tempest_text::{Buffer, Matches, ReplaceTemplate, SearchOptions, SearchQuery};
 
 pub(crate) struct Limits {
     pub max_matches: usize,
@@ -75,12 +77,32 @@ pub struct SearchMatch {
     pub matched: String,
     pub truncated: bool,
     pub replacement: Option<String>,
+    pub replacement_truncated: bool,
+}
+
+/// Identifies the raw bytes observed by this process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FileFingerprint {
+    length: usize,
+    hash: u64,
+}
+
+impl FileFingerprint {
+    pub(crate) fn of(bytes: &[u8]) -> Self {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(bytes);
+        Self {
+            length: bytes.len(),
+            hash: hasher.finish(),
+        }
+    }
 }
 
 #[derive(Debug)]
 pub struct FileMatches {
     pub path: PathBuf,
     pub read_only: bool,
+    pub fingerprint: FileFingerprint,
     pub matches: Vec<SearchMatch>,
 }
 
@@ -99,6 +121,7 @@ pub struct SearchSummary {
 pub enum SearchError {
     Root(io::Error),
     Pattern(tempest_text::SearchError),
+    Template(tempest_text::SearchError),
     Glob { glob: String, message: String },
 }
 
@@ -106,7 +129,7 @@ impl fmt::Display for SearchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Root(error) => error.fmt(f),
-            Self::Pattern(error) => error.fmt(f),
+            Self::Pattern(error) | Self::Template(error) => error.fmt(f),
             Self::Glob { glob, message } => write!(f, "Invalid glob {glob:?}: {message}"),
         }
     }
@@ -135,6 +158,12 @@ pub(crate) fn search_with_limits(
     else {
         return Ok(SearchSummary::default());
     };
+    let template = request
+        .replace_with
+        .as_deref()
+        .map(|text| ReplaceTemplate::parse(text, &query))
+        .transpose()
+        .map_err(SearchError::Template)?;
 
     let root = &request.root;
     if !fs::symlink_metadata(root)
@@ -195,6 +224,7 @@ pub(crate) fn search_with_limits(
             let read_only = matches!(text, Cow::Owned(_));
             let buffer = Buffer::new(&text);
             drop(text);
+            let fingerprint = FileFingerprint::of(&bytes);
             drop(bytes);
             files_searched.fetch_add(1, Ordering::Relaxed);
 
@@ -209,11 +239,17 @@ pub(crate) fn search_with_limits(
                 sink(FileMatches {
                     path: path.to_owned(),
                     read_only,
+                    fingerprint,
                     matches: found
                         .ranges
                         .into_iter()
                         .take(granted)
-                        .map(|range| describe_match(&buffer, range, limits.preview_bytes))
+                        .map(|range| {
+                            let replacement = template.as_ref().and_then(|template| {
+                                query.replacement_for_match(&buffer, range.clone(), template)
+                            });
+                            describe_match(&buffer, range, limits.preview_bytes, replacement)
+                        })
                         .collect(),
                 });
             }
@@ -288,7 +324,12 @@ fn globs(root: &Path, patterns: &[String], prefix: &str) -> Result<Override, Sea
     })
 }
 
-fn describe_match(buffer: &Buffer, range: Range<usize>, limit: usize) -> SearchMatch {
+fn describe_match(
+    buffer: &Buffer,
+    range: Range<usize>,
+    limit: usize,
+    mut replacement: Option<String>,
+) -> SearchMatch {
     let line = buffer.byte_to_line(range.start);
     let line_start = buffer.line_to_byte(line);
     let column = range.start - line_start;
@@ -313,6 +354,17 @@ fn describe_match(buffer: &Buffer, range: Range<usize>, limit: usize) -> SearchM
         .to_string();
     let matched = buffer.slice(range.start..matched_end).unwrap().to_string();
     let truncated = matched_end < range.end;
+    let replacement_truncated = replacement.as_mut().is_some_and(|text| {
+        if text.len() <= limit {
+            return false;
+        }
+        let mut end = limit;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        *text = text[..end].to_owned();
+        true
+    });
     SearchMatch {
         range,
         line,
@@ -321,7 +373,8 @@ fn describe_match(buffer: &Buffer, range: Range<usize>, limit: usize) -> SearchM
         preview_match,
         matched,
         truncated,
-        replacement: None,
+        replacement,
+        replacement_truncated,
     }
 }
 
