@@ -15,6 +15,9 @@ Property names and string values require double quotes. Settings use flat keys
 such as `"editor.fontSize"`, rather than a nested `editor` object. There are no
 project-level settings or keymap files.
 
+See [language features](language-features.md) for hover, signature help, symbols
+and problem navigation.
+
 ## Settings
 
 Only the keys below are accepted. A file may contain any subset; omitted keys
