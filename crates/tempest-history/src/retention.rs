@@ -252,4 +252,33 @@ mod tests {
         assert_eq!(store.record(&path, b"c").unwrap(), None);
         assert_eq!(store.revisions(&path).unwrap(), [newest, recent]);
     }
+
+    #[test]
+    fn zero_limits_keep_every_revision_and_object() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("file.txt");
+        let mut store = HistoryStore::open(
+            directory.path(),
+            Retention {
+                max_age_days: 0,
+                max_total_bytes: 0,
+            },
+        )
+        .unwrap();
+        store.clock = day::<0>;
+        let ancient = store.record(&path, b"ancient").unwrap().unwrap();
+        store.clock = day::<400>;
+        let older = store.record(&path, b"older").unwrap().unwrap();
+        store.clock = day::<800>;
+        let latest = store.record(&path, b"latest").unwrap().unwrap();
+
+        store.prune().unwrap();
+
+        assert_eq!(store.revisions(&path).unwrap(), [latest, older, ancient]);
+        assert_eq!(store.content(&path, ancient.id).unwrap(), b"ancient");
+        for bytes in [&b"ancient"[..], b"older", b"latest"] {
+            let hash = format!("{:x}", Sha256::digest(bytes));
+            assert!(store.object_path(&hash).exists());
+        }
+    }
 }
