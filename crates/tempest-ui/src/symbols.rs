@@ -407,23 +407,27 @@ impl Foundation {
             return;
         }
         if symbols.request_running {
+            symbols.slot.cancel();
             symbols.request_cancel.take();
             return;
         }
         let ticket = symbols.slot.begin(&current);
         symbols.ticket = Some(ticket.clone());
-        symbols.rows = Arc::new(Vec::new());
         let max = cx
             .global::<crate::theme_adapter::ThemeAdapter>()
             .scales
             .metric
             .picker_max_rows as usize;
-        popup.state = crate::state::popup::Popup::new(Vec::new(), max);
-        popup.state.set_ranked(&query, Vec::new());
         if query.is_empty() {
+            symbols.rows = Arc::new(Vec::new());
+            popup.state = crate::state::popup::Popup::new(Vec::new(), max);
+            popup.state.set_ranked(&query, Vec::new());
             symbols.status = Status::Hint;
             cx.notify();
             return;
+        }
+        if symbols.status != Status::Waiting {
+            symbols.waiting_from = symbols.status;
         }
         symbols.status = Status::Waiting;
         symbols.request_running = true;
@@ -451,7 +455,9 @@ impl Foundation {
                     && symbols.slot.accepts(&timer_ticket, &current)
                 {
                     symbols.status = Status::Searching;
-                    popup.state = crate::state::popup::Popup::indexing(max);
+                    if popup.state.state() != crate::state::popup::ListState::Results {
+                        popup.state = crate::state::popup::Popup::indexing(max);
+                    }
                     cx.notify();
                 }
             });

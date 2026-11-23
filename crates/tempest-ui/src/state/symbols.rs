@@ -42,6 +42,8 @@ pub struct SymbolSession {
     pub slot: super::requests::Slot,
     pub ticket: Option<super::requests::Ticket>,
     pub status: Status,
+    /// The status whose row stays on screen while a newer query waits for its answer.
+    pub waiting_from: Status,
     pub data: Option<Arc<Structure>>,
     pub request_running: bool,
     pub request_cancel: Option<tokio::sync::oneshot::Sender<()>>,
@@ -91,6 +93,7 @@ impl SymbolSession {
             slot: Default::default(),
             ticket: None,
             status: Status::Loading,
+            waiting_from: Status::Hint,
             data: None,
             request_running: false,
             request_cancel: None,
@@ -135,6 +138,29 @@ impl SymbolSession {
         session.rows = Arc::new(rows);
         session.status = Status::Ready;
         session
+    }
+}
+impl SymbolSession {
+    /// The text of the state row that replaces an empty or loading list.
+    pub fn state_row(&self) -> &'static str {
+        let status = if self.status == Status::Waiting {
+            self.waiting_from
+        } else {
+            self.status
+        };
+        match status {
+            Status::Loading | Status::Searching | Status::Waiting => {
+                if self.kind == SymbolList::Workspace {
+                    "Searching…"
+                } else {
+                    "Loading symbols…"
+                }
+            }
+            Status::Unavailable => "Symbols unavailable",
+            Status::Hint => "Type to search symbols",
+            Status::Empty if self.kind == SymbolList::Structure => "No symbols in this file",
+            Status::Empty | Status::Ready => "No matching symbols",
+        }
     }
 }
 impl Drop for SymbolSession {

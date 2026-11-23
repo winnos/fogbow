@@ -1046,3 +1046,140 @@ fn cmd_t_is_bound_to_go_to_symbol() {
         "cmd-t"
     );
 }
+impl Harness {
+    fn status(&self) -> Status {
+        self.owner.read_with(&self.v, |v, _| {
+            v.popup.as_ref().unwrap().symbols.as_ref().unwrap().status
+        })
+    }
+    fn state_row(&self) -> &'static str {
+        self.owner.read_with(&self.v, |v, _| {
+            v.popup
+                .as_ref()
+                .unwrap()
+                .symbols
+                .as_ref()
+                .unwrap()
+                .state_row()
+        })
+    }
+}
+#[gpui::test]
+fn structure_state_rows_read_their_text(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.mode("timeout");
+    h.open();
+    assert_eq!(h.status(), Status::Loading);
+    assert_eq!(h.state_row(), "Loading symbols…");
+    h.v.simulate_keystrokes("escape");
+    h.mode("error");
+    h.open();
+    h.settled();
+    assert_eq!(h.status(), Status::Unavailable);
+    assert_eq!(h.state_row(), "Symbols unavailable");
+    h.v.simulate_keystrokes("escape");
+    h.mode("normal");
+    h.open();
+    h.settled();
+    h.filtered("zzzz");
+    h.settled();
+    assert!(h.names().is_empty());
+    assert_eq!(h.state_row(), "No matching symbols");
+    h.v.simulate_keystrokes("escape");
+    h.answer(json!([]));
+    h.open();
+    h.settled();
+    assert_eq!(h.status(), Status::Empty);
+    assert_eq!(h.state_row(), "No symbols in this file");
+    h.close();
+}
+#[gpui::test]
+fn workspace_state_rows_read_their_text(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    assert_eq!(h.status(), Status::Hint);
+    assert_eq!(h.state_row(), "Type to search symbols");
+    h.mode("timeout");
+    h.v.simulate_input("a");
+    h.wait_requests(1);
+    h.v.executor().advance_clock(Duration::from_millis(200));
+    h.v.run_until_parked();
+    assert_eq!(h.status(), Status::Searching);
+    assert_eq!(h.state_row(), "Searching…");
+    h.v.simulate_keystrokes("escape");
+    h.mode("normal");
+    h.workspace();
+    h.answer(json!([]));
+    h.searched("none");
+    assert_eq!(h.status(), Status::Empty);
+    assert_eq!(h.state_row(), "No matching symbols");
+    h.mode("error");
+    h.v.simulate_input("x");
+    h.until(|v| v.popup.as_ref().unwrap().symbols.as_ref().unwrap().status == Status::Unavailable);
+    assert_eq!(h.state_row(), "Symbols unavailable");
+    h.close();
+}
+#[gpui::test]
+fn previous_results_stay_until_the_next_answer(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.searched("a");
+    assert_eq!(h.names(), ["alpha", "zebra"]);
+    h.mode("timeout");
+    h.v.simulate_input("l");
+    h.wait_requests(2);
+    assert_eq!(h.status(), Status::Waiting);
+    assert_eq!(h.names(), ["alpha", "zebra"]);
+    h.v.executor().advance_clock(Duration::from_millis(200));
+    h.v.run_until_parked();
+    assert_eq!(h.names(), ["alpha", "zebra"]);
+    h.v.simulate_keystrokes("enter");
+    assert!(
+        h.owner.read_with(&h.v, |v, _| v.popup.is_some()),
+        "a kept row of an older query is never accepted"
+    );
+    h.mode("normal");
+    h.answer(json!([workspace_row(&h, "alpha", "a.ts", 1)]));
+    h.v.simulate_input("p");
+    h.until(|v| {
+        v.popup.as_ref().is_some_and(|p| {
+            p.state.query() == "alp" && p.symbols.as_ref().unwrap().status == Status::Ready
+        })
+    });
+    assert_eq!(h.names(), ["alpha"]);
+    h.close();
+}
+#[gpui::test]
+fn a_waiting_query_never_shows_an_empty_row(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.mode("timeout");
+    for text in ["a", "b"] {
+        h.v.simulate_input(text);
+        h.v.run_until_parked();
+        assert_eq!(h.status(), Status::Waiting);
+        assert!(!h.state_row().is_empty());
+    }
+    h.close();
+}
+#[gpui::test]
+fn restoring_a_cancelled_query_requests_it_again(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.mode("timeout");
+    let (release, gate) = tokio::sync::oneshot::channel();
+    crate::symbols::WORKSPACE_GATE.with(|g| *g.borrow_mut() = Some(gate));
+    crate::symbols::WORKSPACE_ARRIVED.with(|a| a.set(false));
+    h.v.simulate_input("a");
+    h.wait_requests(1);
+    h.v.simulate_input("b");
+    h.until(|_| crate::symbols::WORKSPACE_ARRIVED.with(|a| a.get()));
+    h.mode("normal");
+    h.v.simulate_keystrokes("backspace");
+    assert_eq!(h.query(), "a");
+    release.send(()).unwrap();
+    h.settled();
+    let status = h.status();
+    h.close();
+    assert_eq!(status, Status::Ready);
+}
