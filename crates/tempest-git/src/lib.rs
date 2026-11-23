@@ -1,10 +1,62 @@
 //! Git repository services for Tempest.
 
 mod discover;
+mod invoke;
+mod repo;
 
-use std::path::PathBuf;
+#[cfg(test)]
+extern crate self as tempest_git;
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+#[allow(dead_code, reason = "integration tests use additional fixture methods")]
+mod test_support;
+
+use std::{fmt, path::PathBuf};
 
 pub use discover::{Discovered, discover};
+pub use repo::Repository;
+use tempest_process::ProcessError;
+
+#[derive(Debug)]
+pub enum GitError {
+    Untrusted,
+    GitNotFound,
+    UnsafeDirectory,
+    OutsideProject,
+    TimedOut,
+    Failed { code: Option<i32>, stderr: String },
+    StalePatch,
+    HunkUnsupported(&'static str),
+    Parse(String),
+    Process(ProcessError),
+}
+
+impl fmt::Display for GitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Untrusted => f.write_str("The project is not trusted"),
+            Self::GitNotFound => f.write_str("Git was not found on PATH"),
+            Self::UnsafeDirectory => f.write_str("Git rejected the repository's ownership"),
+            Self::OutsideProject => f.write_str("The repository does not contain the project"),
+            Self::TimedOut => f.write_str("Git timed out"),
+            Self::Failed { code, stderr } => write!(f, "Git failed ({code:?}): {stderr}"),
+            Self::StalePatch => f.write_str("The index changed since the patch was created"),
+            Self::HunkUnsupported(reason) => write!(f, "Cannot stage this hunk: {reason}"),
+            Self::Parse(reason) => write!(f, "Cannot parse Git output: {reason}"),
+            Self::Process(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for GitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Process(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 fn path_from_bytes(bytes: Vec<u8>) -> Result<PathBuf, std::string::FromUtf8Error> {
     #[cfg(unix)]

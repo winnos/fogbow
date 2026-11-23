@@ -1,16 +1,25 @@
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
-    path::PathBuf,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
+
+use tempest_git::{Repository, discover};
+use tempest_process::find_executable;
+use tempest_project::TrustStore;
 
 pub struct Fixture {
     _temp: tempfile::TempDir,
     pub root: PathBuf,
     home: PathBuf,
     config: PathBuf,
+    pub settings: PathBuf,
+    pub marker: PathBuf,
+    pub path_env: OsString,
+    git: PathBuf,
 }
 
 impl Fixture {
@@ -20,15 +29,43 @@ impl Fixture {
         let root = base.join("repo");
         let home = base.join("home");
         let config = base.join("gitconfig");
+        let settings = base.join("settings");
+        let marker = base.join("git-started");
+        let bin = base.join("bin");
+        let real_path_env = env::var_os("PATH").unwrap();
+        let git = find_executable(OsStr::new("git"), &real_path_env).unwrap();
         fs::create_dir(&root).unwrap();
         fs::create_dir(&home).unwrap();
+        fs::create_dir(&bin).unwrap();
         fs::write(&config, []).unwrap();
+        let path_env =
+            env::join_paths(std::iter::once(bin.clone()).chain(env::split_paths(&real_path_env)))
+                .unwrap();
         let fixture = Self {
             _temp: temp,
             root,
             home,
             config,
+            settings,
+            marker,
+            path_env,
+            git,
         };
+        // Integration tests link the normal library. This launcher records the
+        // spawn, isolates Git's own config, then executes the real CLI.
+        let launcher = bin.join("git");
+        fs::write(
+            &launcher,
+            format!(
+                "#!/bin/sh\n: > {}\nexport HOME={} GIT_CONFIG_GLOBAL={} GIT_CONFIG_NOSYSTEM=1\nexec {} \"$@\"\n",
+                quote(&fixture.marker),
+                quote(&fixture.home),
+                quote(&fixture.config),
+                quote(&fixture.git),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
         fixture.git(&["init", "-b", "main"]);
         for (key, value) in [
             ("user.name", "Tempest Test"),
@@ -53,7 +90,7 @@ impl Fixture {
     }
 
     pub fn git_output(&self, args: &[impl AsRef<OsStr>]) -> Output {
-        let mut command = Command::new("git");
+        let mut command = Command::new(&self.git);
         for (name, _) in env::vars_os() {
             if name.as_encoded_bytes().starts_with(b"GIT_") {
                 command.env_remove(name);
@@ -61,12 +98,41 @@ impl Fixture {
         }
         command
             .current_dir(&self.root)
-            .env("HOME", &self.home)
-            .env("GIT_CONFIG_GLOBAL", &self.config)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .envs(self.environment())
             .env("LC_ALL", "C")
             .args(args)
             .output()
             .unwrap()
     }
+
+    pub fn environment(&self) -> [(OsString, OsString); 3] {
+        [
+            ("HOME".into(), self.home.as_os_str().to_owned()),
+            (
+                "GIT_CONFIG_GLOBAL".into(),
+                self.config.as_os_str().to_owned(),
+            ),
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ]
+    }
+
+    pub fn trust(&self, folder: &Path) -> TrustStore {
+        let mut store = TrustStore::load(&self.settings);
+        store.trust(folder).unwrap();
+        store
+    }
+
+    pub fn open(&self, folder: &Path) -> Repository {
+        Repository::open(
+            discover(folder).unwrap(),
+            folder,
+            &self.trust(folder),
+            &self.path_env,
+        )
+        .unwrap()
+    }
+}
+
+fn quote(path: &Path) -> String {
+    format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
 }
