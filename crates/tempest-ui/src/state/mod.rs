@@ -50,6 +50,7 @@ pub mod usages;
 pub mod occurrences;
 
 pub mod clipboard;
+pub mod completion;
 
 pub mod expand;
 
