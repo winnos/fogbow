@@ -34,6 +34,14 @@ fn ready() -> ActionContext {
 }
 
 #[test]
+fn show_hover_is_disabled_for_a_large_document_with_a_ready_server() {
+    let mut context = ready();
+    context.selection_count = 1;
+    assert!(ActionId::ShowHover.spec().enabled(&context, true));
+    context.large_file = true;
+    assert!(!ActionId::ShowHover.spec().enabled(&context, true));
+}
+#[test]
 fn language_fields_default_to_false_and_survive_the_line_input_override() {
     let flags = |c: ActionContext| {
         [

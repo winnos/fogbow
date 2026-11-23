@@ -256,7 +256,7 @@ fn signature_command(c: &ActionContext) -> bool {
     caret_plain(c) && c.server_ready && c.can_signature && c.selection_count == 1
 }
 fn hover_command(c: &ActionContext) -> bool {
-    caret_plain(c) && c.server_ready && c.can_hover && c.selection_count == 1
+    caret_plain(c) && c.server_ready && c.can_hover && c.selection_count == 1 && !c.large_file
 }
 fn restart_server(c: &ActionContext) -> bool {
     c.server_restartable
