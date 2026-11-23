@@ -1567,9 +1567,12 @@ fn text_after_inline_code_flows_on_with_the_link_that_follows_it(cx: &mut TestAp
         false,
     );
     let documentation = h.v.debug_bounds("hover-documentation").unwrap();
-    let link = h.link("hover-link-2");
+    let link = h
+        .owner
+        .read_with(&h.v, |view, _| view.tooltips.bounds_for("hover-link-2"))
+        .unwrap();
     assert!(
-        link.x > documentation.left(),
+        length(link.x) > documentation.left(),
         "the link follows the last word instead of starting its own line: {link:?} in {documentation:?}"
     );
     h.shutdown();
