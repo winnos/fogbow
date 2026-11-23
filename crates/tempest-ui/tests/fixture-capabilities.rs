@@ -43,5 +43,8 @@ fn the_pinned_server_advertises_every_capability_the_features_need() {
             let signature = capabilities.signature_help.as_ref().unwrap();
             assert!(signature.trigger.contains(&'('));
             assert!(signature.trigger.contains(&','));
+            let completion = capabilities.completion.as_ref().unwrap();
+            assert!(completion.trigger.contains(&'.'));
+            assert!(completion.resolve);
         });
 }
