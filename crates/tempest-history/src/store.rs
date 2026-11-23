@@ -1,7 +1,8 @@
-use crate::{HistoryError, Retention, Revision};
+use crate::{HistoryError, Retention, Revision, Side};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::unix::fs::DirBuilderExt,
@@ -9,6 +10,7 @@ use std::{
     sync::Mutex,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
+use tempest_diff::{Hunk, diff_lines};
 use tempest_project::atomic;
 
 const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -124,6 +126,50 @@ impl HistoryStore {
         self.read_blob(&entry.object, entry.revision.len)
     }
 
+    /// Restore the selected bytes, snapshotting the current file when eligible.
+    pub fn restore(&self, path: &Path, id: u64) -> Result<(), HistoryError> {
+        let index = self.index_path(path)?;
+        let lock = self.lock_file()?;
+        lock.lock()?;
+        let selected = self.content_locked(&index, id)?;
+        match File::open(path) {
+            Ok(file) => {
+                let mut current = Vec::new();
+                file.take(MAX_FILE_BYTES + 1).read_to_end(&mut current)?;
+                if current.len() as u64 <= MAX_FILE_BYTES {
+                    self.record_locked(&index, &current)?;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        atomic::write(path, &selected)?;
+        Ok(())
+    }
+
+    /// Compare revisions or caller-supplied bytes as text lines.
+    pub fn diff(
+        &self,
+        path: &Path,
+        old: Side<'_>,
+        new: Side<'_>,
+    ) -> Result<Vec<Hunk>, HistoryError> {
+        let (old, new) = match (old, new) {
+            (Side::Content(old), Side::Content(new)) => return diff_contents(old, new),
+            (old, new) => {
+                let index = self.index_path(path)?;
+                let lock = self.lock_file()?;
+                lock.lock_shared()?;
+                let load = |side| match side {
+                    Side::Revision(id) => self.content_locked(&index, id).map(Cow::Owned),
+                    Side::Content(bytes) => Ok(Cow::Borrowed(bytes)),
+                };
+                (load(old)?, load(new)?)
+            }
+        };
+        diff_contents(&old, &new)
+    }
+
     pub(crate) fn lock_file(&self) -> io::Result<File> {
         OpenOptions::new()
             .create(true)
@@ -213,6 +259,13 @@ impl HistoryStore {
         atomic::write(&counter, id.to_string().as_bytes())?;
         Ok(id)
     }
+}
+
+fn diff_contents(old: &[u8], new: &[u8]) -> Result<Vec<Hunk>, HistoryError> {
+    if old.contains(&0) || new.contains(&0) {
+        return Err(HistoryError::Binary);
+    }
+    Ok(diff_lines(old, new))
 }
 
 pub(crate) fn read_index(path: &Path) -> Result<Option<Vec<Entry>>, HistoryError> {

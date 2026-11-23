@@ -1,3 +1,5 @@
+#[path = "history/restore.rs"]
+mod restore;
 #[path = "history/retention.rs"]
 mod retention;
 #[path = "history/store.rs"]

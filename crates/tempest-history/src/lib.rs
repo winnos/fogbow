@@ -30,6 +30,12 @@ pub struct Revision {
     pub len: u64,
 }
 
+/// One side of a local history diff.
+pub enum Side<'a> {
+    Revision(u64),
+    Content(&'a [u8]),
+}
+
 #[derive(Debug)]
 pub enum HistoryError {
     Io(io::Error),
