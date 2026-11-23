@@ -1137,6 +1137,26 @@ impl Render for Foundation {
         }
         let context = self.action_context();
         self.tooltips.begin_frame();
+        let signature_panel = self.render_signature(a, window, cx);
+        let hover_panel = self.render_diagnostic_hover(a, window, cx);
+        let language_paint = crate::measurement::LanguagePaint {
+            current: self
+                .documents
+                .active()
+                .map(|doc| crate::state::requests::Current {
+                    session: self.lsp_epoch,
+                    generation: self.lsp_status.connection.as_ref().map(|c| c.generation),
+                    document: Some(doc.id),
+                    version: doc.version,
+                    anchor: crate::state::requests::Anchor::None,
+                }),
+            signature: signature_panel.is_some(),
+            usages: self
+                .documents
+                .active()
+                .is_some_and(|d| d.usages.version == d.version && !d.usages.ranges.is_empty()),
+            hover: hover_panel.is_some(),
+        };
         let element = div()
             .id("app-shell")
             .relative()
@@ -1362,7 +1382,18 @@ impl Render for Foundation {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
                     this.input.key_started = Some(start);
-                    crate::measurement::record(|m| m.input(start));
+                    let target = this
+                        .documents
+                        .active()
+                        .map(|d| (d.id, d.version, this.input.composition_generation));
+                    crate::measurement::record(|m| {
+                        m.input(start);
+                        if m.language_phase.is_some()
+                            && let Some(target) = target
+                        {
+                            m.edited(start, target);
+                        }
+                    });
                 }))
                 .capture_key_up(cx.listener(|this, _, _, _| {
                     // Release ends the input event; it starts no editor work.
@@ -1663,8 +1694,8 @@ impl Render for Foundation {
             .when(self.line_input.is_some() && self.popup.is_none(), |el| {
                 el.child(self.line_input_element(cx))
             })
-            .children(self.render_signature(a, window, cx))
-            .children(self.render_diagnostic_hover(a, window, cx))
+            .children(signature_panel)
+            .children(hover_panel)
             .children(self.render_popup(a, window, cx))
             .children(self.render_menu(a, cx))
             .when_some(
@@ -1679,11 +1710,7 @@ impl Render for Foundation {
                 }))
             })
             .into_any_element();
-        crate::measurement::profiled_frame(
-            element,
-            ["shell.layout", "shell.prepaint", "shell.paint"],
-            "shell.draw",
-        )
+        crate::measurement::language_frame(element, language_paint)
     }
 }
 

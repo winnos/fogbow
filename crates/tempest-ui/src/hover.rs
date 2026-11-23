@@ -686,3 +686,134 @@ fn shaped_runs(runs: &[TextRun]) {
     #[cfg(not(test))]
     let _ = runs;
 }
+
+impl Foundation {
+    /// Measurement-only input uses the same word decision and markdown adoption path.
+    pub fn arrange_language_hover(
+        &mut self,
+        probe: crate::measurement::HoverProbe,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> crate::measurement::HoverArrangement {
+        use crate::measurement::{HoverArrangement, HoverProbe};
+        if let HoverProbe::Pointer(index) = probe {
+            let point = (|| {
+                let doc = self.documents.active()?;
+                let buffer = doc.buffer.as_ref()?;
+                let visible = doc.viewport.borrow().visible.clone();
+                let (_, area) = self.input.bounds?;
+                let mut remaining = index;
+                for row in visible {
+                    let start = buffer.line_to_byte(row);
+                    let text = buffer.line(row)?.to_string();
+                    for (byte, c) in text.char_indices().filter(|(_, c)| !c.is_whitespace()) {
+                        let range = buffer.byte_to_utf16_offset(start + byte)
+                            ..buffer.byte_to_utf16_offset(start + byte + c.len_utf8());
+                        if let Some(rect) = self.input_range_bounds(range, area, window, cx)
+                            && area.contains(&rect.center())
+                        {
+                            if remaining == 0 {
+                                return Some(rect.center());
+                            }
+                            remaining -= 1;
+                        }
+                    }
+                }
+                None
+            })();
+            return point.map_or(HoverArrangement::Unavailable, HoverArrangement::Pointer);
+        }
+        self.sync_language_server(cx);
+        let Some(doc) = self.documents.active() else {
+            return HoverArrangement::Unavailable;
+        };
+        let Some(document_key) = self.lsp_attached.get(&doc.id).cloned() else {
+            return HoverArrangement::Unavailable;
+        };
+        let Some(connection) = &self.lsp_status.connection else {
+            return HoverArrangement::Unavailable;
+        };
+        if !connection.capabilities.hover {
+            return HoverArrangement::Unavailable;
+        }
+        let key = WordKey {
+            document: doc.id,
+            version: doc.version,
+            range: doc.selections.selections[0].head..doc.selections.selections[0].head,
+            selections: doc.selections.clone(),
+        };
+        let current = key.current(self.lsp_epoch, Some(connection.generation));
+        let generation = connection.generation;
+        self.hover_request = None;
+        self.hover_documentation.clear();
+        self.diagnostic_hover.show_at_caret(
+            None,
+            Some(key.clone()),
+            self.input.epoch.elapsed().as_millis() as u64,
+        );
+        let ticket = self.hover_documentation.slot.begin(&current);
+        self.hover_documentation.requested = Some(key.clone());
+        let large = matches!(probe, HoverProbe::Large);
+        let incoming = if large {
+            None
+        } else {
+            let Some(session) = &self.lsp_session else {
+                return HoverArrangement::Unavailable;
+            };
+            let (reply, incoming) = tokio::sync::oneshot::channel();
+            session.send(Command::Request {
+                key: Some(document_key),
+                version: key.version,
+                generation,
+                query: Query::Hover {
+                    byte: key.range.start,
+                },
+                reply,
+            });
+            Some(incoming)
+        };
+        self.hover_request = Some(cx.spawn(async move |this, cx| {
+            let answer = if let Some(incoming) = incoming {
+                hover_answer(incoming.await, false)
+            } else {
+                let mut text = "Hover documentation. ".repeat(5000);
+                text.truncate(100_000);
+                Some(crate::state::lsp::HoverAnswer {
+                    contents: vec![tempest_lsp::hover::Markup {
+                        kind: tempest_lsp::hover::MarkupKind::Markdown,
+                        text,
+                    }],
+                    range: None,
+                })
+            };
+            let received = crate::measurement::now();
+            if let Some(answer) = answer {
+                let model = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut model = markdown::parse(&answer.contents);
+                        markdown::color_code_blocks(&mut model);
+                        model
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.accept_hover_model(key, ticket.clone(), model, cx) {
+                        crate::measurement::record(|m| {
+                            m.language_answer(
+                                if large {
+                                    crate::state::measurement::LanguageFeature::HoverLarge
+                                } else {
+                                    crate::state::measurement::LanguageFeature::Hover
+                                },
+                                ticket,
+                                received,
+                            )
+                        });
+                    }
+                });
+            }
+        }));
+        cx.notify();
+        HoverArrangement::Ready
+    }
+}

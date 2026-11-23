@@ -48,10 +48,11 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-palette"
                 || scene == "perf-carets"
                 || scene == "perf-find"
+                || scene == "perf-lsp"
             {
                 let path = if matches!(
                     scene,
-                    "perf-busy" | "perf-palette" | "perf-carets" | "perf-find"
+                    "perf-busy" | "perf-palette" | "perf-carets" | "perf-find" | "perf-lsp"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
@@ -96,6 +97,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     if Instant::now() >= deadline {
                         fail("first submitted file text");
                     }
+                }
+                if scene == "perf-lsp" {
+                    run_language(view.clone(), cx, deadline).await;
+                    return;
                 }
                 if scene == "perf-find" {
                     run_find(view.clone(), cx, deadline).await;
@@ -990,4 +995,365 @@ async fn run_find(view: Entity<Foundation>, cx: &mut gpui::AsyncWindowContext, d
         m.find_huge_resident_after_mb = m.memory.last().map(|mark| mark.resident_mb)
     });
     cx.update(|_, cx| cx.quit()).ok();
+}
+
+fn usage_stroke(key: usize) -> (&'static str, usize) {
+    if key.is_multiple_of(2) {
+        ("down", 1)
+    } else {
+        ("up", 0)
+    }
+}
+fn usage_positions(text: &str) -> Option<[usize; 2]> {
+    let needle = "                    if (containerKind === SyntaxKind.InterfaceDeclaration && heritageKind === SyntaxKind.ExtendsKeyword) {";
+    let first = text.find(needle)?;
+    let next = first + text[first..].find('\n')? + 1;
+    let second = &text[next..text[next..].find('\n')? + next];
+    // The same visual column lies strictly inside both fixed identifier tokens.
+    (second.find("Diagnostics") == Some(45)).then_some([first + 46, next + 46])
+}
+fn usage_ready(
+    state: &measurement::LanguageState,
+    head: usize,
+    requests: u64,
+    applied: usize,
+    before: usize,
+) -> bool {
+    applied > before
+        && state.head == head
+        && state.answered
+        && state.range_count >= 1000
+        && state.requests >= requests
+}
+async fn language_wait(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+    ready: impl Fn(&Foundation) -> bool,
+    waiting: &str,
+) {
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if cx
+            .update(|window, cx| {
+                require_foreground(window);
+                ready(view.read(cx))
+            })
+            .unwrap_or(false)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            fail(waiting);
+        }
+    }
+}
+fn language_keys(
+    window: &mut Window,
+    phase: tempest_ui::state::measurement::LanguagePhaseKind,
+    key: usize,
+) {
+    window.on_next_frame(move |window, cx| {
+        use tempest_ui::state::measurement::LanguagePhaseKind;
+        require_foreground(window);
+        measurement::record(|m| m.language_phase = Some(phase));
+        let stroke = match (phase, key.is_multiple_of(2)) {
+            (LanguagePhaseKind::Signature, true) => "a",
+            (LanguagePhaseKind::Signature, false) => "backspace",
+            (_, true) => "right",
+            (_, false) => "left",
+        };
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        if key + 1 < 100 {
+            language_keys(window, phase, key + 1);
+        }
+    });
+}
+fn hover_sweep(window: &mut Window, view: Entity<Foundation>, index: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let arranged = view.update(cx, |v, cx| {
+            v.arrange_language_hover(measurement::HoverProbe::Pointer(index), window, cx)
+        });
+        let measurement::HoverArrangement::Pointer(position) = arranged else {
+            fail("pointer point on visible editor text");
+        };
+        window.dispatch_event(
+            PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position,
+                ..Default::default()
+            }),
+            cx,
+        );
+        measurement::record(|m| {
+            m.hover_sweep_points += 1;
+            m.hover_sweep_last_point = measurement::now();
+        });
+        view.update(cx, |_, cx| cx.notify());
+        if index + 1 < 200 {
+            hover_sweep(window, view, index + 1);
+        }
+    });
+}
+
+async fn run_language(
+    view: Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+) {
+    use tempest_ui::state::measurement::LanguagePhaseKind;
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        Foundation::language_server_settled,
+        "NOT RUN: language server did not settle within the scenario limit",
+    )
+    .await;
+    let root = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
+    let text = std::fs::read_to_string(root.join("src/compiler/checker.ts"))
+        .expect("pinned language fixture")
+        .replace("\r\n", "\n");
+    let call = text.find("Debug.assert(").expect("fixed signature call") + "Debug.assert(".len();
+    let positions = usage_positions(&text).expect("fixed adjacent identifiers");
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |v, cx| {
+            v.focus_editor(window, cx);
+            v.select_at(call, false, false, cx);
+        });
+        window.dispatch_action(Box::new(tempest_ui::actions::SignatureHelp), cx);
+    })
+    .expect("signature action");
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |v| {
+            v.language_feature_state(0)
+                .is_some_and(|s| s.signature_showing)
+                && measurement::record(|m| m.signature_panel_visible).unwrap_or(false)
+        },
+        "NOT RUN: signature server did not settle within the scenario limit",
+    )
+    .await;
+    cx.update(|window, _| language_keys(window, LanguagePhaseKind::Signature, 0))
+        .ok();
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |_| measurement::record(|m| m.language_phases[0].samples.len() >= 100).unwrap_or(false),
+        "signature submitted frames",
+    )
+    .await;
+    let visible = measurement::record(|m| m.language_phases[0].popup_visible_frames).unwrap_or(0);
+    if visible < 90 {
+        fail("signature popup visible on fewer than 90 percent of sampled frames");
+    }
+    let initial_paints = measurement::record(|m| m.usage_apply_ms.len()).unwrap_or(0);
+    cx.update(|window, cx| {
+        measurement::record(|m| m.language_phase = None);
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+        view.update(cx, |v, cx| v.select_at(positions[0], false, false, cx));
+    })
+    .ok();
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |v| {
+            v.language_feature_state(positions[1]).is_some_and(|s| {
+                usage_ready(
+                    &s,
+                    positions[0],
+                    0,
+                    measurement::record(|m| m.usage_apply_ms.len()).unwrap_or(0),
+                    initial_paints,
+                )
+            })
+        },
+        "NOT RUN: first fixed identifier did not settle with at least 1000 ranges",
+    )
+    .await;
+    let baseline = cx
+        .update(|_, cx| {
+            let state = view.read(cx).language_feature_state(positions[1]).unwrap();
+            if state.contains_other {
+                fail("fixed identifiers share a highlight range");
+            }
+            state.requests
+        })
+        .unwrap();
+    for key in 0..100 {
+        let applied_before = measurement::record(|m| m.usage_apply_ms.len()).unwrap_or(0);
+        let (stroke, target) = usage_stroke(key);
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                measurement::record(|m| m.language_phase = Some(LanguagePhaseKind::Usage));
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+            })
+        })
+        .ok();
+        language_wait(&view,cx,deadline,|v|v.language_feature_state(positions[1-target]).is_some_and(|s|usage_ready(&s,positions[target],baseline+key as u64+1,measurement::record(|m|m.usage_apply_ms.len()).unwrap_or(0),applied_before)),"NOT RUN: fixed identifier answer did not settle with at least 1000 ranges within the scenario limit").await;
+        cx.update(|_, cx| {
+            let state = view
+                .read(cx)
+                .language_feature_state(positions[1 - target])
+                .unwrap();
+            if state.contains_other {
+                fail("identifier answer includes the other caret");
+            }
+            measurement::record(|m| {
+                m.language_usage_answer(target, state.range_count, state.requests - baseline)
+            });
+        })
+        .ok();
+    }
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |_| measurement::record(|m| m.language_phases[1].samples.len() >= 100).unwrap_or(false),
+        "usage selection submitted frames",
+    )
+    .await;
+    let kept_requests = cx
+        .update(|window, cx| {
+            let count = view.read(cx).language_feature_state(0).unwrap().requests;
+            measurement::record(|m| m.language_phase = None);
+            language_keys(window, LanguagePhaseKind::Kept, 0);
+            count
+        })
+        .unwrap();
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |_| measurement::record(|m| m.language_phases[2].samples.len() >= 100).unwrap_or(false),
+        "kept usage submitted frames",
+    )
+    .await;
+    cx.update(|_, cx| {
+        if view.read(cx).language_feature_state(0).unwrap().requests != kept_requests {
+            fail("kept usage keys sent requests");
+        }
+        measurement::record(|m| m.language_phase = None);
+    })
+    .ok();
+    let pointer_supported = cx
+        .update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.arrange_language_hover(measurement::HoverProbe::Pointer(199), window, cx)
+            })
+        })
+        .map(|arranged| matches!(arranged, measurement::HoverArrangement::Pointer(_)))
+        .unwrap_or(false);
+    if !pointer_supported {
+        measurement::record(|m| {
+            m.hover_not_run_reason=Some("Fewer than 200 visible text glyphs; the driver cannot place a faithful 200-point sweep.".into())
+        });
+        cx.update(|_, cx| cx.quit()).ok();
+        return;
+    }
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            if !matches!(
+                v.arrange_language_hover(measurement::HoverProbe::Server, window, cx),
+                measurement::HoverArrangement::Ready
+            ) {
+                fail("real hover request");
+            }
+        });
+    })
+    .ok();
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |_| measurement::record(|m| m.hover_show_ms.is_some()).unwrap_or(false),
+        "hover server answer and painted card",
+    )
+    .await;
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            if !matches!(
+                v.arrange_language_hover(measurement::HoverProbe::Large, window, cx),
+                measurement::HoverArrangement::Ready
+            ) {
+                fail("large hover arrangement");
+            }
+        });
+    })
+    .ok();
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |_| measurement::record(|m| m.hover_show_large_ms.is_some()).unwrap_or(false),
+        "large hover painted card",
+    )
+    .await;
+    cx.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+        measurement::record(|m| {
+            m.hover_sweep = true;
+            m.hover_sweep_started = measurement::now();
+            m.hover_sweep_points = 0;
+        });
+        hover_sweep(window, view.clone(), 0);
+    })
+    .ok();
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |_| measurement::record(|m| m.hover_sweep_complete()).unwrap_or(false),
+        "200 pointer sweep submissions",
+    )
+    .await;
+    measurement::record(|m| m.hover_sweep = false);
+    cx.update(|_, cx| cx.quit()).ok();
+}
+#[cfg(test)]
+mod language_tests {
+    #[test]
+    fn the_usage_phase_waits_for_its_mark_paint_before_the_next_key() {
+        let state = tempest_ui::measurement::LanguageState {
+            signature_showing: false,
+            requests: 1,
+            range_count: 1200,
+            answered: true,
+            head: 42,
+            contains_other: false,
+        };
+        assert!(
+            !super::usage_ready(&state, 42, 1, 0, 0),
+            "an answer is not yet a painted mark frame"
+        );
+        assert!(super::usage_ready(&state, 42, 1, 1, 0));
+    }
+
+    #[test]
+    fn the_usage_phase_alternates_between_two_identifiers() {
+        let text = "                    if (containerKind === SyntaxKind.InterfaceDeclaration && heritageKind === SyntaxKind.ExtendsKeyword) {\n                        error(errorLocation, Diagnostics.An_interface_cannot_extend_a_primitive_type);\n";
+        let positions = super::usage_positions(text).unwrap();
+        assert!(text[positions[0] - 4..].starts_with("SyntaxKind"));
+        assert!(text[positions[1] - 1..].starts_with("Diagnostics"));
+        let mut line = 0;
+        for key in 0..100 {
+            let (stroke, target) = super::usage_stroke(key);
+            line = match stroke {
+                "down" => line + 1,
+                "up" => line - 1,
+                _ => panic!("not a vertical key"),
+            };
+            assert_eq!(line, target);
+            assert_ne!(positions[target], positions[1 - target]);
+        }
+        assert_eq!(line, 0);
+    }
 }

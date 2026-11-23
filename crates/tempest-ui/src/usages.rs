@@ -135,6 +135,7 @@ impl Foundation {
             .clone();
         let ticket = self.usage.slot.begin(&current);
         let (reply, incoming) = tokio::sync::oneshot::channel();
+        let requested = crate::measurement::now();
         session.send(crate::state::lsp::Command::Request {
             key: Some(key),
             version: ticket.version,
@@ -145,7 +146,9 @@ impl Foundation {
         self.usage.requests += 1;
         self.usage.due = None;
         self.usage_request = Some(cx.spawn(async move |this, cx| {
-            let ranges = match incoming.await {
+            let answer = incoming.await;
+            let received = crate::measurement::now();
+            let ranges = match answer {
                 Ok(Ok(crate::state::lsp::Answer::Highlights(mut ranges))) => Some(
                     cx.background_executor()
                         .spawn(async move {
@@ -159,7 +162,16 @@ impl Foundation {
             let _ = this.update(cx, |this, cx| {
                 // A superseded task is dropped; its ticket is also checked here.
                 if let Some(ranges) = ranges {
-                    this.accept_usages(&ticket, ranges);
+                    if this.accept_usages(&ticket, ranges) {
+                        crate::measurement::record(|m| {
+                            m.usage_response_ms.push(received - requested);
+                            m.language_answer(
+                                crate::state::measurement::LanguageFeature::Usage,
+                                ticket,
+                                received,
+                            );
+                        });
+                    }
                 }
                 this.usage_request = None;
                 cx.notify();

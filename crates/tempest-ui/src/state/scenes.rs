@@ -199,6 +199,12 @@ pub const SCENES: &[Scene] = &[
         ],
     },
     Scene {
+        name: "perf-lsp",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
         name: "perf-find",
         tree_required: false,
         tooltip_required: false,

@@ -74,6 +74,7 @@ fn profiled_with_frame(
             inner,
             scopes,
             frame_scope,
+            language: None,
         }
         .into_any()
     } else {
@@ -84,6 +85,7 @@ struct Profiled {
     inner: gpui::AnyElement,
     scopes: [&'static str; 3],
     frame_scope: Option<&'static str>,
+    language: Option<LanguagePaint>,
 }
 impl gpui::IntoElement for Profiled {
     type Element = Self;
@@ -135,6 +137,17 @@ impl gpui::Element for Profiled {
     ) {
         let _span = WorkSpan::new(self.scopes[2]);
         self.inner.paint(window, cx);
+        if let Some(frame) = &self.language {
+            record(|m| {
+                m.language_painted(
+                    frame.current.as_ref(),
+                    frame.signature,
+                    frame.usages,
+                    frame.hover,
+                    now(),
+                )
+            });
+        }
         drop(frame_span.take());
     }
 }
@@ -620,5 +633,76 @@ mod tests {
             assert_eq!(m.staged_inputs().1, 20, "navigation adds no edit samples");
         });
         super::report();
+    }
+}
+
+pub(crate) struct LanguagePaint {
+    pub current: Option<crate::state::requests::Current>,
+    pub signature: bool,
+    pub usages: bool,
+    pub hover: bool,
+}
+pub(crate) fn language_frame(element: impl IntoElement, frame: LanguagePaint) -> gpui::AnyElement {
+    use gpui::Element as _;
+    let inner = element.into_any_element();
+    if enabled() {
+        Profiled {
+            inner,
+            scopes: ["shell.layout", "shell.prepaint", "shell.paint"],
+            frame_scope: Some("shell.draw"),
+            language: Some(frame),
+        }
+        .into_any()
+    } else {
+        inner
+    }
+}
+pub struct LanguageState {
+    pub signature_showing: bool,
+    pub requests: u64,
+    pub range_count: usize,
+    pub answered: bool,
+    pub head: usize,
+    pub contains_other: bool,
+}
+pub enum HoverArrangement {
+    Ready,
+    Pointer(gpui::Point<gpui::Pixels>),
+    Unavailable,
+}
+pub enum HoverProbe {
+    Server,
+    Large,
+    Pointer(usize),
+}
+impl crate::foundation::Foundation {
+    pub fn language_feature_state(&self, other: usize) -> Option<LanguageState> {
+        let doc = self.documents.active()?;
+        let head = doc.selections.selections[0].head;
+        Some(LanguageState {
+            signature_showing: self.signature.showing.is_some(),
+            requests: self.usage.requests,
+            range_count: doc.usages.ranges.len(),
+            answered: doc.usages.answered == doc.version && doc.usages.contains(head),
+            head,
+            contains_other: doc.usages.contains(other),
+        })
+    }
+}
+
+#[cfg(test)]
+mod language_probe_tests {
+    use gpui::TestAppContext;
+    #[gpui::test]
+    fn pointer_probe_skips_blank_visible_rows(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = crate::input::tests::setup(cx, b"\nfoo\n\nbar\n");
+        visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                assert!(matches!(
+                    view.arrange_language_hover(super::HoverProbe::Pointer(0), window, cx),
+                    super::HoverArrangement::Pointer(_)
+                ))
+            })
+        });
     }
 }

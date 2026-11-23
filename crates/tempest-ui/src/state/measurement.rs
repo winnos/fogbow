@@ -211,6 +211,41 @@ pub enum FindPhaseKind {
     Editor,
     Huge,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguagePhaseKind {
+    Signature,
+    Usage,
+    Kept,
+}
+impl LanguagePhaseKind {
+    fn index(self) -> usize {
+        match self {
+            Self::Signature => 0,
+            Self::Usage => 1,
+            Self::Kept => 2,
+        }
+    }
+}
+#[derive(Debug, Default, Serialize)]
+pub struct LanguagePhase {
+    pub samples: Vec<f64>,
+    pub popup_visible_frames: usize,
+    pub range_counts: [usize; 2],
+    pub request_count: u64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LanguageFeature {
+    Signature,
+    Usage,
+    Hover,
+    HoverLarge,
+}
+#[derive(Debug)]
+struct PendingLanguage {
+    feature: LanguageFeature,
+    ticket: super::requests::Ticket,
+    received: f64,
+}
 #[derive(Debug)]
 struct PendingKey {
     start: f64,
@@ -218,6 +253,8 @@ struct PendingKey {
     phase: Option<PickerPhase>,
     caret_phase: Option<(usize, usize)>,
     find_phase: Option<usize>,
+    language_phase: Option<usize>,
+    visible_paints: Vec<f64>,
     painted: Vec<f64>,
 }
 #[derive(Debug, Default, Serialize)]
@@ -243,6 +280,29 @@ pub struct Measurement {
     pub refresh_ms: Option<f64>,
     pub input_samples: Vec<f64>,
     pub keystroke_samples: Vec<f64>,
+    pub language_phases: [LanguagePhase; 3],
+    pub signature_show_ms: Vec<f64>,
+    pub usage_apply_ms: Vec<f64>,
+    pub usage_response_ms: Vec<f64>,
+    pub hover_not_run_reason: Option<String>,
+    pub hover_show_ms: Option<f64>,
+    pub hover_show_large_ms: Option<f64>,
+    pub hover_sweep_frames: Vec<f64>,
+    pub hover_sweep_points: usize,
+    #[serde(skip)]
+    pub language_phase: Option<LanguagePhaseKind>,
+    #[serde(skip)]
+    pub signature_panel_visible: bool,
+    #[serde(skip)]
+    pub hover_sweep: bool,
+    #[serde(skip)]
+    pub hover_sweep_started: f64,
+    #[serde(skip)]
+    pub hover_sweep_last_point: f64,
+    #[serde(skip)]
+    hover_sweep_last_draw: f64,
+    #[serde(skip)]
+    pending_language: Vec<PendingLanguage>,
     pub caret_phases: [CaretPhase; 3],
     pub find_phases: [FindPhase; 3],
     pub replace_all: Option<ReplaceTiming>,
@@ -361,6 +421,11 @@ impl Measurement {
                     (Some(FindPhaseKind::Editor), Target::Document(..)) => Some(2),
                     _ => None,
                 },
+                language_phase: matches!(target, Target::Document(..))
+                    .then_some(self.language_phase)
+                    .flatten()
+                    .map(LanguagePhaseKind::index),
+                visible_paints: Vec::new(),
                 painted: Vec::new(),
             });
         }
@@ -455,7 +520,18 @@ impl Measurement {
                 .any(|at| *at >= draw_start && *at <= submitted)
             {
                 let elapsed = submitted - key.start;
-                if let Some(phase) = key.find_phase {
+                if let Some(phase) = key.language_phase {
+                    let record = &mut self.language_phases[phase];
+                    record.samples.push(elapsed);
+                    if phase == 0
+                        && key
+                            .visible_paints
+                            .iter()
+                            .any(|at| *at >= draw_start && *at <= submitted)
+                    {
+                        record.popup_visible_frames += 1;
+                    }
+                } else if let Some(phase) = key.find_phase {
                     self.find_phases[phase].keystroke_samples.push(elapsed);
                     self.find_phases[phase].match_count = self.find_phases[phase]
                         .match_count
@@ -483,6 +559,10 @@ impl Measurement {
                 true
             }
         });
+        if self.hover_sweep && draw_start >= self.hover_sweep_started {
+            self.hover_sweep_frames.push(submitted - draw_start);
+            self.hover_sweep_last_draw = draw_start;
+        }
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
         if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {
@@ -867,5 +947,147 @@ mod caret_tests {
             serde_json::json!([4., 4.])
         );
         assert_eq!(record["caret_phases"][2]["selection_count"], 1000);
+    }
+}
+
+impl Measurement {
+    pub fn hover_sweep_complete(&self) -> bool {
+        self.hover_sweep_points >= 200
+            && self.hover_sweep_frames.len() >= 200
+            && self.hover_sweep_last_draw >= self.hover_sweep_last_point
+    }
+    pub fn language_answer(
+        &mut self,
+        feature: LanguageFeature,
+        ticket: super::requests::Ticket,
+        received: f64,
+    ) {
+        self.pending_language.retain(|p| p.feature != feature);
+        self.pending_language.push(PendingLanguage {
+            feature,
+            ticket,
+            received,
+        });
+    }
+    pub fn language_usage_answer(&mut self, identifier: usize, ranges: usize, requests: u64) {
+        let record = &mut self.language_phases[1];
+        let count = &mut record.range_counts[identifier];
+        *count = if *count == 0 {
+            ranges
+        } else {
+            (*count).min(ranges)
+        };
+        record.request_count = requests;
+    }
+    pub fn language_painted(
+        &mut self,
+        current: Option<&super::requests::Current>,
+        signature: bool,
+        usages: bool,
+        hover: bool,
+        at: f64,
+    ) {
+        self.signature_panel_visible = signature;
+        if signature {
+            for key in &mut self.pending_keys {
+                if key.language_phase == Some(0) {
+                    key.visible_paints.push(at);
+                }
+            }
+        }
+        for pending in std::mem::take(&mut self.pending_language) {
+            if !current.is_some_and(|c| {
+                c.session == pending.ticket.session
+                    && c.generation == Some(pending.ticket.generation)
+                    && c.document == pending.ticket.document
+                    && c.version == pending.ticket.version
+            }) {
+                continue;
+            }
+            let visible = match pending.feature {
+                LanguageFeature::Signature => signature,
+                LanguageFeature::Usage => usages,
+                _ => hover,
+            };
+            if !visible {
+                self.pending_language.push(pending);
+                continue;
+            }
+            let elapsed = at - pending.received;
+            match pending.feature {
+                LanguageFeature::Signature => self.signature_show_ms.push(elapsed),
+                LanguageFeature::Usage => self.usage_apply_ms.push(elapsed),
+                LanguageFeature::Hover => self.hover_show_ms = Some(elapsed),
+                LanguageFeature::HoverLarge => self.hover_show_large_ms = Some(elapsed),
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod language_tests {
+    use super::*;
+    fn sample(m: &mut Measurement, phase: LanguagePhaseKind, visible: bool) {
+        m.language_phase = Some(phase);
+        m.edited(1., (1, 1, 0));
+        m.edit_painted((1, 1, 0), 2.);
+        m.language_painted(None, visible, false, false, 2.5);
+        m.submitted(1.5, 3., None, None);
+    }
+    #[test]
+    fn hover_sweep_uses_only_its_own_submitted_frames_and_finishes_after_its_last_point() {
+        let mut m = Measurement::default();
+        m.hover_sweep = true;
+        m.hover_sweep_started = 2.;
+        m.hover_sweep_points = 200;
+        m.hover_sweep_last_point = 4.;
+        m.submitted(1., 1.5, None, None);
+        assert!(
+            m.hover_sweep_frames.is_empty(),
+            "a buffered pre-sweep frame is outside this phase"
+        );
+        for _ in 0..200 {
+            m.submitted(3., 3.5, None, None);
+        }
+        assert!(
+            !m.hover_sweep_complete(),
+            "the last pointer input has no submitted frame yet"
+        );
+        m.submitted(4.1, 4.5, None, None);
+        assert!(m.hover_sweep_complete());
+    }
+    #[test]
+    fn signature_phase_records_how_often_the_popup_was_showing() {
+        let mut m = Measurement::default();
+        sample(&mut m, LanguagePhaseKind::Signature, true);
+        sample(&mut m, LanguagePhaseKind::Signature, false);
+        assert_eq!(m.language_phases[0].samples, [2., 2.]);
+        assert_eq!(m.language_phases[0].popup_visible_frames, 1);
+    }
+    #[test]
+    fn usage_phase_records_its_range_counts_and_request_count() {
+        let mut m = Measurement::default();
+        sample(&mut m, LanguagePhaseKind::Usage, false);
+        m.language_usage_answer(0, 1500, 1);
+        m.language_usage_answer(1, 1200, 2);
+        m.language_usage_answer(0, 1400, 3);
+        assert_eq!(m.language_phases[1].range_counts, [1400, 1200]);
+        assert_eq!(m.language_phases[1].request_count, 3);
+        assert_eq!(
+            serde_json::to_value(&m).unwrap()["language_phases"][1]["samples"],
+            serde_json::json!([2.])
+        );
+    }
+    #[test]
+    fn language_samples_do_not_enter_the_document_keystroke_bucket() {
+        let mut m = Measurement::default();
+        for phase in [
+            LanguagePhaseKind::Signature,
+            LanguagePhaseKind::Usage,
+            LanguagePhaseKind::Kept,
+        ] {
+            sample(&mut m, phase, true);
+        }
+        assert!(m.keystroke_samples.is_empty());
+        assert!(m.language_phases.iter().all(|p| p.samples == [2.]));
     }
 }

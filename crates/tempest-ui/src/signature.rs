@@ -165,6 +165,7 @@ impl Foundation {
                 }
                 futures::future::Either::Right(_) => None,
             };
+            let received = crate::measurement::now();
             let model = if let Some(Some(help)) = answer {
                 Some(Some(
                     cx.background_executor()
@@ -205,7 +206,15 @@ impl Foundation {
                             parameter,
                             documentation,
                         };
-                        this.accept_signature(ticket, Some(showing));
+                        if this.accept_signature(ticket.clone(), Some(showing)) {
+                            crate::measurement::record(|m| {
+                                m.language_answer(
+                                    crate::state::measurement::LanguageFeature::Signature,
+                                    ticket,
+                                    received,
+                                )
+                            });
+                        }
                     }
                     Some(None) => {
                         this.accept_signature(ticket, None);
