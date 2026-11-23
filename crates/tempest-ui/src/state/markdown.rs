@@ -11,6 +11,8 @@ use tempest_syntax::Token;
 pub const INPUT_LIMIT: usize = 100_000;
 pub const DEPTH_LIMIT: usize = 16;
 pub const PAINT_LIMIT: usize = 16_384;
+pub const MARKER_LIMIT: usize = 1_000;
+pub const LINE_LIMIT: usize = 1_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Document {
@@ -246,6 +248,74 @@ fn too_deep(text: &str) -> bool {
         }
     }
     false
+}
+
+// The parser's time grows with its events times the open nesting, and every
+// nesting level starts at one of these characters, so a linear count and the
+// line cap bound the parse whatever the pre-scan misses. Code is not excluded.
+fn over_marker_budget(text: &str) -> bool {
+    let mut markers = text
+        .bytes()
+        .filter(|b| matches!(b, b'*' | b'_' | b'~' | b'[' | b'!' | b'>'))
+        .count();
+    for line in text.split(['\n', '\r']) {
+        let bytes = line.as_bytes();
+        let mut at = 0;
+        loop {
+            while bytes.get(at).is_some_and(|b| matches!(b, b' ' | b'\t')) {
+                at += 1;
+            }
+            let marker = at;
+            if bytes.get(at) == Some(&b'>') {
+                at += 1;
+                continue;
+            }
+            if bytes
+                .get(at)
+                .is_some_and(|b| matches!(b, b'-' | b'+' | b'*'))
+            {
+                at += 1;
+            } else {
+                while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+                    at += 1;
+                }
+                if at == marker || !bytes.get(at).is_some_and(|b| matches!(b, b'.' | b')')) {
+                    break;
+                }
+                at += 1;
+            }
+            if !bytes.get(at).is_none_or(u8::is_ascii_whitespace) {
+                break;
+            }
+            // A star is already in the count above.
+            markers += usize::from(bytes[marker] != b'*');
+        }
+        if markers > MARKER_LIMIT {
+            return true;
+        }
+    }
+    markers > MARKER_LIMIT
+}
+
+// The parser's time grows with the square of the line count, so a source is cut
+// after its first `limit` lines. Returns the kept text and the lines it holds.
+fn first_lines(text: &str, limit: usize) -> (&str, usize) {
+    if limit == 0 {
+        return ("", 0);
+    }
+    let bytes = text.as_bytes();
+    let mut lines = 0;
+    for (at, byte) in bytes.iter().enumerate() {
+        // A bare carriage return ends a line for the parser too.
+        if *byte == b'\n' || (*byte == b'\r' && bytes.get(at + 1) != Some(&b'\n')) {
+            lines += 1;
+            if lines == limit {
+                return (&text[..=at], lines);
+            }
+        }
+    }
+    let unterminated = !text.is_empty() && !text.ends_with(['\n', '\r']);
+    (text, lines + usize::from(unterminated))
 }
 
 struct Builder {
@@ -487,13 +557,19 @@ fn parse_here(markup: &[Markup]) -> Document {
         truncated: false,
     };
     let mut input_left = INPUT_LIMIT;
+    let mut lines_left = LINE_LIMIT;
     let mut blocks = Vec::new();
     for markup in markup {
         if builder.remaining == 0 {
             builder.truncated = true;
             break;
         }
-        let source = prefix(&markup.text, input_left);
+        let mut source = prefix(&markup.text, input_left);
+        if matches!(markup.kind, MarkupKind::Markdown) {
+            let lines;
+            (source, lines) = first_lines(source, lines_left);
+            lines_left -= lines;
+        }
         input_left -= source.len();
         builder.truncated |= source.len() < markup.text.len();
         match &markup.kind {
@@ -503,7 +579,9 @@ fn parse_here(markup: &[Markup]) -> Document {
                 text: builder.text(source),
                 spans: Vec::new(),
             }),
-            MarkupKind::Markdown if too_deep(source) => blocks.extend(builder.plain(source)),
+            MarkupKind::Markdown if over_marker_budget(source) || too_deep(source) => {
+                blocks.extend(builder.plain(source))
+            }
             MarkupKind::Markdown => blocks.extend(markdown_blocks(&mut builder, source)),
         }
         if source.len() < markup.text.len() {
@@ -1017,5 +1095,131 @@ mod tests {
                 "{documentation:?} missing {expected:?}"
             );
         }
+    }
+    // Every recursive shape at both limits, its lines as long as the input cap
+    // allows, with lazy continuation lines under the deepest level.
+    fn worst_cases() -> Vec<(String, String)> {
+        let fill = |head: &str, short: bool, tail: &str| {
+            let room = INPUT_LIMIT - head.len() - tail.len() - LINE_LIMIT;
+            let width = if short { 1 } else { room / (LINE_LIMIT - 1) };
+            let line = format!("{}\n", &"a ".repeat(width.div_ceil(2))[..width]);
+            format!("{head}\n{}{tail}", line.repeat(LINE_LIMIT - 2))
+        };
+        let markers = MARKER_LIMIT;
+        let half = markers / 2;
+        let shapes = [
+            ("text", "a".to_owned(), String::new()),
+            (
+                "quotes",
+                format!("{}a", "> ".repeat(markers)),
+                String::new(),
+            ),
+            ("lists", format!("{}a", "- ".repeat(markers)), String::new()),
+            (
+                "ordered lists",
+                format!("{}a", "1. ".repeat(markers)),
+                String::new(),
+            ),
+            (
+                "emphasis in lists",
+                format!("{}{}a", "- ".repeat(half), "*".repeat(half / 2)),
+                "*".repeat(half / 2),
+            ),
+            (
+                "emphasis",
+                format!("{}a", "*".repeat(half)),
+                "*".repeat(half),
+            ),
+            (
+                "strikethrough",
+                format!("{}a", "~".repeat(half)),
+                "~".repeat(half),
+            ),
+            (
+                "emphasis in a link label",
+                format!("[{}a", "*".repeat(half - 1)),
+                format!("{}](u)", "*".repeat(half - 1)),
+            ),
+            (
+                "emphasis in an image label",
+                format!("![{}a", "*".repeat(half - 2)),
+                format!("{}](u)", "*".repeat(half - 1)),
+            ),
+            ("link labels", "[".repeat(markers), String::new()),
+        ];
+        let mut cases = vec![(
+            "indented lists".to_owned(),
+            (0..LINE_LIMIT)
+                .map(|level| format!("{}- a\n", "  ".repeat(level)))
+                .scan(0, |length, line| {
+                    *length += line.len();
+                    (*length <= INPUT_LIMIT).then_some(line)
+                })
+                .collect(),
+        )];
+        for (name, head, tail) in shapes {
+            cases.push((format!("{name}, short lines"), fill(&head, true, &tail)));
+            cases.push((format!("{name}, long lines"), fill(&head, false, &tail)));
+        }
+        cases
+    }
+    #[test]
+    fn the_worst_case_under_both_limits_parses_in_bounded_time() {
+        let bound =
+            std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 500 });
+        for (name, source) in worst_cases() {
+            assert!(
+                !over_marker_budget(&source),
+                "{name} is over the marker budget"
+            );
+            assert_eq!(
+                first_lines(&source, LINE_LIMIT).0,
+                source,
+                "{name} is over the line cap"
+            );
+            assert!(source.len() <= INPUT_LIMIT, "{name} is over the input cap");
+            let start = std::time::Instant::now();
+            without_the_pre_scan(&source);
+            let elapsed = start.elapsed();
+            assert!(elapsed <= bound, "{name} took {elapsed:?}");
+        }
+    }
+    #[test]
+    fn a_document_over_the_marker_budget_falls_back_to_plain_text() {
+        let at_budget = "*a* ".repeat(MARKER_LIMIT / 2);
+        assert!(!falls_back(&at_budget));
+        for source in [
+            format!("{at_budget}!"),
+            format!("```\n{}\n```\n\n*doc*", "_".repeat(MARKER_LIMIT + 1)),
+            format!("*doc*\n{}", "- a\n".repeat(MARKER_LIMIT - 1)),
+        ] {
+            assert!(!too_deep(&source));
+            assert!(falls_back(&source), "{source:?}");
+        }
+    }
+    #[test]
+    fn a_document_over_the_line_cap_is_cut_and_marked_truncated() {
+        let within = "# a\r\n".repeat(LINE_LIMIT);
+        let result = document(&within);
+        assert!(!result.truncated);
+        assert_eq!(result.blocks.len(), LINE_LIMIT);
+        assert_eq!(text(&result.blocks), "a".repeat(LINE_LIMIT));
+        let result = document(&format!("{within}z"));
+        assert!(result.truncated);
+        assert_eq!(text(&result.blocks), "a".repeat(LINE_LIMIT));
+        let markdown = |text: String| Markup {
+            kind: MarkupKind::Markdown,
+            text,
+        };
+        let result = parse(&[
+            markdown("# a\r".repeat(LINE_LIMIT - 1)),
+            markdown("# b\nc".into()),
+            markdown("d".into()),
+        ]);
+        assert!(result.truncated);
+        assert_eq!(
+            text(&result.blocks),
+            format!("{}b", "a".repeat(LINE_LIMIT - 1))
+        );
     }
 }
