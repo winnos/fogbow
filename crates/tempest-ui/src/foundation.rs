@@ -1515,7 +1515,7 @@ impl Render for Foundation {
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let hover_was_shown =
-                    this.diagnostic_hover.shown() || this.signature.showing.is_some();
+                    this.diagnostic_hover_visible() || this.signature.showing.is_some();
                 this.tooltips.hide_on_input();
                 this.diagnostic_hover.hide();
                 cx.notify();

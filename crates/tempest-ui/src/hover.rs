@@ -18,6 +18,7 @@ thread_local! {
     pub(crate) static OPENED_LINKS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     pub(crate) static SHAPED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static DOCUMENT_RUNS: std::cell::RefCell<Vec<TextRun>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static ANSWER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAILED_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -28,6 +29,8 @@ pub(crate) fn hover_answer(
     >,
     invoked: bool,
 ) -> Option<crate::state::lsp::HoverAnswer> {
+    #[cfg(test)]
+    ANSWER_CALLS.with(|count| count.set(count.get() + 1));
     match outcome {
         Ok(Ok(Answer::Hover(answer))) => answer,
         _ => {

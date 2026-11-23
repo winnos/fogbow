@@ -44,6 +44,7 @@ impl Harness {
         mode = open(log + '.mode').read() if os.path.exists(log + '.mode') else 'normal'
         if mode == 'error': send(dict(id=message['id'], error=dict(code=-32603,message='hover error')))
         elif mode == 'closed': sys.exit(0)
+        elif mode == 'null': send(dict(id=message['id'], result=None))
         elif mode != 'timeout': send(dict(id=message['id'], result=dict(contents=dict(kind='markdown',value='Symbol documentation'))))
     if method == 'shutdown':"#);
         std::fs::write(script, source).unwrap();
@@ -1189,6 +1190,47 @@ fn show_hover_runs_a_pending_syntax_command_first(cx: &mut TestAppContext) {
         .unwrap();
     assert_eq!(request["params"]["position"]["character"], 5);
     h.shutdown();
+}
+#[gpui::test]
+fn escape_closes_find_when_hover_has_no_painted_content(cx: &mut TestAppContext) {
+    for case in ["disabled", "null", "pending", "error", "large"] {
+        let mut h = Harness::new(cx, "word other", true);
+        h.find_with_editor_focus();
+        h.owner.update(&mut h.v, |view, _| {
+            view.settings.hover_enabled = case != "disabled";
+            let id = view.documents.active.unwrap();
+            let doc = view.documents.get_mut(id).unwrap();
+            doc.diagnostics.entries = Arc::new(vec![]);
+            if case == "large" {
+                doc.mode = crate::state::file_policy::FileMode::Large {
+                    size_bytes: 20_000_001,
+                };
+                view.lsp_attached.remove(&id);
+            }
+        });
+        std::fs::write(
+            h.fixture.log.with_extension("jsonl.mode"),
+            if case == "pending" { "timeout" } else { case },
+        )
+        .unwrap();
+        let completed = crate::hover::ANSWER_CALLS.with(|n| n.get());
+        h.point(1..2, true);
+        if matches!(case, "null" | "error") {
+            h.until(|_| crate::hover::ANSWER_CALLS.with(|n| n.get()) > completed);
+        }
+        assert!(
+            h.owner
+                .read_with(&h.v, |view, _| view.diagnostic_hover.shown()),
+            "{case}"
+        );
+        assert!(!h.shown(), "{case}");
+        h.v.simulate_keystrokes("escape");
+        assert!(
+            h.owner.read_with(&h.v, |view, _| !view.find_open()),
+            "{case}: empty hover consumed Escape"
+        );
+        h.shutdown();
+    }
 }
 #[gpui::test]
 fn escape_hides_the_caret_card_and_keeps_the_find_bar_open(cx: &mut TestAppContext) {
