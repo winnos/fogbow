@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use tempest_lsp::{
-    highlight, hover,
+    completion, highlight, hover,
     lifecycle::{Connection, Encoding, Event as ServerEvent, Options, Server, ServerId, State},
     locations,
     progress::Progress,
@@ -55,7 +55,311 @@ pub struct DefinitionTarget {
     pub position: tempest_lsp::sync::Position,
     pub encoding: Encoding,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemIdentity {
+    pub list: u64,
+    pub index: u32,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MainEdit {
+    Default { invalid: bool },
+    Range(std::ops::Range<usize>),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdditionalReason {
+    InvalidRange,
+    Overlap,
+    MainConflict,
+    Bounds,
+    Stale,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Additional {
+    Valid(Vec<(std::ops::Range<usize>, String)>),
+    Rejected(AdditionalReason),
+}
+#[derive(Clone, Debug)]
+pub struct ItemPayload {
+    pub label: String,
+    pub label_detail: Option<String>,
+    pub label_description: Option<String>,
+    pub kind: u32,
+    pub detail: Option<String>,
+    pub documentation: Option<hover::Markup>,
+    pub deprecated: bool,
+    pub preselect: bool,
+    pub sort_text: Option<String>,
+    pub filter_text: String,
+    pub insert: String,
+    pub snippet: bool,
+    pub edit_text: Option<String>,
+    pub raw: Arc<serde_json::Value>,
+}
+#[derive(Clone, Debug)]
+pub struct ItemRanges {
+    pub version: u64,
+    pub main: MainEdit,
+    pub additional: Additional,
+}
+#[derive(Clone, Debug)]
+pub struct ItemAnswer {
+    pub payload: ItemPayload,
+    pub ranges: ItemRanges,
+}
+#[derive(Clone, Debug)]
+pub struct CompletionAnswer {
+    pub version: u64,
+    pub items: Vec<ItemAnswer>,
+    pub incomplete: bool,
+    pub truncated: bool,
+}
+impl CompletionAnswer {
+    pub const LIMIT: usize = 20_000;
+    pub const PAYLOAD_LIMIT: usize = 8 * 1024 * 1024;
+}
+#[derive(Clone, Debug)]
+pub struct ResolvedAnswer {
+    pub version: u64,
+    pub identity: ItemIdentity,
+    pub text: Option<(String, bool)>,
+    pub detail: Option<String>,
+    pub documentation: Option<hover::Markup>,
+    pub edit_text: Option<String>,
+    pub edit_range: Option<std::ops::Range<usize>>,
+    pub additional: Additional,
+}
+
+struct EditConverter<'a> {
+    buffer: &'a Buffer,
+    encoding: Encoding,
+    boundaries: HashMap<usize, Vec<usize>>,
+}
+impl<'a> EditConverter<'a> {
+    fn new(buffer: &'a Buffer, encoding: Encoding) -> Self {
+        Self {
+            buffer,
+            encoding,
+            boundaries: HashMap::new(),
+        }
+    }
+    fn point(&mut self, point: tempest_lsp::sync::Position) -> Option<usize> {
+        use unicode_segmentation::UnicodeSegmentation;
+        let line = self.buffer.line(point.line)?;
+        let byte = self.encoding.byte(self.buffer, point);
+        if self.encoding.position(self.buffer, byte) != point {
+            return None;
+        }
+        let start = self.buffer.line_to_byte(point.line);
+        let boundaries = self.boundaries.entry(point.line).or_insert_with(|| {
+            let text = line.to_string();
+            text.grapheme_indices(true)
+                .map(|(i, _)| start + i)
+                .chain(std::iter::once(start + text.len()))
+                .collect()
+        });
+        boundaries.binary_search(&byte).ok().map(|_| byte)
+    }
+    fn range(&mut self, range: tempest_lsp::sync::Range) -> Option<std::ops::Range<usize>> {
+        let start = self.point(range.start)?;
+        let end = self.point(range.end)?;
+        (start <= end).then_some(start..end)
+    }
+    fn additional(
+        &mut self,
+        edits: Vec<(tempest_lsp::sync::Range, String)>,
+        main: Option<&std::ops::Range<usize>>,
+    ) -> Additional {
+        if edits.len() > 64 || edits.iter().map(|(_, text)| text.len()).sum::<usize>() > 65_536 {
+            return Additional::Rejected(AdditionalReason::Bounds);
+        }
+        let mut converted = Vec::with_capacity(edits.len());
+        for (range, text) in edits {
+            let Some(range) = self.range(range) else {
+                return Additional::Rejected(AdditionalReason::InvalidRange);
+            };
+            if main.is_some_and(|main| edits_conflict(&range, main)) {
+                return Additional::Rejected(AdditionalReason::MainConflict);
+            }
+            if converted
+                .iter()
+                .any(|(other, _)| edits_conflict(&range, other))
+            {
+                return Additional::Rejected(AdditionalReason::Overlap);
+            }
+            converted.push((range, text));
+        }
+        Additional::Valid(converted)
+    }
+}
+/// Insertions conflict at either endpoint; nonempty adjacent replacements do not.
+pub fn edits_conflict(a: &std::ops::Range<usize>, b: &std::ops::Range<usize>) -> bool {
+    if a.is_empty() || b.is_empty() {
+        a.start <= b.end && b.start <= a.end
+    } else {
+        a.start < b.end && b.start < a.end
+    }
+}
+fn cut(text: &mut String, limit: usize) {
+    let mut end = text.len().min(limit);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+}
+fn cut_optional(text: &mut Option<String>, limit: usize) {
+    if let Some(text) = text {
+        cut(text, limit);
+    }
+}
+fn bound_display(item: &mut completion::Item) {
+    cut(&mut item.label, 512);
+    cut_optional(&mut item.filter_text, 512);
+    cut_optional(&mut item.label_detail, 512);
+    cut_optional(&mut item.label_description, 512);
+    cut_optional(&mut item.detail, 4096);
+    if let Some(doc) = &mut item.documentation {
+        cut(&mut doc.text, super::markdown::INPUT_LIMIT);
+    }
+}
+fn convert_completion(
+    buffer: &Buffer,
+    encoding: Encoding,
+    version: u64,
+    byte: usize,
+    list: completion::List,
+) -> CompletionAnswer {
+    let mut converter = EditConverter::new(buffer, encoding);
+    let mut answer = CompletionAnswer {
+        version,
+        items: Vec::new(),
+        incomplete: list.incomplete,
+        truncated: false,
+    };
+    let mut budget = 0;
+    let mut dropped = false;
+    for mut item in list.items {
+        if answer.items.len() == CompletionAnswer::LIMIT {
+            answer.truncated = true;
+            break;
+        }
+        if item.insert.len() > 65_536
+            || item
+                .edit
+                .as_ref()
+                .is_some_and(|(_, text)| text.len() > 65_536)
+        {
+            dropped = true;
+            answer.truncated = true;
+            continue;
+        }
+        bound_display(&mut item);
+        let main = item.edit.as_ref().and_then(|(range, _)| {
+            (range.start.line == range.end.line)
+                .then(|| converter.range(*range))
+                .flatten()
+                .filter(|range| range.start <= byte && byte <= range.end)
+        });
+        let additional = converter.additional(item.additional, main.as_ref());
+        let payload = ItemPayload {
+            filter_text: item.filter_text.unwrap_or_else(|| item.label.clone()),
+            label: item.label,
+            label_detail: item.label_detail,
+            label_description: item.label_description,
+            kind: item.kind,
+            detail: item.detail,
+            documentation: item.documentation,
+            deprecated: item.deprecated,
+            preselect: item.preselect,
+            sort_text: item.sort_text,
+            insert: item.insert,
+            snippet: item.snippet,
+            edit_text: item.edit.as_ref().map(|(_, text)| text.clone()),
+            raw: item.raw,
+        };
+        let size = payload.label.len()
+            + payload.filter_text.len()
+            + payload.insert.len()
+            + payload.sort_text.as_ref().map_or(0, String::len)
+            + [
+                &payload.label_detail,
+                &payload.label_description,
+                &payload.detail,
+                &payload.edit_text,
+            ]
+            .into_iter()
+            .map(|s| s.as_ref().map_or(0, String::len))
+            .sum::<usize>()
+            + payload
+                .documentation
+                .as_ref()
+                .map_or(0, |doc| doc.text.len())
+            + match &additional {
+                Additional::Valid(edits) => edits.iter().map(|(_, text)| text.len()).sum(),
+                _ => 0,
+            };
+        if budget + size > CompletionAnswer::PAYLOAD_LIMIT {
+            answer.truncated = true;
+            break;
+        }
+        budget += size;
+        answer.items.push(ItemAnswer {
+            payload,
+            ranges: ItemRanges {
+                version,
+                main: main.map(MainEdit::Range).unwrap_or(MainEdit::Default {
+                    invalid: item.edit.is_some(),
+                }),
+                additional,
+            },
+        });
+    }
+    if dropped {
+        eprintln!("tempest-lsp-failed: completion insertion exceeds the payload bound");
+    }
+    answer
+}
+fn convert_resolved(
+    buffer: &Buffer,
+    encoding: Encoding,
+    version: u64,
+    identity: ItemIdentity,
+    mut item: completion::Item,
+) -> ResolvedAnswer {
+    bound_display(&mut item);
+    let mut converter = EditConverter::new(buffer, encoding);
+    let edit_range = item
+        .edit
+        .as_ref()
+        .and_then(|(range, _)| converter.range(*range));
+    let edit_text = item
+        .edit
+        .map(|(_, text)| text)
+        .filter(|text| text.len() <= 65_536);
+    let text = item
+        .raw
+        .get("insertText")
+        .and_then(|_| (item.insert.len() <= 65_536).then_some((item.insert, item.snippet)));
+    let additional = converter.additional(item.additional, edit_range.as_ref());
+    ResolvedAnswer {
+        version,
+        identity,
+        text,
+        detail: item.detail,
+        documentation: item.documentation,
+        edit_text,
+        edit_range,
+        additional,
+    }
+}
 pub enum Query {
+    Completion {
+        byte: usize,
+        trigger: completion::Trigger,
+    },
+    Resolve {
+        raw: Arc<serde_json::Value>,
+        identity: ItemIdentity,
+    },
     Locations {
         kind: locations::Kind,
         byte: usize,
@@ -100,6 +404,8 @@ pub struct SymbolTarget {
 }
 #[derive(Debug)]
 pub enum Answer {
+    Completion(CompletionAnswer),
+    Resolved(ResolvedAnswer),
     Locations(Vec<DefinitionTarget>),
     Hover(Option<HoverAnswer>),
     Signature(Option<signature::Help>),
@@ -386,7 +692,8 @@ async fn run(
                         {
                             let timeout = environment.request_timeout;
                             tokio::spawn(async move {
-                                let request = request(connection, key, snapshot, query);
+                                let request =
+                                    request_at_version(connection, key, snapshot, query, version);
                                 let result = match select(
                                     Box::pin(tokio::time::timeout(timeout, request)),
                                     Box::pin(reply.closed()),
@@ -574,11 +881,22 @@ fn byte_ranges(
         })
         .collect()
 }
+#[cfg(test)]
 async fn request(
     connection: Connection,
     key: Option<DocumentKey>,
     buffer: Option<Buffer>,
     query: Query,
+) -> Result<Answer, tempest_lsp::rpc::Error> {
+    request_at_version(connection, key, buffer, query, 0).await
+}
+
+async fn request_at_version(
+    connection: Connection,
+    key: Option<DocumentKey>,
+    buffer: Option<Buffer>,
+    query: Query,
+    version: u64,
 ) -> Result<Answer, tempest_lsp::rpc::Error> {
     let encoding = connection.encoding;
     if let Query::WorkspaceSymbols { text } = query {
@@ -608,6 +926,14 @@ async fn request(
     let uri = tempest_lsp::sync::key_to_uri(&key)?;
     let position = |byte| encoding.position(&buffer, byte);
     Ok(match query {
+        Query::Completion { byte, trigger } => {
+            let list = completion::request(connection, uri, position(byte), trigger).await?;
+            Answer::Completion(convert_completion(&buffer, encoding, version, byte, list))
+        }
+        Query::Resolve { raw, identity } => {
+            let item = completion::resolve(connection, &raw).await?;
+            Answer::Resolved(convert_resolved(&buffer, encoding, version, identity, item))
+        }
         Query::Locations { kind, byte } => Answer::Locations(
             locations::request(connection, kind, uri, position(byte))
                 .await?

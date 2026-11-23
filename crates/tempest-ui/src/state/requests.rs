@@ -30,7 +30,19 @@ pub struct Current {
 pub struct Slot {
     epoch: u64,
 }
+#[derive(Default)]
+pub struct CompletionSlots {
+    pub completion: Slot,
+    pub resolve: Slot,
+}
 impl Slot {
+    /// Completion may map an older version through its document edit log.
+    pub fn accepts_origin(&self, ticket: &Ticket, current: &Current) -> bool {
+        ticket.epoch == self.epoch
+            && ticket.session == current.session
+            && Some(ticket.generation) == current.generation
+            && ticket.document == current.document
+    }
     pub fn begin(&mut self, current: &Current) -> Ticket {
         self.cancel();
         Ticket {

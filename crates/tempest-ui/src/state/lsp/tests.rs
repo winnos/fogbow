@@ -1041,3 +1041,350 @@ fn the_definition_request_uses_the_same_timeout() {
         session.shutdown().await;
     });
 }
+
+mod completion_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn item() -> completion::Item {
+        completion::Item {
+            label: "name".into(),
+            label_detail: None,
+            label_description: None,
+            kind: 6,
+            detail: None,
+            documentation: None,
+            deprecated: false,
+            preselect: false,
+            sort_text: None,
+            filter_text: None,
+            insert: "name".into(),
+            snippet: false,
+            edit: None,
+            additional: vec![],
+            raw: Arc::new(json!({"label":"name"})),
+        }
+    }
+    fn range(start: usize, end: usize) -> tempest_lsp::sync::Range {
+        serde_json::from_value(protocol_range(start, end)).unwrap()
+    }
+    fn convert(text: &str, byte: usize, items: Vec<completion::Item>) -> CompletionAnswer {
+        convert_completion(
+            &Buffer::new(text),
+            Encoding::Utf16,
+            7,
+            byte,
+            completion::List {
+                items,
+                incomplete: false,
+            },
+        )
+    }
+    fn with_main(text: &str, byte: usize, range: tempest_lsp::sync::Range) -> ItemAnswer {
+        let mut value = item();
+        value.edit = Some((range, "new".into()));
+        convert(text, byte, vec![value]).items.remove(0)
+    }
+    fn invalid(value: ItemAnswer) {
+        assert_eq!(value.ranges.main, MainEdit::Default { invalid: true });
+    }
+    fn fixture(response: Value, wait_for_change: bool) -> Fixture {
+        let fixture = Fixture::new(false);
+        let path = fixture.temp.path().join("completion.json");
+        std::fs::write(&path, serde_json::to_vec(&response).unwrap()).unwrap();
+        let source = std::fs::read_to_string(&fixture.server)
+            .unwrap()
+            .replace(
+                "result=dict(capabilities={})",
+                "result=dict(capabilities={'completionProvider':{'resolveProvider':True}})",
+            )
+            .replacen(
+                "while True:",
+                "pending_completion = None\nchanged = False\nwhile True:",
+                1,
+            )
+            .replace(
+                "    if method == 'shutdown':",
+                &format!(
+                    r#"    if method == 'textDocument/didChange':
+        changed = True
+        if pending_completion is not None:
+            with open({path}) as answer: result = json.load(answer)
+            send(dict(id=pending_completion, result=result))
+            pending_completion = None
+    if method in ('textDocument/completion', 'completionItem/resolve'):
+        if {wait} and not changed:
+            pending_completion = message['id']
+        else:
+            with open({path}) as answer: result = json.load(answer)
+            send(dict(id=message['id'], result=result))
+    if method == 'shutdown':"#,
+                    path = serde_json::to_string(&path).unwrap(),
+                    wait = if wait_for_change { "True" } else { "False" }
+                ),
+            );
+        std::fs::write(&fixture.server, source).unwrap();
+        fixture
+    }
+    #[test]
+    fn completion_ranges_become_byte_ranges_of_the_requested_snapshot() {
+        runtime().block_on(async {
+            let fixture = fixture(
+                json!([{"label":"new","textEdit":{"range":protocol_range(1,3),"newText":"new"}}]),
+                true,
+            );
+            let (session, key, generation) = open_request_session(&fixture, "ếab").await;
+            let (reply, answer) = oneshot::channel();
+            session.send(Command::Request {
+                key: Some(key.clone()),
+                version: 7,
+                generation,
+                query: Query::Completion {
+                    byte: 5,
+                    trigger: completion::Trigger::Invoked,
+                },
+                reply,
+            });
+            let mut buffer = Buffer::new("ếab");
+            let tx = tempest_text::Transaction::new(
+                vec![tempest_text::Change::new(0..3, "longer")],
+                tempest_text::SelectionSet::caret(0),
+                tempest_text::SelectionSet::caret(0),
+            );
+            let record = tx
+                .apply(&mut buffer, &mut tempest_text::SelectionSet::caret(0))
+                .unwrap();
+            session.send(Command::Change {
+                key,
+                records: vec![record],
+                version: 8,
+            });
+            let Answer::Completion(answer) = answer.await.unwrap().unwrap() else {
+                panic!()
+            };
+            assert_eq!(answer.version, 7);
+            assert_eq!(answer.items[0].ranges.main, MainEdit::Range(3..5));
+            session.shutdown().await;
+        });
+    }
+    #[test]
+    fn every_converted_range_is_tagged_with_the_requested_version() {
+        let mut value = item();
+        value.edit = Some((range(2, 3), "x".into()));
+        value.additional = vec![(range(0, 0), "import".into())];
+        let answer = convert("  a", 3, vec![value]);
+        assert_eq!(answer.version, 7);
+        assert_eq!(answer.items[0].ranges.version, 7);
+        assert_eq!(answer.items[0].ranges.main, MainEdit::Range(2..3));
+        assert_eq!(
+            answer.items[0].ranges.additional,
+            Additional::Valid(vec![(0..0, "import".into())])
+        );
+    }
+    #[test]
+    fn a_main_edit_past_the_line_end_is_invalid_not_clamped() {
+        invalid(with_main("ab", 2, range(0, 9)));
+    }
+    #[test]
+    fn a_reversed_main_edit_is_invalid() {
+        invalid(with_main("ab", 1, range(2, 0)));
+    }
+    #[test]
+    fn a_multi_line_main_edit_is_invalid() {
+        let mut r = range(0, 1);
+        r.end.line = 1;
+        invalid(with_main("a\nb", 1, r));
+    }
+    #[test]
+    fn a_main_edit_not_containing_the_request_position_is_invalid() {
+        invalid(with_main("abc", 3, range(0, 1)));
+    }
+    #[test]
+    fn a_main_edit_edge_inside_a_grapheme_is_invalid() {
+        invalid(with_main("e\u{302}x", 3, range(1, 2)));
+        invalid(with_main("😀x", 4, range(1, 2)));
+    }
+    #[test]
+    fn one_invalid_additional_edit_rejects_the_whole_set() {
+        let mut value = item();
+        value.additional = vec![(range(0, 0), "valid".into()), (range(99, 99), "bad".into())];
+        assert_eq!(
+            convert("abc", 3, vec![value]).items[0].ranges.additional,
+            Additional::Rejected(AdditionalReason::InvalidRange)
+        );
+    }
+    #[test]
+    fn two_additional_insertions_at_one_offset_reject_the_set() {
+        let mut value = item();
+        value.additional = vec![(range(0, 0), "a".into()), (range(0, 0), "b".into())];
+        assert_eq!(
+            convert("abc", 3, vec![value]).items[0].ranges.additional,
+            Additional::Rejected(AdditionalReason::Overlap)
+        );
+    }
+    #[test]
+    fn an_additional_edit_touching_the_main_edit_rejects_the_set() {
+        for position in [1, 3] {
+            let mut value = item();
+            value.edit = Some((range(1, 3), "main".into()));
+            value.additional = vec![(range(position, position), "x".into())];
+            assert_eq!(
+                convert("abc", 3, vec![value]).items[0].ranges.additional,
+                Additional::Rejected(AdditionalReason::MainConflict)
+            );
+        }
+    }
+    #[test]
+    fn a_valid_additional_set_is_kept_in_server_order() {
+        let mut value = item();
+        value.additional = vec![(range(2, 3), "b".into()), (range(0, 1), "a".into())];
+        let raw = value.raw.clone();
+        let answer = convert("abcd", 4, vec![value]);
+        assert_eq!(
+            answer.items[0].ranges.additional,
+            Additional::Valid(vec![(2..3, "b".into()), (0..1, "a".into())])
+        );
+        assert!(Arc::ptr_eq(&raw, &answer.items[0].payload.raw));
+    }
+    #[test]
+    fn the_list_is_cut_at_the_item_limit_in_server_order() {
+        let items = (0..20_001)
+            .map(|i| {
+                let mut v = item();
+                v.label = i.to_string();
+                v
+            })
+            .collect();
+        let answer = convert("", 0, items);
+        assert!(answer.truncated);
+        assert_eq!(answer.items.len(), CompletionAnswer::LIMIT);
+        for (i, value) in answer.items.iter().enumerate() {
+            assert_eq!(value.payload.label, i.to_string());
+        }
+    }
+    #[test]
+    fn the_list_is_cut_at_the_payload_budget() {
+        let mut value = item();
+        value.insert = "x".repeat(65_536);
+        let answer = convert("", 0, vec![value; 200]);
+        assert!(answer.truncated);
+        assert_eq!(answer.items.len(), 127);
+    }
+    #[test]
+    fn a_giant_label_is_cut_on_a_character_boundary() {
+        let mut value = item();
+        value.label = "ế".repeat(300);
+        value.detail = Some("x".repeat(5000));
+        let answer = convert("", 0, vec![value]);
+        assert_eq!(answer.items[0].payload.label.len(), 510);
+        assert_eq!(answer.items[0].payload.detail.as_ref().unwrap().len(), 4096);
+    }
+    #[test]
+    fn an_item_with_insert_text_over_the_limit_is_dropped() {
+        let mut value = item();
+        value.insert = "x".repeat(65_537);
+        let answer = convert("", 0, vec![value, item()]);
+        assert!(answer.truncated);
+        assert_eq!(answer.items.len(), 1);
+        let mut value = item();
+        value.edit = Some((range(0, 0), "x".repeat(65_537)));
+        assert!(convert("", 0, vec![value]).items.is_empty());
+    }
+    #[test]
+    fn an_additional_set_over_its_bounds_is_rejected() {
+        for edits in [
+            vec![(range(0, 0), String::new()); 65],
+            vec![(range(0, 0), "x".repeat(65_537))],
+        ] {
+            let mut value = item();
+            value.additional = edits;
+            assert_eq!(
+                convert("", 0, vec![value]).items[0].ranges.additional,
+                Additional::Rejected(AdditionalReason::Bounds)
+            );
+        }
+    }
+    #[test]
+    fn filter_text_defaults_to_the_label() {
+        assert_eq!(
+            convert("", 0, vec![item()]).items[0].payload.filter_text,
+            "name"
+        );
+    }
+    #[test]
+    fn a_stale_version_answers_stale() {
+        runtime().block_on(async {
+            let fixture = fixture(json!([]), false);
+            let (session, key, generation) = open_request_session(&fixture, "a").await;
+            assert!(matches!(
+                query(
+                    &session,
+                    Some(key),
+                    6,
+                    generation,
+                    Query::Completion {
+                        byte: 1,
+                        trigger: completion::Trigger::Invoked
+                    }
+                )
+                .await
+                .unwrap(),
+                Answer::Stale
+            ));
+            session.shutdown().await;
+            assert!(
+                !fixture
+                    .messages()
+                    .iter()
+                    .any(|m| m["method"] == "textDocument/completion")
+            );
+        });
+    }
+    async fn resolved() -> ResolvedAnswer {
+        let fixture = fixture(
+            json!({"label":"new","insertText":"new($0)","insertTextFormat":2,
+            "textEdit":{"range":protocol_range(1,3),"newText":"new($0)"},
+            "additionalTextEdits":[{"range":protocol_range(0,0),"newText":"import"}]}),
+            false,
+        );
+        let (session, key, generation) = open_request_session(&fixture, "ếab").await;
+        let Answer::Resolved(answer) = query(
+            &session,
+            Some(key),
+            7,
+            generation,
+            Query::Resolve {
+                raw: Arc::new(json!({"label":"new"})),
+                identity: ItemIdentity { list: 42, index: 9 },
+            },
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        session.shutdown().await;
+        answer
+    }
+    #[test]
+    fn a_resolve_converts_against_its_sent_version() {
+        runtime().block_on(async {
+            let answer = resolved().await;
+            assert_eq!(answer.version, 7);
+            assert_eq!(answer.edit_range, Some(3..5));
+            assert_eq!(
+                answer.additional,
+                Additional::Valid(vec![(0..0, "import".into())])
+            );
+            assert_eq!(answer.text, Some(("new($0)".into(), true)));
+        });
+    }
+    #[test]
+    fn a_resolve_carries_its_item_identity() {
+        runtime().block_on(async {
+            assert_eq!(
+                resolved().await.identity,
+                ItemIdentity { list: 42, index: 9 }
+            );
+        });
+    }
+}
