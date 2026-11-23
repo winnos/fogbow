@@ -253,6 +253,23 @@ fn include_glob_descends_into_directories_that_do_not_match_it() {
 }
 
 #[test]
+fn relative_root_does_not_strip_matching_child_name_from_include() {
+    let root = tempfile::Builder::new()
+        .prefix("app-")
+        .tempdir_in(".")
+        .unwrap();
+    let name = root.path().file_name().unwrap().to_str().unwrap();
+    let relative_root = Path::new(name);
+    let child_file = format!("{name}/main.ts");
+    write(relative_root, &child_file, "needle");
+    let mut request = request(relative_root, "needle");
+    request.include = vec![format!("{name}/**")];
+
+    let (events, _) = run(&request);
+    assert_eq!(paths(&events), [Path::new(&child_file)]);
+}
+
+#[test]
 fn include_glob_filters_other_extensions() {
     let dir = TestDirectory::new();
     for path in ["a/main.ts", "a/main.js", "readme.md"] {

@@ -175,6 +175,7 @@ pub(crate) fn search_with_limits(
             "project root must be a directory, not a symlink",
         )));
     }
+    let root = &root.canonicalize().map_err(SearchError::Root)?;
     fs::read_dir(root).map_err(SearchError::Root)?;
 
     let includes = globs(root, &request.include, "")?;
