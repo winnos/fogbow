@@ -493,23 +493,31 @@ const PARSE_STACK: usize = 72 << 20;
 
 type Job = Box<dyn FnOnce() + Send>;
 
+fn parse_thread() -> mpsc::Sender<Job> {
+    let (jobs, queue) = mpsc::channel::<Job>();
+    std::thread::Builder::new()
+        .name("markdown".into())
+        .stack_size(PARSE_STACK)
+        .spawn(move || {
+            for job in queue {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            }
+        })
+        .expect("start the markdown thread");
+    jobs
+}
+
 fn on_parse_thread<T: Send + 'static>(
     job: impl FnOnce() -> T + Send + 'static,
 ) -> impl Future<Output = Option<T>> + Send + 'static {
     static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
-    let jobs = JOBS.get_or_init(|| {
-        let (jobs, queue) = mpsc::channel::<Job>();
-        std::thread::Builder::new()
-            .name("markdown".into())
-            .stack_size(PARSE_STACK)
-            .spawn(move || {
-                for job in queue {
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
-                }
-            })
-            .expect("start the markdown thread");
-        jobs
-    });
+    on_thread(JOBS.get_or_init(parse_thread), job)
+}
+
+fn on_thread<T: Send + 'static>(
+    jobs: &mpsc::Sender<Job>,
+    job: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = Option<T>> + Send + 'static {
     let (reply, answer) = futures::channel::oneshot::channel();
     let _ = jobs.send(Box::new(move || {
         if !reply.is_canceled() {
@@ -956,21 +964,39 @@ mod tests {
             close.repeat(levels)
         )
     }
-    // Parse, bound and drop on the markdown thread with the pre-scan skipped.
-    fn without_the_pre_scan(source: &str) -> Document {
+    // Parse, bound and drop on a markdown thread of its own with the pre-scan
+    // skipped, so a long parse never queues the shared thread's other jobs.
+    // Returns the document and the parse's CPU time on that thread.
+    fn parsed_without_the_pre_scan(source: &str) -> (Document, std::time::Duration) {
+        fn cpu_time() -> std::time::Duration {
+            let mut now = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: `now` is a valid, writable timespec.
+            let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+            assert_eq!(status, 0);
+            std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+        }
         let source = source.to_owned();
-        futures::executor::block_on(on_parse_thread(move || {
+        futures::executor::block_on(on_thread(&parse_thread(), move || {
+            let start = cpu_time();
             let mut builder = Builder {
                 remaining: PAINT_LIMIT,
                 truncated: false,
             };
             let blocks = markdown_blocks(&mut builder, &source);
-            Document {
+            let elapsed = cpu_time() - start;
+            let document = Document {
                 blocks,
                 truncated: builder.truncated,
-            }
+            };
+            (document, elapsed)
         }))
         .expect("the markdown thread finished the parse")
+    }
+    fn without_the_pre_scan(source: &str) -> Document {
+        parsed_without_the_pre_scan(source).0
     }
     fn plain(source: &str) -> Document {
         parse(&[Markup {
@@ -1188,9 +1214,7 @@ mod tests {
                 "{name} is over the line cap"
             );
             assert!(source.len() <= INPUT_LIMIT, "{name} is over the input cap");
-            let start = std::time::Instant::now();
-            without_the_pre_scan(&source);
-            let elapsed = start.elapsed();
+            let (_, elapsed) = parsed_without_the_pre_scan(&source);
             assert!(elapsed <= bound, "{name} took {elapsed:?}");
         }
     }
