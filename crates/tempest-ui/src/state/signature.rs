@@ -53,14 +53,15 @@ pub struct Signature {
     pub showing: Option<Showing>,
     pub queued: Option<Request>,
     pub seen: Option<Current>,
-    pub committed: Option<char>,
+    pub committed: Option<(char, usize)>,
     pub manual: bool,
 }
 impl Signature {
-    pub fn note(&mut self, text: &str) {
+    /// A commit triggers only while the caret stays at the end of its text.
+    pub fn note(&mut self, text: &str, caret: usize) {
         #[cfg(test)]
         NOTE_CALLS.with(|count| count.set(count.get() + 1));
-        self.committed = text.chars().next_back();
+        self.committed = text.chars().next_back().map(|c| (c, caret));
     }
     pub fn close(&mut self) {
         self.slot.cancel();
@@ -89,7 +90,11 @@ impl Signature {
         if !self.changed(&current) {
             return;
         }
-        let character = self.committed.take();
+        let character = self
+            .committed
+            .take()
+            .filter(|(_, caret)| *caret == byte)
+            .map(|(c, _)| c);
         self.seen = Some(current.clone());
         let open = self.showing.is_some();
         let character_trigger =

@@ -306,7 +306,7 @@ fn the_automatic_request_waits_while_a_syntax_command_is_pending(cx: &mut TestAp
     h.pending();
     h.owner.update(&mut h.v, |v, _| {
         v.signature.seen = None;
-        v.signature.note("(");
+        v.signature.note("(", 2);
     });
     h.frame();
     assert_eq!(h.requests(), 0);
@@ -394,6 +394,34 @@ fn committing_a_composition_that_ends_in_a_paren_requests_once(cx: &mut TestAppC
         }
         h.until(|v| v.signature.showing.is_some());
         assert_eq!(h.requests(), 1);
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn a_commit_triggers_only_while_the_caret_stays_after_the_committed_text(cx: &mut TestAppContext) {
+    for moved in [true, false] {
+        let mut h = Harness::new(cx, "f x", true);
+        h.caret(1);
+        let requests = h.requests();
+        h.compose("(");
+        // A click commits the marked text, then places the caret.
+        h.owner.update(&mut h.v, |v, cx| {
+            v.commit_composition();
+            if moved {
+                v.select_at(4, false, false, cx);
+            }
+        });
+        h.frame();
+        h.until(|v| v.signature_request.is_none());
+        assert_eq!(h.text(), "f( x");
+        if moved {
+            assert_eq!(h.requests(), requests);
+            assert!(!h.shown());
+        } else {
+            h.until(|v| v.signature.showing.is_some());
+            assert_eq!(h.requests(), requests + 1);
+            assert_eq!(h.last_context()["triggerCharacter"], "(");
+        }
         h.shutdown();
     }
 }
