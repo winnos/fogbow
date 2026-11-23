@@ -212,6 +212,22 @@ fn auto_closed_paren_requests_at_the_caret_between_the_pair(cx: &mut TestAppCont
     h.shutdown();
 }
 #[gpui::test]
+fn typing_over_an_auto_closed_paren_notes_no_trigger(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "f", true);
+    h.caret(1);
+    h.v.simulate_input("(");
+    h.until(|v| v.signature_request.is_none() && v.signature.showing.is_some());
+    let committed = h.v.update(|window, app| {
+        h.owner.update(app, |v, cx| {
+            v.replace_text_in_range(None, ")", window, cx);
+            v.signature.committed
+        })
+    });
+    assert_eq!(h.text(), "f()");
+    assert_eq!(committed, None);
+    h.shutdown();
+}
+#[gpui::test]
 fn a_character_outside_the_trigger_set_requests_nothing(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "", true);
     h.v.simulate_input("x");
