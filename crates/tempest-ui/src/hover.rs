@@ -19,6 +19,8 @@ thread_local! {
     pub(crate) static OPENED_LINKS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     pub(crate) static SHAPED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static DOCUMENT_RUNS: std::cell::RefCell<Vec<TextRun>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The last paragraph's text element and the runs it was given.
+    pub(crate) static PARAGRAPH_RUNS: std::cell::RefCell<Option<(TextLayout, Vec<TextRun>)>> = const { std::cell::RefCell::new(None) };
     pub(crate) static ANSWER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FAILED_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -660,8 +662,12 @@ impl Foundation {
             })
             .collect();
         shaped_runs(&runs);
+        #[cfg(test)]
+        let recorded = runs.clone();
         let styled = StyledText::new(text).with_runs(runs);
         let layout = styled.layout().clone();
+        #[cfg(test)]
+        PARAGRAPH_RUNS.with(|last| *last.borrow_mut() = Some((layout.clone(), recorded)));
         let element = div()
             .relative()
             .min_w(length(0.))

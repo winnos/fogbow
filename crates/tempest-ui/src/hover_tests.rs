@@ -1695,23 +1695,32 @@ fn cjk_text_in_a_diagnostic_message_wraps_inside_its_line(cx: &mut TestAppContex
 #[gpui::test]
 fn the_run_probe_records_the_runs_of_the_painted_paragraph(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "word other", true);
-    crate::hover::DOCUMENT_RUNS.with(|runs| runs.borrow_mut().clear());
+    crate::hover::PARAGRAPH_RUNS.with(|last| last.borrow_mut().take());
     h.model("**Strong** and *emphasis*", false);
-    crate::hover::DOCUMENT_RUNS.with(|runs| {
-        let runs = runs.borrow();
-        let last = &runs[runs.len() - 3..];
-        assert_eq!(
-            last.iter()
-                .map(|run| (run.len, run.font.weight.0, run.font.style))
-                .collect::<Vec<_>>(),
-            [
-                (6, 600., gpui::FontStyle::Normal),
-                (5, 400., gpui::FontStyle::Normal),
-                (8, 400., gpui::FontStyle::Italic),
-            ]
-        );
-    });
+    let (text, runs) = laid_out_paragraph();
+    assert_eq!(text, "Strong and emphasis");
+    assert_eq!(
+        runs.iter()
+            .map(|(len, font)| (*len, font.weight.0, font.style))
+            .collect::<Vec<_>>(),
+        [
+            (6, 600., gpui::FontStyle::Normal),
+            (5, 400., gpui::FontStyle::Normal),
+            (8, 400., gpui::FontStyle::Italic),
+        ]
+    );
     h.shutdown();
+}
+/// The text the last paragraph's element laid out, with the runs it was given.
+fn laid_out_paragraph() -> (String, Vec<(usize, gpui::Font)>) {
+    crate::hover::PARAGRAPH_RUNS.with(|last| {
+        let last = last.borrow();
+        let (layout, runs) = last.as_ref().expect("a paragraph was laid out");
+        (
+            layout.text(),
+            runs.iter().map(|run| (run.len, run.font.clone())).collect(),
+        )
+    })
 }
 #[gpui::test]
 fn a_soft_break_between_bold_words_keeps_them_on_one_line(cx: &mut TestAppContext) {
