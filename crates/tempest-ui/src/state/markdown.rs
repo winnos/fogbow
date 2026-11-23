@@ -255,7 +255,8 @@ fn too_deep(text: &str) -> bool {
 // The parser's time grows with its events times the open nesting, and every
 // nesting level starts at one of these characters, so a linear count and the
 // line cap bound the parse whatever the pre-scan misses. Code is not excluded.
-fn over_marker_budget(text: &str) -> bool {
+// A source within the allowance takes its markers from it.
+fn over_marker_budget(text: &str, markers_left: &mut usize) -> bool {
     let mut markers = text
         .bytes()
         .filter(|b| matches!(b, b'*' | b'_' | b'~' | b'[' | b'!' | b'>'))
@@ -292,10 +293,11 @@ fn over_marker_budget(text: &str) -> bool {
             // A star is already in the count above.
             markers += usize::from(bytes[marker] != b'*');
         }
-        if markers > MARKER_LIMIT {
+        if markers > *markers_left {
             return true;
         }
     }
+    *markers_left -= markers;
     false
 }
 
@@ -538,7 +540,7 @@ pub fn parse(markup: Vec<Markup>) -> impl Future<Output = Document> + Send + 'st
     }
 }
 
-/// Parse the documents of one reply under one set of input and line caps, so
+/// Parse the documents of one reply under one set of input, line and marker caps, so
 /// the reply costs at most one worst case on the markdown thread.
 pub fn parse_together<const N: usize>(
     documents: [Vec<Markup>; N],
@@ -547,6 +549,7 @@ pub fn parse_together<const N: usize>(
         let mut caps = Caps {
             input_left: INPUT_LIMIT,
             lines_left: LINE_LIMIT,
+            markers_left: MARKER_LIMIT,
         };
         documents.map(|markup| parse_here(&markup, &mut caps))
     });
@@ -586,6 +589,7 @@ fn markdown_blocks(builder: &mut Builder, source: &str) -> Vec<Block> {
 struct Caps {
     input_left: usize,
     lines_left: usize,
+    markers_left: usize,
 }
 
 fn parse_here(markup: &[Markup], caps: &mut Caps) -> Document {
@@ -596,6 +600,7 @@ fn parse_here(markup: &[Markup], caps: &mut Caps) -> Document {
     let Caps {
         input_left,
         lines_left,
+        markers_left,
     } = caps;
     let mut blocks = Vec::new();
     for markup in markup {
@@ -618,7 +623,9 @@ fn parse_here(markup: &[Markup], caps: &mut Caps) -> Document {
                 text: builder.text(source),
                 spans: Vec::new(),
             }),
-            MarkupKind::Markdown if over_marker_budget(source) || too_deep(source) => {
+            MarkupKind::Markdown
+                if over_marker_budget(source, markers_left) || too_deep(source) =>
+            {
                 blocks.extend(builder.plain(source))
             }
             MarkupKind::Markdown => blocks.extend(markdown_blocks(&mut builder, source)),
@@ -1264,7 +1271,7 @@ mod tests {
             std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 500 });
         for (name, source) in worst_cases(INPUT_LIMIT) {
             assert!(
-                !over_marker_budget(&source),
+                !over_marker_budget(&source, &mut { MARKER_LIMIT }),
                 "{name} is over the marker budget"
             );
             assert_eq!(
@@ -1289,6 +1296,25 @@ mod tests {
             assert!(!too_deep(&source));
             assert!(falls_back(&source), "{source:?}");
         }
+    }
+    #[test]
+    fn the_documents_of_one_reply_share_one_marker_allowance() {
+        let at_budget = "*a* ".repeat(MARKER_LIMIT / 2);
+        let markdown = || {
+            vec![Markup {
+                kind: MarkupKind::Markdown,
+                text: at_budget.clone(),
+            }]
+        };
+        let [first, second] = futures::executor::block_on(parse_together([markdown(), markdown()]));
+        assert!(
+            first != plain(&at_budget),
+            "the first document lost its markdown"
+        );
+        assert!(
+            second == plain(&at_budget),
+            "the second document parsed on a fresh marker allowance"
+        );
     }
     #[test]
     fn a_document_over_the_line_cap_is_cut_and_marked_truncated() {
