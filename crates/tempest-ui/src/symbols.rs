@@ -87,7 +87,11 @@ impl Foundation {
                 return;
             }
             if ticket.session != current.session || Some(ticket.generation) != current.generation {
-                self.stop_symbols(cx);
+                if kind == SymbolList::Targets {
+                    self.close_popup(window, cx);
+                } else {
+                    self.stop_symbols(cx);
+                }
                 return;
             }
         }

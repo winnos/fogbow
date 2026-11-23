@@ -1150,3 +1150,20 @@ fn targets_with_one_start_and_different_ends_jump_directly(cx: &mut TestAppConte
     });
     shutdown(&owner, &mut v);
 }
+#[gpui::test]
+fn a_server_crash_closes_an_open_target_list(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    let (pid, generation) = owner.read_with(&v, |view, _| {
+        let connection = view.lsp_status.connection.as_ref().unwrap();
+        (connection.process_id, connection.generation)
+    });
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    wait(&owner, &mut v, |view| {
+        view.lsp_status
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.generation != generation)
+    });
+    assert!(owner.read_with(&v, |view, _| view.popup.is_none()));
+    shutdown(&owner, &mut v);
+}
