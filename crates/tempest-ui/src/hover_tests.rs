@@ -1552,3 +1552,18 @@ fn a_long_documentation_never_squeezes_the_diagnostic_message(cx: &mut TestAppCo
     );
     h.shutdown();
 }
+#[gpui::test]
+fn text_after_inline_code_flows_on_with_the_link_that_follows_it(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model(
+        &format!("`load` {} [ref](https://example.test)", "word ".repeat(40)),
+        false,
+    );
+    let documentation = h.v.debug_bounds("hover-documentation").unwrap();
+    let link = h.v.debug_bounds("hover-link-2").unwrap();
+    assert!(
+        link.left() > documentation.left(),
+        "the link follows the last word instead of starting its own line: {link:?} in {documentation:?}"
+    );
+    h.shutdown();
+}
