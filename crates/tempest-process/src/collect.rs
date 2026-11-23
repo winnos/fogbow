@@ -187,9 +187,11 @@ mod tests {
         let bin = cwd.join("test-tool");
         fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        // A newly written executable can take seconds to start under load on
+        // macOS, so the shell reads the script instead of the kernel executing it.
         Spec {
-            program: bin,
-            args: vec![],
+            program: "/bin/sh".into(),
+            args: vec![bin.into()],
             cwd,
             env: vec![("PATH".into(), "/usr/bin:/bin".into())],
             env_remove: vec![],
@@ -395,6 +397,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut spec = stub(dir.path(), "exit 0");
         spec.program = "/usr/bin/env".into();
+        spec.args.clear();
         spec.env.clear();
         assert!(env::var_os("PATH").is_some());
         let inherited = run(&spec, &[], Duration::from_secs(2)).unwrap();
