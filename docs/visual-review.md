@@ -407,3 +407,134 @@ not fill a physical-input result or a user verdict.
 | Hover every toggle, arrow, replace button and close control; verify title/effective key, placement and the regex limit line (FB-6). | pending-user |
 | Review all five scenes in both themes against their approved mocks and every bar clause; record Approve or Fix by clause. | pending-user |
 | Capture untouched originals on a 2× display and record their native scale and dimensions. | pending-user |
+
+## PR-5 language features review — 2026-11-23
+
+Author self-check only; every user verdict and physical-input observation remains
+**pending-user**. This record does not approve the visuals. The root's
+`decisions-reconcile-pr5a.md` assigns the missing widget chevrons, diagnostic
+separator overlap and inline-code spacing to the CP-5C fix round; they remain
+**Fix** here. That ruling carries these known defects to review rather than
+claiming that the visual stop condition has passed. The same ruling records
+the server-data limitations below without changing the pinned server.
+
+Release source: `66f5a95`, frozen `target/release/tempest` SHA-256:
+`b2a33188ccea4735740744003e2e061f38bc9c9b02ea801d5404a43f212d00f3`.
+The following command captures the nine scenes in both themes, without building:
+
+```sh
+scripts/shots.sh pr5-b37 hover-doc signature usages file-structure file-structure-query workspace-symbols targets problems deprecated
+```
+
+The runner used an evidence-local `python3` wrapper adding `-B`. Actual display:
+**GIGABYTE G24F main, 1920×1080 at 60 Hz**; DELL P2419H is also attached at
+60 Hz. All 18 originals report **scale 1×, 1440×900**, despite the requested
+2× capture. No 2× display is attached; that capture remains pending-user.
+No display setting was changed. Native originals, embedded ICC profiles and
+app logs are preserved byte-for-byte under
+`<plans>/reports/cook-b37-evidence/captures/`, with a
+SHA-256 manifest, capture log and display inventory in the parent directory.
+No original was resized, cropped, repainted, re-encoded or colour-converted.
+
+### PR-5 scene inventory and mock comparison
+
+Every native original below was opened against its approved mock. Real server
+wording, counts and symbols differ from the illustrative mocks. Hover/signature
+use the documented interface and real overloads in `backends.ts`; targets show
+its two real implementations. Structure includes local variables, and the
+workspace list keeps server order. These data differences do not change the
+visual contract. Reference-only states (tall/caret hover, Telex signature,
+loading/empty lists, scrolling problems and stopped server) have named UNIT or
+LIVE evidence in the bar sheet rather than invented native shots.
+
+| Scene / theme | Approved mock | Untouched native original | User verdict |
+|---|---|---|---|
+| hover-doc / dark | [Mock](design/reference/tempest-m2-dark-hover-doc.png) | [PNG](../target/shots/pr5-b37/hover-doc-dark.png) | pending-user |
+| hover-doc / light | [Mock](design/reference/tempest-m2-light-hover-doc.png) | [PNG](../target/shots/pr5-b37/hover-doc-light.png) | pending-user |
+| signature / dark | [Mock](design/reference/tempest-m2-dark-signature.png) | [PNG](../target/shots/pr5-b37/signature-dark.png) | pending-user |
+| signature / light | [Mock](design/reference/tempest-m2-light-signature.png) | [PNG](../target/shots/pr5-b37/signature-light.png) | pending-user |
+| usages / dark | [Mock](design/reference/tempest-m2-dark-usages.png) | [PNG](../target/shots/pr5-b37/usages-dark.png) | pending-user |
+| usages / light | [Mock](design/reference/tempest-m2-light-usages.png) | [PNG](../target/shots/pr5-b37/usages-light.png) | pending-user |
+| file-structure / dark | [Mock](design/reference/tempest-m2-dark-file-structure.png) | [PNG](../target/shots/pr5-b37/file-structure-dark.png) | pending-user |
+| file-structure / light | [Mock](design/reference/tempest-m2-light-file-structure.png) | [PNG](../target/shots/pr5-b37/file-structure-light.png) | pending-user |
+| file-structure-query / dark | [Mock](design/reference/tempest-m2-dark-file-structure-query.png) | [PNG](../target/shots/pr5-b37/file-structure-query-dark.png) | pending-user |
+| file-structure-query / light | [Mock](design/reference/tempest-m2-light-file-structure-query.png) | [PNG](../target/shots/pr5-b37/file-structure-query-light.png) | pending-user |
+| workspace-symbols / dark | [Mock](design/reference/tempest-m2-dark-workspace-symbols.png) | [PNG](../target/shots/pr5-b37/workspace-symbols-dark.png) | pending-user |
+| workspace-symbols / light | [Mock](design/reference/tempest-m2-light-workspace-symbols.png) | [PNG](../target/shots/pr5-b37/workspace-symbols-light.png) | pending-user |
+| targets / dark | [Mock](design/reference/tempest-m2-dark-targets.png) | [PNG](../target/shots/pr5-b37/targets-dark.png) | pending-user |
+| targets / light | [Mock](design/reference/tempest-m2-light-targets.png) | [PNG](../target/shots/pr5-b37/targets-light.png) | pending-user |
+| problems / dark | [Mock](design/reference/tempest-m2-dark-problems.png) | [PNG](../target/shots/pr5-b37/problems-dark.png) | pending-user |
+| problems / light | [Mock](design/reference/tempest-m2-light-problems.png) | [PNG](../target/shots/pr5-b37/problems-light.png) | pending-user |
+| deprecated / dark | [Mock](design/reference/tempest-m2-dark-deprecated.png) | [PNG](../target/shots/pr5-b37/deprecated-dark.png) | pending-user |
+| deprecated / light | [Mock](design/reference/tempest-m2-light-deprecated.png) | [PNG](../target/shots/pr5-b37/deprecated-light.png) | pending-user |
+
+### PR-5 bar sheet
+
+Shot observations apply to both themes. Passing UNIT checks do not settle LIVE
+input, native glyph visibility or manual look approval. The test identifiers
+below are searchable in `crates/tempest-ui/src/` and run in the workspace suite.
+
+| Clause | Author self-check / remaining live check | Evidence | User verdict |
+|---|---|---|---|
+| HC-1 | **Fix** — documentation alone has no separator, but the deprecated card's separator crosses the last diagnostic line. One card contains both sections. | [Hover dark](../target/shots/pr5-b37/hover-doc-dark.png), [light](../target/shots/pr5-b37/hover-doc-light.png); [deprecated dark](../target/shots/pr5-b37/deprecated-dark.png), [light](../target/shots/pr5-b37/deprecated-light.png); `documentation_joins_a_visible_diagnostic_card_in_place`, `card_shows_documentation_without_diagnostics` | pending-user |
+| HC-2 | Pass for the clause — fenced TypeScript uses the code fill and syntax inks; inline code is monospace with no fill. **Fix** separately: paragraph text around inline code has large gaps and awkward wraps. | [Dark](../target/shots/pr5-b37/hover-doc-dark.png), [light](../target/shots/pr5-b37/hover-doc-light.png); `markdown_blocks_paint_with_their_tokens`, `a_typescript_code_block_is_coloured_with_syntax_tokens` | pending-user |
+| HC-3 | Pass — the Session reference link is blue and underlined. Physical URL tooltip/click remains pending. | [Dark](../target/shots/pr5-b37/hover-doc-dark.png), [light](../target/shots/pr5-b37/hover-doc-light.png); `markdown_blocks_paint_with_their_tokens` | pending-user |
+| HC-4 UNIT | Pass (UNIT) — capped height, internal thumb and pointer scrolling; no tall-card scene claimed. | `a_card_taller_than_the_limit_scrolls_under_the_pointer` | pending-user |
+| HC-5 UNIT | Pass (UNIT) — below-caret placement and bottom-edge flip preserve the caret line. | `show_hover_anchors_the_card_below_the_caret_line`, `show_hover_flips_above_at_the_bottom_of_the_editor` | pending-user |
+| SG-1 | Pass — the signature panel is above the caret line and leaves it uncovered. | [Dark](../target/shots/pr5-b37/signature-dark.png), [light](../target/shots/pr5-b37/signature-light.png); `popup_sits_above_the_caret_line` | pending-user |
+| SG-2 | Pass — only `id: SessionId` is primary and bold within the signature label. | [Dark](../target/shots/pr5-b37/signature-dark.png), [light](../target/shots/pr5-b37/signature-light.png); `active_parameter_is_the_only_emphasised_run` | pending-user |
+| SG-3 | Pass — `2 of 3` appears at the right of the label. | [Dark](../target/shots/pr5-b37/signature-dark.png), [light](../target/shots/pr5-b37/signature-light.png); `second_signature_shows_two_of_three` | pending-user |
+| SG-4 LIVE | pending-user — native Telex composition must preserve the content and leave the marked text and caret line uncovered. | Live gate line 3 below | pending-user |
+| US-1 | Pass (UNIT); native write-fill comparison **not demonstrated**. Read fills are visible; the pinned server supplies no Write ranges for this scene. This is the recorded server-data limitation, not a shot pass. | [Dark](../target/shots/pr5-b37/usages-dark.png), [light](../target/shots/pr5-b37/usages-light.png); `read_and_write_ranges_use_their_tokens` | pending-user |
+| US-2 | Pass (UNIT) for both paint orders; selection overlap visible. Find-over-usage is **not demonstrated**: find is `#cache`, usages are `id`. | [Dark](../target/shots/pr5-b37/usages-dark.png), [light](../target/shots/pr5-b37/usages-light.png); `find_match_fill_is_painted_above_a_usage_fill`, `selection_is_painted_above_a_usage_fill` | pending-user |
+| US-3 | Pass — usage text keeps its syntax ink. | [Dark](../target/shots/pr5-b37/usages-dark.png), [light](../target/shots/pr5-b37/usages-light.png) | pending-user |
+| SY-1 | Pass — displayed symbol kinds have their letter glyphs and syntax inks; UNIT covers the row contract. | [Structure dark](../target/shots/pr5-b37/file-structure-dark.png), [light](../target/shots/pr5-b37/file-structure-light.png); [workspace dark](../target/shots/pr5-b37/workspace-symbols-dark.png), [light](../target/shots/pr5-b37/workspace-symbols-light.png); `a_symbol_row_paints_its_kind_glyph_name_and_secondary_text` | pending-user |
+| SY-2 | Pass — children indent by level and `load` is selected for the caret's containing symbol. | [Dark](../target/shots/pr5-b37/file-structure-dark.png), [light](../target/shots/pr5-b37/file-structure-light.png); `file_structure_lists_symbols_in_document_order_with_indentation`, `the_symbol_containing_the_caret_is_selected_first` | pending-user |
+| SY-3 | Pass — `ret` yields flat rows with blue matches and muted ancestors. | [Dark](../target/shots/pr5-b37/file-structure-query-dark.png), [light](../target/shots/pr5-b37/file-structure-query-light.png); `typing_filters_by_name_and_shows_ancestors_as_secondary_text` | pending-user |
+| SY-4 | Pass (UNIT); relative path and line visible. Container prefix **not demonstrated** because the server supplies none for these rows. | [Dark](../target/shots/pr5-b37/workspace-symbols-dark.png), [light](../target/shots/pr5-b37/workspace-symbols-light.png); `a_row_shows_container_and_relative_path_with_line` | pending-user |
+| SY-5 UNIT | Pass (UNIT) — loading, empty-file, query hint, delayed searching, no-results and unavailable rows. | `loading_row_shows_until_the_answer_arrives`, `a_file_without_symbols_says_so`, `an_empty_query_sends_nothing_and_shows_the_hint`, `searching_shows_only_after_the_delay`, `no_results_says_so`, `a_failed_structure_request_shows_unavailable`, `a_failed_symbol_request_shows_unavailable` | pending-user |
+| TG-1 | Pass — path and line shown; both target lines are present because their document is open. UNIT also checks absent line text for unopened documents. | [Dark](../target/shots/pr5-b37/targets-dark.png), [light](../target/shots/pr5-b37/targets-light.png); `a_target_row_shows_the_line_text_only_for_open_documents` | pending-user |
+| PW-1 | Pass for placement, count glyphs and actual counts `2 / 0`; **Fix** for the widget contents required by AM: both navigation chevrons are invisible in both themes. | [Dark](../target/shots/pr5-b37/problems-dark.png), [light](../target/shots/pr5-b37/problems-light.png); `widget_shows_error_and_warning_counts_of_the_active_document` | pending-user |
+| PW-2 UNIT | Pass (UNIT) — hidden without errors/warnings, below the open find bar. | `widget_is_hidden_without_errors_or_warnings`, `widget_stays_inside_the_editor_region_with_the_find_bar_open` | pending-user |
+| PW-3 UNIT / LIVE | Pass (UNIT) — action tooltip names and effective keys; physical hover remains pending-user. | `buttons_show_their_action_tooltips`; live tooltip line below | pending-user |
+| PM-1 | Pass — red marks track the two actual error lines; UNIT checks proportional placement, severity inks and excluded hints. | [Dark](../target/shots/pr5-b37/problems-dark.png), [light](../target/shots/pr5-b37/problems-light.png); `one_mark_per_problem_line_at_its_proportional_height`, `marks_use_their_severity_tokens`, `hints_are_not_marked` | pending-user |
+| PM-2 UNIT | Pass (UNIT) — marks remain without the thumb, and the thumb paints above them. | `marks_are_painted_while_the_thumb_is_hidden`, `the_thumb_is_painted_above_the_marks` | pending-user |
+| DP-1 | Pass — `loadSession` is struck through in its own ink and keeps its diagnostic underline. | [Dark](../target/shots/pr5-b37/deprecated-dark.png), [light](../target/shots/pr5-b37/deprecated-light.png); `deprecated_tag_strikes_through_only_its_range_and_keeps_its_severity_underline` | pending-user |
+| SV-1 UNIT | Pass (UNIT) — stopped then starting status, never the old stopped state after restart; live recovery remains pending. | `status_reads_starting_right_after_restart_and_never_the_old_stopped` | pending-user |
+
+### PR-5 live input checklist
+
+The first **seven lines are the Gate before PR-6** from the accepted plan.
+Under the standing autonomous-checkpoint directive, these manual checks are
+collected for the user's final M2 review and no longer gate progress. The
+coordinator owns the combined `manual-checks.md` and eventual
+`decisions-pr5-user-check.md`; this table keeps the full requested observations
+ready without treating synthetic tests as physical-input results.
+
+| Live input / observation line | User result |
+|---|---|
+| Gate before PR-6 — 1: Gõ Nhanh on: type `tiếng việt` as a string argument inside a call; the signature popup stays steady and the document contains exactly that text. | pending-user |
+| Gate before PR-6 — 2: type `useState(`; the signature appears, no diacritics are introduced, and Gõ Nhanh restoring the English word causes no popup flicker. | pending-user |
+| Gate before PR-6 — 3: macOS Telex composing inside a call: the signature panel leaves the marked-text underline and caret line uncovered (SG-4). | pending-user |
+| Gate before PR-6 — 4: press a key while a hover card shows; it hides without losing any character of a Telex word. | pending-user |
+| Gate before PR-6 — 5: type `tiếng` in File Structure; the query filters the list. | pending-user |
+| Gate before PR-6 — 6: type `tiếng` in Go to Symbol; the visible query is sent and results update. | pending-user |
+| Gate before PR-6 — 7: Gõ Nhanh on, rest the caret on a symbol; usages appear, and typing next to them keeps every other highlight on its letters. | pending-user |
+| F1 reaches Tempest and opens Show Hover (Fn with F1 on a laptop keyboard). | pending-user |
+| F8 reaches Tempest and runs Next Problem (Fn with F8 on a laptop keyboard). | pending-user |
+| ⇧F8 reaches Tempest and runs Previous Problem (Fn with F8 on a laptop keyboard). | pending-user |
+| ⌘F12 reaches Tempest and runs Go to Implementation. | pending-user |
+| ⇧⌘F12 reaches Tempest and runs Go to Type Definition. | pending-user |
+| ⇧⌘O reaches Tempest and opens File Structure. | pending-user |
+| ⌘T reaches Tempest and opens Go to Symbol. | pending-user |
+| ⇧⌘Space reaches Tempest and invokes Signature Help. | pending-user |
+| Physical mouse: rest on a symbol, move into the card, scroll it, rest on a link and read the real URL tooltip; check allowed link opening. | pending-user |
+| Physical trackpad: rest on a symbol, move into the card, scroll it, rest on a link and read the real URL tooltip. | pending-user |
+| Sweep the pointer across code; no frame hitch occurs. | pending-user |
+| Move the caret through usages; highlights do not flicker and reappear after ⌘/ on a line. | pending-user |
+| Scrollbar problem marks stay visible while the thumb appears and disappears. | pending-user |
+| Hover both widget buttons: `Previous Problem (⇧F8)` and `Next Problem (F8)` tooltips appear (PW-3). | pending-user |
+| Restart Language Server brings diagnostics back. | pending-user |
+| Quit during a restart; `pgrep -f tsserver` prints nothing. | pending-user |
+| Review all nine scenes in both themes against the approved mocks and every bar clause; record Approve or Fix. | pending-user |
+| Capture untouched originals on a 2× display and record the actual native scale and dimensions. | pending-user |
