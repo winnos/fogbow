@@ -84,6 +84,7 @@ impl Foundation {
             let button = div()
                 .id(id)
                 .debug_selector(move || id.into())
+                .group(id)
                 .size(length(s.metric.problems_widget_button))
                 .flex()
                 .items_center()
@@ -107,6 +108,8 @@ impl Foundation {
                     svg()
                         .path("icons/chevron-down.svg")
                         .size(length(s.metric.icon_sm))
+                        .text_color(color(c.text_secondary))
+                        .group_hover(id, |style| style.text_color(color(c.text_primary)))
                         .with_transformation(rotation(turns)),
                 );
             widget = widget.child(self.tooltips.anchor(id, Content::Action(action), button, a));
