@@ -1,6 +1,5 @@
 //! Non-modal signature help; commits only note a character for the frame decision.
-use crate::state::markdown::{Block, Inline};
-use crate::state::tooltip::Content;
+use crate::state::markdown::{Block, Paragraph};
 use crate::{
     foundation::Foundation,
     state::{
@@ -411,9 +410,14 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         match block {
-            Block::Paragraph(inlines) => {
-                self.signature_markdown_inlines(inlines, a, cx, index, false, false, ink)
-            }
+            Block::Paragraph(inlines) => self.paragraph_text(
+                Paragraph::new(inlines, false, index),
+                &s.typography.ui_sm,
+                &s.typography.ui_sm_strong,
+                ink,
+                "signature-link",
+                a,
+            ),
             Block::Heading(level, inlines) => div()
                 .mt(length(if *index == 0 {
                     s.space.step_0
@@ -421,18 +425,17 @@ impl Foundation {
                     s.space.step_2
                 }))
                 .mb(length(s.space.step_1))
-                .child(self.signature_markdown_inlines(
-                    inlines,
-                    a,
-                    cx,
-                    index,
-                    true,
-                    false,
+                .child(self.paragraph_text(
+                    Paragraph::new(inlines, true, index),
+                    &s.typography.ui_sm,
+                    &s.typography.ui_sm_strong,
                     if *level <= 2 {
                         c.text_primary
                     } else {
                         c.text_secondary
                     },
+                    "signature-link",
+                    a,
                 ))
                 .into_any_element(),
             Block::Code { text, spans, .. } => {
@@ -537,106 +540,6 @@ impl Foundation {
             }
             Block::Rule => crate::hover::separator(a).into_any_element(),
         }
-    }
-
-    fn signature_markdown_inlines(
-        &self,
-        inlines: &[Inline],
-        a: &ThemeAdapter,
-        cx: &Context<Self>,
-        index: &mut usize,
-        strong: bool,
-        italic: bool,
-        ink: crate::state::theme::Color,
-    ) -> AnyElement {
-        let mut row = div().flex().flex_wrap().items_baseline().min_w(length(0.));
-        for inline in inlines {
-            let id = *index;
-            *index += 1;
-            match inline {
-                Inline::Strong(children) => {
-                    row = row.child(
-                        self.signature_markdown_inlines(children, a, cx, index, true, italic, ink),
-                    )
-                }
-                Inline::Emphasis(children) => {
-                    row = row.child(
-                        self.signature_markdown_inlines(children, a, cx, index, strong, true, ink),
-                    )
-                }
-                Inline::Link { text, url } => {
-                    let target = format!("signature-link-{id}");
-                    let url_click = url.clone();
-                    let label = self.signature_markdown_inlines(
-                        text,
-                        a,
-                        cx,
-                        index,
-                        strong,
-                        italic,
-                        a.theme.color.hover_link,
-                    );
-                    let link = div()
-                        .id(target.clone())
-                        .debug_selector({
-                            let target = target.clone();
-                            move || target.clone()
-                        })
-                        .cursor_pointer()
-                        .border_b(length(a.scales.border.hairline))
-                        .border_color(color(a.theme.color.hover_link))
-                        .on_click(move |_, _, cx| crate::hover::open_link(&url_click, cx))
-                        .on_hover(cx.listener({
-                            let target = target.clone();
-                            move |this, hovered, _, cx| {
-                                this.hover_tooltip(if *hovered { Some(&target) } else { None }, cx);
-                            }
-                        }))
-                        .child(label);
-                    row = row.child(self.tooltips.anchor(
-                        &target,
-                        Content::Text(url.clone()),
-                        link,
-                        a,
-                    ));
-                }
-                Inline::Break => {
-                    row = row.child(div().w_full().h(length(a.scales.typography.ui_sm.line)))
-                }
-                Inline::Text(text) | Inline::Code(text) => {
-                    let code = matches!(inline, Inline::Code(_));
-                    let style = if code {
-                        &a.scales.typography.code_sm
-                    } else if strong {
-                        &a.scales.typography.ui_sm_strong
-                    } else {
-                        &a.scales.typography.ui_sm
-                    };
-                    let run = TextRun {
-                        len: text.len(),
-                        font: a.font(code, style, italic),
-                        color: color(ink),
-                        ..Default::default()
-                    };
-
-                    for word in crate::state::markdown::flow_words(text) {
-                        let run = TextRun {
-                            len: word.len(),
-                            ..run.clone()
-                        };
-                        row = row.child(
-                            div()
-                                .min_w(length(0.))
-                                .max_w_full()
-                                .text_size(length(style.size))
-                                .line_height(length(style.line))
-                                .child(StyledText::new(word).with_runs(vec![run])),
-                        );
-                    }
-                }
-            }
-        }
-        row.into_any_element()
     }
 }
 

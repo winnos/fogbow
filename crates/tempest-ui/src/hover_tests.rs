@@ -183,6 +183,17 @@ impl Harness {
         });
         self.v.run_until_parked();
     }
+    /// The centre of a link's first line, as laid out in its paragraph.
+    fn link(&self, id: &str) -> gpui::Point<gpui::Pixels> {
+        let bounds = self
+            .owner
+            .read_with(&self.v, |view, _| view.tooltips.bounds_for(id))
+            .unwrap_or_else(|| panic!("{id} is laid out"));
+        point(
+            length(bounds.x + bounds.width / 2.),
+            length(bounds.y + bounds.height / 2.),
+        )
+    }
     fn shown(&self) -> bool {
         self.owner
             .read_with(&self.v, |view, _| view.diagnostic_hover_visible())
@@ -599,10 +610,10 @@ fn clicking_an_https_link_opens_it_and_other_schemes_do_nothing(cx: &mut TestApp
         "[safe](https://example.test) [inert](file:///tmp/secret)",
         false,
     );
-    let safe = h.v.debug_bounds("hover-link-0").unwrap();
-    h.v.simulate_click(safe.center(), Modifiers::default());
-    let inert = h.v.debug_bounds("hover-link-3").unwrap();
-    h.v.simulate_click(inert.center(), Modifiers::default());
+    let safe = h.link("hover-link-0");
+    h.v.simulate_click(safe, Modifiers::default());
+    let inert = h.link("hover-link-3");
+    h.v.simulate_click(inert, Modifiers::default());
     OPENED_LINKS.with(|links| assert_eq!(*links.borrow(), vec!["https://example.test"]));
     h.shutdown();
 }
@@ -617,8 +628,8 @@ fn resting_on_a_link_shows_its_url(cx: &mut TestAppContext) {
             "https://example.test/real".into()
         ))
     );
-    let link = h.v.debug_bounds("hover-link-0").unwrap();
-    h.v.simulate_mouse_move(link.center(), None, Modifiers::default());
+    let link = h.link("hover-link-0");
+    h.v.simulate_mouse_move(link, None, Modifiers::default());
     h.v.run_until_parked();
     std::thread::sleep(Duration::from_millis(650));
     h.owner.update(&mut h.v, |view, cx| {
@@ -941,12 +952,6 @@ fn markdown_blocks_paint_with_their_tokens(cx: &mut TestAppContext) {
                 .iter()
                 .any(|q| q.background == color(a.theme.color.hover_code_background).into())
         );
-        assert!(
-            window
-                .painted_quads()
-                .iter()
-                .any(|q| q.border_color == color(a.theme.color.hover_link))
-        );
         crate::hover::DOCUMENT_RUNS.with(|runs| {
             let runs = runs.borrow();
             assert!(runs.iter().any(|run| run.font.weight.0 == 600.));
@@ -956,10 +961,12 @@ fn markdown_blocks_paint_with_their_tokens(cx: &mut TestAppContext) {
             );
             assert!(runs.iter().any(|run| run.font.family == a.code_family()));
             assert!(runs.iter().all(|run| run.background_color.is_none()));
-            assert!(
-                runs.iter()
-                    .any(|run| run.color == color(a.theme.color.hover_link))
-            );
+            assert!(runs.iter().any(|run| {
+                run.color == color(a.theme.color.hover_link)
+                    && run.underline.is_some_and(|underline| {
+                        underline.color == Some(color(a.theme.color.hover_link))
+                    })
+            }));
         });
     });
     h.shutdown();
@@ -1560,10 +1567,150 @@ fn text_after_inline_code_flows_on_with_the_link_that_follows_it(cx: &mut TestAp
         false,
     );
     let documentation = h.v.debug_bounds("hover-documentation").unwrap();
-    let link = h.v.debug_bounds("hover-link-2").unwrap();
+    let link = h.link("hover-link-2");
     assert!(
-        link.left() > documentation.left(),
+        link.x > documentation.left(),
         "the link follows the last word instead of starting its own line: {link:?} in {documentation:?}"
     );
+    h.shutdown();
+}
+
+/// The width left for text inside a card of `max_width`.
+pub(crate) fn content_width(a: &ThemeAdapter, max_width: f32) -> f32 {
+    max_width - a.scales.space.step_3 * 2. - a.theme.shadow.popover.ring.width * 2.
+}
+/// `prefix` then `unit` repeated until the text is too wide for one line of `width`
+/// and narrow enough for two; returns the repeated units and the text's width.
+pub(crate) fn two_line_text(
+    v: &mut VisualTestContext,
+    prefix: (&str, gpui::Font),
+    unit: (&str, gpui::Font),
+    size: f32,
+    width: f32,
+) -> (String, gpui::Pixels) {
+    v.update(|window, _| {
+        let mut units = String::new();
+        loop {
+            units.push_str(unit.0);
+            let run = |len, font: &gpui::Font| gpui::TextRun {
+                len,
+                font: font.clone(),
+                color: gpui::black(),
+                ..Default::default()
+            };
+            let shaped = window.text_system().shape_line(
+                format!("{}{units}", prefix.0).into(),
+                length(size),
+                &[run(prefix.0.len(), &prefix.1), run(units.len(), &unit.1)],
+                None,
+            );
+            if shaped.width > length(width * 1.4) {
+                return (units, shaped.width);
+            }
+        }
+    })
+}
+/// A paragraph that needs two lines takes two lines: no run moves whole to a new line.
+pub(crate) fn assert_two_lines(
+    paragraph: gpui::Bounds<gpui::Pixels>,
+    text_width: gpui::Pixels,
+    line: f32,
+) {
+    let area = paragraph.size.width;
+    assert!(
+        text_width > area && text_width < area * 1.9,
+        "the text needs two lines: {text_width:?} in {area:?}"
+    );
+    assert_eq!(
+        paragraph.size.height,
+        length(line * 2.),
+        "the paragraph wraps inside itself"
+    );
+}
+#[gpui::test]
+fn cjk_text_after_inline_code_wraps_inside_its_paragraph(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    let a = ThemeAdapter::new(Appearance::Dark);
+    let t = &a.scales.typography;
+    let (units, width) = two_line_text(
+        &mut h.v,
+        ("load ", a.font(true, &t.code_sm, false)),
+        ("会话缓存", a.font(false, &t.ui_md, false)),
+        t.ui_md.size,
+        content_width(&a, a.scales.metric.hovercard_max_width),
+    );
+    h.model(&format!("`load` {units}"), false);
+    let documentation = h.v.debug_bounds("hover-documentation").unwrap();
+    assert_two_lines(documentation, width, t.ui_md.line);
+    h.shutdown();
+}
+#[gpui::test]
+fn a_long_bold_run_wraps_inside_its_paragraph(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    let a = ThemeAdapter::new(Appearance::Dark);
+    let t = &a.scales.typography;
+    let (units, width) = two_line_text(
+        &mut h.v,
+        ("Use load ", a.font(false, &t.ui_md, false)),
+        ("cached session ", a.font(false, &t.ui_md_strong, false)),
+        t.ui_md.size,
+        content_width(&a, a.scales.metric.hovercard_max_width),
+    );
+    h.model(&format!("Use `load` **{}**", units.trim_end()), false);
+    let documentation = h.v.debug_bounds("hover-documentation").unwrap();
+    assert_two_lines(documentation, width, t.ui_md.line);
+    h.shutdown();
+}
+#[gpui::test]
+fn cjk_text_in_a_diagnostic_message_wraps_inside_its_line(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    let a = ThemeAdapter::new(Appearance::Dark);
+    let t = &a.scales.typography;
+    let (units, width) = two_line_text(
+        &mut h.v,
+        ("Type 'load' ", a.font(false, &t.ui_md, false)),
+        ("会话缓存", a.font(false, &t.ui_md, false)),
+        t.ui_md.size,
+        content_width(&a, a.scales.metric.hovercard_max_width),
+    );
+    h.owner.update(&mut h.v, |view, cx| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        let mut entry = diagnostic_entry();
+        entry.message = format!("Type 'load' {units}");
+        doc.diagnostics.entries = Arc::new(vec![entry]);
+        cx.notify();
+    });
+    h.v.run_until_parked();
+    let (key, ticket) = h.pending();
+    h.owner.update(&mut h.v, |view, cx| {
+        assert!(view.accept_hover_model(key, ticket, parse("Documentation"), cx));
+    });
+    h.v.run_until_parked();
+    let message = h.v.debug_bounds("diagnostic-text-2322-0").unwrap();
+    assert_two_lines(message, width, t.ui_md.line);
+    h.shutdown();
+}
+#[gpui::test]
+fn the_run_probe_records_the_runs_of_the_painted_paragraph(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    crate::hover::DOCUMENT_RUNS.with(|runs| runs.borrow_mut().clear());
+    h.model("**Strong** and *emphasis*", false);
+    crate::hover::DOCUMENT_RUNS.with(|runs| {
+        let runs = runs.borrow();
+        let last = &runs[runs.len() - 3..];
+        assert_eq!(
+            last.iter()
+                .map(|run| (run.len, run.font.weight.0, run.font.style))
+                .collect::<Vec<_>>(),
+            [
+                (6, 600., gpui::FontStyle::Normal),
+                (5, 400., gpui::FontStyle::Normal),
+                (8, 400., gpui::FontStyle::Italic),
+            ]
+        );
+    });
     h.shutdown();
 }

@@ -687,25 +687,89 @@ pub fn color_code_blocks(document: &mut Document) {
     blocks(&mut document.blocks);
 }
 
-/// Splits running text into words that keep their trailing whitespace, so each word can be
-/// one item of a wrapping row and the row breaks between words. A line break inside the
-/// text is a soft break and becomes a space.
-pub fn flow_words(text: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut spacing = false;
-    for c in text.chars() {
-        let space = c.is_whitespace();
-        if spacing && !space {
-            words.push(std::mem::take(&mut word));
+/// The style of one byte range of a paragraph's text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub len: usize,
+    pub code: bool,
+    pub strong: bool,
+    pub italic: bool,
+    /// The paragraph's link this range belongs to.
+    pub link: Option<usize>,
+}
+/// A paragraph flattened into one string with styled ranges, so the platform text layout
+/// wraps all of it, including bold, italic, code, link labels and text with no spaces.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Paragraph {
+    pub text: String,
+    pub spans: Vec<Span>,
+    /// Each link's element number, byte range and target.
+    pub links: Vec<(usize, Range<usize>, String)>,
+}
+impl Paragraph {
+    /// Flattens `inlines`, numbering each inline from `index` as the painted elements are.
+    pub fn new(inlines: &[Inline], strong: bool, index: &mut usize) -> Self {
+        let mut paragraph = Self::default();
+        paragraph.push(inlines, strong, false, None, index);
+        paragraph
+    }
+    fn push(
+        &mut self,
+        inlines: &[Inline],
+        strong: bool,
+        italic: bool,
+        link: Option<usize>,
+        index: &mut usize,
+    ) {
+        for inline in inlines {
+            let id = *index;
+            *index += 1;
+            match inline {
+                Inline::Strong(children) => self.push(children, true, italic, link, index),
+                Inline::Emphasis(children) => self.push(children, strong, true, link, index),
+                Inline::Link { text, url } => {
+                    let start = self.text.len();
+                    let number = self.links.len();
+                    self.links.push((id, start..start, url.clone()));
+                    self.push(text, strong, italic, Some(number), index);
+                    self.links[number].1.end = self.text.len();
+                }
+                Inline::Break => self.run("\n", false, strong, italic, link),
+                Inline::Text(text) => self.run(text, false, strong, italic, link),
+                Inline::Code(text) => self.run(text, true, strong, italic, link),
+            }
         }
-        spacing = space;
-        word.push(if c == '\n' || c == '\r' { ' ' } else { c });
     }
-    if !word.is_empty() {
-        words.push(word);
+    // A line ending inside running text is a soft break and reads as a space.
+    fn run(&mut self, text: &str, code: bool, strong: bool, italic: bool, link: Option<usize>) {
+        let text = if text == "\n" {
+            text.to_owned()
+        } else {
+            text.replace(['\n', '\r'], " ")
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.text.push_str(&text);
+        let span = Span {
+            len: text.len(),
+            code,
+            strong,
+            italic,
+            link,
+        };
+        match self.spans.last_mut() {
+            Some(last)
+                if Span {
+                    len: last.len,
+                    ..span
+                } == *last =>
+            {
+                last.len += span.len
+            }
+            _ => self.spans.push(span),
+        }
     }
-    words
 }
 
 #[cfg(test)]
@@ -1428,12 +1492,35 @@ mod tests {
         );
     }
     #[test]
-    fn running_text_flows_as_words_with_their_spaces() {
-        assert_eq!(
-            flow_words("Persistent share.\nCall "),
-            ["Persistent ", "share. ", "Call "]
+    fn a_paragraph_is_one_text_with_styled_ranges() {
+        let model = document(
+            "Use `load`, **bold *both*** and [the *ref*](https://example.test)\nnext\\\nline",
         );
-        assert_eq!(flow_words(" to it"), [" ", "to ", "it"]);
-        assert!(flow_words("").is_empty());
+        let Block::Paragraph(inlines) = &model.blocks[0] else {
+            panic!("{model:?}")
+        };
+        let mut index = 0;
+        let paragraph = Paragraph::new(inlines, false, &mut index);
+        assert_eq!(paragraph.text, "Use load, bold both and the ref next\nline");
+        let style = |span: &Span| (span.len, span.code, span.strong, span.italic, span.link);
+        assert_eq!(
+            paragraph.spans.iter().map(style).collect::<Vec<_>>(),
+            [
+                (4, false, false, false, None),
+                (4, true, false, false, None),
+                (2, false, false, false, None),
+                (5, false, true, false, None),
+                (4, false, true, true, None),
+                (5, false, false, false, None),
+                (4, false, false, false, Some(0)),
+                (3, false, false, true, Some(0)),
+                (10, false, false, false, None),
+            ]
+        );
+        let (id, range, url) = &paragraph.links[0];
+        assert_eq!(&paragraph.text[range.clone()], "the ref");
+        assert_eq!(url, "https://example.test");
+        assert_eq!(*id, 8);
+        assert_eq!(index, 15);
     }
 }

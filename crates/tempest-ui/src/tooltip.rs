@@ -5,10 +5,10 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, Pixels, Position, Stateful, Style, Window, canvas, div, point,
-    prelude::*,
+    IntoElement, LayoutId, Pixels, Position, Stateful, Style, TextLayout, Window, canvas, div,
+    point, prelude::*,
 };
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Instant};
+use std::{cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc, time::Instant};
 
 pub struct TooltipHost {
     anchors: Rc<RefCell<BTreeMap<String, Target>>>,
@@ -64,6 +64,58 @@ impl TooltipHost {
             .left(length(a.scales.space.step_0))
             .size_full(),
         )
+    }
+    /// Anchors byte ranges of one laid-out text; a range's target is its first line.
+    pub fn anchor_text(
+        &self,
+        layout: TextLayout,
+        ranges: Vec<(String, Range<usize>, Content)>,
+        a: &ThemeAdapter,
+    ) -> impl IntoElement + use<> {
+        let anchors = self.anchors.clone();
+        canvas(
+            move |_, _, _| {
+                let line = f32::from(layout.line_height());
+                let right = f32::from(layout.bounds().right());
+                for (id, range, content) in ranges {
+                    let (Some(start), Some(end)) = (
+                        layout.position_for_index(range.start),
+                        layout.position_for_index(range.end),
+                    ) else {
+                        continue;
+                    };
+                    let x = f32::from(start.x);
+                    let y = f32::from(start.y);
+                    let end = if end.y > start.y {
+                        right
+                    } else {
+                        f32::from(end.x)
+                    };
+                    anchors.borrow_mut().insert(
+                        id.clone(),
+                        Target {
+                            id,
+                            content,
+                            bounds: Rect {
+                                x,
+                                y,
+                                width: end - x,
+                                height: line,
+                            },
+                        },
+                    );
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top(length(a.scales.space.step_0))
+        .left(length(a.scales.space.step_0))
+        .size_full()
+    }
+    #[cfg(test)]
+    pub(crate) fn bounds_for(&self, id: &str) -> Option<Rect> {
+        self.anchors.borrow().get(id).map(|t| t.bounds)
     }
     #[cfg(test)]
     pub(crate) fn content_for(&self, id: &str) -> Option<Content> {

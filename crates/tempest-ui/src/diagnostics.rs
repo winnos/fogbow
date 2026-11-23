@@ -240,38 +240,39 @@ impl Foundation {
                     ),
             );
             for (i, line) in d.message.lines().enumerate() {
-                let mut row = div()
-                    .flex()
-                    .flex_wrap()
-                    .items_baseline()
+                let ink = if i > 0 {
+                    a.theme.color.text_secondary
+                } else {
+                    a.theme.color.text_primary
+                };
+                let pieces = message_pieces(if i > 0 { line.trim_start() } else { line });
+                // One text element per message line, so the platform text layout wraps it.
+                let runs: Vec<TextRun> = pieces
+                    .iter()
+                    .filter(|piece| !piece.text.is_empty())
+                    .map(|piece| TextRun {
+                        len: piece.text.len(),
+                        font: if piece.code {
+                            a.font(true, &s.typography.code_sm, false)
+                        } else {
+                            a.font(false, &s.typography.ui_md, false)
+                        },
+                        color: color(ink),
+                        ..Default::default()
+                    })
+                    .collect();
+                let text: String = pieces.into_iter().map(|piece| piece.text).collect();
+                let row = div()
+                    .debug_selector({
+                        let code = d.code.clone().unwrap_or_default();
+                        move || format!("diagnostic-text-{code}-{i}")
+                    })
                     .min_w(length(s.space.step_0))
                     .min_h(length(s.typography.ui_md.line))
                     // A scrolling card must not squeeze a message row below its text.
                     .flex_shrink_0()
-                    .when(i > 0, |el| {
-                        el.pl(length(s.space.step_3))
-                            .text_color(color(a.theme.color.text_secondary))
-                    });
-                let words = message_pieces(if i > 0 { line.trim_start() } else { line })
-                    .into_iter()
-                    .flat_map(|piece| {
-                        crate::state::markdown::flow_words(&piece.text)
-                            .into_iter()
-                            .map(move |word| (piece.code, word))
-                    });
-                for (code, word) in words {
-                    row = row.child(
-                        div()
-                            .min_w(length(s.space.step_0))
-                            .max_w_full()
-                            .when(code, |el| {
-                                el.font_family(a.code_family())
-                                    .text_size(length(s.typography.code_sm.size))
-                                    .line_height(length(s.typography.code_sm.line))
-                            })
-                            .child(word),
-                    );
-                }
+                    .when(i > 0, |el| el.pl(length(s.space.step_3)))
+                    .child(StyledText::new(text).with_runs(runs));
                 panel = panel.child(row);
             }
         }

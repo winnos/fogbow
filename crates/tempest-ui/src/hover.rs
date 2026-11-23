@@ -4,8 +4,9 @@ use crate::{
     state::{
         hover::{Documentation, WordKey},
         lsp::{Answer, Command, Query},
-        markdown::{self, Block, Inline},
+        markdown::{self, Block, Paragraph},
         requests::{Current, Ticket},
+        theme::TypeStyle,
         tooltip::{Content, Rect},
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -493,9 +494,14 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         match block {
-            Block::Paragraph(inlines) => {
-                self.markdown_inlines(inlines, a, cx, index, false, false, ink)
-            }
+            Block::Paragraph(inlines) => self.paragraph_text(
+                Paragraph::new(inlines, false, index),
+                &s.typography.ui_md,
+                &s.typography.ui_md_strong,
+                ink,
+                "hover-link",
+                a,
+            ),
             Block::Heading(level, inlines) => div()
                 .mt(length(if *index == 0 {
                     s.space.step_0
@@ -503,18 +509,17 @@ impl Foundation {
                     s.space.step_2
                 }))
                 .mb(length(s.space.step_1))
-                .child(self.markdown_inlines(
-                    inlines,
-                    a,
-                    cx,
-                    index,
-                    true,
-                    false,
+                .child(self.paragraph_text(
+                    Paragraph::new(inlines, true, index),
+                    &s.typography.ui_md,
+                    &s.typography.ui_md_strong,
                     if *level <= 2 {
                         c.text_primary
                     } else {
                         c.text_secondary
                     },
+                    "hover-link",
+                    a,
                 ))
                 .into_any_element(),
             Block::Code { text, spans, .. } => {
@@ -615,102 +620,76 @@ impl Foundation {
         }
     }
 
-    fn markdown_inlines(
+    /// One paragraph as one text element, so the platform text layout wraps every run.
+    /// Inline code keeps the code font at the paragraph's size and line height.
+    pub(crate) fn paragraph_text(
         &self,
-        inlines: &[Inline],
-        a: &ThemeAdapter,
-        cx: &Context<Self>,
-        index: &mut usize,
-        strong: bool,
-        italic: bool,
+        paragraph: Paragraph,
+        regular: &TypeStyle,
+        strong: &TypeStyle,
         ink: crate::state::theme::Color,
+        link_prefix: &str,
+        a: &ThemeAdapter,
     ) -> AnyElement {
-        let mut row = div().flex().flex_wrap().items_baseline().min_w(length(0.));
-        for inline in inlines {
-            let id = *index;
-            *index += 1;
-            match inline {
-                Inline::Strong(children) => {
-                    row =
-                        row.child(self.markdown_inlines(children, a, cx, index, true, italic, ink))
-                }
-                Inline::Emphasis(children) => {
-                    row =
-                        row.child(self.markdown_inlines(children, a, cx, index, strong, true, ink))
-                }
-                Inline::Link { text, url } => {
-                    let target = format!("hover-link-{id}");
-                    let url_click = url.clone();
-                    let label = self.markdown_inlines(
-                        text,
-                        a,
-                        cx,
-                        index,
-                        strong,
-                        italic,
-                        a.theme.color.hover_link,
-                    );
-                    let link = div()
-                        .id(target.clone())
-                        .debug_selector({
-                            let target = target.clone();
-                            move || target.clone()
-                        })
-                        .cursor_pointer()
-                        .border_b(length(a.scales.border.hairline))
-                        .border_color(color(a.theme.color.hover_link))
-                        .on_click(move |_, _, cx| open_link(&url_click, cx))
-                        .on_hover(cx.listener({
-                            let target = target.clone();
-                            move |this, hovered, _, cx| {
-                                this.hover_tooltip(if *hovered { Some(&target) } else { None }, cx);
-                            }
-                        }))
-                        .child(label);
-                    row = row.child(self.tooltips.anchor(
-                        &target,
-                        Content::Text(url.clone()),
-                        link,
-                        a,
-                    ));
-                }
-                Inline::Break => {
-                    row = row.child(div().w_full().h(length(a.scales.typography.ui_md.line)))
-                }
-                Inline::Text(text) | Inline::Code(text) => {
-                    let code = matches!(inline, Inline::Code(_));
-                    let style = if code {
-                        &a.scales.typography.code_sm
-                    } else if strong {
-                        &a.scales.typography.ui_md_strong
-                    } else {
-                        &a.scales.typography.ui_md
-                    };
-                    let run = TextRun {
-                        len: text.len(),
-                        font: a.font(code, style, italic),
-                        color: color(ink),
-                        ..Default::default()
-                    };
-                    shaped_runs(std::slice::from_ref(&run));
-                    for word in crate::state::markdown::flow_words(text) {
-                        let run = TextRun {
-                            len: word.len(),
-                            ..run.clone()
-                        };
-                        row = row.child(
-                            div()
-                                .min_w(length(0.))
-                                .max_w_full()
-                                .text_size(length(style.size))
-                                .line_height(length(style.line))
-                                .child(StyledText::new(word).with_runs(vec![run])),
-                        );
-                    }
-                }
-            }
-        }
-        row.into_any_element()
+        let Paragraph { text, spans, links } = paragraph;
+        let link_ink = color(a.theme.color.hover_link);
+        let runs: Vec<TextRun> = spans
+            .iter()
+            .map(|span| TextRun {
+                len: span.len,
+                font: if span.code {
+                    a.font(true, &a.scales.typography.code_sm, span.italic)
+                } else {
+                    a.font(
+                        false,
+                        if span.strong { strong } else { regular },
+                        span.italic,
+                    )
+                },
+                color: if span.link.is_some() {
+                    link_ink
+                } else {
+                    color(ink)
+                },
+                underline: span.link.map(|_| UnderlineStyle {
+                    thickness: length(a.scales.border.hairline),
+                    color: Some(link_ink),
+                    wavy: false,
+                }),
+                ..Default::default()
+            })
+            .collect();
+        shaped_runs(&runs);
+        let styled = StyledText::new(text).with_runs(runs);
+        let layout = styled.layout().clone();
+        let element = div()
+            .relative()
+            .min_w(length(0.))
+            .text_size(length(regular.size))
+            .line_height(length(regular.line));
+        let Some((first, _, _)) = links.first() else {
+            return element.child(styled).into_any_element();
+        };
+        let id = SharedString::from(format!("{link_prefix}-text-{first}"));
+        let ranges = links.iter().map(|(_, range, _)| range.clone()).collect();
+        let anchors = links
+            .iter()
+            .map(|(id, range, url)| {
+                (
+                    format!("{link_prefix}-{id}"),
+                    range.clone(),
+                    Content::Text(url.clone()),
+                )
+            })
+            .collect();
+        let urls: Vec<String> = links.into_iter().map(|(_, _, url)| url).collect();
+        element
+            .child(
+                InteractiveText::new(id, styled)
+                    .on_click(ranges, move |link, _, cx| open_link(&urls[link], cx)),
+            )
+            .child(self.tooltips.anchor_text(layout, anchors, a))
+            .into_any_element()
     }
 }
 
