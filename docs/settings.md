@@ -268,6 +268,8 @@ closed with Escape or a selection.
 | `Back` | Back | `cmd-[` | Built |
 | `Forward` | Forward | `cmd-]` | Built |
 | `GoToDefinition` | Go to Definition | `f12` | Built |
+| `GoToTypeDefinition` | Go to Type Definition | `shift-cmd-f12` | Built |
+| `GoToImplementation` | Go to Implementation | `cmd-f12` | Built |
 | `SignatureHelp` | Signature Help | `shift-cmd-space` | Built |
 | `ShowHover` | Show Hover | `f1` | Built |
 | `RestartLanguageServer` | Restart Language Server | `Unbound` | Built |

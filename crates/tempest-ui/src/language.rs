@@ -20,6 +20,8 @@ language_actions! {
     RestartLanguageServer => restart_language_server,
     ShowHover => show_hover,
     SignatureHelp => signature_help,
+    GoToTypeDefinition => go_to_type_definition,
+    GoToImplementation => go_to_implementation,
 }
 
 #[cfg(test)]

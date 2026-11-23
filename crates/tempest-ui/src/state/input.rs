@@ -356,7 +356,7 @@ fn map_offset(byte: usize, targets: &[(usize, std::ops::Range<usize>)], inserted
     byte.checked_add_signed(delta)
         .expect("mapped selection offset")
 }
-fn grapheme_boundary(buffer: &tempest_text::Buffer, byte: usize) -> bool {
+pub(crate) fn grapheme_boundary(buffer: &tempest_text::Buffer, byte: usize) -> bool {
     use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
     if byte == 0 || byte == buffer.len_bytes() {
         return true;

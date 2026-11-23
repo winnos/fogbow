@@ -95,6 +95,8 @@ macro_rules! action_table {
             Forward, "Forward", "Forward", None, key("]", CMD), 1, Some(forward), true;
             GoToDefinition, "GoToDefinition", "Go to Definition", None, key("f12", 0), 1, Some(definition), true;
             SignatureHelp, "SignatureHelp", "Signature Help", None, key("space", SHIFT | CMD), 2, Some(signature_command), true;
+            GoToTypeDefinition, "GoToTypeDefinition", "Go to Type Definition", None, key("f12", SHIFT | CMD), 2, Some(type_definition), true;
+            GoToImplementation, "GoToImplementation", "Go to Implementation", None, key("f12", CMD), 2, Some(implementation), true;
             ShowHover, "ShowHover", "Show Hover", None, key("f1", 0), 2, Some(hover_command), true;
             RestartLanguageServer, "RestartLanguageServer", "Restart Language Server", None, None, 2, Some(restart_server), true;
             GoToFile, "GoToFile", "Go to File…", None, key("p", CMD), 2, Some(always), true;

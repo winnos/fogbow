@@ -246,6 +246,12 @@ fn forward(c: &ActionContext) -> bool {
 fn definition(c: &ActionContext) -> bool {
     active(c) && c.server_ready && !c.large_file
 }
+fn type_definition(c: &ActionContext) -> bool {
+    definition(c) && c.can_type_definition
+}
+fn implementation(c: &ActionContext) -> bool {
+    definition(c) && c.can_implementation
+}
 fn signature_command(c: &ActionContext) -> bool {
     caret_plain(c) && c.server_ready && c.can_signature && c.selection_count == 1
 }

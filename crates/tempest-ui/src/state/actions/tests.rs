@@ -319,6 +319,8 @@ fn enabled_rule_table() {
         Back,
         Forward,
         GoToDefinition,
+        GoToTypeDefinition,
+        GoToImplementation,
         RestartLanguageServer,
         ProjectMenu,
         Open,
@@ -472,6 +474,8 @@ fn enabled_rule_table() {
                     Paste,
                     SelectAll,
                     GoToDefinition,
+                    GoToTypeDefinition,
+                    GoToImplementation,
                     GoToLine,
                     ZoomIn,
                     ZoomOut,
@@ -489,9 +493,13 @@ fn enabled_rule_table() {
                 large_file: true,
                 ..ready()
             },
-            live.difference(&[GoToDefinition].into_iter().collect())
-                .copied()
-                .collect(),
+            live.difference(
+                &[GoToDefinition, GoToTypeDefinition, GoToImplementation]
+                    .into_iter()
+                    .collect(),
+            )
+            .copied()
+            .collect(),
         ),
         (
             ActionContext {
@@ -541,9 +549,13 @@ fn enabled_rule_table() {
                 server_ready: false,
                 ..ready()
             },
-            live.difference(&[GoToDefinition].into_iter().collect())
-                .copied()
-                .collect(),
+            live.difference(
+                &[GoToDefinition, GoToTypeDefinition, GoToImplementation]
+                    .into_iter()
+                    .collect(),
+            )
+            .copied()
+            .collect(),
         ),
         (
             ActionContext {
@@ -757,6 +769,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Back,
         Forward,
         GoToDefinition,
+        GoToTypeDefinition,
+        GoToImplementation,
         RestartLanguageServer,
         ShowHover,
         SignatureHelp,
