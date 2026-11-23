@@ -640,7 +640,13 @@ impl Foundation {
             .map(|span| TextRun {
                 len: span.len,
                 font: if span.code {
-                    a.font(true, &a.scales.typography.code_sm, span.italic)
+                    // Code inside bold keeps the bold weight.
+                    let style = if span.strong {
+                        strong
+                    } else {
+                        &a.scales.typography.code_sm
+                    };
+                    a.font(true, style, span.italic)
                 } else {
                     a.font(
                         false,

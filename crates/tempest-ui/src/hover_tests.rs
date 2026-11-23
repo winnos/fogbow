@@ -1723,6 +1723,22 @@ fn laid_out_paragraph() -> (String, Vec<(usize, gpui::Font)>) {
     })
 }
 #[gpui::test]
+fn code_inside_bold_keeps_the_bold_weight(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    let a = ThemeAdapter::new(Appearance::Dark);
+    crate::hover::PARAGRAPH_RUNS.with(|last| last.borrow_mut().take());
+    h.model("Use **`load` now**", false);
+    let (text, runs) = laid_out_paragraph();
+    assert_eq!(text, "Use load now");
+    assert_eq!(
+        runs.iter()
+            .map(|(len, font)| (*len, font.family == a.code_family(), font.weight.0))
+            .collect::<Vec<_>>(),
+        [(4, false, 400.), (4, true, 600.), (4, false, 600.)]
+    );
+    h.shutdown();
+}
+#[gpui::test]
 fn a_soft_break_between_bold_words_keeps_them_on_one_line(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "word other", true);
     let a = ThemeAdapter::new(Appearance::Dark);
