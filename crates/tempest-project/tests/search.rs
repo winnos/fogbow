@@ -241,3 +241,100 @@ fn symlinked_files_and_directories_are_not_followed() {
     let (events, _) = run(&request(&dir.0, "needle"));
     assert_eq!(paths(&events), [Path::new("kept.txt")]);
 }
+
+#[test]
+fn include_glob_descends_into_directories_that_do_not_match_it() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "a/b/c/deep.ts", "needle");
+    let mut query = request(&dir.0, "needle");
+    query.include.push("*.ts".into());
+    let (events, _) = run(&query);
+    assert_eq!(paths(&events), [Path::new("a/b/c/deep.ts")]);
+}
+
+#[test]
+fn include_glob_filters_other_extensions() {
+    let dir = TestDirectory::new();
+    for path in ["a/main.ts", "a/main.js", "readme.md"] {
+        write(&dir.0, path, "needle");
+    }
+    let mut query = request(&dir.0, "needle");
+    query.include.push("*.ts".into());
+    let (events, summary) = run(&query);
+    assert_eq!(paths(&events), [Path::new("a/main.ts")]);
+    assert_eq!(summary.files_searched, 1);
+}
+
+#[test]
+fn exclude_glob_removes_matches_from_included_files() {
+    let dir = TestDirectory::new();
+    for path in ["src/main.ts", "src/main.spec.ts", "src/main.js"] {
+        write(&dir.0, path, "needle");
+    }
+    let mut query = request(&dir.0, "needle");
+    query.include.push("*.ts".into());
+    query.exclude.push("*.spec.ts".into());
+    let (events, _) = run(&query);
+    assert_eq!(paths(&events), [Path::new("src/main.ts")]);
+}
+
+#[test]
+fn exclude_glob_with_a_directory_pattern_skips_the_subtree() {
+    let dir = TestDirectory::new();
+    for path in ["dist/bundle.js", "dist/nested/chunk.js", "src/main.ts"] {
+        write(&dir.0, path, "needle");
+    }
+    let mut query = request(&dir.0, "needle");
+    query.exclude.push("dist/**".into());
+    let (events, summary) = run(&query);
+    assert_eq!(paths(&events), [Path::new("src/main.ts")]);
+    assert_eq!(summary.files_searched, 1);
+}
+
+#[test]
+fn gitignore_still_applies_when_an_include_glob_matches() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "src/.gitignore", "generated.ts\n");
+    for path in ["src/generated.ts", "src/kept.ts"] {
+        write(&dir.0, path, "needle");
+    }
+    let mut query = request(&dir.0, "needle");
+    query.include.push("*.ts".into());
+    let (events, _) = run(&query);
+    assert_eq!(paths(&events), [Path::new("src/kept.ts")]);
+}
+
+#[test]
+fn node_modules_is_searched_only_when_requested() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "app/file.ts", "needle");
+    write(&dir.0, "app/node_modules/pkg/index.ts", "needle");
+    write(&dir.0, "app/.git/file.ts", "needle");
+    let mut query = request(&dir.0, "needle");
+    let (events, _) = run(&query);
+    assert_eq!(paths(&events), [Path::new("app/file.ts")]);
+    query.include_node_modules = true;
+    let (events, _) = run(&query);
+    assert_eq!(
+        paths(&events),
+        ["app/file.ts", "app/node_modules/pkg/index.ts"].map(Path::new)
+    );
+}
+
+#[test]
+fn invalid_glob_is_a_glob_error_naming_the_glob() {
+    let dir = TestDirectory::new();
+    for include in [true, false] {
+        let mut query = request(&dir.0, "needle");
+        if include {
+            &mut query.include
+        } else {
+            &mut query.exclude
+        }
+        .push("[bad".into());
+        let result = search_project(&query, &AtomicBool::new(false), &|_| {});
+        assert!(
+            matches!(result, Err(SearchError::Glob { glob, message }) if glob == "[bad" && !message.is_empty())
+        );
+    }
+}

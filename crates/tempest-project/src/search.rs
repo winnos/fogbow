@@ -2,11 +2,14 @@ use std::{
     borrow::Cow,
     fmt, fs, io,
     ops::Range,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use ignore::WalkState;
+use ignore::{
+    WalkState,
+    overrides::{Override, OverrideBuilder},
+};
 use tempest_text::{Buffer, SearchOptions, SearchQuery};
 
 const MAX_MATCHES_PER_FILE: usize = 20_000;
@@ -95,10 +98,15 @@ pub fn search_project(
     }
     fs::read_dir(root).map_err(SearchError::Root)?;
 
+    let includes = globs(root, &request.include, "")?;
+    let excludes = globs(root, &request.exclude, "!")?;
+    let mut walker = crate::walk::builder(root, request.include_node_modules);
+    walker.overrides(excludes);
+
     let files_searched = AtomicUsize::new(0);
     let matches = AtomicUsize::new(0);
     let skipped_unreadable = AtomicUsize::new(0);
-    crate::walk::builder(root, false).build_parallel().run(|| {
+    walker.build_parallel().run(|| {
         Box::new(|entry| {
             let Ok(entry) = entry else {
                 skipped_unreadable.fetch_add(1, Ordering::Relaxed);
@@ -111,6 +119,10 @@ pub fn search_project(
                 .path()
                 .strip_prefix(root)
                 .expect("walked path is under root");
+            // Filter here so an include cannot override an earlier gitignore decision.
+            if !includes.is_empty() && !includes.matched(path, false).is_whitelist() {
+                return WalkState::Continue;
+            }
             let Ok(bytes) = fs::read(entry.path()) else {
                 skipped_unreadable.fetch_add(1, Ordering::Relaxed);
                 return WalkState::Continue;
@@ -143,6 +155,22 @@ pub fn search_project(
         matches: matches.into_inner(),
         skipped_unreadable: skipped_unreadable.into_inner(),
         ..SearchSummary::default()
+    })
+}
+
+fn globs(root: &Path, patterns: &[String], prefix: &str) -> Result<Override, SearchError> {
+    let mut builder = OverrideBuilder::new(root);
+    for pattern in patterns {
+        builder
+            .add(&format!("{prefix}{pattern}"))
+            .map_err(|error| SearchError::Glob {
+                glob: pattern.clone(),
+                message: error.to_string(),
+            })?;
+    }
+    builder.build().map_err(|error| SearchError::Glob {
+        glob: patterns.join(", "),
+        message: error.to_string(),
     })
 }
 
