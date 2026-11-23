@@ -185,7 +185,8 @@ pub(crate) fn search_with_limits(
 
     let files_searched = AtomicUsize::new(0);
     let budget = MatchBudget(AtomicUsize::new(limits.max_matches));
-    let stopped = || cancelled.load(Ordering::Relaxed) || budget.remaining() == 0;
+    let capped = AtomicBool::new(false);
+    let stopped = || cancelled.load(Ordering::Relaxed) || capped.load(Ordering::Relaxed);
     let skipped_unreadable = AtomicUsize::new(0);
     let skipped_binary = AtomicUsize::new(0);
     let skipped_too_large = AtomicUsize::new(0);
@@ -236,6 +237,9 @@ pub(crate) fn search_with_limits(
                 return WalkState::Quit;
             }
             let granted = budget.reserve(found.ranges.len());
+            if found.capped || granted < found.ranges.len() {
+                capped.store(true, Ordering::Relaxed);
+            }
             if granted > 0 {
                 sink(FileMatches {
                     path: path.to_owned(),
@@ -268,7 +272,7 @@ pub(crate) fn search_with_limits(
         skipped_unreadable: skipped_unreadable.into_inner(),
         skipped_binary: skipped_binary.into_inner(),
         skipped_too_large: skipped_too_large.into_inner(),
-        capped: remaining == 0,
+        capped: capped.into_inner(),
         cancelled: cancelled.load(Ordering::Relaxed),
     })
 }
@@ -417,7 +421,7 @@ mod tests {
             max_matches: 10,
             ..LIMITS
         };
-        for files in [9, 48] {
+        for files in [9, 10, 48] {
             let root = tempfile::tempdir().unwrap();
             for i in 0..files {
                 fs::write(root.path().join(i.to_string()), "needle").unwrap();
@@ -439,7 +443,11 @@ mod tests {
                 .unwrap();
             assert_eq!(delivered.into_inner(), files.min(10));
             assert_eq!(summary.matches, files.min(10));
-            assert_eq!(summary.capped, files >= 10);
+            assert_eq!(
+                summary.capped,
+                files > 10,
+                "searched {files} matching files"
+            );
         }
     }
 

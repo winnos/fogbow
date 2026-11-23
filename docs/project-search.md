@@ -8,7 +8,7 @@ The walker honors `.gitignore` files inside the project, skips `.git`, and leave
 
 Include globs filter root-relative file paths after the ignore walk. For example, `*.ts` matches TypeScript files at any depth, and `src/**` limits results to that subtree. Exclude globs can also prune directories. An include leaves a gitignored file hidden. Invalid patterns and globs are reported as `SearchError`.
 
-Walker threads call the sink concurrently in traversal order, which can vary between runs. A `FileMatches` event contains one root-relative path and its matches in ascending range order. Each `SearchMatch` carries an LF-normalized byte range, a zero-based line and byte column, and a first-line preview. `preview_match` indexes that preview. The sink can set the cancellation flag. In-flight events can still arrive as walker threads observe it. The summary reports cancellation, whether the match cap was reached, and counts for files skipped as unreadable, binary, or oversized.
+Walker threads call the sink concurrently in traversal order, which can vary between runs. A `FileMatches` event contains one root-relative path and its matches in ascending range order. Each `SearchMatch` carries an LF-normalized byte range, a zero-based line and byte column, and a first-line preview. `preview_match` indexes that preview. The sink can set the cancellation flag. In-flight events can still arrive as walker threads observe it. The summary reports cancellation, whether the match cap omitted any matches, and counts for files skipped as unreadable, binary, or oversized.
 
 ## Preview and apply replacements
 
