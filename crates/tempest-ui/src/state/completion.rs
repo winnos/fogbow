@@ -1,4 +1,5 @@
 //! Document-owned completion data, immutable server coordinates and edit mapping.
+use super::completion_accept::{self, AcceptItem};
 pub use super::lsp::{
     Additional, AdditionalReason, CompletionAnswer, ItemIdentity, ItemPayload, ItemRanges,
     MainEdit, ResolvedAnswer,
@@ -238,6 +239,26 @@ impl ResolveState {
         *self = Self::Consumed;
     }
 }
+#[derive(Clone, Debug)]
+pub struct PendingAccept {
+    pub id: u64,
+    pub document: DocumentId,
+    pub version: u64,
+    pub selections: tempest_text::SelectionSet,
+    pub identity: ItemIdentity,
+    pub item: AcceptItem,
+    pub resolve: ResolveState,
+    pub deadline: Duration,
+    pub pairs_on: bool,
+}
+pub struct Accepted {
+    pub id: u64,
+    pub identity: ItemIdentity,
+    pub records: Vec<AppliedTransaction>,
+    pub stops: Option<Vec<Vec<Range<usize>>>>,
+    pub warnings: Vec<completion_accept::Warning>,
+    pub unresolved: bool,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub item: u32,
@@ -378,6 +399,8 @@ pub struct Completion {
     pub requesting: Option<Requesting>,
     pub slots: CompletionSlots,
     pub log: EditLog,
+    pub pending: Option<PendingAccept>,
+    pub accept_logs: u64,
     pub next_list: u64,
     pub next_accept: u64,
 }
@@ -424,6 +447,7 @@ impl Completion {
             return false;
         };
         if composing
+            || self.pending.is_some()
             || !self.slots.completion.accepts_origin(&list.ticket, current)
             || request.ticket.epoch != list.ticket.epoch
             || request.displaced
@@ -481,6 +505,121 @@ impl Completion {
                 spans,
             });
         }
+    }
+}
+impl super::documents::Document {
+    pub fn hold_pending_accept(
+        &mut self,
+        item: AcceptItem,
+        resolve: ResolveState,
+        deadline: Duration,
+        pairs_on: bool,
+    ) -> Option<u64> {
+        if self.completion.pending.is_some() {
+            return None;
+        }
+        self.completion.next_accept = self.completion.next_accept.wrapping_add(1);
+        let id = self.completion.next_accept;
+        self.completion.pending = Some(PendingAccept {
+            id,
+            document: self.id,
+            version: self.version,
+            selections: self.selections.clone(),
+            identity: item.identity,
+            item,
+            resolve,
+            deadline,
+            pairs_on,
+        });
+        self.completion.slots.completion.cancel();
+        self.completion.showing = None;
+        self.completion.requesting = None;
+        self.completion.armed = None;
+        self.completion.note = None;
+        Some(id)
+    }
+    /// Feeding a reply changes only the captured record. Its UI owner drains it.
+    pub fn feed_pending_resolve(&mut self, answer: ResolvedAnswer) -> bool {
+        let Some(pending) = &mut self.completion.pending else {
+            return false;
+        };
+        if pending.document != self.id
+            || pending.identity != answer.identity
+            || matches!(
+                pending.resolve,
+                ResolveState::Resolved(_) | ResolveState::Failed(_) | ResolveState::Consumed
+            )
+        {
+            return false;
+        }
+        let valid = self.completion.log.can_map(answer.version)
+            && self.completion.log.version == self.version
+            && match pending.resolve {
+                ResolveState::InFlight { sent_version, .. } => sent_version == answer.version,
+                _ => true,
+            };
+        pending.resolve = if valid {
+            ResolveState::Resolved(answer)
+        } else {
+            ResolveState::Failed(ResolveFailure::Error)
+        };
+        true
+    }
+    fn log_accept_failure(&mut self, message: &str) {
+        self.completion.accept_logs = self.completion.accept_logs.wrapping_add(1);
+        eprintln!("tempest-lsp-failed: {message}");
+    }
+    /// Forced by every pre-mutation carrier, even before the deadline. A timer
+    /// checks its captured id before calling; taking the record makes it inert.
+    pub fn drain_pending_accept(&mut self, now: Duration) -> Option<Accepted> {
+        let mut pending = self.completion.pending.take()?;
+        if pending.document != self.id
+            || pending.version != self.version
+            || pending.selections != self.selections
+            || self.read_only_reason.is_some()
+        {
+            self.log_accept_failure("completion accept origin changed or became read-only");
+            return None;
+        }
+        let resolved = match &pending.resolve {
+            ResolveState::Resolved(answer)
+                if answer.identity == pending.identity
+                    && self.completion.log.can_map(answer.version) =>
+            {
+                Some(answer)
+            }
+            _ => None,
+        };
+        let unresolved = resolved.is_none();
+        if unresolved {
+            pending.item.ranges.additional = Additional::Valid(Vec::new());
+        }
+        let plan = match completion_accept::plan(self, &pending.item, resolved, pending.pairs_on) {
+            Ok(plan) => plan,
+            Err(_) => {
+                self.log_accept_failure("completion accept plan refused");
+                return None;
+            }
+        };
+        let records = match self.apply(&plan.transaction, tempest_text::EditKind::Isolated, now) {
+            Ok(records) => records,
+            Err(_) => {
+                self.log_accept_failure("completion accept transaction refused");
+                return None;
+            }
+        };
+        self.pairs.inserted(&self.selections, plan.pair_positions);
+        for &warning in &plan.warnings {
+            self.log_accept_failure(warning.message());
+        }
+        Some(Accepted {
+            id: pending.id,
+            identity: pending.identity,
+            records,
+            stops: plan.stops,
+            warnings: plan.warnings,
+            unresolved,
+        })
     }
 }
 #[cfg(test)]
@@ -890,5 +1029,243 @@ pub(crate) mod tests {
             !doc.completion
                 .adopt(list, &origin, doc.buffer.as_ref().unwrap(), 1, false)
         );
+    }
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::super::{
+        documents::{Document, DocumentEdit, Documents},
+        syntax::{PendingCommand, SyntaxCommand},
+    };
+    use super::tests::{document, edit, payload, showing};
+    use super::*;
+    use tempest_text::{EditKind, SelectionSet};
+    fn accept_item(doc: &mut Document, text: &str, snippet: bool) -> AcceptItem {
+        let caret = doc.selections.selections[0].head;
+        let start = word_start(doc.buffer.as_ref().unwrap(), caret).unwrap();
+        let mut payload = payload("format");
+        payload.insert = text.into();
+        payload.snippet = snippet;
+        showing(doc, vec![payload], start);
+        AcceptItem::from_list(doc.completion.showing.as_ref().unwrap(), 0).unwrap()
+    }
+    fn hold(doc: &mut Document, item: AcceptItem, resolve: ResolveState) -> u64 {
+        doc.hold_pending_accept(item, resolve, Duration::from_millis(300), true)
+            .unwrap()
+    }
+    fn answer(doc: &Document, identity: ItemIdentity) -> ResolvedAnswer {
+        ResolvedAnswer {
+            version: doc.version,
+            identity,
+            text: Some(("g(${1:y})$0".into(), true)),
+            detail: None,
+            documentation: None,
+            edit_text: None,
+            edit_range: None,
+            additional: Additional::Valid(vec![(0..0, "import g;\n".into())]),
+        }
+    }
+    #[test]
+    fn the_drain_applies_once_and_the_record_is_gone() {
+        let mut doc = document("fo");
+        let item = accept_item(&mut doc, "f($0)", true);
+        let id = hold(&mut doc, item.clone(), ResolveState::NotRequested);
+        assert!(doc.completion.showing.is_none());
+        assert_eq!(
+            doc.completion.pending.as_ref().unwrap().deadline,
+            Duration::from_millis(300)
+        );
+        assert!(
+            doc.hold_pending_accept(item, ResolveState::NotRequested, Duration::MAX, true)
+                .is_none()
+        );
+        let version = doc.version;
+        let accepted = doc.drain_pending_accept(Duration::ZERO).unwrap();
+        assert_eq!(accepted.id, id);
+        assert_eq!(accepted.records.len(), 1);
+        assert_eq!(doc.version, version + 1);
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "f()");
+        assert!(doc.completion.pending.is_none());
+        let (type_over, _) = doc
+            .pairs
+            .typed(
+                doc.buffer.as_ref().unwrap(),
+                &doc.selections,
+                ')',
+                true,
+                true,
+                true,
+            )
+            .unwrap();
+        assert!(type_over.changes.is_empty());
+        assert_eq!(type_over.selections_after, SelectionSet::caret(3));
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "fo");
+    }
+    #[test]
+    fn a_second_drain_does_nothing() {
+        let mut doc = document("fo");
+        let item = accept_item(&mut doc, "format", false);
+        let identity = item.identity;
+        hold(&mut doc, item, ResolveState::NotRequested);
+        doc.drain_pending_accept(Duration::ZERO).unwrap();
+        let version = doc.version;
+        assert!(doc.drain_pending_accept(Duration::MAX).is_none());
+        let late = answer(&doc, identity);
+        assert!(!doc.feed_pending_resolve(late));
+        assert_eq!(doc.version, version);
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "format");
+    }
+    #[test]
+    fn a_changed_version_or_selection_drops_the_record_and_logs_once() {
+        for change in ["version", "selection", "document"] {
+            let mut doc = document("fo");
+            let item = accept_item(&mut doc, "format", false);
+            hold(&mut doc, item, ResolveState::NotRequested);
+            match change {
+                "version" => edit(&mut doc, 2..2, "x"),
+                "selection" => doc.selections = SelectionSet::caret(0),
+                "document" => doc.id += 1,
+                _ => unreachable!(),
+            }
+            let text = doc.buffer.as_ref().unwrap().to_string();
+            let version = doc.version;
+            assert!(doc.drain_pending_accept(Duration::ZERO).is_none());
+            assert_eq!(doc.completion.accept_logs, 1);
+            assert!(doc.completion.pending.is_none());
+            assert!(doc.drain_pending_accept(Duration::MAX).is_none());
+            assert_eq!(doc.completion.accept_logs, 1);
+            assert_eq!(doc.version, version);
+            assert_eq!(doc.buffer.as_ref().unwrap().to_string(), text);
+        }
+    }
+    #[test]
+    fn a_read_only_document_drops_the_record() {
+        let mut doc = document("fo");
+        let item = accept_item(&mut doc, "format", false);
+        hold(&mut doc, item, ResolveState::NotRequested);
+        doc.read_only_reason = Some("locked".into());
+        let version = doc.version;
+        assert!(doc.drain_pending_accept(Duration::ZERO).is_none());
+        assert_eq!(doc.completion.accept_logs, 1);
+        assert_eq!(doc.version, version);
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "fo");
+        assert!(doc.completion.pending.is_none());
+    }
+    #[test]
+    fn a_matching_resolve_feeds_the_record_and_a_stale_identity_does_not() {
+        let mut doc = document("\nfo");
+        let item = accept_item(&mut doc, "format", false);
+        let identity = item.identity;
+        let version = doc.version;
+        hold(
+            &mut doc,
+            item,
+            ResolveState::InFlight {
+                epoch: 7,
+                sent_version: version,
+            },
+        );
+        let answer = answer(&doc, identity);
+        for stale in [
+            ItemIdentity {
+                list: identity.list + 1,
+                ..identity
+            },
+            ItemIdentity {
+                index: identity.index + 1,
+                ..identity
+            },
+        ] {
+            let mut stale_answer = answer.clone();
+            stale_answer.identity = stale;
+            assert!(!doc.feed_pending_resolve(stale_answer));
+        }
+        assert!(matches!(
+            doc.completion.pending.as_ref().unwrap().resolve,
+            ResolveState::InFlight { .. }
+        ));
+        assert!(doc.feed_pending_resolve(answer.clone()));
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "\nfo");
+        assert_eq!(doc.version, version);
+        let accepted = doc.drain_pending_accept(Duration::ZERO).unwrap();
+        assert!(!accepted.unresolved);
+        assert!(accepted.stops.is_some());
+        assert_eq!(accepted.records.len(), 1);
+        assert_eq!(
+            doc.buffer.as_ref().unwrap().to_string(),
+            "import g;\n\ng(y)"
+        );
+        assert_eq!(doc.selections.selections[0].range(), 13..14);
+        assert!(!doc.feed_pending_resolve(answer));
+        assert_eq!(doc.version, version + 1);
+    }
+    #[test]
+    fn leaving_a_document_drains_its_pending_accept_before_its_syntax_command() {
+        let mut documents = Documents::default();
+        let first = documents.request_open("first.ts".into(), None).unwrap().id;
+        {
+            let doc = documents.get_mut(first).unwrap();
+            doc.buffer = Some(Buffer::new(""));
+            doc.valid_utf8 = true;
+            edit(doc, 0..0, "fo");
+        }
+        let second = documents.request_open("second.ts".into(), None).unwrap().id;
+        {
+            let doc = documents.get_mut(second).unwrap();
+            doc.buffer = Some(Buffer::new(""));
+            doc.valid_utf8 = true;
+            edit(doc, 0..0, "other");
+        }
+        documents.switch(first);
+        {
+            let doc = documents.get_mut(first).unwrap();
+            let item = accept_item(doc, "f(${1:x})$0", true);
+            hold(doc, item, ResolveState::NotRequested);
+            doc.syntax.pending_command = Some(PendingCommand {
+                id: SyntaxCommand::ToggleComment,
+                version: doc.version,
+                deadline: Duration::MAX,
+            });
+        }
+        documents.switch(second);
+        assert_eq!(documents.active, Some(second));
+        let doc = documents.get_mut(first).unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "// f(x)");
+        assert!(doc.completion.pending.is_none());
+        assert!(doc.syntax.pending_command.is_none());
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "f(x)");
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "fo");
+    }
+    #[test]
+    fn the_unresolved_fallback_inserts_the_main_text_without_imports() {
+        for state in [
+            ResolveState::NotRequested,
+            ResolveState::InFlight {
+                epoch: 1,
+                sent_version: 1,
+            },
+            ResolveState::Failed(ResolveFailure::Timeout),
+        ] {
+            let mut doc = document("\nfo");
+            let mut item = accept_item(&mut doc, "f(${1:x})$0", true);
+            item.ranges.additional = Additional::Valid(vec![(0..0, "unresolved import\n".into())]);
+            let identity = item.identity;
+            hold(&mut doc, item, state);
+            let accepted = doc.drain_pending_accept(Duration::ZERO).unwrap();
+            assert!(accepted.unresolved);
+            assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "\nf(x)");
+            assert_eq!(doc.selections.selections[0].range(), 3..4);
+            assert_eq!(accepted.records[0].edits.len(), 1);
+            let late = answer(&doc, identity);
+            assert!(!doc.feed_pending_resolve(late));
+            assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "\nf(x)");
+        }
     }
 }
