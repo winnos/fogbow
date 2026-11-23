@@ -75,6 +75,17 @@ fn initialize_advertises_exactly_the_supported_capabilities() {
                 "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1,2]}},
                 "definition":{"linkSupport":true},
                 "hover":{"contentFormat":["markdown","plaintext"]},
+                "completion":{
+                    "completionItem":{
+                        "snippetSupport":true,
+                        "documentationFormat":["markdown","plaintext"],
+                        "deprecatedSupport":true,
+                        "tagSupport":{"valueSet":[1]},
+                        "labelDetailsSupport":true,
+                        "insertReplaceSupport":false
+                    },
+                    "contextSupport":true
+                },
                 "signatureHelp":{
                     "signatureInformation":{
                         "documentationFormat":["markdown","plaintext"],
@@ -134,6 +145,219 @@ fn memory_limit_override_must_be_a_positive_number_or_the_default_is_used() {
         assert_eq!(memory_limit(input), 4096, "{input:?}");
     }
     assert_eq!(memory_limit(Some("768")), 768);
+}
+
+fn received(root: &Path) -> Vec<Value> {
+    std::fs::read_to_string(root.join("received.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+fn assert_function_call_setting(message: &Value) {
+    assert_eq!(message["method"], "workspace/didChangeConfiguration");
+    assert_eq!(
+        message["params"],
+        json!({"settings":{"completions":{"completeFunctionCalls":true}}})
+    );
+}
+#[test]
+fn function_call_setting_is_sent_once_after_initialized_and_before_ready() {
+    run(async {
+        let handshake_root = tempfile::tempdir().unwrap();
+        let found = process_peer(handshake_root.path(), "silent", false);
+        let mut child = Command::new(&found.command)
+            .current_dir(handshake_root.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        let trace: TraceSink = Arc::new(move |record| {
+            if let TraceRecord::Message {
+                direction: rpc::Direction::Sent,
+                message,
+            } = record
+            {
+                log.lock().unwrap().push(message);
+            }
+        });
+        let (router, _) = Router::start(
+            child.stdout.take().unwrap(),
+            child.stdin.take().unwrap(),
+            Some(trace),
+        );
+        handshake(&router, &options(handshake_root.path()), &found)
+            .await
+            .unwrap();
+        // Returning the capabilities is the boundary before Ready can be published.
+        assert_eq!(sent.lock().unwrap().len(), 3);
+        assert_function_call_setting(&sent.lock().unwrap()[2]);
+        router.close();
+        child.kill().await.unwrap();
+        child.wait().await.unwrap();
+
+        let root = tempfile::tempdir().unwrap();
+        let (mut server, mut events) = Server::start(
+            Discovery::Found(process_peer(root.path(), "silent", false)),
+            options(root.path()),
+        );
+        ready(&mut events, server.id(), 1).await;
+        // The first request is sent as soon as Ready is observed.
+        server
+            .connection()
+            .unwrap()
+            .router
+            .request("shutdown", Value::Null)
+            .await
+            .unwrap();
+        let messages = received(root.path());
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message["method"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            [
+                "initialize",
+                "initialized",
+                "workspace/didChangeConfiguration",
+                "shutdown"
+            ]
+        );
+        assert_function_call_setting(&messages[2]);
+        server.shutdown().await;
+    });
+}
+#[test]
+fn function_call_setting_is_sent_again_for_the_second_generation() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let (mut server, mut events) = Server::start(
+            Discovery::Found(process_peer(root.path(), "silent", false)),
+            options(root.path()),
+        );
+        for generation in 1..=2 {
+            ready(&mut events, server.id(), generation).await;
+            assert!(matches!(
+                events.recv().await.unwrap(),
+                Event::TypeScriptVersion { .. }
+            ));
+            let connection = server.connection().unwrap();
+            connection
+                .router
+                .request("shutdown", Value::Null)
+                .await
+                .unwrap();
+            if generation == 1 {
+                connection
+                    .router
+                    .notify("test/crash", json!({}))
+                    .await
+                    .unwrap();
+            }
+        }
+        server.shutdown().await;
+        let messages = received(root.path());
+        let generations: Vec<_> = messages
+            .split(|message| message["method"] == "initialize")
+            .skip(1)
+            .collect();
+        assert_eq!(generations.len(), 2);
+        for generation in generations {
+            assert_eq!(generation[0]["method"], "initialized");
+            assert_function_call_setting(&generation[1]);
+            assert_eq!(generation[2]["method"], "shutdown");
+            assert_eq!(
+                generation
+                    .iter()
+                    .filter(|message| message["method"] == "workspace/didChangeConfiguration")
+                    .count(),
+                1
+            );
+        }
+    });
+}
+#[test]
+fn a_failed_configuration_notification_fails_the_handshake() {
+    use std::{
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    use tokio::io::AsyncWrite;
+    struct FailConfiguration(tokio::process::ChildStdin);
+    impl AsyncWrite for FailConfiguration {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if bytes
+                .windows(b"workspace/didChangeConfiguration".len())
+                .any(|window| window == b"workspace/didChangeConfiguration")
+            {
+                return Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "configuration send failed",
+                )));
+            }
+            Pin::new(&mut self.0).poll_write(cx, bytes)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let found = process_peer(root.path(), "silent", false);
+        let mut child = Command::new(&found.command)
+            .current_dir(root.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = sent.clone();
+        let trace: TraceSink = Arc::new(move |record| {
+            if let TraceRecord::Message {
+                direction: rpc::Direction::Sent,
+                message,
+            } = record
+            {
+                log.lock().unwrap().push(message);
+            }
+        });
+        let (router, _) = Router::start(
+            child.stdout.take().unwrap(),
+            FailConfiguration(child.stdin.take().unwrap()),
+            Some(trace),
+        );
+        let error = handshake(&router, &options(root.path()), &found)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, rpc::Error::Transport(ref message) if message.contains("configuration send failed")),
+            "{error:?}"
+        );
+        assert_eq!(
+            sent.lock()
+                .unwrap()
+                .iter()
+                .map(|message| message["method"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["initialize", "initialized"]
+        );
+        child.kill().await.unwrap();
+        child.wait().await.unwrap();
+    });
 }
 
 // A real subprocess with framed stdio; no Node installation is needed for these tests.
@@ -290,7 +514,13 @@ fn shutdown_sends_shutdown_then_exit() {
                 .iter()
                 .map(|m| m["method"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["initialize", "initialized", "shutdown", "exit"]
+            [
+                "initialize",
+                "initialized",
+                "workspace/didChangeConfiguration",
+                "shutdown",
+                "exit"
+            ]
         );
         assert!(root.path().join("exited").exists());
         assert!(server.connection().is_none());

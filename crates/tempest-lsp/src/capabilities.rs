@@ -11,6 +11,12 @@ pub struct ServerCapabilities {
     pub document_symbol: bool,
     pub workspace_symbol: bool,
     pub signature_help: Option<SignatureOptions>,
+    pub completion: Option<CompletionOptions>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompletionOptions {
+    pub trigger: Vec<char>,
+    pub resolve: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SignatureOptions {
@@ -45,6 +51,18 @@ impl ServerCapabilities {
                         .unwrap_or(Some(Vec::new()))?,
                 })
             });
+        let completion = value["completionProvider"].as_object().and_then(|options| {
+            Some(CompletionOptions {
+                trigger: options
+                    .get("triggerCharacters")
+                    .map(&characters)
+                    .unwrap_or(Some(Vec::new()))?,
+                resolve: options
+                    .get("resolveProvider")
+                    .map(Value::as_bool)
+                    .unwrap_or(Some(false))?,
+            })
+        });
         Self {
             hover: supported("hoverProvider"),
             definition: supported("definitionProvider"),
@@ -54,6 +72,7 @@ impl ServerCapabilities {
             document_symbol: supported("documentSymbolProvider"),
             workspace_symbol: supported("workspaceSymbolProvider"),
             signature_help,
+            completion,
         }
     }
 }
@@ -65,6 +84,17 @@ pub fn client() -> Value {
             "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1,2]}},
             "definition":{"linkSupport":true},
             "hover":{"contentFormat":["markdown","plaintext"]},
+            "completion":{
+                "completionItem":{
+                    "snippetSupport":true,
+                    "documentationFormat":["markdown","plaintext"],
+                    "deprecatedSupport":true,
+                    "tagSupport":{"valueSet":[1]},
+                    "labelDetailsSupport":true,
+                    "insertReplaceSupport":false
+                },
+                "contextSupport":true
+            },
             "signatureHelp":{
                 "signatureInformation":{
                     "documentationFormat":["markdown","plaintext"],
@@ -86,6 +116,46 @@ pub fn client() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_options_read_trigger_characters_and_resolve() {
+        assert_eq!(
+            ServerCapabilities::parse(&json!({"completionProvider":{
+                "triggerCharacters":[".","ế"],"resolveProvider":true
+            }}))
+            .completion,
+            Some(CompletionOptions {
+                trigger: vec!['.', 'ế'],
+                resolve: true
+            })
+        );
+    }
+    #[test]
+    fn a_missing_resolve_provider_reads_as_false() {
+        assert_eq!(
+            ServerCapabilities::parse(&json!({"completionProvider":{}})).completion,
+            Some(CompletionOptions::default())
+        );
+    }
+    #[test]
+    fn a_malformed_completion_capability_reads_as_absent() {
+        for value in [
+            json!(true),
+            json!(null),
+            json!([]),
+            json!(3),
+            json!({"triggerCharacters":null}),
+            json!({"triggerCharacters":["ab"]}),
+            json!({"triggerCharacters":[3]}),
+            json!({"resolveProvider":"true"}),
+        ] {
+            assert!(
+                ServerCapabilities::parse(&json!({"completionProvider":value}))
+                    .completion
+                    .is_none()
+            );
+        }
+    }
 
     #[test]
     fn client_advertises_both_diagnostic_tags() {

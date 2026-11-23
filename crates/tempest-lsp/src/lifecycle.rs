@@ -182,6 +182,12 @@ async fn handshake(
         }
     };
     router.notify("initialized", json!({})).await?;
+    router
+        .notify(
+            "workspace/didChangeConfiguration",
+            json!({"settings":{"completions":{"completeFunctionCalls":true}}}),
+        )
+        .await?;
     Ok((encoding, ServerCapabilities::parse(&result["capabilities"])))
 }
 struct Transport {
