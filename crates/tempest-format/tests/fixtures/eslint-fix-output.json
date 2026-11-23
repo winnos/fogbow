@@ -1,0 +1,68 @@
+[
+  {
+    "filePath": "/fixture/fixable.js",
+    "messages": [
+      {
+        "ruleId": "no-unused-vars",
+        "severity": 1,
+        "message": "'b' is assigned a value but never used.",
+        "line": 2,
+        "column": 7,
+        "messageId": "unusedVar",
+        "endLine": 2,
+        "endColumn": 8,
+        "suggestions": [
+          {
+            "messageId": "removeVar",
+            "data": {
+              "varName": "b"
+            },
+            "fix": {
+              "range": [
+                13,
+                25
+              ],
+              "text": ""
+            },
+            "desc": "Remove unused variable 'b'."
+          }
+        ]
+      }
+    ],
+    "suppressedMessages": [],
+    "errorCount": 0,
+    "fatalErrorCount": 0,
+    "warningCount": 1,
+    "fixableErrorCount": 0,
+    "fixableWarningCount": 0,
+    "output": "const a = 1;\nconst b = a;\n",
+    "usedDeprecatedRules": [
+      {
+        "ruleId": "semi",
+        "replacedBy": [
+          "@stylistic/semi"
+        ],
+        "info": {
+          "message": "Formatting rules are being moved out of ESLint core.",
+          "url": "https://eslint.org/blog/2023/10/deprecating-formatting-rules/",
+          "deprecatedSince": "8.53.0",
+          "availableUntil": "11.0.0",
+          "replacedBy": [
+            {
+              "message": "ESLint Stylistic now maintains deprecated stylistic core rules.",
+              "url": "https://eslint.style/guide/migration",
+              "plugin": {
+                "name": "@stylistic/eslint-plugin",
+                "url": "https://eslint.style"
+              },
+              "rule": {
+                "name": "semi",
+                "url": "https://eslint.style/rules/semi"
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+]

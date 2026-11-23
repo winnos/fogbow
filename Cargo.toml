@@ -6,6 +6,7 @@ members = [
     "crates/tempest-syntax",
     "crates/tempest-lsp",
     "crates/tempest-project",
+    "crates/tempest-format",
 ]
 resolver = "3"
 
@@ -30,3 +31,5 @@ proptest = "=1.7.0"
 unicode-segmentation = "=1.13.3"
 regex = "=1.13.1"
 tokio = { version = "=1.54.1", features = ["io-util", "rt", "sync", "time", "process"] }
+libc = "=0.2.191"
+tempfile = "=3.27.0"
