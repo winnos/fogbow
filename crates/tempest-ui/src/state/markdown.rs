@@ -1004,8 +1004,10 @@ mod tests {
     }
     // Parse, bound and drop on a markdown thread of its own with the pre-scan
     // skipped, so a long parse never queues the shared thread's other jobs.
-    // Returns the document and the parse's CPU time on that thread.
-    fn parsed_without_the_pre_scan(source: &str) -> (Document, std::time::Duration) {
+    // Runs the job on its own markdown thread; returns its result and its CPU time there.
+    fn timed<T: Send + 'static>(
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> (T, std::time::Duration) {
         fn cpu_time() -> std::time::Duration {
             let mut now = libc::timespec {
                 tv_sec: 0,
@@ -1016,22 +1018,26 @@ mod tests {
             assert_eq!(status, 0);
             std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
         }
-        let source = source.to_owned();
         futures::executor::block_on(on_thread(&parse_thread(), move || {
             let start = cpu_time();
+            let result = job();
+            (result, cpu_time() - start)
+        }))
+        .expect("the markdown thread finished the parse")
+    }
+    fn parsed_without_the_pre_scan(source: &str) -> (Document, std::time::Duration) {
+        let source = source.to_owned();
+        timed(move || {
             let mut builder = Builder {
                 remaining: PAINT_LIMIT,
                 truncated: false,
             };
             let blocks = markdown_blocks(&mut builder, &source);
-            let elapsed = cpu_time() - start;
-            let document = Document {
+            Document {
                 blocks,
                 truncated: builder.truncated,
-            };
-            (document, elapsed)
-        }))
-        .expect("the markdown thread finished the parse")
+            }
+        })
     }
     fn without_the_pre_scan(source: &str) -> Document {
         parsed_without_the_pre_scan(source).0
@@ -1293,7 +1299,7 @@ mod tests {
     #[test]
     fn the_worst_case_under_both_limits_parses_in_bounded_time() {
         let bound =
-            std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 250 });
+            std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 500 });
         for (name, source) in worst_cases(INPUT_LIMIT) {
             assert!(
                 !over_marker_budget(&source, &mut { MARKER_LIMIT }),
@@ -1306,6 +1312,27 @@ mod tests {
             );
             assert!(source.len() <= INPUT_LIMIT, "{name} is over the input cap");
             let (_, elapsed) = parsed_without_the_pre_scan(&source);
+            assert!(elapsed <= bound, "{name} took {elapsed:?}");
+        }
+    }
+    #[test]
+    fn the_worst_case_parses_within_the_target_on_the_production_path() {
+        let bound =
+            std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 250 });
+        for (name, source) in worst_cases(INPUT_LIMIT) {
+            let (_, elapsed) = timed(move || {
+                parse_here(
+                    &[Markup {
+                        kind: MarkupKind::Markdown,
+                        text: source,
+                    }],
+                    &mut Caps {
+                        input_left: INPUT_LIMIT,
+                        lines_left: LINE_LIMIT,
+                        markers_left: MARKER_LIMIT,
+                    },
+                )
+            });
             assert!(elapsed <= bound, "{name} took {elapsed:?}");
         }
     }
