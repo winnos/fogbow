@@ -17,11 +17,14 @@ impl Foundation {
         ticket: &Ticket,
         ranges: Vec<(std::ops::Range<usize>, tempest_lsp::highlight::Kind)>,
     ) -> bool {
-        if self.composition().is_some()
-            || !self
-                .signature_current()
-                .is_some_and(|current| self.usage.slot.accepts(ticket, &current))
+        if !self
+            .signature_current()
+            .is_some_and(|current| self.usage.slot.accepts(ticket, &current))
         {
+            return false;
+        }
+        if self.composition().is_some() {
+            self.usage.seen = None;
             return false;
         }
         let doc = self.documents.get_mut(ticket.document.unwrap()).unwrap();

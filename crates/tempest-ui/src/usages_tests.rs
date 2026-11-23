@@ -336,6 +336,36 @@ fn undo_shifts_the_marks_back(cx: &mut TestAppContext) {
     h.shutdown();
 }
 #[gpui::test]
+fn cancelling_composition_retries_an_answer_rejected_while_marked(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "x foo foo", true);
+    h.mode("hold");
+    h.caret(3);
+    h.owner
+        .update(&mut h.v, |v, _| v.usage.due = Some(Duration::ZERO));
+    h.frame();
+    let ticket = h.owner.update(&mut h.v, |v, _| {
+        assert!(v.usage_request.is_some());
+        v.usage.slot.begin(&v.signature_current().unwrap())
+    });
+    h.compose("ế");
+    h.owner.update(&mut h.v, |v, _| {
+        assert!(!v.accept_usages(&ticket, vec![(2..5, Kind::Read)]));
+        v.usage_request = None;
+    });
+    h.mode("normal");
+    let before = h.requests();
+    h.owner.update(&mut h.v, |v, _| v.clear_composition());
+    h.settle();
+    assert_eq!(h.text(), "x foo foo");
+    assert_eq!(
+        h.requests(),
+        before + 1,
+        "cancelled composition did not re-arm usages"
+    );
+    assert_eq!(h.marks().len(), 2);
+    h.shutdown();
+}
+#[gpui::test]
 fn no_request_during_a_composition(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "x foo foo", true);
     h.caret(0);
