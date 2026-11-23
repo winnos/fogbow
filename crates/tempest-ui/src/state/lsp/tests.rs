@@ -21,6 +21,8 @@ pub(crate) struct Fixture {
 // queued parallel tests behind each other until their readiness waits ran out.
 // Every fixture links this one launcher instead, so only its first run is
 // checked, and the launcher runs the fixture's script through the interpreter.
+// The path names the test process, so a concurrent run from another checkout
+// never rewrites the launcher under this one.
 fn launcher() -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     static LAUNCHER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -28,7 +30,10 @@ fn launcher() -> PathBuf {
         .get_or_init(|| {
             const SOURCE: &str =
                 "#!/bin/sh\nexec /usr/bin/python3 \"${PATH%%:*}/fake-server.py\" \"$@\"\n";
-            let path = std::env::temp_dir().join("tempest-fake-server-launcher");
+            let path = std::env::temp_dir().join(format!(
+                "tempest-fake-server-launcher-{}",
+                std::process::id()
+            ));
             let current = std::fs::metadata(&path)
                 .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
                 && std::fs::read_to_string(&path).is_ok_and(|text| text == SOURCE);
@@ -96,6 +101,14 @@ fn state_event(state: State) -> Event {
         state,
         connection: None,
     }
+}
+#[test]
+fn the_fake_server_launcher_belongs_to_this_test_process() {
+    let name = launcher().file_name().unwrap().to_owned();
+    assert_eq!(
+        name.to_str(),
+        Some(format!("tempest-fake-server-launcher-{}", std::process::id()).as_str())
+    );
 }
 #[test]
 fn status_text_for_each_server_state() {
