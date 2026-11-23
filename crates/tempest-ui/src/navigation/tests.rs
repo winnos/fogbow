@@ -914,3 +914,183 @@ fn cmd_f12_and_shift_cmd_f12_are_bound() {
         "shift-cmd-f12"
     );
 }
+
+fn target_list(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, VisualTestContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    owner.update(&mut v, |view, _| {
+        view.project_root = Some(std::fs::canonicalize(&fixture.root).unwrap())
+    });
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    response(
+        &fixture,
+        json!([
+            location_value(&fixture, "b.ts", 0, 6),
+            location_value(&fixture, "a.ts", 1, 6)
+        ]),
+    );
+    wait(&owner, &mut v, |view| {
+        view.popup.is_some() && !view.definition_pending()
+    });
+    v.update(|window, app| window.simulate_next_frame(app));
+    v.run_until_parked();
+    (fixture, owner, v)
+}
+pub(crate) fn symbol_row_setup(
+    cx: &mut TestAppContext,
+) -> (Fixture, Entity<Foundation>, VisualTestContext) {
+    location_setup(cx)
+}
+#[gpui::test]
+fn two_implementation_targets_open_a_list_and_enter_jumps_to_the_selected_one(
+    cx: &mut TestAppContext,
+) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    assert_eq!(
+        owner.read_with(&v, |view, _| view.documents.active().unwrap().name()),
+        "a.ts"
+    );
+    v.simulate_keystrokes("enter");
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert_eq!(
+        owner.read_with(&v, |view, _| view.documents.active().unwrap().name()),
+        "b.ts"
+    );
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn typing_filters_the_targets_by_path(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    v.simulate_input("a.ts");
+    owner.read_with(&v, |view, _| {
+        let p = &view.popup.as_ref().unwrap().state;
+        assert_eq!(p.filtered.len(), 1);
+        assert!(p.items[p.filtered[0].index].text.starts_with("a.ts:"));
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn escape_closes_the_list_and_changes_nothing(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    let before = owner.read_with(&v, |view, _| {
+        view.documents.active().unwrap().selections.clone()
+    });
+    v.simulate_keystrokes("escape");
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.documents.active().unwrap().selections, before);
+        assert!(!view.action_context().can_go_back);
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn the_list_does_not_open_when_the_caret_moved_before_the_reply(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    LOCATION_HOLD.with(|hold| hold.set(true));
+    LOCATION_ARRIVED.with(|arrived| arrived.set(false));
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    response(
+        &fixture,
+        json!([
+            location_value(&fixture, "a.ts", 0, 6),
+            location_value(&fixture, "b.ts", 0, 6)
+        ]),
+    );
+    wait(&owner, &mut v, |_| {
+        LOCATION_ARRIVED.with(|arrived| arrived.get())
+    });
+    owner.update(&mut v, |view, cx| view.select_at(8, false, false, cx));
+    LOCATION_HOLD.with(|hold| hold.set(false));
+    v.executor().advance_clock(Duration::from_millis(1));
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert!(owner.read_with(&v, |view, _| view.popup.is_none()));
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn accepting_a_target_records_a_back_entry_and_notifies_the_platform_once(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    crate::language::SELECTION_NOTIFICATIONS.with(|n| n.set(0));
+    v.simulate_keystrokes("enter");
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    assert!(owner.read_with(&v, |view, _| view.action_context().can_go_back));
+    assert_eq!(
+        crate::language::SELECTION_NOTIFICATIONS.with(|n| n.get()),
+        1
+    );
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn duplicate_targets_are_one_row(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    let a = location_value(&fixture, "a.ts", 0, 6);
+    let b = location_value(&fixture, "b.ts", 0, 6);
+    response(&fixture, json!([a, a, b]));
+    wait(&owner, &mut v, |view| {
+        !view.definition_pending() && view.popup.is_some()
+    });
+    assert_eq!(
+        owner.read_with(&v, |view, _| view.popup.as_ref().unwrap().state.items.len()),
+        2
+    );
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn go_to_definition_still_uses_the_first_target(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = setup(cx);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_definition(cx)));
+    requested(&fixture, &mut v, 1);
+    response(
+        &fixture,
+        json!([
+            location_value(&fixture, "b.ts", 0, 6),
+            location_value(&fixture, "a.ts", 1, 6)
+        ]),
+    );
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.documents.active().unwrap().name(), "b.ts");
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn a_target_row_shows_the_line_text_only_for_open_documents(cx: &mut TestAppContext) {
+    let (_fixture, owner, mut v) = target_list(cx);
+    owner.read_with(&v, |view, _| {
+        let rows = &view.popup.as_ref().unwrap().symbols.as_ref().unwrap().rows;
+        assert!(rows[0].secondary.is_empty());
+        assert_eq!(rows[1].secondary, "😀const n = 1;");
+    });
+    shutdown(&owner, &mut v);
+}
+#[gpui::test]
+fn building_the_list_reads_no_file(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    let path = fixture.root.join("b.ts");
+    let key = tempest_project::DocumentKey::new(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    owner.update(&mut v, |view, _| {
+        let origin = view.navigation.checkpoint(&view.documents, 1);
+        let target = DefinitionTarget {
+            key,
+            position: tempest_lsp::sync::Position {
+                line: 0,
+                character: 0,
+            },
+            encoding: tempest_lsp::lifecycle::Encoding::Utf16,
+        };
+        let root = target.key.path().parent().unwrap().to_owned();
+        let symbols = crate::state::symbols::SymbolSession::targets(
+            vec![target],
+            origin,
+            &view.documents,
+            &root,
+        );
+        assert_eq!(symbols.rows[0].name, "b.ts:1");
+        assert!(symbols.rows[0].secondary.is_empty());
+    });
+    shutdown(&owner, &mut v);
+}

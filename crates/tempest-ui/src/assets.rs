@@ -71,6 +71,16 @@ icons!(
     "square-terminal",
     "triangle-exclamation-point",
     "x",
+    "symbol-class",
+    "symbol-interface",
+    "symbol-enum",
+    "symbol-type",
+    "symbol-module",
+    "symbol-function",
+    "symbol-method",
+    "symbol-property",
+    "symbol-variable",
+    "symbol-constant",
 );
 
 pub struct Assets;
@@ -97,7 +107,7 @@ mod tests {
 
     #[test]
     fn every_icon_name_in_the_registry_has_an_embedded_svg() {
-        assert_eq!(ICON_NAMES.len(), 39);
+        assert_eq!(ICON_NAMES.len(), 49);
         for name in ICON_NAMES {
             let path = format!("icons/{name}.svg");
             let data = Assets.load(&path).unwrap().unwrap();

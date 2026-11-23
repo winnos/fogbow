@@ -7,7 +7,7 @@ use crate::{
         navigation::Request,
     },
 };
-use gpui::Context;
+use gpui::{AppContext, Context};
 
 #[derive(Default)]
 pub(crate) enum DefinitionScene {
@@ -262,7 +262,37 @@ impl Foundation {
             }
             let target = match outcome {
                 Some(Ok(Ok(crate::state::lsp::Answer::Locations(targets)))) => {
-                    targets.into_iter().next()
+                    if targets.len() > 1 {
+                        let request = request.clone();
+                        let _ = this.update(cx, |this, cx| {
+                            let symbols = crate::state::symbols::SymbolSession::targets(
+                                targets,
+                                request,
+                                &this.documents,
+                                this.project_root
+                                    .as_deref()
+                                    .unwrap_or(std::path::Path::new("")),
+                            );
+                            let owner = cx.entity().downgrade();
+                            cx.defer(move |cx| {
+                                let mut symbols = Some(symbols);
+                                for handle in cx.windows() {
+                                    let _ = cx.update_window(handle, |_, window, cx| {
+                                        let _ = owner.update(cx, |this, cx| {
+                                            if this.focus_handle.is_focused(window)
+                                                && let Some(symbols) = symbols.take()
+                                            {
+                                                this.open_target_list(symbols, window, cx);
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                        });
+                        None
+                    } else {
+                        targets.into_iter().next()
+                    }
                 }
                 None => None,
                 _ => {
@@ -337,7 +367,7 @@ impl Foundation {
     pub fn definition_pending(&self) -> bool {
         self.definition_pending != 0
     }
-    fn definition_current(&self, request: &Request) -> bool {
+    pub(crate) fn definition_current(&self, request: &Request) -> bool {
         self.dialog.is_none()
             && self.menu.is_none()
             && self.navigation.current(
@@ -390,6 +420,54 @@ impl Foundation {
         self.close_signature();
         self.notify_selection_changed(cx);
     }
+    pub(crate) fn navigate_symbol_target(
+        &mut self,
+        request: Request,
+        target: DefinitionTarget,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.definition_current(&request) {
+            return;
+        }
+        self.flush_pending_command(cx);
+        if self
+            .documents
+            .tabs
+            .iter()
+            .any(|doc| doc.key() == Some(&target.key))
+        {
+            self.finish_location(&request, &target, None, cx);
+            return;
+        }
+        let root = self.project_root.clone();
+        self.definition_pending += 1;
+        cx.spawn(async move |this, cx| {
+            let path = target.key.path().to_owned();
+            let opened = cx
+                .background_executor()
+                .spawn(async move { crate::document_view::read_document(path, root) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.definition_current(&request) {
+                    match opened {
+                        Ok((opened, config)) => {
+                            this.finish_location(&request, &target, Some(opened), cx);
+                            this.documents.configure_open(&target.key, config);
+                        }
+                        Err(error) => {
+                            this.dialog = Some(crate::state::dialog::Dialog::notice(
+                                "Could not open definition".into(),
+                                error.to_string(),
+                            ));
+                        }
+                    }
+                }
+                this.definition_pending -= 1;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     pub(crate) fn place_navigation(
         &mut self,
         id: crate::state::documents::DocumentId,
@@ -416,7 +494,7 @@ impl Foundation {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 thread_local! { static LOCATION_FAILURES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }

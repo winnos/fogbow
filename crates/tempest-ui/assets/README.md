@@ -48,3 +48,13 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/find-word.svg | Drawn for this project; design/pr4/build_mock.py GLYPHS | 1 | 3c80f3738e445cbb86b88fc13eb915f091dd8102b40c9f1fc1c618e6c6e37362 | MIT OR Apache-2.0; approved 24-unit outline |
 | icons/find-regex.svg | Drawn for this project; design/pr4/build_mock.py GLYPHS | 1 | 7a5cf2703a1fbeeef9f35688da692bb848fceebb672cbd94bfbb778bc1a007cf | MIT OR Apache-2.0; approved 24-unit outline |
 | icons/find-scope.svg | Drawn for this project; design/pr4/build_mock.py GLYPHS | 1 | 146b7badcfe7f169cdff3497f32ebe4d60970477d33250bb41633ab76f94eb8f | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-class.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | 9dd5703ab575b5acc471a33a46adc05aa4be1ab27bb4f932fabcf511abd02f0b | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-interface.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | c12210c4b9c40a1fd462893ca163084e9413b3605923aab5725d97ffecd068d0 | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-enum.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | 5dbf3a8a509fa1415bd699c6ff31776d4985206cf64d5ba5989cbbb0d889aaf9 | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-type.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | 7c0893df58407a560ad49f96d609aa046027bc1d8f64910ea59d8ba102d67b99 | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-module.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | 7060715051f88850714d348906da4f1dd9a497f5f29537a82ded98d11a39186f | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-function.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | b13051cfd37200b373e6387da039becfbaa9a80ff1b5d40226e5793462cbeb82 | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-method.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | d51d5a7136c544b4e1e47e31510ab1414443b37d3ad0d459adb52a67a65a5124 | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-property.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | 698f9df1036fc63f51f2c9f06cb2426f91b5e6921e7dfcc424bc7cb0f87c87a7 | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-variable.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | 5d26b7f440b525e09dd082bc68618ce58547a09cf187f96551345ec62c5011cb | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-constant.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | 0a15a4ec15017c658d98a58b0ae55645389ddc505a01ad0fcdcf4491f621b0b9 | MIT OR Apache-2.0; approved 24-unit outline |

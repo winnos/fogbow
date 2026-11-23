@@ -57,3 +57,5 @@ pub mod brackets;
 pub mod pairs;
 
 pub mod indent;
+
+pub mod symbols;

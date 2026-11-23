@@ -31,6 +31,7 @@ pub(crate) struct Session {
     pub actions: Vec<ActionId>,
     pub files: Option<FileSession>,
     pub tabs: Option<TabSession>,
+    pub symbols: Option<crate::state::symbols::SymbolSession>,
     scroll: UniformListScrollHandle,
     pub(crate) query_scroll: Cell<f32>,
     pub query_dragging: bool,
@@ -54,6 +55,57 @@ impl Drop for FileSession {
     }
 }
 impl Foundation {
+    pub(crate) fn open_target_list(
+        &mut self,
+        mut symbols: crate::state::symbols::SymbolSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.definition_current(&symbols.origin) {
+            return;
+        }
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+        let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+        let state = Popup::new(
+            symbols
+                .rows
+                .iter()
+                .map(|row| Item {
+                    text: row.name.clone(),
+                    enabled: true,
+                })
+                .collect(),
+            max,
+        );
+        self.begin_popup(true, window, cx);
+        self.close_signature();
+        symbols.ticket = Some(symbols.slot.begin(&self.symbol_target_current()));
+        self.popup = Some(Session {
+            state,
+            actions: Vec::new(),
+            files: None,
+            tabs: None,
+            symbols: Some(symbols),
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+            query_dragging: false,
+        });
+        cx.notify();
+    }
+    fn symbol_target_current(&self) -> crate::state::requests::Current {
+        let doc = self.documents.active();
+        crate::state::requests::Current {
+            session: self.lsp_epoch,
+            generation: self.lsp_status.connection.as_ref().map(|c| c.generation),
+            document: doc.map(|d| d.id),
+            version: doc.map_or(0, |d| d.version),
+            anchor: doc.map_or(crate::state::requests::Anchor::None, |d| {
+                crate::state::requests::Anchor::Selections(d.selections.clone())
+            }),
+        }
+    }
     pub(crate) fn query_pointer(
         &mut self,
         position: Point<Pixels>,
@@ -97,6 +149,7 @@ impl Foundation {
             state,
             actions,
             tabs: None,
+            symbols: None,
             files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
@@ -164,6 +217,7 @@ impl Foundation {
             state,
             actions: Vec::new(),
             files: None,
+            symbols: None,
             tabs: Some(TabSession {
                 ids,
                 control_held: window.modifiers().control,
@@ -216,6 +270,7 @@ impl Foundation {
             state: index.initial.clone(),
             actions: Vec::new(),
             tabs: None,
+            symbols: None,
             files: Some(FileSession {
                 recent: true,
                 root,
@@ -240,6 +295,7 @@ impl Foundation {
             state: Popup::input_only(),
             actions: Vec::new(),
             tabs: None,
+            symbols: None,
             files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
@@ -313,6 +369,7 @@ impl Foundation {
             state,
             actions: Vec::new(),
             tabs: None,
+            symbols: None,
             files: Some(FileSession {
                 recent: false,
                 root: root.clone(),
@@ -546,7 +603,18 @@ impl Foundation {
             Effect::Close => self.close_popup(window, cx),
             Effect::Accept(index) => {
                 let popup = self.popup.as_ref().unwrap();
-                if let Some(tabs) = &popup.tabs {
+                if let Some(symbols) = &popup.symbols {
+                    if symbols.ticket.as_ref().is_none_or(|ticket| {
+                        !symbols.slot.accepts(ticket, &self.symbol_target_current())
+                    }) {
+                        return;
+                    }
+                    let target = symbols.rows[index].target.clone();
+                    let generation = symbols.origin.generation;
+                    self.close_popup(window, cx);
+                    let origin = self.navigation.checkpoint(&self.documents, generation);
+                    self.navigate_symbol_target(origin, target, cx);
+                } else if let Some(tabs) = &popup.tabs {
                     let id = tabs.ids[index];
                     self.close_popup(window, cx);
                     self.switch_document(id, window, cx);
@@ -614,19 +682,27 @@ impl Foundation {
             } else {
                 c.text_disabled
             }))
-            .child(if let Some(path) = path {
-                file_label(
-                    &item.text,
-                    &path,
-                    &matched.matched.positions,
-                    selected,
-                    tab.is_some_and(|doc| doc.read_only_reason.is_some()),
-                    a,
-                )
-            } else {
-                highlight(&item.text, &matched.matched.positions, item.enabled, a)
-                    .into_any_element()
-            })
+            .child(
+                if let Some(symbol) = popup
+                    .symbols
+                    .as_ref()
+                    .and_then(|symbols| symbols.rows.get(matched.index))
+                {
+                    symbol_label(symbol, &matched.matched.positions, a)
+                } else if let Some(path) = path {
+                    file_label(
+                        &item.text,
+                        &path,
+                        &matched.matched.positions,
+                        selected,
+                        tab.is_some_and(|doc| doc.read_only_reason.is_some()),
+                        a,
+                    )
+                } else {
+                    highlight(&item.text, &matched.matched.positions, item.enabled, a)
+                        .into_any_element()
+                },
+            )
             .children(shortcut.map(|text| {
                 let selector = format!("picker-shortcut-{text}");
                 div()
@@ -896,6 +972,70 @@ impl Foundation {
                 .into_any_element(),
         )
     }
+}
+fn symbol_label(
+    row: &crate::state::symbols::Row,
+    positions: &[std::ops::Range<usize>],
+    a: &ThemeAdapter,
+) -> AnyElement {
+    use crate::state::symbols::{Ink, glyph};
+    let c = &a.theme.color;
+    let s = &a.scales;
+    let (icon, tint) = row.kind.map_or(("icons/file-code.svg", c.file_ts), |kind| {
+        let (icon, ink) = glyph(kind);
+        (
+            icon,
+            match ink {
+                Ink::Type => a.theme.syntax.color_for("type"),
+                Ink::Keyword => a.theme.syntax.color_for("keyword"),
+                Ink::Function => a.theme.syntax.color_for("function"),
+                Ink::Property => a.theme.syntax.color_for("property"),
+                Ink::Constant => a.theme.syntax.color_for("constant"),
+                Ink::Variable => a.theme.syntax.color_for("variable"),
+            },
+        )
+    });
+    div()
+        .flex_1()
+        .min_w(length(s.space.step_0))
+        .flex()
+        .items_center()
+        .pl(length(row.depth as f32 * s.metric.tree_indent))
+        .gap(length(s.space.step_1_5))
+        .child(
+            div()
+                .debug_selector(move || format!("symbol-glyph-{icon}"))
+                .flex_shrink_0()
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(length(s.metric.icon_md))
+                        .text_color(color(tint)),
+                ),
+        )
+        .child(
+            div()
+                .debug_selector(|| "symbol-name".into())
+                .child(highlight(&row.name, positions, true, a)),
+        )
+        .child(
+            div()
+                .debug_selector(|| "symbol-secondary".into())
+                .min_w(length(s.space.step_0))
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(length(if row.kind.is_some() {
+                    s.typography.ui_sm.size
+                } else {
+                    s.typography.code_sm.size
+                }))
+                .text_color(color(c.text_muted))
+                .when(row.kind.is_none(), |el| {
+                    el.font_family(a.scales.font.code.family.clone())
+                })
+                .child(row.secondary.clone()),
+        )
+        .into_any_element()
 }
 fn file_label(
     text: &str,

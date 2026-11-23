@@ -21,6 +21,100 @@ fn palette(v: &mut VisualTestContext) {
     v.simulate_keystrokes("cmd-shift-p");
     v.run_until_parked();
 }
+
+#[test]
+fn every_lsp_symbol_kind_maps_to_a_glyph_and_an_ink() {
+    use crate::state::symbols::{Ink::*, glyph};
+    let expected = [
+        ("module", Keyword),
+        ("module", Keyword),
+        ("module", Keyword),
+        ("module", Keyword),
+        ("class", Type),
+        ("method", Function),
+        ("property", Property),
+        ("property", Property),
+        ("method", Function),
+        ("enum", Type),
+        ("interface", Type),
+        ("function", Function),
+        ("variable", Variable),
+        ("constant", Constant),
+        ("variable", Variable),
+        ("variable", Variable),
+        ("variable", Variable),
+        ("variable", Variable),
+        ("variable", Variable),
+        ("variable", Variable),
+        ("variable", Variable),
+        ("constant", Constant),
+        ("type", Type),
+        ("variable", Variable),
+        ("variable", Variable),
+        ("type", Type),
+    ];
+    for (index, (name, ink)) in expected.iter().enumerate() {
+        assert_eq!(
+            glyph(index as u32 + 1),
+            (format!("icons/symbol-{name}.svg").as_str(), *ink)
+        );
+    }
+    assert_eq!(glyph(999), ("icons/symbol-variable.svg", Variable));
+}
+#[gpui::test]
+fn a_symbol_row_paints_its_kind_glyph_name_and_secondary_text(cx: &mut TestAppContext) {
+    use crate::state::symbols::{Row, SymbolList, SymbolSession};
+    let (_fixture, owner, mut v) = crate::navigation::tests::symbol_row_setup(cx);
+    for appearance in [
+        crate::state::theme::Appearance::Dark,
+        crate::state::theme::Appearance::Light,
+    ] {
+        v.update(|window, app| {
+            app.set_global(crate::theme_adapter::ThemeAdapter::new(appearance));
+            owner.update(app, |view, cx| {
+                let origin = view.navigation.checkpoint(&view.documents, 1);
+                let target = crate::state::lsp::DefinitionTarget {
+                    key: view.documents.active().unwrap().key().unwrap().clone(),
+                    position: tempest_lsp::sync::Position {
+                        line: 0,
+                        character: 0,
+                    },
+                    encoding: tempest_lsp::lifecycle::Encoding::Utf16,
+                };
+                view.open_target_list(
+                    SymbolSession {
+                        kind: SymbolList::Targets,
+                        origin,
+                        slot: Default::default(),
+                        ticket: None,
+                        rows: vec![Row {
+                            name: "Widget".into(),
+                            secondary: "module · src/widget.ts:1".into(),
+                            kind: Some(5),
+                            depth: 0,
+                            target,
+                        }],
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        v.run_until_parked();
+        assert!(v.debug_bounds("picker-row-0").is_some());
+        assert!(
+            v.debug_bounds("symbol-glyph-icons/symbol-class.svg")
+                .is_some()
+        );
+        assert!(v.debug_bounds("symbol-name").unwrap().size.width > gpui::Pixels::default());
+        assert!(v.debug_bounds("symbol-secondary").unwrap().size.width > gpui::Pixels::default());
+        v.simulate_keystrokes("escape");
+    }
+    let session = owner
+        .update(&mut v, |view, _| view.take_language_server_for_shutdown())
+        .unwrap();
+    crate::state::lsp::tests::runtime().block_on(session.shutdown());
+}
 #[gpui::test]
 fn palette_opens_filters_and_runs_toggle_project(cx: &mut TestAppContext) {
     let (_temp, owner, mut v) = setup(cx, b"original");
