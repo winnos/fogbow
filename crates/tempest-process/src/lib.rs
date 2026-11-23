@@ -12,7 +12,7 @@ mod unix;
 use std::{ffi::OsString, fmt, io, path::PathBuf, process::Command};
 
 pub use collect::{Collected, Limits, Termination, collect};
-pub use path::find_executable;
+pub use path::{find_executable, find_executable_in};
 #[cfg(unix)]
 pub use stream::{Event, ExitStatus, Killer, Running, spawn};
 

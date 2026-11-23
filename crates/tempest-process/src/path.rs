@@ -1,10 +1,19 @@
-use std::{env, ffi::OsStr, path::PathBuf};
+use std::{
+    env,
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
 
 /// Find the first executable regular file named `name` in the supplied PATH.
 /// The absolute path retains the executable name and any symlink components.
 pub fn find_executable(name: &OsStr, path_env: &OsStr) -> Option<PathBuf> {
-    env::split_paths(path_env).find_map(|directory| {
-        let path = directory.join(name);
+    find_executable_in(name, path_env, Path::new(""))
+}
+
+/// Find an executable, resolving relative PATH entries against `directory`.
+pub fn find_executable_in(name: &OsStr, path_env: &OsStr, directory: &Path) -> Option<PathBuf> {
+    env::split_paths(path_env).find_map(|entry| {
+        let path = directory.join(entry).join(name);
         let metadata = path.metadata().ok()?;
         if !metadata.is_file() {
             return None;

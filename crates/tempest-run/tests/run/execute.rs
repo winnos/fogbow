@@ -155,6 +155,25 @@ fn resolves_the_detected_manager_and_passes_argv_cwd_and_path() {
 }
 
 #[test]
+fn resolves_relative_manager_path_entries_from_the_package_directory() {
+    let mut fixture = Fixture::new(r#"{"scripts":{"build":"echo ran"}}"#);
+    fixture.approve();
+    fixture.path = env::join_paths(["../../bin", "/usr/bin", "/bin"]).unwrap();
+    let running = run_script(&fixture.request("build"), &fixture.trust).unwrap();
+    let (stdout, _, status) = until_exit(&running);
+    assert_eq!(status, ExitStatus::Code(0));
+    assert!(
+        stdout
+            .split(|&byte| byte == b'\n')
+            .any(|line| line == b"ran")
+    );
+    assert_eq!(
+        fs::read(fixture.package.join("manager.path")).unwrap(),
+        fixture.path.as_encoded_bytes()
+    );
+}
+
+#[test]
 fn rejects_untrusted_projects_before_resolving_or_launching_the_manager() {
     let fixture = Fixture::new(r#"{"scripts":{"build":"touch script.ran"}}"#);
     let result = run_script(&fixture.request("build"), &fixture.trust);

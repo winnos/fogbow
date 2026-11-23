@@ -1,6 +1,6 @@
 use std::{ffi::OsStr, fmt, path::Path};
 
-use tempest_process::{ProcessError, Running, Spec, find_executable, spawn};
+use tempest_process::{ProcessError, Running, Spec, find_executable_in, spawn};
 use tempest_project::TrustStore;
 
 use crate::{
@@ -76,7 +76,7 @@ pub fn run_script(request: &RunRequest<'_>, trust: &TrustStore) -> Result<Runnin
     }
     let manager = detect_within_project(&package_dir, &project_root);
     let (program, args) = command_line(manager, request.script).ok_or(RunError::UnknownScript)?;
-    let program = find_executable(OsStr::new(program), request.path_env)
+    let program = find_executable_in(OsStr::new(program), request.path_env, &package_dir)
         .ok_or(RunError::ManagerNotFound(manager))?;
     let spec = Spec {
         program,
