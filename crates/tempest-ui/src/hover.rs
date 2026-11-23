@@ -695,10 +695,15 @@ impl Foundation {
             })
             .collect();
         let urls: Vec<String> = links.into_iter().map(|(_, _, url)| url).collect();
-        // The text reports a click for any button. The release reaches this capture
-        // listener before the text's click, so only a left click opens a link.
+        // The text records a press for any button. Only let left presses reach it,
+        // and check the release before its same-link click handler runs.
         let left = std::rc::Rc::new(std::cell::Cell::new(false));
         element
+            .capture_any_mouse_down(|event, _, cx| {
+                if event.button != MouseButton::Left {
+                    cx.stop_propagation();
+                }
+            })
             .capture_any_mouse_up({
                 let left = left.clone();
                 move |event, _, _| left.set(event.button == MouseButton::Left)

@@ -1141,6 +1141,66 @@ fn a_right_click_on_a_signature_link_does_not_open_it(cx: &mut TestAppContext) {
     h.shutdown();
 }
 #[gpui::test]
+fn a_signature_link_requires_a_left_press_and_a_left_release(cx: &mut TestAppContext) {
+    use crate::hover::OPENED_LINKS;
+    use gpui::{Modifiers, MouseButton, point};
+    let mut h = Harness::new(cx, "f()", true);
+    h.open();
+    let documentation = futures::executor::block_on(crate::state::markdown::parse(vec![
+        tempest_lsp::hover::Markup {
+            kind: tempest_lsp::hover::MarkupKind::Markdown,
+            text: "[safe](https://example.test) [other](https://example.test/other)".into(),
+        },
+    ]));
+    h.owner.update(&mut h.v, |view, cx| {
+        let showing = view.signature.showing.as_mut().unwrap();
+        showing.parameter = Default::default();
+        showing.documentation = documentation;
+        cx.notify();
+    });
+    h.frame();
+    let link = h
+        .owner
+        .read_with(&h.v, |view, _| view.tooltips.bounds_for("signature-link-0"))
+        .unwrap();
+    let link = point(
+        length(link.x + link.width / 2.),
+        length(link.y + link.height / 2.),
+    );
+    let other = h
+        .owner
+        .read_with(&h.v, |view, _| view.tooltips.bounds_for("signature-link-3"))
+        .unwrap();
+    let other = point(
+        length(other.x + other.width / 2.),
+        length(other.y + other.height / 2.),
+    );
+    h.v.simulate_mouse_move(link, None, Modifiers::default());
+    for (press, release, end, opens) in [
+        (MouseButton::Right, MouseButton::Left, link, false),
+        (MouseButton::Left, MouseButton::Right, link, false),
+        (MouseButton::Left, MouseButton::Left, other, false),
+        (MouseButton::Left, MouseButton::Left, link, true),
+    ] {
+        OPENED_LINKS.with(|links| links.borrow_mut().clear());
+        h.v.simulate_mouse_down(link, press, Modifiers::default());
+        h.v.simulate_mouse_up(end, release, Modifiers::default());
+        OPENED_LINKS.with(|links| {
+            let expected = if opens {
+                vec!["https://example.test"]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                *links.borrow(),
+                expected,
+                "{press:?} press + {release:?} release"
+            );
+        });
+    }
+    h.shutdown();
+}
+#[gpui::test]
 fn a_long_bold_run_in_signature_documentation_wraps_inside_its_paragraph(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "f()", true);
     h.open();

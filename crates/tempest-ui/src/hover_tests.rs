@@ -1767,6 +1767,40 @@ fn a_right_click_on_a_link_does_not_open_it(cx: &mut TestAppContext) {
     h.shutdown();
 }
 #[gpui::test]
+fn a_link_requires_a_left_press_and_a_left_release(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model(
+        "[safe](https://example.test) [other](https://example.test/other)",
+        false,
+    );
+    let link = h.link("hover-link-0");
+    let other = h.link("hover-link-3");
+    h.v.simulate_mouse_move(link, None, Modifiers::default());
+    for (press, release, end, opens) in [
+        (MouseButton::Right, MouseButton::Left, link, false),
+        (MouseButton::Left, MouseButton::Right, link, false),
+        (MouseButton::Left, MouseButton::Left, other, false),
+        (MouseButton::Left, MouseButton::Left, link, true),
+    ] {
+        OPENED_LINKS.with(|links| links.borrow_mut().clear());
+        h.v.simulate_mouse_down(link, press, Modifiers::default());
+        h.v.simulate_mouse_up(end, release, Modifiers::default());
+        OPENED_LINKS.with(|links| {
+            let expected = if opens {
+                vec!["https://example.test"]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                *links.borrow(),
+                expected,
+                "{press:?} press + {release:?} release"
+            );
+        });
+    }
+    h.shutdown();
+}
+#[gpui::test]
 fn resting_on_the_second_line_of_a_wrapped_link_shows_its_url(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "word other", true);
     h.model(
