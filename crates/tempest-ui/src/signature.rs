@@ -231,23 +231,13 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let showing = self.signature.showing.as_ref()?;
-        let doc = self.documents.active()?;
-        let (buffer, selection) = self.visible_snapshot()?;
-        let (_, area) = self.input.bounds.filter(|(id, _)| *id == doc.id)?;
+        let (_, selection) = self.visible_snapshot()?;
         let byte = selection.selections[0].head;
-        let offset = buffer.byte_to_utf16_offset(byte);
-        let bounds = self.input_range_bounds(offset..offset, area, window, cx)?;
-        let anchor = crate::state::tooltip::Rect {
-            x: bounds.origin.x.into(),
-            y: bounds.origin.y.into(),
-            width: bounds.size.width.into(),
-            height: bounds.size.height.into(),
-        };
+        let (anchor, area) = self.caret_anchor_rect(byte, window, cx)?;
         let signature = &showing.help.signatures[showing.help.active_signature];
         let layout = &showing.label;
         let range = &layout.active;
         let s = &a.scales;
-        let area = self.hover_editor_area()?;
         let room = [
             crate::state::anchored::Side::Above,
             crate::state::anchored::Side::Below,

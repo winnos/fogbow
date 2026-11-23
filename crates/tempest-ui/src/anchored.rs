@@ -9,6 +9,30 @@ use crate::{
 use gpui::{prelude::*, *};
 use std::{cell::Cell, rc::Rc};
 
+impl crate::foundation::Foundation {
+    pub(crate) fn caret_anchor_rect(
+        &self,
+        byte: usize,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(Rect, Rect)> {
+        let doc = self.documents.active()?;
+        let (buffer, _) = self.visible_snapshot()?;
+        let (_, bounds) = self.input.bounds.filter(|(id, _)| *id == doc.id)?;
+        let offset = buffer.byte_to_utf16_offset(byte);
+        let bounds = self.input_range_bounds(offset..offset, bounds, window, cx)?;
+        Some((
+            Rect {
+                x: bounds.origin.x.into(),
+                y: bounds.origin.y.into(),
+                width: bounds.size.width.into(),
+                height: bounds.size.height.into(),
+            },
+            self.hover_editor_area()?,
+        ))
+    }
+}
+
 pub struct AnchoredLayer {
     pub anchor: Rect,
     pub area: Rect,
@@ -161,6 +185,72 @@ mod tests {
         Context, IntoElement, Render, TestAppContext, VisualTestContext, Window, div, prelude::*,
     };
     use std::{cell::Cell, rc::Rc};
+
+    #[gpui::test]
+    fn caret_anchor_rect_is_the_signature_anchor(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler;
+        let (_temp, owner, mut v) =
+            crate::input::tests::setup(cx, format!("😀ab\n{}", "word\n".repeat(100)).as_bytes());
+        // First exercise the registered platform input handler, then its marked-text half.
+        v.simulate_input("x");
+        assert!(crate::input::tests::state(&owner, &v).0.starts_with('x'));
+        for scene in [
+            "fixed",
+            "scroll",
+            "find",
+            "zoom",
+            "composition",
+            "committed",
+        ] {
+            v.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    match scene {
+                        "scroll" => {
+                            view.select_at(500, false, false, cx);
+                        }
+                        "find" => {
+                            view.open_find(window, cx);
+                            view.focus_editor(window, cx);
+                        }
+                        "zoom" => crate::theme_adapter::zoom_editor(Some(2), cx),
+                        "composition" => {
+                            view.select_at(5, false, false, cx);
+                            view.replace_and_mark_text_in_range(None, "ế", None, window, cx);
+                        }
+                        "committed" => view.replace_text_in_range(None, "ế", window, cx),
+                        _ => view.select_at(5, false, false, cx),
+                    }
+                    cx.notify();
+                })
+            });
+            v.run_until_parked();
+            v.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    let (visible, selections) = view.visible_snapshot().unwrap();
+                    let byte = selections.selections[0].head;
+                    let (_, bounds) = view.input.bounds.unwrap();
+                    let offset = visible.byte_to_utf16_offset(byte);
+                    let old = view
+                        .input_range_bounds(offset..offset, bounds, window, cx)
+                        .unwrap();
+                    let expected = Rect {
+                        x: old.origin.x.into(),
+                        y: old.origin.y.into(),
+                        width: old.size.width.into(),
+                        height: old.size.height.into(),
+                    };
+                    assert_eq!(
+                        view.caret_anchor_rect(byte, window, cx),
+                        Some((expected, view.hover_editor_area().unwrap())),
+                        "{scene}"
+                    );
+                    if scene == "scroll" {
+                        assert!(view.documents.active().unwrap().viewport.borrow().y > 0.);
+                    }
+                })
+            });
+        }
+    }
     struct View {
         bounds: Rc<Cell<Rect>>,
         anchor: Rect,
