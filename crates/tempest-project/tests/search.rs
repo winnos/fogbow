@@ -338,3 +338,37 @@ fn invalid_glob_is_a_glob_error_naming_the_glob() {
         );
     }
 }
+
+#[test]
+fn cancelling_before_the_search_delivers_nothing() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "match.txt", "needle");
+    let summary = search_project(&request(&dir.0, "needle"), &AtomicBool::new(true), &|_| {
+        panic!("cancelled search delivered a file");
+    })
+    .unwrap();
+    assert!(summary.cancelled);
+    assert_eq!(summary.matches, 0);
+    assert_eq!(summary.files_searched, 0);
+}
+
+#[test]
+fn cancelling_from_the_sink_stops_before_all_files_are_reported() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = TestDirectory::new();
+    for i in 0..2000 {
+        write(&dir.0, &format!("dir-{}/file-{i}.txt", i / 100), "needle");
+    }
+    let cancelled = AtomicBool::new(false);
+    let delivered = AtomicUsize::new(0);
+    let summary = search_project(&request(&dir.0, "needle"), &cancelled, &|event| {
+        delivered.fetch_add(event.matches.len(), Ordering::Relaxed);
+        cancelled.store(true, Ordering::Relaxed);
+    })
+    .unwrap();
+    let matches = delivered.into_inner();
+    assert!((1..2000).contains(&matches), "delivered {matches} matches");
+    assert_eq!(summary.matches, matches);
+    assert!(summary.cancelled);
+}

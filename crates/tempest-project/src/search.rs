@@ -10,9 +10,46 @@ use ignore::{
     WalkState,
     overrides::{Override, OverrideBuilder},
 };
-use tempest_text::{Buffer, SearchOptions, SearchQuery};
+use tempest_text::{Buffer, Matches, SearchOptions, SearchQuery};
 
-const MAX_MATCHES_PER_FILE: usize = 20_000;
+pub(crate) struct Limits {
+    pub max_matches: usize,
+    pub max_file_bytes: u64,
+    pub preview_bytes: usize,
+}
+
+pub(crate) const LIMITS: Limits = Limits {
+    max_matches: 20_000,
+    max_file_bytes: 16 * 1024 * 1024,
+    preview_bytes: 256,
+};
+
+struct MatchBudget(AtomicUsize);
+
+impl MatchBudget {
+    fn remaining(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn scan(
+        &self,
+        query: &SearchQuery,
+        buffer: &Buffer,
+        stopped: &dyn Fn() -> bool,
+    ) -> Option<Matches> {
+        query.find(buffer, &[], self.remaining(), stopped)
+    }
+
+    fn reserve(&self, count: usize) -> usize {
+        let before = self
+            .0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
+                Some(remaining.saturating_sub(count))
+            })
+            .expect("always updates the budget");
+        count.min(before)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct SearchRequest {
@@ -77,7 +114,16 @@ impl std::error::Error for SearchError {}
 /// Run on a background executor. Walker threads call `sink` concurrently.
 pub fn search_project(
     request: &SearchRequest,
-    _cancelled: &AtomicBool,
+    cancelled: &AtomicBool,
+    sink: &(dyn Fn(FileMatches) + Sync),
+) -> Result<SearchSummary, SearchError> {
+    search_with_limits(request, &LIMITS, cancelled, sink)
+}
+
+pub(crate) fn search_with_limits(
+    request: &SearchRequest,
+    limits: &Limits,
+    cancelled: &AtomicBool,
     sink: &(dyn Fn(FileMatches) + Sync),
 ) -> Result<SearchSummary, SearchError> {
     let Some(query) =
@@ -104,10 +150,14 @@ pub fn search_project(
     walker.overrides(excludes);
 
     let files_searched = AtomicUsize::new(0);
-    let matches = AtomicUsize::new(0);
+    let budget = MatchBudget(AtomicUsize::new(limits.max_matches));
+    let stopped = || cancelled.load(Ordering::Relaxed) || budget.remaining() == 0;
     let skipped_unreadable = AtomicUsize::new(0);
     walker.build_parallel().run(|| {
         Box::new(|entry| {
+            if stopped() {
+                return WalkState::Quit;
+            }
             let Ok(entry) = entry else {
                 skipped_unreadable.fetch_add(1, Ordering::Relaxed);
                 return WalkState::Continue;
@@ -132,28 +182,39 @@ pub fn search_project(
             let buffer = Buffer::new(&text);
             files_searched.fetch_add(1, Ordering::Relaxed);
 
-            let found = query
-                .find(&buffer, &[], MAX_MATCHES_PER_FILE, &|| false)
-                .expect("the search cannot be cancelled");
-            if !found.ranges.is_empty() {
-                matches.fetch_add(found.ranges.len(), Ordering::Relaxed);
+            let Some(found) = budget.scan(&query, &buffer, &stopped) else {
+                return WalkState::Quit;
+            };
+            if cancelled.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            let granted = budget.reserve(found.ranges.len());
+            if granted > 0 {
                 sink(FileMatches {
                     path: path.to_owned(),
                     read_only,
                     matches: found
                         .ranges
                         .into_iter()
+                        .take(granted)
                         .map(|range| describe_match(&buffer, range))
                         .collect(),
                 });
             }
-            WalkState::Continue
+            if stopped() {
+                WalkState::Quit
+            } else {
+                WalkState::Continue
+            }
         })
     });
+    let remaining = budget.remaining();
     Ok(SearchSummary {
         files_searched: files_searched.into_inner(),
-        matches: matches.into_inner(),
+        matches: limits.max_matches - remaining,
         skipped_unreadable: skipped_unreadable.into_inner(),
+        capped: remaining == 0,
+        cancelled: cancelled.load(Ordering::Relaxed),
         ..SearchSummary::default()
     })
 }
@@ -190,5 +251,79 @@ fn describe_match(buffer: &Buffer, range: Range<usize>) -> SearchMatch {
         preview_match: column..preview_end,
         matched,
         replacement: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_lands_inside_one_large_file() {
+        use std::cell::Cell;
+        let buffer = Buffer::new(&"x ".repeat(12_000));
+        let query = SearchQuery::new("x", SearchOptions::default())
+            .unwrap()
+            .unwrap();
+        let budget = MatchBudget(AtomicUsize::new(20_000));
+        let cancelled = AtomicBool::new(false);
+        let checkpoints = Cell::new(0);
+        let stop = || {
+            checkpoints.set(checkpoints.get() + 1);
+            if checkpoints.get() == 3 {
+                cancelled.store(true, Ordering::Relaxed);
+            }
+            cancelled.load(Ordering::Relaxed)
+        };
+        assert!(budget.scan(&query, &buffer, &stop).is_none());
+        assert!(cancelled.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn match_cap_is_never_exceeded_and_is_reported() {
+        let limits = Limits {
+            max_matches: 10,
+            ..LIMITS
+        };
+        for files in [9, 48] {
+            let root = tempfile::tempdir().unwrap();
+            for i in 0..files {
+                fs::write(root.path().join(i.to_string()), "needle").unwrap();
+            }
+            let request = SearchRequest {
+                root: root.path().to_owned(),
+                pattern: "needle".into(),
+                options: SearchOptions::default(),
+                include: vec![],
+                exclude: vec![],
+                include_node_modules: false,
+                replace_with: None,
+            };
+            let delivered = AtomicUsize::new(0);
+            let summary =
+                search_with_limits(&request, &limits, &AtomicBool::new(false), &|event| {
+                    delivered.fetch_add(event.matches.len(), Ordering::Relaxed);
+                })
+                .unwrap();
+            assert_eq!(delivered.into_inner(), files.min(10));
+            assert_eq!(summary.matches, files.min(10));
+            assert_eq!(summary.capped, files >= 10);
+        }
+    }
+
+    #[test]
+    fn per_file_scan_stops_at_the_remaining_match_budget() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("dense.txt");
+        fs::write(&path, "x ".repeat(100_000)).unwrap();
+        let buffer = Buffer::new(&fs::read_to_string(path).unwrap());
+        let query = SearchQuery::new("x", SearchOptions::default())
+            .unwrap()
+            .unwrap();
+        let budget = MatchBudget(AtomicUsize::new(10));
+        assert_eq!(budget.reserve(4), 4);
+        let found = budget.scan(&query, &buffer, &|| false).unwrap();
+        assert_eq!(found.ranges.len(), 6);
+        assert!(found.capped);
     }
 }
