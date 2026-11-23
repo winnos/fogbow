@@ -52,6 +52,20 @@ pub struct SymbolSession {
     pub filter_cancelled: Arc<AtomicBool>,
     pub filter_request: u64,
 }
+/// Targets that land on the same position are one target, whatever their range ends.
+pub fn distinct_targets(targets: Vec<DefinitionTarget>) -> Vec<DefinitionTarget> {
+    let mut distinct: Vec<DefinitionTarget> = Vec::new();
+    for target in targets {
+        if !distinct.iter().any(|seen| {
+            seen.key == target.key
+                && seen.position == target.position
+                && seen.encoding == target.encoding
+        }) {
+            distinct.push(target);
+        }
+    }
+    distinct
+}
 pub fn relative_line(target: &DefinitionTarget, root: &Path) -> String {
     format!(
         "{}:{}",
@@ -110,14 +124,7 @@ impl SymbolSession {
         root: &Path,
     ) -> Self {
         let mut rows: Vec<Row> = Vec::new();
-        for target in targets {
-            if rows.iter().any(|row| {
-                row.target.key == target.key
-                    && row.target.position == target.position
-                    && row.target.encoding == target.encoding
-            }) {
-                continue;
-            }
+        for target in distinct_targets(targets) {
             let secondary = docs
                 .tabs
                 .iter()

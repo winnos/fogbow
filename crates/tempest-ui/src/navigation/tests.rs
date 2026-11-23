@@ -1126,3 +1126,27 @@ fn a_location_jump_from_three_carets_lands_one_caret_at_the_target(cx: &mut Test
         shutdown(&owner, &mut v);
     }
 }
+#[gpui::test]
+fn targets_with_one_start_and_different_ends_jump_directly(cx: &mut TestAppContext) {
+    let (fixture, owner, mut v) = location_setup(cx);
+    owner.update(&mut v, |view, cx| assert!(view.go_to_implementation(cx)));
+    location_requested(&fixture, &mut v);
+    let uri = tempest_lsp::sync::path_to_uri(&fixture.root.join("b.ts")).unwrap();
+    response(
+        &fixture,
+        json!([
+            {"uri":uri,"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":7}}},
+            {"uri":uri,"range":{"start":{"line":0,"character":6},"end":{"line":0,"character":9}}}
+        ]),
+    );
+    wait(&owner, &mut v, |view| !view.definition_pending());
+    owner.read_with(&v, |view, _| {
+        assert!(view.popup.is_none());
+        assert_eq!(view.documents.active().unwrap().name(), "b.ts");
+        assert_eq!(
+            view.documents.active().unwrap().selections,
+            tempest_text::SelectionSet::caret(6)
+        );
+    });
+    shutdown(&owner, &mut v);
+}

@@ -262,6 +262,7 @@ impl Foundation {
             }
             let target = match outcome {
                 Some(Ok(Ok(crate::state::lsp::Answer::Locations(targets)))) => {
+                    let targets = crate::state::symbols::distinct_targets(targets);
                     if targets.len() > 1 {
                         let request = request.clone();
                         let _ = this.update(cx, |this, cx| {
