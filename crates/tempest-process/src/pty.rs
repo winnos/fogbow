@@ -1,7 +1,7 @@
 //! Unix pseudoterminal sessions.
 
 use std::{
-    io,
+    io, mem,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::process::{CommandExt, ExitStatusExt},
@@ -16,6 +16,8 @@ use std::{
 };
 
 use crate::{ExitStatus, ProcessError, Spec};
+
+const FD_SWEEP_LIMIT: libc::rlim_t = 10240;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Size {
@@ -78,6 +80,7 @@ impl Drop for Session {
 pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     let (master, slave) = open(size).map_err(ProcessError::Io)?;
     let (wake, stop) = wake_pipe().map_err(ProcessError::Io)?;
+    let fd_limit = fd_sweep_limit().map_err(ProcessError::Io)?;
     let mut command = spec.command();
     command
         .stdin(Stdio::from(slave.try_clone().map_err(ProcessError::Io)?))
@@ -85,9 +88,12 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
         .stderr(Stdio::from(slave.try_clone().map_err(ProcessError::Io)?));
     // SAFETY: the closure uses only async-signal-safe operations before exec.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
+            reset_signals()?;
             check(libc::setsid())?;
-            check(libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0))
+            check(libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0))?;
+            close_inherited_fds(fd_limit);
+            Ok(())
         });
     }
     let mut child = command.spawn().map_err(ProcessError::Spawn)?;
@@ -167,6 +173,49 @@ fn wake_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
 
 fn cloexec(fd: &OwnedFd) -> io::Result<()> {
     check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) })
+}
+
+fn fd_sweep_limit() -> io::Result<RawFd> {
+    let mut limit = mem::MaybeUninit::<libc::rlimit>::uninit();
+    unsafe {
+        check(libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()))?;
+        Ok(limit.assume_init().rlim_cur.min(FD_SWEEP_LIMIT) as RawFd)
+    }
+}
+
+fn reset_signals() -> io::Result<()> {
+    unsafe {
+        let mut action: libc::sigaction = mem::zeroed();
+        action.sa_sigaction = libc::SIG_DFL;
+        check(libc::sigemptyset(&mut action.sa_mask))?;
+        // The fork path in Command inherits the spawning thread's signal mask.
+        check(libc::sigprocmask(
+            libc::SIG_SETMASK,
+            &action.sa_mask,
+            ptr::null_mut(),
+        ))?;
+        for signal in [
+            libc::SIGCHLD,
+            libc::SIGHUP,
+            libc::SIGINT,
+            libc::SIGQUIT,
+            libc::SIGTERM,
+            libc::SIGALRM,
+        ] {
+            check(libc::sigaction(signal, &action, ptr::null_mut()))?;
+        }
+        Ok(())
+    }
+}
+
+fn close_inherited_fds(limit: RawFd) {
+    for fd in 3..limit {
+        // Leave CLOEXEC descriptors, including Command's exec-error pipe, for exec.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+            unsafe { libc::close(fd) };
+        }
+    }
 }
 
 fn check(result: libc::c_int) -> io::Result<()> {
@@ -280,5 +329,16 @@ mod tests {
     fn classifies_eio_as_eof() {
         assert!(is_eof(&io::Error::from_raw_os_error(libc::EIO)));
         assert!(!is_eof(&io::Error::from(io::ErrorKind::WouldBlock)));
+    }
+
+    #[test]
+    fn both_pty_ends_are_close_on_exec() {
+        let (master, slave) = open(Size { rows: 24, cols: 80 }).unwrap();
+        for fd in [master, slave] {
+            assert_eq!(
+                unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) },
+                libc::FD_CLOEXEC
+            );
+        }
     }
 }
