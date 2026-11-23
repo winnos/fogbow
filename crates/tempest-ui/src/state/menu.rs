@@ -258,6 +258,7 @@ mod tests {
     #[test]
     fn editor_menu_rows_and_their_enabled_state() {
         let ready = ActionContext {
+            editor_focused: true,
             has_active_tab: true,
             has_selection: true,
             server_ready: true,
@@ -277,7 +278,7 @@ mod tests {
                     has_selection: false,
                     ..ready
                 },
-                [true, false, false, false, true],
+                [true, false, true, true, true],
             ),
             (
                 ActionContext {
@@ -311,7 +312,7 @@ mod tests {
             );
             assert!(
                 rows.iter()
-                    .all(|row| row.action.is_none_or(|id| id.spec().milestone == 1))
+                    .all(|row| row.action.is_none_or(|id| id.spec().is_built()))
             );
             let mut menu = MenuState::new(rows);
             for i in 0..enabled.len() {

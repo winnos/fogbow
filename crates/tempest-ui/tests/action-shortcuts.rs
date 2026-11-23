@@ -26,6 +26,7 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 .iter()
                 .filter(|spec| spec.shortcut.is_some())
                 .count()
+                + tempest_ui::state::keymap::EXTRA_DEFAULTS.len()
         );
         assert_eq!(
             bindings
@@ -53,7 +54,7 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
     cx.update(|app| {
         assert_eq!(app.windows().len(), count);
         for spec in ACTIONS {
-            if spec.milestone > 1 {
+            if !spec.is_built() {
                 assert!(
                     !app.is_action_available(actions::action(spec.id).as_ref()),
                     "{:?}",

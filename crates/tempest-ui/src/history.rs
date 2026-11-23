@@ -10,8 +10,17 @@ use gpui::{Context, Window};
 
 impl Foundation {
     pub(crate) fn sync_navigation_history(&mut self) {
-        for (key, old, new) in self.documents.history_edits.borrow_mut().drain(..) {
-            self.history.edited(&key, &old, &new);
+        for edit in self.documents.history_edits.borrow_mut().drain(..) {
+            for (old, new) in edit.shifts {
+                self.history.edited(&edit.key, &old, &new);
+            }
+            self.history.record_edit(
+                Location {
+                    key: edit.key,
+                    byte: edit.byte,
+                },
+                &edit.buffer,
+            );
         }
     }
 
@@ -28,9 +37,23 @@ impl Foundation {
         if !action.spec().enabled(&self.action_context(), true) || self.menu.is_some() {
             return;
         }
-        self.sync_navigation_history();
-        let target = self.history.target(direction).unwrap().clone();
         self.focus_editor(window, cx);
+        self.navigate_location(Some(direction), cx);
+    }
+    pub(crate) fn navigate_location(
+        &mut self,
+        direction: Option<Direction>,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_pending_command(cx);
+        self.sync_navigation_history();
+        let target = match direction {
+            Some(direction) => self.history.target(direction),
+            None => self.history.edit_target(),
+        };
+        let Some(target) = target.cloned() else {
+            return;
+        };
         self.break_edit_run();
         self.tooltips.hide_on_input();
         let request = self.navigation.checkpoint(&self.documents, 0);
@@ -46,12 +69,10 @@ impl Foundation {
         }
         self.history_pending = true;
         let path = target.key.path().to_owned();
-        let read = cx.background_executor().spawn(async move {
-            tempest_project::open_file_with_limit(
-                path,
-                crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
-            )
-        });
+        let root = self.project_root.clone();
+        let read = cx
+            .background_executor()
+            .spawn(async move { crate::document_view::read_document(path, root) });
         cx.spawn(async move |this, cx| {
             let result = read.await;
             let _ = this.update(cx, |this, cx| {
@@ -64,8 +85,10 @@ impl Foundation {
                     return;
                 }
                 match result {
-                    Ok(opened) => {
-                        this.finish_history(direction, request, current, target, Some(opened), cx)
+                    Ok((opened, config)) => {
+                        let key = opened.disk.key().clone();
+                        this.finish_history(direction, request, current, target, Some(opened), cx);
+                        this.documents.configure_open(&key, config);
                     }
                     Err(error) => {
                         this.dialog = Some(crate::state::dialog::Dialog::notice(
@@ -82,20 +105,28 @@ impl Foundation {
     }
     fn finish_history(
         &mut self,
-        direction: Direction,
+        direction: impl Into<Option<Direction>>,
         request: Request,
         current: Option<Location>,
         target: Location,
         opened: Option<tempest_project::OpenedFile>,
         cx: &mut Context<Self>,
     ) {
+        let direction = direction.into();
         if !self.navigation.origin_current(&request, &self.documents) {
             return;
         }
         let Some(id) = self.documents.activate_navigation(&target.key, opened) else {
             return;
         };
-        self.history.moved(direction, current);
+        if let Some(direction) = direction {
+            self.history.moved(direction, current);
+        } else {
+            self.history.visited_edit();
+            if let Some(origin) = current.filter(|origin| origin != &target) {
+                self.history.jumped(origin, target.clone());
+            }
+        }
         self.place_navigation(id, target.byte, cx);
     }
 }

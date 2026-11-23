@@ -43,8 +43,16 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
             }
             measurement::memory("interactive");
-            if scene == "perf-file" || scene == "perf-busy" {
-                let path = if scene == "perf-busy" {
+            if scene == "perf-file"
+                || scene == "perf-busy"
+                || scene == "perf-palette"
+                || scene == "perf-carets"
+                || scene == "perf-find"
+            {
+                let path = if matches!(
+                    scene,
+                    "perf-busy" | "perf-palette" | "perf-carets" | "perf-find"
+                ) {
                     "src/compiler/checker.ts".into()
                 } else {
                     std::env::var("TEMPEST_PERF_FILE").expect("perf-file relative path")
@@ -88,6 +96,105 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     if Instant::now() >= deadline {
                         fail("first submitted file text");
                     }
+                }
+                if scene == "perf-find" {
+                    run_find(view.clone(), cx, deadline).await;
+                    return;
+                }
+                if scene == "perf-carets" {
+                    run_carets(view.clone(), cx, deadline).await;
+                    return;
+                }
+                if scene == "perf-palette" {
+                    for (binding, phase) in [
+                        (
+                            "cmd-shift-p",
+                            tempest_ui::state::measurement::PickerPhase::Palette,
+                        ),
+                        (
+                            "cmd-p",
+                            tempest_ui::state::measurement::PickerPhase::QuickOpen,
+                        ),
+                    ] {
+                        cx.update(|window, cx| {
+                            require_foreground(window);
+                            measurement::record(|m| m.picker_phase = Some(phase));
+                            window.dispatch_keystroke(gpui::Keystroke::parse(binding).unwrap(), cx);
+                        })
+                        .ok();
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(2))
+                                .await;
+                            if cx
+                                .update(|_, cx| view.read(cx).picker_ready())
+                                .unwrap_or(false)
+                            {
+                                break;
+                            }
+                            if Instant::now() >= deadline {
+                                fail("picker and file index");
+                            }
+                        }
+                        cx.update(|window, _| picker_frame(window, 0)).ok();
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(2))
+                                .await;
+                            let count = measurement::record(|m| match phase {
+                                tempest_ui::state::measurement::PickerPhase::Palette => {
+                                    m.palette_keystroke_samples.len()
+                                }
+                                tempest_ui::state::measurement::PickerPhase::QuickOpen => {
+                                    m.quick_open_keystroke_samples.len()
+                                }
+                            })
+                            .unwrap_or(0);
+                            if count >= 100 {
+                                break;
+                            }
+                            if Instant::now() >= deadline {
+                                fail("100 submitted picker keys per phase");
+                            }
+                        }
+                    }
+                    while measurement::record(|m| m.has_pending_results()).unwrap_or(false) {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(2))
+                            .await;
+                        if Instant::now() >= deadline {
+                            fail("last rapid quick-open result");
+                        }
+                    }
+                    // Preserve the rapid, one-frame-apart keystroke phases above.
+                    // Sample results separately, awaiting each applied query so
+                    // cancellation cannot bias p95 toward only the fastest jobs.
+                    measurement::record(|m| {
+                        m.picker_results_only = true;
+                        m.quick_open_results_samples.clear();
+                    });
+                    for key in 0..100 {
+                        cx.update(|window, _| picker_result_frame(window, key)).ok();
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(2))
+                                .await;
+                            if measurement::record(|m| m.quick_open_results_samples.len())
+                                .unwrap_or(0)
+                                > key
+                            {
+                                break;
+                            }
+                            if Instant::now() >= deadline {
+                                fail("100 applied quick-open results");
+                            }
+                        }
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_millis(100))
+                        .await;
+                    cx.update(|_, cx| cx.quit()).ok();
+                    return;
                 }
                 let horizontal = path == "perf/min.js";
                 if horizontal {
@@ -385,4 +492,502 @@ fn require_foreground(window: &Window) {
         eprintln!("tempest-perf-failed: foreground lost before scripted input");
         std::process::exit(1);
     }
+}
+
+fn picker_frame(window: &mut Window, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let stroke = if key.is_multiple_of(2) {
+            "a"
+        } else {
+            "backspace"
+        };
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        if key + 1 < 100 {
+            picker_frame(window, key + 1);
+        }
+    });
+}
+
+fn picker_result_stroke(key: usize) -> (bool, &'static str) {
+    // Type checker, erase back to c, then replace with t and type/erase tsc.
+    // Keep one character on every backspace so every sample runs the matcher.
+    const STROKES: [&str; 18] = [
+        "c",
+        "h",
+        "e",
+        "c",
+        "k",
+        "e",
+        "r",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "t",
+        "s",
+        "c",
+        "backspace",
+        "backspace",
+    ];
+    let step = key % STROKES.len();
+    (step == 0 || step == 13, STROKES[step])
+}
+
+fn picker_result_frame(window: &mut Window, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let (replace, stroke) = picker_result_stroke(key);
+        if replace {
+            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-a").unwrap(), cx);
+        }
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_result_stroke, picker_result_stroke};
+
+    #[test]
+    fn every_gated_find_key_leaves_a_nonempty_changed_query() {
+        let mut query = String::new();
+        let mut queries = Vec::new();
+        for key in 0..100 {
+            let before = query.clone();
+            let (replace, stroke) = find_result_stroke(key);
+            if replace {
+                query.clear();
+            }
+            if stroke == "backspace" {
+                assert!(query.pop().is_some());
+            } else {
+                query.push_str(stroke);
+            }
+            assert!(!query.is_empty(), "empty find query at {key}");
+            assert_ne!(query, before, "unchanged find query at {key}");
+            queries.push(query.clone());
+        }
+        for required in ["a", "interface", "zzz"] {
+            assert!(
+                queries.iter().any(|query| query == required),
+                "missing query {required}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_gated_result_key_matches_a_nonempty_changed_query() {
+        let mut query = String::new();
+        let mut queries = Vec::new();
+        for key in 0..100 {
+            let previous = query.clone();
+            let (replace, stroke) = picker_result_stroke(key);
+            if replace {
+                query.clear();
+            }
+            if stroke == "backspace" {
+                query.pop();
+            } else {
+                query.push_str(stroke);
+            }
+            assert!(!query.is_empty(), "empty query at gated sample {key}");
+            assert_ne!(query, previous, "unchanged query at gated sample {key}");
+            queries.push(query.clone());
+        }
+        assert!(
+            queries
+                .windows(7)
+                .any(|queries| queries == ["c", "ch", "che", "chec", "check", "checke", "checker"])
+        );
+        assert!(
+            queries
+                .windows(7)
+                .any(|queries| queries == ["checker", "checke", "check", "chec", "che", "ch", "c"])
+        );
+        assert!(
+            queries
+                .windows(3)
+                .any(|queries| queries == ["t", "ts", "tsc"])
+        );
+    }
+}
+
+async fn run_carets(
+    view: Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+) {
+    let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("perf fixture root"));
+    let source = std::fs::read_to_string(root.join("src/compiler/checker.ts"))
+        .expect("pinned checker source")
+        .replace("\r\n", "\n");
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let seed = source
+        .match_indices("type")
+        .find(|(i, _)| {
+            !source[..*i].chars().next_back().is_some_and(word)
+                && !source[*i + "type".len()..].chars().next().is_some_and(word)
+        })
+        .map(|(i, _)| i)
+        .expect("common identifier in pinned checker");
+    for phase in 0..3 {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            if phase == 2 {
+                // Replacement of the selected word is isolated from subsequent
+                // typing. Restore both groups before the capped phase.
+                for _ in 0..2 {
+                    window.dispatch_keystroke(gpui::Keystroke::parse("cmd-z").unwrap(), cx);
+                }
+            }
+            window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+            view.update(cx, |view, cx| {
+                view.focus_editor(window, cx);
+                view.select_at(if phase == 0 { 0 } else { seed }, false, false, cx);
+            });
+            if phase == 0 {
+                for _ in 0..99 {
+                    window.dispatch_keystroke(gpui::Keystroke::parse("alt-cmd-down").unwrap(), cx);
+                }
+            } else if phase == 1 {
+                for _ in 0..100 {
+                    window.dispatch_keystroke(gpui::Keystroke::parse("cmd-d").unwrap(), cx);
+                }
+            } else {
+                window.dispatch_keystroke(gpui::Keystroke::parse("shift-cmd-l").unwrap(), cx);
+            }
+            let count = view.read(cx).editor_selection_count();
+            if count != if phase == 2 { 1000 } else { 100 } {
+                fail("live selection count for caret phase");
+            }
+            caret_frame(window, view.clone(), phase, 0);
+        })
+        .expect("caret phase window");
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(2))
+                .await;
+            let count = measurement::record(|m| m.caret_phases[phase].samples.len()).unwrap_or(0);
+            if count >= if phase == 2 { 50 } else { 100 } {
+                break;
+            }
+            if Instant::now() >= deadline {
+                fail("submitted keys in each caret phase");
+            }
+        }
+        measurement::record(|m| m.caret_phase = None);
+    }
+    cx.update(|_, cx| cx.quit()).ok();
+}
+fn caret_frame(window: &mut Window, view: Entity<Foundation>, phase: usize, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let count = view.read(cx).editor_selection_count();
+        measurement::record(|m| m.caret_phase = Some((phase, count)));
+        let stroke = if key.is_multiple_of(2) {
+            "a"
+        } else {
+            "backspace"
+        };
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        if key + 1 < if phase == 2 { 50 } else { 100 } {
+            caret_frame(window, view, phase, key + 1);
+        }
+    });
+}
+
+fn find_result_stroke(key: usize) -> (bool, &'static str) {
+    // A capped one-letter query, a few-hundred-hit word, then a no-hit word.
+    const STROKES: [&str; 23] = [
+        "a",
+        "i",
+        "n",
+        "t",
+        "e",
+        "r",
+        "f",
+        "a",
+        "c",
+        "e",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "backspace",
+        "z",
+        "z",
+        "z",
+        "backspace",
+        "backspace",
+    ];
+    let step = key % STROKES.len();
+    (matches!(step, 0 | 1 | 18), STROKES[step])
+}
+
+fn find_result_frame(window: &mut Window, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let (replace, stroke) = find_result_stroke(key);
+        if replace {
+            window.dispatch_keystroke(gpui::Keystroke::parse("cmd-a").unwrap(), cx);
+        }
+        window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+    });
+}
+
+fn find_frame(window: &mut Window, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        window.dispatch_keystroke(
+            gpui::Keystroke::parse(if key.is_multiple_of(2) {
+                "a"
+            } else {
+                "backspace"
+            })
+            .unwrap(),
+            cx,
+        );
+        if key + 1 < 100 {
+            find_frame(window, key + 1);
+        }
+    });
+}
+
+async fn wait_find_samples(
+    cx: &mut gpui::AsyncWindowContext,
+    phase: tempest_ui::state::measurement::FindPhaseKind,
+    count: usize,
+    deadline: Instant,
+) {
+    use tempest_ui::state::measurement::FindPhaseKind;
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        let found = measurement::record(|m| match phase {
+            FindPhaseKind::Field => m.find_phases[0].keystroke_samples.len(),
+            FindPhaseKind::Results => m.find_phases[1].result_samples.len(),
+            FindPhaseKind::Editor => m.find_phases[2].keystroke_samples.len(),
+            FindPhaseKind::Huge => m.find_huge_results_samples.len(),
+        })
+        .unwrap_or(0);
+        if found >= count {
+            return;
+        }
+        if Instant::now() >= deadline {
+            fail("find phase samples");
+        }
+    }
+}
+
+async fn run_find(view: Entity<Foundation>, cx: &mut gpui::AsyncWindowContext, deadline: Instant) {
+    use tempest_ui::state::measurement::FindPhaseKind;
+    cx.update(|window, cx| {
+        require_foreground(window);
+        for stroke in ["cmd-f", "cmd-a", "backspace"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        }
+        measurement::record(|m| m.find_phase = Some(FindPhaseKind::Field));
+        find_frame(window, 0);
+    })
+    .expect("find field phase");
+    wait_find_samples(cx, FindPhaseKind::Field, 100, deadline).await;
+    measurement::record(|m| m.find_phase = Some(FindPhaseKind::Results));
+    for key in 0..100 {
+        cx.update(|window, _| find_result_frame(window, key))
+            .expect("find result frame");
+        wait_find_samples(cx, FindPhaseKind::Results, key + 1, deadline).await;
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        measurement::record(|m| {
+            m.find_phase = None;
+            m.find_match_count = 0;
+        });
+        for stroke in ["cmd-a", "a"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        }
+    })
+    .expect("capped find query");
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if measurement::record(|m| m.find_match_count >= 20_000).unwrap_or(false) {
+            break;
+        }
+        if Instant::now() >= deadline {
+            fail("capped find query before editor phase");
+        }
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.focus_editor(window, cx);
+            view.select_at(0, false, false, cx);
+        });
+        measurement::record(|m| m.find_phase = Some(FindPhaseKind::Editor));
+        find_frame(window, 0);
+    })
+    .expect("find-open editor phase");
+    wait_find_samples(cx, FindPhaseKind::Editor, 100, deadline).await;
+    measurement::record(|m| m.find_phase = None);
+    for line_start in [false, true] {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            let strokes: &[&str] = if line_start {
+                &[
+                    "alt-cmd-f",
+                    "alt-cmd-r",
+                    "cmd-a",
+                    "^",
+                    "tab",
+                    "cmd-a",
+                    "/",
+                    "/",
+                    "space",
+                ]
+            } else {
+                &[
+                    "alt-cmd-f",
+                    "cmd-a",
+                    "c",
+                    "o",
+                    "n",
+                    "s",
+                    "t",
+                    "tab",
+                    "cmd-a",
+                    "l",
+                    "e",
+                    "t",
+                ]
+            };
+            for stroke in strokes {
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+            }
+            let view = view.clone();
+            // The next frame installs the open replace row's action handlers.
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                measurement::record(|m| m.replace_match_count = 0);
+                let started = Instant::now();
+                window.dispatch_keystroke(gpui::Keystroke::parse("alt-cmd-enter").unwrap(), cx);
+                let apply_ms = started.elapsed().as_secs_f64() * 1000.;
+                let match_count = measurement::record(|m| m.replace_match_count).unwrap_or(0);
+                if match_count == 0 {
+                    fail("replace-all matched nothing");
+                }
+                view.update(cx, |view, cx| view.focus_editor(window, cx));
+                let started = Instant::now();
+                window.dispatch_keystroke(gpui::Keystroke::parse("cmd-z").unwrap(), cx);
+                let reading = tempest_ui::state::measurement::ReplaceTiming {
+                    apply_ms,
+                    undo_ms: started.elapsed().as_secs_f64() * 1000.,
+                    match_count,
+                };
+                measurement::record(|m| {
+                    if line_start {
+                        m.replace_all_line_start = Some(reading);
+                    } else {
+                        m.replace_all = Some(reading);
+                    }
+                });
+            });
+        })
+        .expect("replace-all reading");
+        loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(2))
+                .await;
+            if measurement::record(|m| {
+                if line_start {
+                    m.replace_all_line_start.is_some()
+                } else {
+                    m.replace_all.is_some()
+                }
+            })
+            .unwrap_or(false)
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                fail("replace-all reading");
+            }
+        }
+    }
+    measurement::memory("find-huge-before");
+    measurement::record(|m| {
+        m.find_huge_resident_before_mb = m.memory.last().map(|mark| mark.resident_mb)
+    });
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.open_document(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/ts-sample/perf/huge.js"),
+                cx,
+            )
+        });
+    })
+    .expect("huge find document");
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if measurement::record(|m| {
+            m.files
+                .iter()
+                .any(|file| file.path.ends_with("/perf/huge.js") && file.text.is_some())
+        })
+        .unwrap_or(false)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            fail("submitted huge find document");
+        }
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        for stroke in ["cmd-f", "cmd-a", "backspace"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        }
+        measurement::record(|m| m.find_phase = Some(FindPhaseKind::Huge));
+    })
+    .expect("huge find field");
+    for key in 0..100 {
+        cx.update(|window, _| find_result_frame(window, key))
+            .expect("huge find result frame");
+        wait_find_samples(cx, FindPhaseKind::Huge, key + 1, deadline).await;
+    }
+    measurement::record(|m| m.find_phase = None);
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.focus_editor(window, cx);
+            view.select_at(0, false, false, cx);
+        });
+        // No frame or executor park between the edit and Enter: the marks are stale.
+        for stroke in ["x", "cmd-f"] {
+            window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+        }
+        let started = Instant::now();
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+        measurement::record(|m| {
+            m.find_next_sync_huge_ms = Some(started.elapsed().as_secs_f64() * 1000.)
+        });
+    })
+    .expect("synchronous huge find navigation");
+    measurement::memory("find-huge-after");
+    measurement::record(|m| {
+        m.find_huge_resident_after_mb = m.memory.last().map(|mark| mark.resident_mb)
+    });
+    cx.update(|_, cx| cx.quit()).ok();
 }

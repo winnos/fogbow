@@ -1,12 +1,16 @@
 //! Language and server definitions shared by parsing and application wiring.
 //! Server definitions are plain data; this crate does not launch processes.
 
-use std::{path::Path, sync::LazyLock};
+use std::{
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 use tree_sitter::Language;
 
 mod parse;
-pub use parse::SyntaxState;
+pub use parse::{SyntaxState, TreeSnapshot};
 mod highlight;
+pub mod structure;
 pub use highlight::{Highlighter, Span, Token, shift_spans};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,9 +20,22 @@ pub struct ServerDefinition {
     pub args: &'static [&'static str],
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CommentTokens {
+    pub line: &'static str,
+    pub block_open: &'static str,
+    pub block_close: &'static str,
+}
+const SCRIPT_COMMENTS: CommentTokens = CommentTokens {
+    line: "//",
+    block_open: "/*",
+    block_close: "*/",
+};
+
 #[derive(Debug)]
 pub struct LanguageConfig {
     pub id: &'static str,
+    pub comment_tokens: Option<CommentTokens>,
     pub extensions: &'static [&'static str],
     pub lsp_language_id: &'static str,
     pub grammar: Language,
@@ -39,6 +56,7 @@ static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
     [
         LanguageConfig {
             id: "typescript",
+            comment_tokens: Some(SCRIPT_COMMENTS),
             extensions: &["ts", "mts", "cts"],
             lsp_language_id: "typescript",
             grammar: tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
@@ -47,6 +65,7 @@ static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
         },
         LanguageConfig {
             id: "tsx",
+            comment_tokens: Some(SCRIPT_COMMENTS),
             extensions: &["tsx"],
             lsp_language_id: "typescriptreact",
             grammar: tree_sitter_typescript::LANGUAGE_TSX.into(),
@@ -55,6 +74,7 @@ static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
         },
         LanguageConfig {
             id: "javascript",
+            comment_tokens: Some(SCRIPT_COMMENTS),
             extensions: &["js", "jsx", "mjs", "cjs"],
             lsp_language_id: "javascript",
             grammar: tree_sitter_javascript::LANGUAGE.into(),
@@ -63,6 +83,7 @@ static LANGUAGES: LazyLock<[LanguageConfig; 4]> = LazyLock::new(|| {
         },
         LanguageConfig {
             id: "json",
+            comment_tokens: None,
             extensions: &["json"],
             lsp_language_id: "json",
             grammar: tree_sitter_json::LANGUAGE.into(),
@@ -81,4 +102,86 @@ pub fn language_for_path(path: impl AsRef<Path>) -> Option<&'static LanguageConf
     languages()
         .iter()
         .find(|language| language.extensions.contains(&extension))
+}
+
+/// Config identities are resolved on the configuration/document I/O path.
+#[derive(Clone, Debug)]
+pub struct CommentConfigPaths {
+    directory: PathBuf,
+    paths: Vec<PathBuf>,
+}
+impl CommentConfigPaths {
+    pub fn new(directory: &Path) -> Self {
+        Self {
+            directory: directory.to_owned(),
+            paths: ["settings.json", "keymap.json"]
+                .map(|name| directory.join(name))
+                .to_vec(),
+        }
+    }
+    pub fn resolve(directory: &Path) -> Self {
+        let mut paths = Self::new(directory);
+        // Missing files may be created after this snapshot. Preserve both
+        // names through a symlinked parent directory as well as target aliases.
+        if let Ok(directory) = config_identity::resolve(directory) {
+            paths
+                .paths
+                .extend(["settings.json", "keymap.json"].map(|name| directory.join(name)));
+        }
+        for index in 0..2 {
+            if let Ok(target) = config_identity::resolve(&paths.paths[index]) {
+                paths.paths.push(target);
+            }
+        }
+        paths
+    }
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+}
+
+/// JSONC is enabled only for compiler configs and the two configured user files.
+/// Querying a resolved snapshot never accesses the filesystem.
+pub fn comment_tokens_for_path(
+    path: impl AsRef<Path>,
+    config_paths: Option<&CommentConfigPaths>,
+) -> Option<CommentTokens> {
+    let path = path.as_ref();
+    if let Some(tokens) = language_for_path(path).and_then(|language| language.comment_tokens) {
+        return Some(tokens);
+    }
+    let compiler_config = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            ["tsconfig", "jsconfig"].iter().any(|stem| {
+                name == format!("{stem}.json")
+                    || (name.starts_with(&format!("{stem}.")) && name.ends_with(".json"))
+            })
+        });
+    let user_config = config_paths.is_some_and(|config| config.paths.iter().any(|p| p == path));
+    (compiler_config || user_config).then_some(SCRIPT_COMMENTS)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub use config_identity::reads as config_identity_reads;
+
+mod config_identity {
+    use std::path::{Path, PathBuf};
+
+    #[cfg(any(test, feature = "test-support"))]
+    thread_local! {
+        static CONFIG_IDENTITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reads() -> usize {
+        CONFIG_IDENTITY_READS.with(std::cell::Cell::get)
+    }
+
+    pub(super) fn resolve(path: &Path) -> std::io::Result<PathBuf> {
+        #[cfg(any(test, feature = "test-support"))]
+        CONFIG_IDENTITY_READS.with(|reads| reads.set(reads.get() + 1));
+        path.canonicalize()
+    }
 }

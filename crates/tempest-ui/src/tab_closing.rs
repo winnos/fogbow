@@ -35,6 +35,13 @@ impl Foundation {
         targets: Vec<DocumentId>,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .documents
+            .active
+            .is_some_and(|id| targets.contains(&id))
+        {
+            self.flush_pending_command(cx);
+        }
         match self.documents.request_close_group(targets) {
             CloseGroupDecision::Close(targets) => self.finish_close_targets(targets, cx),
             CloseGroupDecision::Ask {

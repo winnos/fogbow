@@ -91,3 +91,37 @@ fn server_definitions_are_plain_lists_and_json_has_no_server() {
         }
     }
 }
+
+#[test]
+fn comment_tokens_follow_languages_and_only_the_approved_json_paths() {
+    use std::path::Path;
+    use tempest_syntax::comment_tokens_for_path;
+    for path in [
+        "a.ts",
+        "a.tsx",
+        "a.js",
+        "a.jsx",
+        "tsconfig.json",
+        "jsconfig.json",
+        "tsconfig.build.json",
+        "jsconfig.test.json",
+    ] {
+        let tokens = comment_tokens_for_path(path, None).unwrap();
+        assert_eq!(
+            (tokens.line, tokens.block_open, tokens.block_close),
+            ("//", "/*", "*/")
+        );
+    }
+    let directory = Path::new("/config/Tempest");
+    let config_paths = tempest_syntax::CommentConfigPaths::new(directory);
+    for name in ["settings.json", "keymap.json"] {
+        assert!(comment_tokens_for_path(directory.join(name), Some(&config_paths)).is_some());
+        assert!(
+            comment_tokens_for_path(Path::new("/project").join(name), Some(&config_paths))
+                .is_none()
+        );
+    }
+    for path in ["package.json", "a.json", "tsconfig.json.bak", "a.txt"] {
+        assert!(comment_tokens_for_path(path, None).is_none(), "{path}");
+    }
+}

@@ -2,8 +2,14 @@
 
 mod atomic;
 mod directory;
+pub mod editorconfig;
+pub mod jsonc;
+pub mod watch;
 
 pub use directory::{DirectoryEntry, DirectoryProfile, list_dir, list_dir_profiled};
+mod index;
+pub use index::{index_files, index_files_with_skipped};
+
 mod file;
 
 pub use file::{
@@ -11,3 +17,71 @@ pub use file::{
 };
 mod trust;
 pub use trust::TrustStore;
+
+/// Stage a complete configuration and publish only if the destination is still missing.
+pub fn create_config_file(path: &std::path::Path, defaults: &[u8]) -> std::io::Result<()> {
+    create_config_file_before_publish(path, defaults, || {})
+}
+
+fn create_config_file_before_publish(
+    path: &std::path::Path,
+    defaults: &[u8],
+    before_publish: impl FnOnce(),
+) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("Missing parent directory"))?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    staged.write_all(defaults)?;
+    staged.as_file().sync_all()?;
+    before_publish();
+    match staged.persist_noclobber(path) {
+        Ok(_) => std::fs::File::open(parent)?.sync_all(),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error.error),
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn config_creation_preserves_a_file_published_after_the_missing_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let user = b"{\"editor.fontSize\":18}";
+        create_config_file_before_publish(&path, b"{}", || {
+            assert!(!path.exists());
+            std::fs::write(&path, user).unwrap();
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), user);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn config_creation_preserves_a_symlink_published_after_the_missing_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let target = directory.path().join("user.json");
+        let user = b"{\"theme\":\"dark\"}";
+        std::fs::write(&target, user).unwrap();
+        create_config_file_before_publish(&path, b"{}", || {
+            assert!(!path.exists());
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+        })
+        .unwrap();
+        assert!(path.is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), user);
+    }
+}

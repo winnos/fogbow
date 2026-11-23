@@ -23,10 +23,19 @@
     "accent.pressed": "#DDBA34",
     "accent.fg": "#F2D04B",
     "focus.ring": "#F2D04B",
+    "editor.find-match": "#2E2A1B",
+    "editor.find-match-current": "#3F3517",
+    "editor.find-match-current-border": "#F2D04B",
+    "editor.find-scope": "#1D2130",
     "editor.current-line": "#1A1E26",
     "editor.selection": "#233455",
     "editor.selection-inactive": "#243046",
     "editor.caret": "#F2D04B",
+    "editor.caret-secondary": "#B9A458",
+    "editor.selection-secondary": "#1F2D47",
+    "editor.selection-secondary-inactive": "#21293A",
+    "editor.occurrence": "#232833",
+    "editor.occurrence-border": "#4A5366",
     "editor.line-number": "#798296",
     "editor.line-number-active": "#E4E8F0",
     "diag.error": "#F47C86",
@@ -43,7 +52,9 @@
     "file.default": "#8790A3",
     "folder": "#8F9AB0",
     "scrollbar.thumb": "#2E3542",
-    "scrollbar.thumb-hover": "#3D4555"
+    "scrollbar.thumb-hover": "#3D4555",
+    "picker.match": "#66B3FF",
+    "picker.match-disabled": "#6F7A90"
   },
   "syntax": {
     "keyword": {

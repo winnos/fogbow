@@ -11,7 +11,7 @@ allow = [
     "Zlib",
 ]
 
-# Narrow approval for unmodified transitive dependencies of gpui-component.
+# Narrow approval for unmodified gpui-component dependencies, including direct notify use.
 [[licenses.exceptions]]
 name = "notify"
 version = "=8.2.2"

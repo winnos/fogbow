@@ -171,3 +171,43 @@ fn history_anchor_shifts_handle_insert_delete_replace_and_other_documents() {
     history.moved(Direction::Back, None);
     assert_eq!(history.target(Direction::Forward).unwrap().byte, 10);
 }
+
+#[test]
+fn edits_on_neighbouring_lines_are_one_location() {
+    let (_t, _docs, key) = fixture();
+    let buffer = tempest_text::Buffer::new(&"x\n".repeat(80));
+    let mut history = History::default();
+    history.record_edit(location(&key, buffer.line_to_byte(10)), &buffer);
+    history.record_edit(location(&key, buffer.line_to_byte(15)), &buffer);
+    assert_eq!(history.edit_locations.len(), 1);
+    assert_eq!(history.edit_target().unwrap().byte, buffer.line_to_byte(15));
+    history.record_edit(location(&key, buffer.line_to_byte(21)), &buffer);
+    assert_eq!(history.edit_locations.len(), 2);
+}
+#[test]
+fn edit_location_shifts_when_text_is_inserted_above_it() {
+    let (_t, _docs, key) = fixture();
+    let buffer = tempest_text::Buffer::new("first\nsecond\nthird");
+    let mut history = History::default();
+    history.record_edit(location(&key, 15), &buffer);
+    history.edited(&key, &(0..0), &(0..5));
+    assert_eq!(history.edit_target(), Some(&location(&key, 20)));
+    history.edited(&key, &(7..11), &(7..7));
+    assert_eq!(history.edit_target(), Some(&location(&key, 16)));
+}
+#[test]
+fn edit_locations_are_capped_at_fifty_and_stop_at_the_oldest() {
+    let (_t, _docs, key) = fixture();
+    let buffer = tempest_text::Buffer::new(&"x\n".repeat(500));
+    let mut history = History::default();
+    for row in (0..420).step_by(7) {
+        history.record_edit(location(&key, buffer.line_to_byte(row)), &buffer);
+    }
+    assert_eq!(history.edit_locations.len(), 50);
+    for _ in 0..60 {
+        history.visited_edit();
+    }
+    assert_eq!(history.edit_target().unwrap().byte, buffer.line_to_byte(70));
+    history.record_edit(location(&key, 0), &buffer);
+    assert_eq!(history.edit_target().unwrap().byte, 0);
+}

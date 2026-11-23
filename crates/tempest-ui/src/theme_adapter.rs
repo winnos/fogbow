@@ -2,6 +2,7 @@
 //! The single conversion boundary from Squall data to toolkit presentation.
 use crate::{
     assets::FONTS,
+    state::settings::{Settings, Theme as ThemeSetting},
     state::theme::{Appearance, Color, Scales, Shadow, Theme, TypeStyle},
 };
 use gpui::{
@@ -13,13 +14,35 @@ use std::borrow::Cow;
 pub struct ThemeAdapter {
     pub theme: Theme,
     pub scales: Scales,
+    settings: Settings,
+    system: Appearance,
+    appearance_override: Option<String>,
+    fallback_code_family: String,
+    zoom_size: Option<u32>,
 }
 impl Global for ThemeAdapter {}
 impl ThemeAdapter {
+    /// Token-only presentation for static specimens; runtime preferences use `with_settings`.
     pub fn new(appearance: Appearance) -> Self {
+        let mut adapter = Self::with_settings(appearance, &Settings::default());
+        adapter.scales = Scales::load().expect("embedded Squall scales");
+        adapter
+    }
+    pub fn with_settings(appearance: Appearance, settings: &Settings) -> Self {
+        let mut scales = Scales::load().expect("embedded Squall scales");
+        let fallback_code_family = scales.font.code.family.clone();
+        scales.font.code.family = settings.font_family.clone();
+        scales.typography.code_md.size = settings.font_size as f32;
+        scales.typography.code_md.line =
+            (settings.font_size as f64 * settings.line_height).round() as f32;
         Self {
             theme: Theme::load(appearance).expect("embedded Squall theme"),
-            scales: Scales::load().expect("embedded Squall scales"),
+            scales,
+            settings: settings.clone(),
+            system: appearance,
+            appearance_override: None,
+            fallback_code_family,
+            zoom_size: None,
         }
     }
     pub fn ui_family(&self) -> SharedString {
@@ -27,6 +50,12 @@ impl ThemeAdapter {
     }
     pub fn code_family(&self) -> SharedString {
         self.scales.font.code.family.clone().into()
+    }
+    fn apply_zoom(&mut self) {
+        let size = self.zoom_size.unwrap_or(self.settings.font_size) as f32;
+        self.scales.typography.code_md.size = size;
+        self.scales.typography.code_md.line =
+            (size as f64 * self.settings.line_height).round() as f32;
     }
     pub fn font(&self, code: bool, style: &TypeStyle, italic: bool) -> Font {
         let mut result = font(if code {
@@ -269,19 +298,160 @@ pub fn apply_to_gpui_component(adapter: &ThemeAdapter, cx: &mut App) {
     });
 }
 
-pub fn apply_appearance(system: WindowAppearance, override_value: Option<&str>, cx: &mut App) {
-    let appearance = selected_appearance(system_appearance(system), override_value)
+fn configured_appearance(system: Appearance, settings: &Settings) -> Appearance {
+    match settings.theme {
+        ThemeSetting::System => system,
+        ThemeSetting::Light => Appearance::Light,
+        ThemeSetting::Dark => Appearance::Dark,
+    }
+}
+
+fn apply(system: Appearance, override_value: Option<&str>, settings: &Settings, cx: &mut App) {
+    let appearance = selected_appearance(configured_appearance(system, settings), override_value)
         .expect("validated appearance override");
-    let adapter = ThemeAdapter::new(appearance);
+    let mut adapter = ThemeAdapter::with_settings(appearance, settings);
+    adapter.zoom_size = cx
+        .try_global::<ThemeAdapter>()
+        .and_then(|previous| previous.zoom_size);
+    adapter.apply_zoom();
+    adapter.system = system;
+    adapter.appearance_override = override_value.map(str::to_owned);
+    adapter.scales.font.code.family = cx
+        .text_system()
+        .all_font_names()
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(&settings.font_family))
+        .unwrap_or_else(|| adapter.fallback_code_family.clone());
     apply_to_gpui_component(&adapter, cx);
     cx.set_global(adapter);
     cx.refresh_windows();
 }
 
+pub fn apply_appearance_with_settings(
+    system: WindowAppearance,
+    override_value: Option<&str>,
+    settings: &Settings,
+    cx: &mut App,
+) {
+    apply(system_appearance(system), override_value, settings, cx);
+}
+
+pub fn apply_appearance(system: WindowAppearance, override_value: Option<&str>, cx: &mut App) {
+    let settings = cx
+        .try_global::<ThemeAdapter>()
+        .map(|adapter| adapter.settings.clone())
+        .unwrap_or_default();
+    apply_appearance_with_settings(system, override_value, &settings, cx);
+}
+
+pub fn appearance_changed(system: WindowAppearance, cx: &mut App) {
+    let adapter = cx.global::<ThemeAdapter>();
+    let settings = adapter.settings.clone();
+    let override_value = adapter.appearance_override.clone();
+    apply_appearance_with_settings(system, override_value.as_deref(), &settings, cx);
+}
+
+pub fn apply_settings(settings: &Settings, cx: &mut App) {
+    let adapter = cx.global::<ThemeAdapter>();
+    let system = adapter.system;
+    let override_value = adapter.appearance_override.clone();
+    apply(system, override_value.as_deref(), settings, cx);
+}
+
+/// Session-only editor size override. Actual Size clears it to the latest setting.
+pub fn zoom_editor(delta: Option<i32>, cx: &mut App) {
+    let range = crate::state::settings::SETTINGS
+        .iter()
+        .find(|spec| spec.key == "editor.fontSize")
+        .and_then(|spec| spec.range)
+        .expect("registered editor font size range");
+    let adapter = cx.global_mut::<ThemeAdapter>();
+    let current = adapter.zoom_size.unwrap_or(adapter.settings.font_size);
+    adapter.zoom_size = delta.map(|delta| {
+        current
+            .saturating_add_signed(delta)
+            .clamp(range.0 as u32, range.1 as u32)
+    });
+    adapter.apply_zoom();
+    cx.refresh_windows();
+}
+
+#[cfg(test)]
+#[path = "appearance_tests.rs"]
+mod appearance_tests;
+
+#[cfg(test)]
+#[path = "font_tests.rs"]
+mod font_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+    #[test]
+    fn runtime_settings_round_line_height_to_whole_pixels() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let adapter = ThemeAdapter::with_settings(appearance, &Settings::default());
+            assert_eq!(adapter.settings.line_height, 1.54);
+            assert_eq!(adapter.scales.typography.code_md.line, 20.);
+            let settings = Settings {
+                font_size: 13,
+                line_height: 1.5,
+                ..Default::default()
+            };
+            assert_eq!(
+                ThemeAdapter::with_settings(appearance, &settings)
+                    .scales
+                    .typography
+                    .code_md
+                    .line,
+                20.
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn runtime_appearance_reload_and_zoom_keep_whole_pixel_line_heights(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            register_fonts(cx);
+            apply_appearance_with_settings(WindowAppearance::Dark, None, &Settings::default(), cx);
+            assert_eq!(
+                cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+                20.
+            );
+            zoom_editor(Some(1), cx);
+            assert_eq!(
+                cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+                22.
+            );
+            appearance_changed(WindowAppearance::Light, cx);
+            assert_eq!(
+                cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+                22.
+            );
+            zoom_editor(None, cx);
+            assert_eq!(
+                cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+                20.
+            );
+            apply_settings(
+                &Settings {
+                    font_size: 23,
+                    line_height: 1.9,
+                    ..Default::default()
+                },
+                cx,
+            );
+            assert_eq!(
+                cx.global::<ThemeAdapter>().scales.typography.code_md.line,
+                44.
+            );
+        });
+    }
+
     #[test]
     fn every_gpui_component_theme_field_has_a_token_mapping() {
         let recorded: Vec<String> = serde_json::from_str(include_str!(

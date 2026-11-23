@@ -57,6 +57,8 @@ fn main() {
             )
             .join("Library/Application Support/Tempest")
         });
+    let settings = tempest_ui::foundation::read_settings(&trust_directory);
+    let keymap = tempest_ui::foundation::read_keymap(&trust_directory);
     let appearance_override = std::env::var("TEMPEST_APPEARANCE").ok();
     if let Err(error) = theme_adapter::selected_appearance(
         tempest_ui::state::theme::Appearance::Light,
@@ -88,12 +90,12 @@ fn main() {
             gpui_component::init(cx);
         }
         tempest_ui::measurement::mark("component init");
-        cx.bind_keys(tempest_ui::actions::key_bindings(cx));
         {
             let _span = tempest_ui::measurement::WorkSpan::new("startup.menus");
             menus::install(cx);
         }
         tempest_ui::measurement::mark("menus installed");
+        tempest_ui::actions::install_keymap(keymap, menus::refresh, cx);
         theme_adapter::register_fonts(cx);
         tempest_ui::measurement::mark("fonts registered");
         cx.on_window_closed(|cx, _| {
@@ -118,24 +120,21 @@ fn main() {
             },
             |window, cx| {
                 tempest_ui::measurement::mark("window callback");
-                theme_adapter::apply_appearance(
+                theme_adapter::apply_appearance_with_settings(
                     window.appearance(),
                     appearance_override.as_deref(),
+                    settings.as_ref().unwrap_or(&Default::default()),
                     cx,
                 );
-                let appearance_override = appearance_override.clone();
                 window
                     .observe_window_appearance(move |window, cx| {
-                        theme_adapter::apply_appearance(
-                            window.appearance(),
-                            appearance_override.as_deref(),
-                            cx,
-                        )
+                        theme_adapter::appearance_changed(window.appearance(), cx)
                     })
                     .detach();
                 tempest_ui::measurement::mark("appearance applied");
                 let view = cx.new(|cx| {
-                    let mut view = Foundation::new(window, cx);
+                    let mut view =
+                        Foundation::with_settings(window, cx, trust_directory.clone(), settings);
                     view.attach_project(project.clone(), project_tree.clone(), cx);
                     view.begin_folder_trust(trust_directory.clone(), cx);
                     view

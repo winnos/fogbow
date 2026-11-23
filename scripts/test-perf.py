@@ -72,6 +72,69 @@ class ComparatorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'pending definition during scroll'):
                 perf.readings(None, None, None, busy={**busy, 'definition_requests': intervals})
 
+    def test_palette_keystroke_p95_uses_palette_samples(self):
+        record = {'quick_open_results_samples': [1] * 100, 'palette_keystroke_samples': list(range(100, 0, -1)),
+                  'quick_open_keystroke_samples': [3] * 100, 'keystroke_samples': [999] * 100}
+        values = perf.readings(None, None, None, palette=record)
+        self.assertEqual(values['palette_keystroke_p95'], 95)
+
+    def test_quick_open_keystroke_p95_uses_quick_open_samples(self):
+        record = {'quick_open_results_samples': [1] * 100, 'palette_keystroke_samples': [2] * 100,
+                  'quick_open_keystroke_samples': list(range(101, 0, -1)),
+                  'keystroke_samples': [999] * 100}
+        values = perf.readings(None, None, None, palette=record)
+        self.assertEqual(values['quick_open_keystroke_p95'], 96)
+
+    def test_picker_phase_with_fewer_than_100_samples_is_rejected(self):
+        for phase in ['palette', 'quick_open']:
+            for count in [0, 99]:
+                with self.subTest(phase=phase, count=count):
+                    record = {'quick_open_results_samples': [1] * 100, 'palette_keystroke_samples': [2] * 100,
+                              'quick_open_keystroke_samples': [3] * 100}
+                    record[phase + '_keystroke_samples'] = [1] * count
+                    with self.assertRaisesRegex(RuntimeError, phase + ' picker phase requires at least 100'):
+                        perf.readings(None, None, None, palette=record)
+            record.pop(phase + '_keystroke_samples')
+            with self.assertRaisesRegex(RuntimeError, 'at least 100'):
+                perf.readings(None, None, None, palette=record)
+
+    def test_picker_miss_fails_the_comparison(self):
+        targets = {name: (float(value), unit) for name, value, unit in
+                   (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        for phase in ['palette', 'quick_open']:
+            row = phase + '_keystroke_p95'
+            self.assertEqual(targets[row], (10, 'ms'))
+            for reading, expected_miss in [(10, False), (10.001, True)]:
+                record = {'quick_open_results_samples': [1] * 100, 'palette_keystroke_samples': [1] * 100,
+                          'quick_open_keystroke_samples': [1] * 100}
+                record[phase + '_keystroke_samples'] = [reading] * 100
+                values = perf.readings(None, None, None, palette=record)
+                rows, missed = perf.compare({row: targets[row]}, values)
+                self.assertEqual(missed, expected_miss, rows)
+
+    def test_quick_open_results_p95_is_a_gated_150ms_row(self):
+        record = {'palette_keystroke_samples': [1] * 100,
+                  'quick_open_keystroke_samples': [2] * 100,
+                  'quick_open_results_samples': list(range(101, 0, -1)),
+                  'quick_open_results_max_ms': 999}
+        values = perf.readings(None, None, None, palette=record)
+        self.assertEqual(values['quick_open_results_p95'], 96)
+        targets = {name: (float(value), unit) for name, value, unit in
+                   (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        self.assertEqual(targets['quick_open_results_p95'], (150, 'ms'))
+        for reading, miss in [(150, False), (150.001, True)]:
+            rows, missed = perf.compare({'quick_open_results_p95': targets['quick_open_results_p95']},
+                                       {'quick_open_results_p95': reading})
+            self.assertEqual(missed, miss, rows)
+
+    def test_quick_open_results_requires_100_applied_result_samples(self):
+        for samples in [None, [], [1] * 99]:
+            record = {'palette_keystroke_samples': [1] * 100, 'quick_open_keystroke_samples': [2] * 100}
+            if samples is not None:
+                record['quick_open_results_samples'] = samples
+            with self.assertRaisesRegex(RuntimeError, '100 applied result samples'):
+                perf.readings(None, None, None, palette=record)
+
     def test_memory_marks_require_all_real_scenario_points(self):
         source = {'memory': [{'name': 'interactive', 'resident_mb': 110},
                               {'name': 'source-tabs', 'resident_mb': 210},
@@ -83,6 +146,135 @@ class ComparatorTests(unittest.TestCase):
         self.assertEqual(values['closed_tabs_resident_over_idle'], 10)
         with self.assertRaisesRegex(RuntimeError, 'memory mark missing'):
             perf.readings(None, None, None, memory=(source, {'memory': []}))
+
+    def caret_record(self, samples=None, selections=100):
+        return {'caret_phases': [
+            {'selection_count': selections, 'samples': [2] * 100 if samples is None else samples},
+            {'selection_count': 100, 'samples': [20] * 100},
+            {'selection_count': 1000, 'samples': [60] * 50}],
+            'keystroke_samples': [999] * 100}
+
+    def test_multi_caret_keystroke_p95_uses_the_gated_phase_samples(self):
+        values = perf.readings(None, None, None, carets=self.caret_record(list(range(100, 0, -1))))
+        self.assertEqual(values['multi_caret_keystroke_p95'], 95)
+        self.assertEqual(values['occurrence_caret_keystroke_p95'], 20)
+        self.assertEqual(values['capped_caret_keystroke_p95'], 60)
+
+    def test_multi_caret_phase_with_fewer_than_100_samples_is_rejected(self):
+        for count in [0, 99]:
+            with self.subTest(count=count), self.assertRaisesRegex(RuntimeError, 'at least 100 samples'):
+                perf.readings(None, None, None, carets=self.caret_record([1] * count))
+        with self.assertRaisesRegex(RuntimeError, 'at least 100 samples'):
+            perf.readings(None, None, None, carets={})
+
+    def test_multi_caret_phase_with_fewer_than_100_selections_is_rejected(self):
+        for count in [0, 1, 99, 101]:
+            with self.subTest(count=count), self.assertRaisesRegex(RuntimeError, '100 live selections'):
+                perf.readings(None, None, None, carets=self.caret_record(selections=count))
+
+    def test_multi_caret_miss_fails_the_comparison(self):
+        targets = {name: (float(value), unit) for name, value, unit in
+                   (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        self.assertEqual(targets['multi_caret_keystroke_p95'], (10, 'ms'))
+        for value, miss in [(10, False), (10.001, True)]:
+            readings = perf.readings(None, None, None, carets=self.caret_record([value] * 100))
+            rows, missed = perf.compare({'multi_caret_keystroke_p95': targets['multi_caret_keystroke_p95']}, readings)
+            self.assertEqual(missed, miss, rows)
+
+    def test_informational_caret_phases_do_not_gate(self):
+        record = self.caret_record()
+        for phase in record['caret_phases'][1:]:
+            phase['samples'] = [999] * 100
+        readings = perf.readings(None, None, None, carets=record)
+        rows, missed = perf.compare({'multi_caret_keystroke_p95': (10, 'ms')}, readings)
+        self.assertFalse(missed, rows)
+        self.assertTrue(any('occurrence_caret_keystroke_p95 | informational | 999.000 ms' in row for row in rows))
+        self.assertTrue(any('capped_caret_keystroke_p95 | informational | 999.000 ms' in row for row in rows))
+
+
+    def find_record(self):
+        return {'keystroke_samples': [999] * 100, 'quick_open_results_samples': [999] * 100,
+                'find_phases': [
+                    {'match_count': 20000, 'keystroke_samples': [2] * 100, 'result_samples': []},
+                    {'match_count': 20000, 'keystroke_samples': [], 'result_samples': [3] * 100},
+                    {'match_count': 20000, 'keystroke_samples': [4] * 100, 'result_samples': []}],
+                'find_huge_results_samples': [5] * 100, 'find_huge_match_count': 20000,
+                'find_next_sync_huge_ms': 6, 'find_huge_resident_before_mb': 7,
+                'find_huge_resident_after_mb': 8}
+
+    def test_find_keystroke_p95_uses_the_gated_phase_samples(self):
+        record = self.find_record()
+        record['find_phases'][0]['keystroke_samples'] = [6] * 95 + [999] * 5
+        values = perf.readings(None, None, None, find=record)
+        self.assertEqual(values['find_keystroke_p95'], 6)
+        self.assertEqual(values['find_open_editor_keystroke_p95'], 4)
+
+    def test_find_results_p95_uses_the_result_samples(self):
+        record = self.find_record()
+        record['find_phases'][1]['result_samples'] = [8] * 95 + [999] * 5
+        values = perf.readings(None, None, None, find=record)
+        self.assertEqual(values['find_results_p95'], 8)
+        self.assertEqual(values['find_keystroke_p95'], 2)
+
+    def test_find_phase_with_fewer_than_100_samples_is_rejected(self):
+        for phase, field in [(0, 'keystroke_samples'), (1, 'result_samples'), (2, 'keystroke_samples')]:
+            record = self.find_record()
+            record['find_phases'][phase][field].pop()
+            with self.assertRaisesRegex(RuntimeError, '100 samples'):
+                perf.readings(None, None, None, find=record)
+
+    def test_find_result_phase_without_matches_is_rejected(self):
+        for phase in [1, 2]:
+            record = self.find_record()
+            record['find_phases'][phase]['match_count'] = 0
+            with self.assertRaisesRegex(RuntimeError, 'non-zero match count'):
+                perf.readings(None, None, None, find=record)
+
+    def test_find_miss_fails_the_comparison(self):
+        limits = {name: (float(value), unit) for name, value, unit in
+                  (line.split() for line in (perf.ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
+        for name, maximum in [('find_keystroke_p95', 10), ('find_results_p95', 50)]:
+            self.assertEqual(limits[name], (maximum, 'ms'))
+            rows, missed = perf.compare({name: limits[name]}, {name: maximum + 1})
+            self.assertTrue(missed, rows)
+            self.assertIn('missed', rows[0])
+
+    def test_informational_find_phases_do_not_gate(self):
+        record = self.find_record()
+        record['find_phases'][2]['keystroke_samples'] = [999] * 100
+        record['find_huge_results_samples'] = [999] * 100
+        record['find_next_sync_huge_ms'] = 999
+        values = perf.readings(None, None, None, find=record)
+        rows, missed = perf.compare({'find_keystroke_p95': (10, 'ms'), 'find_results_p95': (50, 'ms')}, values)
+        self.assertFalse(missed, rows)
+        for name in ['find_open_editor_keystroke_p95', 'find_results_huge_p95', 'find_next_sync_huge_ms']:
+            self.assertTrue(any(row.startswith(name + ' | informational | 999.000 ms') and 'above report threshold' in row for row in rows))
+
+    def test_huge_file_readings_are_printed_and_not_gated(self):
+        values = perf.readings(None, None, None, find=self.find_record())
+        rows, missed = perf.compare({}, values)
+        self.assertFalse(missed, rows)
+        for reading in ['find_results_huge_p95 | informational | 5.000 ms',
+                        'find_next_sync_huge_ms | informational | 6.000 ms',
+                        'find_huge_resident_before_mb | informational | 7.000 MB',
+                        'find_huge_resident_after_mb | informational | 8.000 MB']:
+            self.assertTrue(any(row.startswith(reading) for row in rows))
+
+    def test_replace_all_readings_are_printed_and_not_gated(self):
+        record = self.find_record()
+        for name, count in [('replace_all', 321), ('replace_all_line_start', 53777)]:
+            record[name] = {'apply_ms': 999, 'undo_ms': 12, 'match_count': count}
+        values = perf.readings(None, None, None, find=record)
+        rows, missed = perf.compare({'find_keystroke_p95': (10, 'ms'), 'find_results_p95': (50, 'ms')}, values)
+        self.assertFalse(missed, rows)
+        for name, count in [('replace_all', 321), ('replace_all_line_start', 53777)]:
+            self.assertTrue(any(row.startswith(name + '_ms | informational | 999.000 ms') and 'above report threshold 250 ms' in row for row in rows))
+            self.assertTrue(any(row.startswith(name + '_undo_ms | informational | 12.000 ms') for row in rows))
+            self.assertTrue(any(row.startswith(f'{name}_match_count | informational | {count} matches') for row in rows))
+            record[name]['match_count'] = 0
+            with self.assertRaisesRegex(RuntimeError, 'non-zero match count'):
+                perf.readings(None, None, None, find=record)
+            record[name]['match_count'] = count
 
 
 if __name__ == '__main__':

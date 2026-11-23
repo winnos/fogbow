@@ -8,8 +8,116 @@ use crate::{
 };
 use gpui::Context;
 use std::path::PathBuf;
+use tempest_text::{Change, Selection, SelectionSet, Transaction};
+
+fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> {
+    if doc.read_only_reason.is_some() || !doc.valid_utf8 || !doc.mode.language_features_enabled() {
+        return None;
+    }
+    let config = doc.editorconfig.as_ref()?;
+    let trim = config.trim_trailing_whitespace == Some(true);
+    if !trim && config.insert_final_newline.is_none() {
+        return None;
+    }
+    let source = doc.buffer.as_ref()?.to_string();
+    let end = if config.insert_final_newline == Some(false) {
+        source
+            .trim_end_matches(|ch: char| ch == '\n' || trim && ch.is_whitespace())
+            .len()
+    } else {
+        source.len()
+    };
+    let mut changes = Vec::new();
+    if trim {
+        let mut offset = 0;
+        for line in source[..end].split_inclusive('\n') {
+            let content = line.strip_suffix('\n').unwrap_or(line);
+            let trimmed = content.trim_end().len();
+            if trimmed < content.len() {
+                changes.push(Change::new(offset + trimmed..offset + content.len(), ""));
+            }
+            offset += line.len();
+        }
+    }
+    if end < source.len() {
+        changes.push(Change::new(end..source.len(), ""));
+    }
+    let final_content = if trim {
+        source.trim_end_matches(|ch: char| ch != '\n' && ch.is_whitespace())
+    } else {
+        &source
+    };
+    if config.insert_final_newline == Some(true)
+        && !final_content.is_empty()
+        && !final_content.ends_with('\n')
+    {
+        changes.push(Change::new(source.len()..source.len(), "\n"));
+    }
+    if changes.is_empty() {
+        return None;
+    }
+    // Deletions collapse positions inside removed whitespace to its start.
+    // The optional appended newline leaves a caret at EOF before that newline.
+    let position = |byte: usize| {
+        let mut removed = 0;
+        for change in &changes {
+            if byte < change.range.start {
+                break;
+            }
+            if byte <= change.range.end {
+                return change.range.start - removed;
+            }
+            removed += change.range.len();
+        }
+        byte - removed
+    };
+    let mut after = SelectionSet {
+        selections: doc
+            .selections
+            .selections
+            .iter()
+            .map(|selection| Selection {
+                anchor: position(selection.anchor),
+                head: position(selection.head),
+            })
+            .collect(),
+    };
+    after.normalize();
+    Some(Transaction::new(changes, doc.selections.clone(), after))
+}
+
+/// Blocking reads share the same configuration boundary on every opening route.
+pub(crate) fn read_document(
+    path: PathBuf,
+    project_root: Option<PathBuf>,
+) -> Result<
+    (
+        tempest_project::OpenedFile,
+        tempest_project::editorconfig::EditorConfig,
+    ),
+    tempest_project::OpenError,
+> {
+    let opened = tempest_project::open_file_with_limit(
+        &path,
+        crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
+    )?;
+    let config = project_root
+        .as_deref()
+        .or_else(|| path.parent())
+        .map(|root| tempest_project::editorconfig::resolve(opened.disk.key().path(), root))
+        .unwrap_or_default();
+    Ok((opened, config))
+}
+
 impl Foundation {
     pub fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.path == path || doc.key().is_some_and(|key| key.path() == path))
+        {
+            self.flush_pending_command(cx);
+        }
         self.break_edit_run();
         let Some(request) = self.documents.request_open(path, None) else {
             self.ensure_active_tab_visible();
@@ -27,15 +135,31 @@ impl Foundation {
                 coloured: None,
             })
         });
+        let root = self.project_root.clone();
+        let config_directory = self.config_directory.clone().filter(|directory| {
+            self.config_comment_paths
+                .as_ref()
+                .is_none_or(|paths| paths.directory() != directory)
+        });
         let task = cx.background_executor().spawn(async move {
-            tempest_project::open_file_with_limit(
-                request.path,
-                crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
-            )
+            let result = read_document(request.path, root);
+            let paths = config_directory
+                .as_deref()
+                .map(tempest_syntax::CommentConfigPaths::resolve);
+            (result, paths)
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let (result, paths) = task.await;
             let _ = this.update(cx, |this, cx| {
+                if let Some(paths) = paths
+                    && this.config_directory.as_deref() == Some(paths.directory())
+                    && this
+                        .config_comment_paths
+                        .as_ref()
+                        .is_none_or(|cached| cached.directory() != paths.directory())
+                {
+                    this.config_comment_paths = Some(paths);
+                }
                 if let Err(tempest_project::OpenError::TooLarge { size_bytes, .. }) = result {
                     let name = this.documents.get(request.id).map(|d| d.name());
                     this.documents.close(request.id);
@@ -53,7 +177,7 @@ impl Foundation {
                 } else {
                     let result = result.map_err(|error| error.to_string());
                     let error = result.as_ref().err().cloned();
-                    this.documents.complete_open(request.id, result);
+                    this.documents.complete_configured_open(request.id, result);
                     if let Some(error) = error {
                         this.dialog = Some(Dialog::notice("Could not open file".into(), error));
                     }
@@ -83,6 +207,7 @@ impl Foundation {
         if self.dialog.is_some() {
             return;
         }
+        self.flush_document_syntax(id, cx);
         self.sync_language_server(cx);
         if let CloseDecision::Ask(id) = self.documents.request_close(id) {
             let doc = self.documents.get(id).unwrap();
@@ -148,12 +273,25 @@ impl Foundation {
         force: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.flush_document_syntax(id, cx);
+        let now = self.input_now();
         let Some(doc) = self.documents.get_mut(id) else {
             return false;
         };
-        if doc.read_only_reason.is_some() {
+        if doc.read_only_reason.is_some() || doc.file.is_none() {
             return false;
         }
+        let records = if let Some(cleanup) = save_cleanup(doc) {
+            match doc.apply(&cleanup, tempest_text::EditKind::Isolated, now) {
+                Ok(records) => records,
+                Err(error) => {
+                    self.dialog = Some(Dialog::notice("Could not save file".into(), error));
+                    return false;
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let Some(buffer) = doc.buffer.as_ref().map(|b| b.snapshot()) else {
             return false;
         };
@@ -162,6 +300,10 @@ impl Foundation {
         };
         let version = doc.history.version();
         doc.history.break_group();
+        if !records.is_empty() {
+            doc.viewport.borrow_mut().reveal_caret = true;
+            self.request_syntax(id, Vec::new(), cx);
+        }
         if let Some(dialog) = &mut self.dialog {
             dialog.busy = true;
         }
@@ -232,6 +374,7 @@ impl Foundation {
             .into_owned()
     }
     fn reload_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+        self.flush_document_syntax(id, cx);
         let Some(doc) = self.documents.get_mut(id) else {
             return;
         };
@@ -256,9 +399,10 @@ impl Foundation {
                     return;
                 };
                 doc.file = Some(disk);
-                let result = result
-                    .map_err(|e| e.to_string())
-                    .and_then(|opened| this.documents.complete_reload(id, version, opened));
+                let result = result.map_err(|e| e.to_string()).and_then(|opened| {
+                    this.flush_document_syntax(id, cx);
+                    this.documents.complete_reload(id, version, opened)
+                });
                 this.dialog = result
                     .err()
                     .map(|e| Dialog::notice("Could not reload file".into(), e));
@@ -375,6 +519,80 @@ impl Foundation {
 mod tests {
     use crate::{foundation::Foundation, state::theme::Appearance, theme_adapter::ThemeAdapter};
     use gpui::TestAppContext;
+    #[test]
+    fn save_cleanup_skips_read_only_large_and_invalid_utf8_documents() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            temp.path().join(".editorconfig"),
+            "[*]\ntrim_trailing_whitespace=true\ninsert_final_newline=true\n",
+        )
+        .unwrap();
+        for (name, bytes, reason) in [
+            (
+                "readonly.txt",
+                b"body \t".as_slice(),
+                Some("Read-only definition target".into()),
+            ),
+            ("invalid.txt", b"\xff \t".as_slice(), None),
+            ("large.txt", b"body \t".as_slice(), None),
+        ] {
+            let path = temp.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            if name == "large.txt" {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_len(crate::state::file_policy::FILE_THRESHOLDS.large_file_bytes + 1)
+                    .unwrap();
+            }
+            let mut docs = crate::state::documents::Documents::default();
+            let request = docs.request_open(path.clone(), reason).unwrap();
+            docs.complete_configured_open(
+                request.id,
+                super::read_document(path, Some(temp.path().into())).map_err(|e| e.to_string()),
+            );
+            let doc = docs.active().unwrap();
+            assert!(super::save_cleanup(doc).is_none(), "{name}");
+            assert_eq!(doc.version, 0);
+            assert!(!doc.history.can_undo());
+        }
+    }
+    #[gpui::test]
+    fn document_scenes_pin_find_and_replace_carets_during_blink_off(cx: &mut TestAppContext) {
+        use crate::{input::tests::setup, state::find::Field};
+        let (_temp, owner, mut visual) = setup(cx, b"word");
+        for (field, keys) in [(Field::Find, "cmd-f"), (Field::Replace, "alt-cmd-f tab")] {
+            visual.simulate_keystrokes(keys);
+            visual.run_until_parked();
+            for ready in [false, true] {
+                owner.update(&mut visual, |view, cx| {
+                    assert!(view.find_focused());
+                    assert_eq!(view.find.as_ref().unwrap().focused, field);
+                    assert!(view.text_target().is_some());
+                    view.document_scene_ready = ready;
+                    view.freeze_caret_blink_off(cx);
+                    assert_eq!(view.caret_visible(cx), ready, "{field:?} scene={ready}");
+                });
+            }
+        }
+        for picker in [true, false] {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    if picker {
+                        view.open_palette(window, cx);
+                    } else {
+                        view.open_go_to_line(window, cx);
+                    }
+                    assert!(view.document_scene_ready);
+                    assert!(view.text_target().is_some());
+                    assert!(!view.find_focused());
+                    view.freeze_caret_blink_off(cx);
+                    assert!(!view.caret_visible(cx), "popup blink must remain live");
+                });
+            });
+        }
+    }
     #[gpui::test]
     fn main_scene_selects_session_on_line_28_through_the_document_transaction(
         cx: &mut TestAppContext,
@@ -414,9 +632,8 @@ mod tests {
             assert!(doc.dirty);
             assert_eq!(doc.version, 1);
         });
-        window.root(cx).unwrap().update(cx, |view, _| {
-            // Force the ordinary blink into its off phase, independent of wall time.
-            view.input.epoch = std::time::Instant::now() - std::time::Duration::from_millis(700);
+        window.root(cx).unwrap().update(cx, |view, cx| {
+            view.freeze_caret_blink_off(cx);
         });
         window.root(cx).unwrap().read_with(cx, |view, cx| {
             assert!(

@@ -12,6 +12,10 @@ pub struct SyntaxState {
     tree: Tree,
 }
 
+/// An immutable published tree. Its parser remains owned by the background job.
+#[derive(Clone)]
+pub struct TreeSnapshot(pub(crate) Tree);
+
 impl SyntaxState {
     pub fn new(
         language: &LanguageConfig,
@@ -25,6 +29,10 @@ impl SyntaxState {
 
     pub fn tree(&self) -> &Tree {
         &self.tree
+    }
+
+    pub fn snapshot(&self) -> TreeSnapshot {
+        TreeSnapshot(self.tree.clone())
     }
 
     pub fn apply(&mut self, record: &AppliedTransaction) {

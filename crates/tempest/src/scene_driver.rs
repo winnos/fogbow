@@ -71,14 +71,15 @@ pub fn start(
                 definition_arranged = cx.update(|window,cx|view.update(cx,|view,cx|view.arrange_main_definition(window,cx))).unwrap_or(false);
             }
             if features_main(scene) && definition_arranged && !overlays_arranged {
-                overlays_arranged = cx.update(|window,cx|view.update(cx,|view,cx| {arrange(scene,true,view,window,cx);(scene.name != "menu-context-editor" || view.editor_menu_visible()) && (scene.name != "menu-context-tab" || view.tab_menu_visible())})).unwrap_or(false);
+                overlays_arranged = cx.update(|window,cx|view.update(cx,|view,cx| {arrange(scene,true,view,window,cx);(scene.name != "menu-context-editor" || view.editor_menu_visible()) && (scene.name != "menu-context-tab" || view.tab_menu_visible()) && (!features_picker(scene) || view.picker_ready())})).unwrap_or(false);
             }
             if scene.name == "main" && definition_arranged && !diagnostic_hover_arranged {
                 diagnostic_hover_arranged = cx.update(|_,cx|view.update(cx,|view,cx|view.arrange_diagnostic_hover(cx))).unwrap_or(false);
             }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
-            let arranged = steps_arranged && cx.update(|_, cx| view.read(cx).documents_ready() && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let find_ready = find_step(scene).is_none_or(|step| overlays_arranged && cx.update(|window, cx| view.update(cx, |view, cx| view.arrange_find_ready(step, window, cx))).unwrap_or(false));
+            let arranged = steps_arranged && find_ready && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
@@ -111,6 +112,19 @@ fn arrange(
             continue;
         }
         match step {
+            Step::FindBar
+            | Step::Replace
+            | Step::FindNoResults
+            | Step::FindInvalidRegex
+            | Step::FindInSelection => view.arrange_find(*step, window, cx),
+            Step::MultiCaret => view.arrange_multi_caret(cx),
+            Step::Occurrences => view.arrange_occurrences(window, cx),
+            Step::SettingsError => view.arrange_settings_error(cx),
+            Step::Palette
+            | Step::QuickOpen
+            | Step::RecentFiles
+            | Step::GoToLine
+            | Step::Switcher => view.arrange_picker(*step, window, cx),
             Step::NotFoundDocument => view.open_document(root.join("a.ts"), cx),
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
             Step::LargeFile => view.open_document(root.join("perf/huge.js"), cx),
@@ -139,6 +153,39 @@ fn arrange(
     }
 }
 
+fn find_step(scene: &tempest_ui::state::scenes::Scene) -> Option<tempest_ui::state::scenes::Step> {
+    use tempest_ui::state::scenes::Step;
+    scene.steps.iter().copied().find(|step| {
+        matches!(
+            step,
+            Step::FindBar
+                | Step::Replace
+                | Step::FindNoResults
+                | Step::FindInvalidRegex
+                | Step::FindInSelection
+        )
+    })
+}
+
+fn features_picker(scene: &tempest_ui::state::scenes::Scene) -> bool {
+    use tempest_ui::state::scenes::Step;
+    scene.steps.iter().any(|step| {
+        matches!(
+            step,
+            Step::Palette | Step::QuickOpen | Step::RecentFiles | Step::GoToLine | Step::Switcher
+        )
+    })
+}
+fn caret_scene_ready(
+    scene: &tempest_ui::state::scenes::Scene,
+    view: &tempest_ui::foundation::Foundation,
+) -> bool {
+    match scene.name {
+        "multi-caret" => view.editor_selection_count() == 3,
+        "occurrences" => view.arrange_occurrences_ready(),
+        _ => true,
+    }
+}
 fn features_main(scene: &tempest_ui::state::scenes::Scene) -> bool {
     scene.name != "dialog-trust"
         && scene
@@ -155,6 +202,210 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[gpui::test]
+    fn find_scenes_wait_for_applied_results_and_arrange_the_mock_state(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::EntityInputHandler;
+        use tempest_ui::{foundation::Foundation, state::theme::Appearance, theme_adapter};
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let source = include_str!("../../../fixtures/ts-sample/src/session/store.ts");
+        let path = directory.path().join("store.ts");
+        std::fs::write(&path, source).unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(cx);
+            cx.bind_keys(tempest_ui::actions::key_bindings(cx));
+        });
+        for name in [
+            "find-bar",
+            "replace",
+            "find-no-results",
+            "find-invalid-regex",
+            "find-in-selection",
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            let step = find_step(scene).expect("find scene step");
+            assert!(features_main(scene));
+            assert!(!base_step(&step));
+            let window = cx.add_window(|window, cx| {
+                let mut view = Foundation::new(window, cx);
+                view.open_document(path.clone(), cx);
+                view.focus_editor(window, cx);
+                view
+            });
+            let view = window.root(cx).unwrap();
+            cx.run_until_parked();
+            let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+            visual.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    assert!(!view.arrange_find_ready(step, window, cx));
+                    view.arrange_find(step, window, cx);
+                    assert!(
+                        !view.arrange_find_ready(step, window, cx),
+                        "{name}: results have not applied"
+                    );
+                })
+            });
+            visual.run_until_parked();
+            visual.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    assert!(view.arrange_find_ready(step, window, cx), "{name}");
+                    assert!(
+                        view.arrange_find_ready(step, window, cx),
+                        "{name}: repeat readiness must not navigate again"
+                    );
+                })
+            });
+            if name == "find-bar" {
+                visual.simulate_keystrokes("cmd-a");
+                visual.simulate_input("session");
+                visual.run_until_parked();
+                visual.update(|window, cx| {
+                    view.update(cx, |view, cx| {
+                        assert_eq!(
+                            view.text_for_range(0..usize::MAX, &mut None, window, cx)
+                                .as_deref(),
+                            Some("session")
+                        );
+                        assert!(view.arrange_find_ready(step, window, cx));
+                        view.replace_and_mark_text_in_range(None, "x", None, window, cx);
+                        assert!(
+                            !view.arrange_find_ready(step, window, cx),
+                            "old count cannot make a new query ready"
+                        );
+                    })
+                });
+            }
+            visual.update(|window, cx| {
+                view.update(cx, |view, cx| {
+                    // The platform handler resolves to the focused field until
+                    // focus returns to the editor; inspect document selections there.
+                    view.focus_editor(window, cx);
+                    let selection = view.selected_text_range(false, window, cx).unwrap().range;
+                    match name {
+                        "replace" => {
+                            let start = source.find("if (cached)").unwrap() + "if (".len();
+                            assert_eq!(selection, start..start + "cached".len());
+                        }
+                        "find-in-selection" => {
+                            let start = source.find("this.options.retries").unwrap();
+                            assert_eq!(selection, start..start + "this".len());
+                        }
+                        _ => {
+                            let start = source.find("/** Default").unwrap();
+                            assert_eq!(selection, start..start);
+                        }
+                    }
+                })
+            });
+            visual.run_until_parked();
+            assert!(visual.debug_bounds("find-bar").is_some());
+            assert!(visual.debug_bounds("find-counter").is_some());
+            assert_eq!(
+                visual.debug_bounds("replace-row").is_some(),
+                name == "replace"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn caret_scenes_require_their_arranged_selection_state(cx: &mut gpui::TestAppContext) {
+        use gpui::EntityInputHandler;
+        use tempest_ui::{foundation::Foundation, state::theme::Appearance, theme_adapter};
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        let source = include_str!("../../../fixtures/ts-sample/src/session/store.ts");
+        let path = directory.path().join("store.ts");
+        std::fs::write(&path, source).unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_document(path, cx);
+            view.focus_editor(window, cx);
+            view
+        });
+        let view = window.root(cx).unwrap();
+        cx.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                for (name, step) in [
+                    ("multi-caret", tempest_ui::state::scenes::Step::MultiCaret),
+                    ("occurrences", tempest_ui::state::scenes::Step::Occurrences),
+                ] {
+                    let scene = tempest_ui::state::scenes::find(name).unwrap();
+                    assert!(features_main(scene));
+                    assert!(scene.steps.contains(&step));
+                    assert!(!base_step(&step));
+                    assert!(!caret_scene_ready(scene, view));
+                    match step {
+                        tempest_ui::state::scenes::Step::MultiCaret => {
+                            view.arrange_multi_caret(cx);
+                            let head = source.find("this.#cache.set").unwrap();
+                            assert_eq!(
+                                view.selected_text_range(false, window, cx).unwrap().range,
+                                head..head
+                            );
+                        }
+                        _ => {
+                            view.arrange_occurrences(window, cx);
+                            let start = source.find("get(id)").unwrap() + "get(".len();
+                            assert_eq!(
+                                view.selected_text_range(false, window, cx).unwrap().range,
+                                start..start + "id".len()
+                            );
+                        }
+                    }
+                    assert!(caret_scene_ready(scene, view));
+                    view.set_selected_text_range(0..0, window, cx);
+                    assert!(!caret_scene_ready(scene, view));
+                }
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn settings_error_scene_loads_invalid_file_before_opening_the_settings_tab(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use tempest_ui::{foundation::Foundation, state::theme::Appearance, theme_adapter};
+        cx.executor().allow_parking();
+        let directory = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(cx);
+        });
+        let window = cx.add_window(|window, cx| {
+            Foundation::with_settings(window, cx, directory.path().into(), Ok(Default::default()))
+        });
+        let view = window.root(cx).unwrap();
+        view.update(cx, |view, cx| {
+            assert!(!view.arrange_settings_error_ready());
+            view.arrange_settings_error(cx);
+            assert!(
+                !view.arrange_settings_error_ready(),
+                "settings tab is not loaded yet"
+            );
+        });
+        let error = tempest_ui::foundation::read_settings(directory.path()).unwrap_err();
+        assert_eq!(error.file, "settings.json");
+        assert!(error.message.contains("editor.fontSize"));
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.arrange_settings_error_ready()));
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(visual.debug_bounds("config-error").is_some());
+        assert!(visual.debug_bounds("config-error-message").is_some());
+        assert!(visual.debug_bounds("caret-position").is_some());
+    }
+
     #[test]
     fn every_main_derived_scene_uses_real_definition_tabs_except_the_unanswered_trust_dialog() {
         for name in [
@@ -168,6 +419,11 @@ mod tests {
             "menu-context-tab",
             "menu-project",
             "tooltip-disabled",
+            "palette",
+            "quick-open",
+            "recent-files",
+            "go-to-line",
+            "switcher",
         ] {
             let scene = tempest_ui::state::scenes::find(name).unwrap();
             assert!(features_main(scene), "{name} still uses the spine-only tab");
@@ -191,6 +447,11 @@ mod tests {
             Step::ProjectMenu,
             Step::HoverRun,
             Step::ToggleProject,
+            Step::Palette,
+            Step::QuickOpen,
+            Step::RecentFiles,
+            Step::GoToLine,
+            Step::Switcher,
         ] {
             assert!(
                 !base_step(&step),

@@ -25,7 +25,9 @@ impl Selection {
     }
 }
 
-/// Byte-indexed selections. The first is primary; the editor currently uses one.
+/// Byte-indexed selections. Index zero is primary; the rest are in document
+/// order. Normalization merges overlaps and duplicate carets, preserving the
+/// primary's direction, or the last supplied selection's direction otherwise.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SelectionSet {
     pub selections: Vec<Selection>,
@@ -38,6 +40,101 @@ impl Default for SelectionSet {
 }
 
 impl SelectionSet {
+    pub const MAX: usize = 1000;
+
+    pub fn normalize(&mut self) {
+        self.normalize_with_origins();
+    }
+
+    // Return the surviving input indices so associated per-selection state can
+    // follow the same merges and primary ordering as the selections.
+    pub(crate) fn normalize_with_origins(&mut self) -> Vec<usize> {
+        let mut ordered: Vec<_> = self.selections.iter().copied().enumerate().collect();
+        ordered.sort_by_key(|(_, selection)| (selection.range().start, selection.range().end));
+        let mut merged: Vec<(usize, Selection)> = Vec::with_capacity(ordered.len());
+        for (index, selection) in ordered {
+            if let Some((survivor, previous)) = merged.last_mut() {
+                let left = previous.range();
+                let right = selection.range();
+                if right.start < left.end
+                    || (right.start == left.end && (previous.is_empty() || selection.is_empty()))
+                {
+                    let start = left.start.min(right.start);
+                    let end = left.end.max(right.end);
+                    let direction = if *survivor != 0 && (index == 0 || index > *survivor) {
+                        *survivor = index;
+                        selection
+                    } else {
+                        *previous
+                    };
+                    *previous = if direction.head < direction.anchor {
+                        Selection {
+                            anchor: end,
+                            head: start,
+                        }
+                    } else {
+                        Selection {
+                            anchor: start,
+                            head: end,
+                        }
+                    };
+                    continue;
+                }
+            }
+            merged.push((index, selection));
+        }
+        if let Some(primary) = merged.iter().position(|(index, _)| *index == 0) {
+            let selection = merged.remove(primary);
+            merged.insert(0, selection);
+        }
+        merged.truncate(Self::MAX);
+        self.selections = merged.iter().map(|(_, selection)| *selection).collect();
+        merged.into_iter().map(|(index, _)| index).collect()
+    }
+
+    pub fn add_primary(&mut self, selection: Selection) -> bool {
+        if self.selections.len() >= Self::MAX {
+            return false;
+        }
+        self.selections.insert(0, selection);
+        self.normalize();
+        true
+    }
+
+    pub fn remove(&mut self, index: usize) -> bool {
+        if self.selections.len() <= 1 || index >= self.selections.len() {
+            return false;
+        }
+        let removed = self.selections.remove(index);
+        if index == 0 {
+            let nearest = self
+                .selections
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, selection)| {
+                    (
+                        selection.head.abs_diff(removed.head),
+                        selection.range().start,
+                    )
+                })
+                .map(|(index, _)| index)
+                .unwrap();
+            let primary = self.selections.remove(nearest);
+            self.selections.insert(0, primary);
+        }
+        true
+    }
+
+    pub fn collapse_to_primary(&mut self) {
+        self.selections.truncate(1);
+    }
+
+    pub fn in_document_order(&self) -> impl Iterator<Item = (usize, Selection)> + '_ {
+        let mut ordered: Vec<_> = self.selections.iter().copied().enumerate().collect();
+        ordered.sort_by_key(|(_, selection)| (selection.range().start, selection.range().end));
+        ordered.into_iter()
+    }
+
     pub fn caret(byte: usize) -> Self {
         Self {
             selections: vec![Selection::caret(byte)],

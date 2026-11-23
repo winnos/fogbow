@@ -1,4 +1,7 @@
-use crate::{foundation::Foundation, state::documents::DocumentId};
+use crate::{
+    foundation::Foundation,
+    state::{documents::DocumentId, syntax::SyntaxCommand},
+};
 use gpui::Context;
 use std::ops::Range;
 
@@ -38,6 +41,7 @@ impl Foundation {
                 doc.syntax.finish(result, doc.version);
                 let changed = generation != doc.syntax.generation;
                 let ranges = doc.syntax.desired();
+                this.finish_pending_syntax(id, cx);
                 this.request_syntax(id, ranges, cx);
                 if changed {
                     cx.notify();
@@ -45,6 +49,123 @@ impl Foundation {
             });
         })
         .detach();
+    }
+
+    /// Ordinary input flushes the slot before changing the document or selection.
+    pub(crate) fn flush_pending_syntax(&mut self, cx: &mut Context<Self>) {
+        self.flush_pending_command(cx);
+        if let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        {
+            doc.syntax.expansion.clear();
+        }
+    }
+
+    pub(crate) fn flush_pending_command(&mut self, cx: &mut Context<Self>) {
+        let now = self.input_now();
+        let pending = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            .and_then(|doc| doc.syntax.take_pending(doc.version, now, true));
+        if let Some(id) = pending {
+            self.run_pending_syntax(id, cx);
+        }
+    }
+
+    fn finish_pending_syntax(&mut self, document: DocumentId, cx: &mut Context<Self>) {
+        if self.documents.active != Some(document) {
+            self.flush_document_syntax(document, cx);
+            return;
+        }
+        let now = self.input_now();
+        let pending = self
+            .documents
+            .get_mut(document)
+            .and_then(|doc| doc.syntax.take_pending(doc.version, now, false));
+        if let Some(id) = pending {
+            self.run_pending_syntax(id, cx);
+        }
+    }
+
+    fn run_pending_syntax(&mut self, id: SyntaxCommand, cx: &mut Context<Self>) {
+        self.run_editor_command(id.into(), cx);
+        let focus = self.focus_handle.clone();
+        cx.defer(move |cx| {
+            use gpui::AppContext;
+            for handle in cx.windows() {
+                let _ = cx.update_window(handle, |_, window, _| {
+                    if focus.is_focused(window) {
+                        window.notify_text_input_changed(&focus);
+                    }
+                });
+            }
+        });
+    }
+
+    pub(crate) fn defer_syntax_command(
+        &mut self,
+        id: crate::state::actions::ActionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Ok(id) = SyntaxCommand::try_from(id) else {
+            return false;
+        };
+        if !id.waits_for_tree() {
+            return false;
+        }
+        let now = self.input_now();
+        let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        else {
+            return false;
+        };
+        if doc.syntax.tree(doc.version).is_some()
+            || doc.syntax.error.is_some()
+            || doc.syntax_snapshot().is_none()
+            || tempest_syntax::language_for_path(&doc.path).is_none()
+        {
+            return false;
+        }
+        let document = doc.id;
+        let pending = crate::state::syntax::PendingCommand {
+            id,
+            version: doc.version,
+            deadline: now + std::time::Duration::from_millis(100),
+        };
+        doc.syntax.command_context = crate::state::syntax::CommandContext {
+            settings: self.settings.clone(),
+            paths: self.config_comment_paths.clone(),
+            epoch: self.input.epoch,
+        };
+        doc.syntax.pending_command = Some(pending);
+        let ranges = doc.syntax.desired();
+        self.request_syntax(document, ranges, cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(100))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let still_pending = this
+                    .documents
+                    .get_mut(document)
+                    .is_some_and(|doc| doc.syntax.pending_command == Some(pending));
+                if still_pending {
+                    // Execute in its owning document, even if another tab is active.
+                    if this.documents.active == Some(document) {
+                        this.flush_pending_command(cx);
+                    } else {
+                        this.flush_document_syntax(document, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+        true
     }
 
     pub fn active_syntax_ready(&self) -> bool {

@@ -32,10 +32,19 @@ tokens!(Colors {
     accent_pressed: Color => "accent.pressed",
     accent_fg: Color => "accent.fg",
     focus_ring: Color => "focus.ring",
+    editor_find_match: Color => "editor.find-match",
+    editor_find_match_current: Color => "editor.find-match-current",
+    editor_find_match_current_border: Color => "editor.find-match-current-border",
+    editor_find_scope: Color => "editor.find-scope",
     editor_current_line: Color => "editor.current-line",
     editor_selection: Color => "editor.selection",
     editor_selection_inactive: Color => "editor.selection-inactive",
     editor_caret: Color => "editor.caret",
+    editor_caret_secondary: Color => "editor.caret-secondary",
+    editor_selection_secondary: Color => "editor.selection-secondary",
+    editor_selection_secondary_inactive: Color => "editor.selection-secondary-inactive",
+    editor_occurrence: Color => "editor.occurrence",
+    editor_occurrence_border: Color => "editor.occurrence-border",
     editor_line_number: Color => "editor.line-number",
     editor_line_number_active: Color => "editor.line-number-active",
     diag_error: Color => "diag.error",
@@ -51,6 +60,8 @@ tokens!(Colors {
     file_json: Color => "file.json",
     file_default: Color => "file.default",
     folder: Color => "folder",
+    picker_match: Color => "picker.match",
+    picker_match_disabled: Color => "picker.match-disabled",
     scrollbar_thumb: Color => "scrollbar.thumb",
     scrollbar_thumb_hover: Color => "scrollbar.thumb-hover",
 });
@@ -140,6 +151,7 @@ tokens!(Border {
 });
 
 tokens!(Motion {
+    find_searching_delay_ms: f32 => "find.searching.delay.ms",
     instant: f32 => "instant",
     hover_ms: f32 => "hover.ms",
     press_ms: f32 => "press.ms",
@@ -160,6 +172,14 @@ tokens!(Motion {
 });
 
 tokens!(Metric {
+    find_row_height: f32 => "find.row.height",
+    find_field_height: f32 => "find.field.height",
+    find_field_width: f32 => "find.field.width",
+    find_field_min_width: f32 => "find.field.min-width",
+    find_field_padding_x: f32 => "find.field.padding-x",
+    find_toggle_size: f32 => "find.toggle.size",
+    find_counter_min_width: f32 => "find.counter.min-width",
+    find_message_max_width: f32 => "find.message.max-width",
     titlebar_height: f32 => "titlebar.height",
     tabstrip_height: f32 => "tabstrip.height",
     statusbar_height: f32 => "statusbar.height",
@@ -214,6 +234,16 @@ tokens!(Metric {
     button_min_width: f32 => "button.min-width",
     dialog_top_fraction: f32 => "dialog.top-fraction",
     scrollbar_inset: f32 => "scrollbar.inset",
+    picker_width: f32 => "picker.width",
+    picker_input_height: f32 => "picker.input.height",
+    picker_input_padding_x: f32 => "picker.input.padding-x",
+    picker_row_height: f32 => "picker.row.height",
+    picker_max_rows: f32 => "picker.max-rows",
+    picker_top_fraction: f32 => "picker.top-fraction",
+    switcher_width: f32 => "switcher.width",
+    go_to_line_width: f32 => "go-to-line.width",
+    status_config_error_max_width: f32 => "status.config-error.max-width",
+
 });
 
 tokens!(UiFont {
@@ -285,7 +315,7 @@ impl Syntax {
 }
 
 impl Colors {
-    pub fn entries(&self) -> [(&'static str, Color); 43] {
+    pub fn entries(&self) -> [(&'static str, Color); 54] {
         [
             ("surface.chrome", self.surface_chrome),
             ("surface.editor", self.surface_editor),
@@ -309,10 +339,28 @@ impl Colors {
             ("accent.pressed", self.accent_pressed),
             ("accent.fg", self.accent_fg),
             ("focus.ring", self.focus_ring),
+            ("editor.find-match", self.editor_find_match),
+            ("editor.find-match-current", self.editor_find_match_current),
+            (
+                "editor.find-match-current-border",
+                self.editor_find_match_current_border,
+            ),
+            ("editor.find-scope", self.editor_find_scope),
             ("editor.current-line", self.editor_current_line),
             ("editor.selection", self.editor_selection),
             ("editor.selection-inactive", self.editor_selection_inactive),
             ("editor.caret", self.editor_caret),
+            ("editor.caret-secondary", self.editor_caret_secondary),
+            (
+                "editor.selection-secondary",
+                self.editor_selection_secondary,
+            ),
+            (
+                "editor.selection-secondary-inactive",
+                self.editor_selection_secondary_inactive,
+            ),
+            ("editor.occurrence", self.editor_occurrence),
+            ("editor.occurrence-border", self.editor_occurrence_border),
             ("editor.line-number", self.editor_line_number),
             ("editor.line-number-active", self.editor_line_number_active),
             ("diag.error", self.diag_error),
@@ -328,6 +376,8 @@ impl Colors {
             ("file.json", self.file_json),
             ("file.default", self.file_default),
             ("folder", self.folder),
+            ("picker.match", self.picker_match),
+            ("picker.match-disabled", self.picker_match_disabled),
             ("scrollbar.thumb", self.scrollbar_thumb),
             ("scrollbar.thumb-hover", self.scrollbar_thumb_hover),
         ]

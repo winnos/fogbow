@@ -371,3 +371,107 @@ fn caret_moves_and_deletes_over_spacing_mark_clusters() {
     let (after, _) = edited(text, Selection::caret(text.len()), EditCommand::Backspace);
     assert_eq!(after, "");
 }
+
+#[test]
+fn humps_stop_at_element_then_by_in_get_element_by_id() {
+    let buffer = Buffer::new("getElementById");
+    for (start, end) in [(0, 3), (3, 10), (10, 12), (12, 14)] {
+        assert_eq!(moved(&buffer, start, Movement::WordRightHumps), end);
+        assert_eq!(moved(&buffer, end, Movement::WordLeftHumps), start);
+    }
+    let moved = move_selection(
+        &buffer,
+        Selection::caret(3),
+        Movement::WordRightHumps,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        moved.selection,
+        Selection {
+            anchor: 3,
+            head: 10
+        }
+    );
+    assert_eq!(
+        edited(
+            "getElementById",
+            Selection::caret(10),
+            EditCommand::DeleteWordLeftHumps
+        )
+        .0,
+        "getById"
+    );
+}
+#[test]
+fn humps_split_html_parser_after_the_capital_run() {
+    use tempest_text::word_range_at_offset_with_humps;
+    let buffer = Buffer::new("HTMLParser");
+    assert_eq!(moved(&buffer, 0, Movement::WordRightHumps), 4);
+    assert_eq!(moved(&buffer, 4, Movement::WordRightHumps), 10);
+    assert_eq!(
+        word_range_at_offset_with_humps(&buffer, 2, true).unwrap(),
+        0..4
+    );
+    assert_eq!(
+        word_range_at_offset_with_humps(&buffer, 6, true).unwrap(),
+        4..10
+    );
+}
+#[test]
+fn humps_stop_at_underscores_and_digits() {
+    let buffer = Buffer::new("name_foo42Bar");
+    for (start, end) in [(0, 4), (4, 5), (5, 8), (8, 10), (10, 13)] {
+        assert_eq!(moved(&buffer, start, Movement::WordRightHumps), end);
+        assert_eq!(moved(&buffer, end, Movement::WordLeftHumps), start);
+    }
+}
+#[test]
+fn humps_keep_vietnamese_letters_in_one_word() {
+    use tempest_text::word_range_at_offset_with_humps;
+    for word in ["tiếng", "vie\u{302}\u{323}t"] {
+        let buffer = Buffer::new(word);
+        assert_eq!(moved(&buffer, 0, Movement::WordRightHumps), word.len());
+        assert_eq!(moved(&buffer, word.len(), Movement::WordLeftHumps), 0);
+        assert_eq!(
+            word_range_at_offset_with_humps(&buffer, 2, true).unwrap(),
+            0..word.len()
+        );
+    }
+}
+#[test]
+fn without_humps_word_movement_is_unchanged() {
+    use tempest_text::word_range_at_offset_with_humps;
+    let text = "getElement_HTML42Parser";
+    let buffer = Buffer::new(text);
+    assert_eq!(moved(&buffer, 0, Movement::WordRight), text.len());
+    assert_eq!(moved(&buffer, text.len(), Movement::WordLeft), 0);
+    assert_eq!(
+        word_range_at_offset_with_humps(&buffer, 5, false).unwrap(),
+        0..text.len()
+    );
+    assert_eq!(
+        edited(
+            text,
+            Selection::caret(text.len()),
+            EditCommand::DeleteWordLeft
+        )
+        .0,
+        ""
+    );
+}
+#[test]
+fn humps_work_across_rope_chunks() {
+    use tempest_text::word_range_at_offset_with_humps;
+    let prefix = "a".repeat(2000);
+    let text = format!("{prefix}Element");
+    let buffer = Buffer::new(&text);
+    assert!(buffer.chunks(0..prefix.len()).unwrap().count() > 1);
+    assert_eq!(moved(&buffer, 0, Movement::WordRightHumps), prefix.len());
+    assert_eq!(moved(&buffer, prefix.len(), Movement::WordLeftHumps), 0);
+    assert_eq!(
+        word_range_at_offset_with_humps(&buffer, 1000, true).unwrap(),
+        0..prefix.len()
+    );
+}

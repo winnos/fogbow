@@ -43,3 +43,25 @@ mod tab_menu_tests;
 #[cfg(test)]
 mod status_tests;
 mod tab_closing;
+
+mod find;
+#[cfg(test)]
+mod find_tests;
+mod popup;
+#[cfg(test)]
+mod popup_tests;
+#[cfg(test)]
+mod replace_tests;
+
+#[cfg(test)]
+mod caret_tests;
+mod editor_commands;
+
+#[cfg(test)]
+mod line_tests;
+
+#[cfg(test)]
+mod syntax_command_tests;
+
+#[cfg(test)]
+mod smart_key_tests;

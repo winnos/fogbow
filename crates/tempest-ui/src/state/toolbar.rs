@@ -184,13 +184,23 @@ mod tests {
             ]
         );
         for control in FUTURE {
+            if control.action == ActionId::Settings {
+                assert!(
+                    control
+                        .action
+                        .spec()
+                        .enabled(&ActionContext::default(), true)
+                );
+                assert!(control.action.spec().is_built());
+                continue;
+            }
             assert!(
                 !control
                     .action
                     .spec()
                     .enabled(&ActionContext::default(), true)
             );
-            assert!(control.action.spec().milestone > 1);
+            assert!(!control.action.spec().is_built());
         }
     }
 }

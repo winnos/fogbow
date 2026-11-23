@@ -122,7 +122,7 @@ mod tests {
         assert_eq!(
             BUTTONS
                 .iter()
-                .filter(|b| b.action.spec().milestone == 1)
+                .filter(|b| b.action.spec().is_built())
                 .map(|b| b.action)
                 .collect::<Vec<_>>(),
             [ActionId::Project]

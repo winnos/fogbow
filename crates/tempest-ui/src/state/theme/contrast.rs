@@ -88,6 +88,7 @@ impl Theme {
             ("editor.line-number", "surface.editor"),
             ("editor.line-number-active", "editor.current-line"),
             ("status.ready", "surface.chrome"),
+            ("diag.error", "surface.chrome"),
         ] {
             add(
                 foreground,
@@ -128,13 +129,43 @@ impl Theme {
                 3.,
             );
         }
-        for background in ["surface.editor", "editor.current-line", "editor.selection"] {
+        for foreground in ["editor.caret", "editor.caret-secondary"] {
+            for background in [
+                "surface.editor",
+                "editor.current-line",
+                "editor.selection",
+                "editor.selection-secondary",
+                "editor.occurrence",
+            ] {
+                add(
+                    foreground,
+                    color(foreground),
+                    background,
+                    color(background),
+                    3.,
+                );
+            }
+        }
+        for (foreground, background) in [
+            ("editor.occurrence-border", "surface.editor"),
+            ("editor.occurrence-border", "editor.current-line"),
+            ("editor.caret-secondary", "editor.caret"),
+        ] {
             add(
-                "editor.caret",
-                color("editor.caret"),
+                foreground,
+                color(foreground),
                 background,
                 color(background),
-                3.,
+                1.5,
+            );
+        }
+        for background in ["editor.selection-secondary", "editor.occurrence"] {
+            add(
+                "text.primary",
+                color("text.primary"),
+                background,
+                color(background),
+                4.5,
             );
         }
         add(
@@ -144,11 +175,91 @@ impl Theme {
             color("surface.overlay"),
             1.5,
         );
+        for background in ["surface.raised", "fill.selected"] {
+            add(
+                "picker.match",
+                color("picker.match"),
+                background,
+                color(background),
+                4.5,
+            );
+        }
+        add(
+            "picker.match-disabled",
+            color("picker.match-disabled"),
+            "surface.raised",
+            color("surface.raised"),
+            3.,
+        );
+        add(
+            "text.primary",
+            color("text.primary"),
+            "surface.raised",
+            color("surface.raised"),
+            3.,
+        );
         for (name, foreground) in self.syntax.entries() {
-            for background in ["surface.editor", "editor.current-line", "editor.selection"] {
+            for background in [
+                "surface.editor",
+                "editor.current-line",
+                "editor.selection",
+                "editor.selection-secondary",
+                "editor.occurrence",
+            ] {
                 add(name, foreground, background, color(background), 4.5);
             }
         }
+        for background in [
+            "editor.find-match",
+            "editor.find-match-current",
+            "editor.find-scope",
+        ] {
+            add(
+                "text.primary",
+                color("text.primary"),
+                background,
+                color(background),
+                4.5,
+            );
+            for (name, foreground) in self.syntax.entries() {
+                add(name, foreground, background, color(background), 4.5);
+            }
+            for foreground in ["editor.caret", "editor.caret-secondary"] {
+                add(
+                    foreground,
+                    color(foreground),
+                    background,
+                    color(background),
+                    3.,
+                );
+            }
+        }
+        for background in [
+            "surface.editor",
+            "editor.current-line",
+            "editor.selection",
+            "editor.selection-inactive",
+            "editor.selection-secondary",
+            "editor.occurrence",
+            "editor.find-match",
+            "editor.find-match-current",
+            "editor.find-scope",
+        ] {
+            add(
+                "editor.find-match-current-border",
+                color("editor.find-match-current-border"),
+                background,
+                color(background),
+                3.,
+            );
+        }
+        add(
+            "editor.find-match-current",
+            color("editor.find-match-current"),
+            "editor.find-match",
+            color("editor.find-match"),
+            1.05,
+        );
         pairs
     }
 }

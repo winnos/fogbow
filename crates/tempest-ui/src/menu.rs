@@ -109,8 +109,14 @@ impl Foundation {
         if byte > buffer.len_bytes() || !buffer.is_char_boundary(byte) {
             return;
         }
-        doc.selections.selections[0] =
-            crate::state::menu::editor_context_selection(doc.selections.selections[0], byte);
+        if !doc
+            .selections
+            .selections
+            .iter()
+            .any(|s| s.range().contains(&byte) || (s.is_empty() && s.head == byte))
+        {
+            doc.selections = tempest_text::SelectionSet::caret(byte);
+        }
         self.reset_caret(cx);
         self.diagnostic_hover.hide();
         self.clear_menu(cx);
@@ -551,9 +557,12 @@ impl Foundation {
                         a.theme.color.text_disabled
                     })),
             );
-        } else if let Some(shortcut) = id.spec().shortcut {
+        } else if let Some(shortcut) = crate::actions::effective_keymap(cx).effective_shortcut(id) {
+            let text = shortcut.text();
+            let selector = format!("menu-shortcut-{text}");
             el = el.child(
                 div()
+                    .debug_selector(move || selector.clone())
                     .flex_shrink_0()
                     .font_features(tabular_figures())
                     .text_color(color(if !row.enabled {
@@ -563,7 +572,7 @@ impl Foundation {
                     } else {
                         a.theme.color.text_muted
                     }))
-                    .child(shortcut.text()),
+                    .child(text),
             );
         }
         if row.enabled {
@@ -573,7 +582,7 @@ impl Foundation {
                     this.menu_effect(effect, window, cx);
                 }
             }));
-        } else if id.spec().milestone > 1 {
+        } else if !id.spec().is_built() {
             el = self
                 .tooltips
                 .anchor(&format!("menu-{depth}-{index}"), Content::Action(id), el, a);

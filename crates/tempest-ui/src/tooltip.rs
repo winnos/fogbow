@@ -95,7 +95,11 @@ impl TooltipHost {
     pub fn delay_ms(&self) -> u64 {
         self.delay_ms
     }
-    pub fn render(&self, a: &ThemeAdapter) -> Option<TooltipLayer> {
+    pub fn render(
+        &self,
+        a: &ThemeAdapter,
+        keymap: &crate::state::keymap::Keymap,
+    ) -> Option<TooltipLayer> {
         let target = self.state.visible()?;
         let s = &a.scales;
         let mut panel = div()
@@ -119,7 +123,7 @@ impl TooltipHost {
             Content::Text(text) => panel = panel.child(text.clone()),
             Content::Action(id) | Content::ToolbarAction(id) => {
                 let spec = id.spec();
-                let lines = target.content.lines();
+                let lines = spec.effective_tooltip_lines(keymap);
                 let toolbar = matches!(target.content, Content::ToolbarAction(_));
                 let title = if toolbar && *id == crate::state::actions::ActionId::Settings {
                     "Settings"
@@ -134,7 +138,7 @@ impl TooltipHost {
                     ) {
                     None
                 } else {
-                    spec.tooltip_shortcut()
+                    spec.effective_tooltip_shortcut(keymap)
                 };
                 panel = panel.child(
                     div()
@@ -143,8 +147,10 @@ impl TooltipHost {
                         .gap(length(s.space.step_1_5))
                         .child(title)
                         .when_some(shortcut, |el, shortcut| {
+                            let selector = format!("tooltip-shortcut-{shortcut}");
                             el.child(
                                 div()
+                                    .debug_selector(move || selector.clone())
                                     .text_color(color(a.theme.color.text_muted))
                                     .child(shortcut),
                             )
@@ -258,7 +264,7 @@ mod tests {
             div()
                 .size_full()
                 .relative()
-                .children(self.host.render(&self.adapter))
+                .children(self.host.render(&self.adapter, &Default::default()))
         }
     }
     #[gpui::test]

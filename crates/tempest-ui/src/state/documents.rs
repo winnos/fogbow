@@ -3,6 +3,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use tempest_project::editorconfig::{EditorConfig, IndentSize};
 use tempest_project::{DocumentKey, FileState, OpenedFile, SaveError};
 use tempest_text::{AppliedTransaction, Buffer, EditKind, SelectionSet, Transaction, UndoHistory};
 
@@ -17,17 +18,23 @@ impl<'a> From<&'a Transaction> for DocumentEdit<'a> {
         Self::Transaction(tx)
     }
 }
-type HistoryEdits = std::rc::Rc<
-    std::cell::RefCell<Vec<(DocumentKey, std::ops::Range<usize>, std::ops::Range<usize>)>>,
->;
+pub(crate) struct HistoryEdit {
+    pub key: DocumentKey,
+    pub shifts: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    pub buffer: Buffer,
+    pub byte: usize,
+}
+type HistoryEdits = std::rc::Rc<std::cell::RefCell<Vec<HistoryEdit>>>;
 pub struct Document {
     history_edits: HistoryEdits,
     pub id: DocumentId,
+    pub(crate) last_activation: u64,
     pub path: PathBuf,
     pub file: Option<FileState>,
     canonical: Option<DocumentKey>,
     pub buffer: Option<Buffer>,
     pub selections: SelectionSet,
+    pub pairs: super::pairs::Pairs,
     pub viewport: std::rc::Rc<std::cell::RefCell<super::editor::Viewport>>,
     pub history: UndoHistory,
     pub dirty: bool,
@@ -39,9 +46,33 @@ pub struct Document {
     pub valid_utf8: bool,
     pub syntax: super::syntax::DocumentSyntax,
     pub diagnostics: super::diagnostics::Diagnostics,
+    pub find: super::find::Marks,
     pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
+    pub(crate) editorconfig: Option<EditorConfig>,
+}
+pub struct Indentation {
+    pub size: usize,
+    pub tab_width: usize,
+    pub insert_spaces: bool,
 }
 impl Document {
+    pub fn indentation(&self, settings: &super::settings::Settings) -> Indentation {
+        let config = self.editorconfig.as_ref();
+        let tab_width = config
+            .and_then(|c| c.tab_width)
+            .unwrap_or(settings.tab_size) as usize;
+        Indentation {
+            size: match config.and_then(|c| c.indent_size) {
+                Some(IndentSize::Columns(size)) => size as usize,
+                Some(IndentSize::TabWidth) => tab_width,
+                None => settings.tab_size as usize,
+            },
+            tab_width,
+            insert_spaces: config
+                .and_then(|c| c.insert_spaces)
+                .unwrap_or(settings.insert_spaces),
+        }
+    }
     pub fn syntax_snapshot(&self) -> Option<Buffer> {
         self.buffer
             .as_ref()
@@ -75,7 +106,12 @@ impl Document {
             return Err(reason.clone());
         }
         let buffer = self.buffer.as_mut().ok_or("The file is still loading")?;
-        let records = match edit.into() {
+        let edit = edit.into();
+        self.pairs.observe(&self.selections);
+        if !matches!(edit, DocumentEdit::Transaction(_)) {
+            self.pairs.clear();
+        }
+        let records = match edit {
             DocumentEdit::Transaction(tx) => self
                 .history
                 .apply(tx, buffer, &mut self.selections, kind, now)
@@ -84,18 +120,34 @@ impl Document {
             DocumentEdit::Redo => self.history.redo(buffer, &mut self.selections),
         }
         .map_err(|e| e.to_string())?;
+        self.pairs.edited(&records);
         let changes = records.iter().filter(|r| !r.edits.is_empty()).count();
         if changes != 0 {
             self.dirty = self.history.version() != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
+            self.find.edited(&records);
             if let Some(key) = self.key() {
-                self.history_edits.borrow_mut().extend(
-                    records
-                        .iter()
-                        .flat_map(|record| record.edits.iter())
-                        .map(|edit| (key.clone(), edit.old_range.clone(), edit.new_range.clone())),
-                );
+                let mut pending = self.history_edits.borrow_mut();
+                for (index, record) in records
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, r)| !r.edits.is_empty())
+                {
+                    pending.push(HistoryEdit {
+                        key: key.clone(),
+                        shifts: record
+                            .edits
+                            .iter()
+                            .map(|edit| (edit.old_range.clone(), edit.new_range.clone()))
+                            .collect(),
+                        buffer: records
+                            .get(index + 1)
+                            .map(|r| r.before.snapshot())
+                            .unwrap_or_else(|| self.buffer.as_ref().unwrap().snapshot()),
+                        byte: record.selections_after.selections[0].head,
+                    });
+                }
             }
             if let Some(pending) = &mut self.lsp_edits {
                 pending.extend(records.iter().filter(|r| !r.edits.is_empty()).cloned());
@@ -145,8 +197,46 @@ pub struct Documents {
     pub tabs: Vec<Document>,
     pub active: Option<DocumentId>,
     next: DocumentId,
+    activation: u64,
+    pub recent: super::recent::Recent,
 }
 impl Documents {
+    /// The shared precondition for leaving, removing, saving or replacing a document.
+    /// Commands use their dispatch policy and the freshest available tree, without I/O.
+    pub(crate) fn prepare_document(&mut self, id: DocumentId) {
+        if let Some(doc) = self.get_mut(id)
+            && let Some(command) = doc.syntax.take_pending(doc.version, Duration::ZERO, true)
+        {
+            let context = std::mem::take(&mut doc.syntax.command_context);
+            doc.run_syntax_command(
+                command,
+                &context.settings,
+                context.paths.as_ref(),
+                context.epoch.elapsed(),
+            );
+        }
+    }
+
+    /// Every activation assignment and tab removal passes this boundary first.
+    fn transition(&mut self, active: Option<DocumentId>, remove: Option<DocumentId>) {
+        if (active != self.active || remove.is_none())
+            && let Some(id) = self.active
+        {
+            self.prepare_document(id);
+        }
+        if let Some(id) = remove {
+            self.prepare_document(id);
+            self.tabs.retain(|doc| doc.id != id);
+        }
+        self.active = active;
+    }
+
+    pub(crate) fn prepare_all(&mut self) {
+        for id in self.tabs.iter().map(|doc| doc.id).collect::<Vec<_>>() {
+            self.prepare_document(id);
+        }
+    }
+
     /// No filesystem operation happens here; canonicalisation belongs to the reader.
     pub fn request_open(
         &mut self,
@@ -158,22 +248,23 @@ impl Documents {
             .iter_mut()
             .find(|d| d.path == path || d.key().is_some_and(|key| key.path() == path))
         {
-            self.active = Some(doc.id);
-            if doc.buffer.is_none() && doc.error.take().is_some() {
-                return Some(OpenRequest { id: doc.id, path });
-            }
-            return None;
+            let id = doc.id;
+            let retry = doc.buffer.is_none() && doc.error.take().is_some();
+            self.switch(id);
+            return retry.then_some(OpenRequest { id, path });
         }
         self.next += 1;
         let id = self.next;
         self.tabs.push(Document {
             history_edits: self.history_edits.clone(),
             id,
+            last_activation: 0,
             path: path.clone(),
             file: None,
             canonical: None,
             buffer: None,
             selections: SelectionSet::default(),
+            pairs: Default::default(),
             viewport: Default::default(),
             history: UndoHistory::new(Duration::from_millis(500)),
             dirty: false,
@@ -185,9 +276,11 @@ impl Documents {
             valid_utf8: false,
             syntax: Default::default(),
             diagnostics: Default::default(),
+            find: Default::default(),
             lsp_edits: None,
+            editorconfig: None,
         });
-        self.active = Some(id);
+        self.switch(id);
         Some(OpenRequest { id, path })
     }
     pub fn complete_open(&mut self, id: DocumentId, result: Result<OpenedFile, String>) {
@@ -205,10 +298,17 @@ impl Documents {
                     .find(|d| d.id != id && d.key() == Some(opened.disk.key()))
                     .map(|d| d.id)
                 {
-                    self.tabs.remove(index);
-                    if self.active == Some(id) {
-                        self.active = Some(existing);
-                    }
+                    let activation = self.tabs[index].last_activation;
+                    let active = if self.active == Some(id) {
+                        Some(existing)
+                    } else {
+                        self.active
+                    };
+                    self.transition(active, Some(id));
+                    let doc = self.get_mut(existing).unwrap();
+                    doc.last_activation = doc.last_activation.max(activation);
+                    let activation = doc.last_activation;
+                    self.recent.record(opened.disk.key().clone(), activation);
                     return;
                 }
                 let doc = &mut self.tabs[index];
@@ -221,8 +321,31 @@ impl Documents {
                 doc.file = Some(opened.disk);
                 doc.mode = super::file_policy::FILE_THRESHOLDS.mode(opened.size_bytes);
                 doc.buffer = Some(opened.buffer);
+                self.recent
+                    .record(doc.canonical.as_ref().unwrap().clone(), doc.last_activation);
             }
             Err(error) => self.tabs[index].error = Some(error),
+        }
+    }
+    pub(crate) fn complete_configured_open(
+        &mut self,
+        id: DocumentId,
+        result: Result<(OpenedFile, EditorConfig), String>,
+    ) {
+        match result {
+            Ok((opened, config)) => {
+                let key = opened.disk.key().clone();
+                self.complete_open(id, Ok(opened));
+                self.configure_open(&key, config);
+            }
+            Err(error) => self.complete_open(id, Err(error)),
+        }
+    }
+    pub(crate) fn configure_open(&mut self, key: &DocumentKey, config: EditorConfig) {
+        if let Some(doc) = self.tabs.iter_mut().find(|doc| doc.key() == Some(key))
+            && doc.editorconfig.is_none()
+        {
+            doc.editorconfig = Some(config);
         }
     }
     pub fn get(&self, id: DocumentId) -> Option<&Document> {
@@ -236,17 +359,30 @@ impl Documents {
     }
     pub fn switch(&mut self, id: DocumentId) {
         if self.get(id).is_some() {
-            self.active = Some(id);
+            self.transition(Some(id), None);
+            self.record_activation(id);
         }
     }
-    pub fn dirty_ids(&self) -> Vec<DocumentId> {
+    fn record_activation(&mut self, id: DocumentId) {
+        self.activation += 1;
+        let activation = self.activation;
+        let doc = self.get_mut(id).unwrap();
+        doc.last_activation = activation;
+        let key = doc.key().cloned();
+        if let Some(key) = key {
+            self.recent.record(key, activation);
+        }
+    }
+    pub fn dirty_ids(&mut self) -> Vec<DocumentId> {
+        self.prepare_all();
         self.tabs
             .iter()
             .filter(|doc| doc.dirty)
             .map(|doc| doc.id)
             .collect()
     }
-    pub fn request_quit(&self) -> QuitDecision {
+    pub fn request_quit(&mut self) -> QuitDecision {
+        self.prepare_all();
         let count = self.tabs.iter().filter(|doc| doc.dirty).count();
         if count == 0 {
             QuitDecision::Ready
@@ -261,7 +397,10 @@ impl Documents {
             .map(|doc| doc.id)
             .collect()
     }
-    pub fn request_close_group(&self, targets: Vec<DocumentId>) -> CloseGroupDecision {
+    pub fn request_close_group(&mut self, targets: Vec<DocumentId>) -> CloseGroupDecision {
+        for id in &targets {
+            self.prepare_document(*id);
+        }
         let dirty_count = targets
             .iter()
             .filter(|id| self.get(**id).is_some_and(|doc| doc.dirty))
@@ -276,6 +415,7 @@ impl Documents {
         }
     }
     pub fn request_close(&mut self, id: DocumentId) -> CloseDecision {
+        self.prepare_document(id);
         if self.get(id).is_some_and(|d| d.dirty) {
             CloseDecision::Ask(id)
         } else {
@@ -285,12 +425,18 @@ impl Documents {
     }
     pub fn close(&mut self, id: DocumentId) {
         if let Some(index) = self.tabs.iter().position(|d| d.id == id) {
-            self.tabs.remove(index);
-            if self.active == Some(id) {
-                self.active = self
-                    .tabs
-                    .get(index.min(self.tabs.len().saturating_sub(1)))
-                    .map(|d| d.id);
+            let active = if self.active == Some(id) {
+                self.tabs
+                    .get(index + 1)
+                    .or_else(|| index.checked_sub(1).and_then(|i| self.tabs.get(i)))
+                    .map(|doc| doc.id)
+            } else {
+                self.active
+            };
+            let was_active = self.active == Some(id);
+            self.transition(active, Some(id));
+            if was_active && let Some(active) = active {
+                self.record_activation(active);
             }
         }
     }
@@ -321,6 +467,7 @@ impl Documents {
         version: u64,
         opened: OpenedFile,
     ) -> Result<(), String> {
+        self.prepare_document(id);
         let doc = self.get_mut(id).ok_or("The document was closed")?;
         if doc.version != version {
             return Err("The document changed while reloading".into());
@@ -376,6 +523,58 @@ impl Documents {
 mod tests {
     use super::*;
     use tempest_text::{Change, SelectionSet};
+
+    #[test]
+    fn undo_shifts_the_marks_back() {
+        let mut documents = Documents::default();
+        let id = documents.request_open("marks.txt".into(), None).unwrap().id;
+        let doc = documents.get_mut(id).unwrap();
+        doc.buffer = Some(Buffer::new("a a"));
+        let query = tempest_text::SearchQuery::new("a", Default::default())
+            .unwrap()
+            .unwrap();
+        doc.find.anchor = 2;
+        doc.find.publish(
+            super::super::find::Key {
+                document: id,
+                version: doc.version,
+                query: "a".into(),
+                options: Default::default(),
+                scope: vec![0..3],
+            },
+            query
+                .find(
+                    doc.buffer.as_ref().unwrap(),
+                    &[],
+                    super::super::find::Marks::LIMIT,
+                    &|| false,
+                )
+                .unwrap(),
+        );
+        doc.apply(
+            &Transaction::new(
+                vec![Change::new(0..0, "xx")],
+                SelectionSet::caret(0),
+                SelectionSet::caret(2),
+            ),
+            EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(*doc.find.ranges, [2..3, 4..5]);
+        assert_eq!(doc.find.current, Some(4..5));
+        assert_eq!(doc.find.anchor, 4);
+        assert_eq!(doc.find.scope, [0..5]);
+        doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(*doc.find.ranges, [0..1, 2..3]);
+        assert_eq!(doc.find.current, Some(2..3));
+        assert_eq!(doc.find.anchor, 2);
+        assert_eq!(doc.find.scope, [0..3]);
+        doc.apply(DocumentEdit::Redo, EditKind::Isolated, Duration::ZERO)
+            .unwrap();
+        assert_eq!(*doc.find.ranges, [2..3, 4..5]);
+    }
     fn open(docs: &mut Documents, path: &Path) -> DocumentId {
         let req = docs.request_open(path.into(), None).unwrap();
         docs.complete_open(
@@ -395,6 +594,96 @@ mod tests {
             Duration::ZERO,
         )
     }
+    #[test]
+    fn lifecycle_boundaries_run_pending_edits_before_classification_or_departure() {
+        use super::super::{actions::ActionId, syntax::PendingCommand};
+        for boundary in [
+            "switch",
+            "open",
+            "navigation",
+            "close",
+            "close_group",
+            "quit",
+            "save_batch",
+            "reload",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let first = temp.path().join("first.ts");
+            let second = temp.path().join("second.ts");
+            std::fs::write(&first, "f(a);").unwrap();
+            std::fs::write(&second, "g(b);").unwrap();
+            let mut docs = Documents::default();
+            let id = open(&mut docs, &first);
+            let other = open(&mut docs, &second);
+            docs.switch(id);
+            docs.get_mut(id).unwrap().syntax.pending_command = Some(PendingCommand {
+                id: ActionId::ToggleComment.try_into().unwrap(),
+                version: 0,
+                deadline: Duration::MAX,
+            });
+            match boundary {
+                "switch" => docs.switch(other),
+                "open" => {
+                    docs.request_open(second.clone(), None);
+                }
+                "navigation" => {
+                    let key = docs.get(other).unwrap().key().unwrap().clone();
+                    assert_eq!(docs.activate_navigation(&key, None), Some(other));
+                }
+                "close" => assert_eq!(docs.request_close(id), CloseDecision::Ask(id)),
+                "close_group" => assert!(matches!(
+                    docs.request_close_group(vec![id]),
+                    CloseGroupDecision::Ask { dirty_count: 1, .. }
+                )),
+                "quit" => assert!(matches!(docs.request_quit(), QuitDecision::Ask(1))),
+                "save_batch" => assert_eq!(docs.dirty_ids(), [id]),
+                "reload" => assert!(
+                    docs.complete_reload(id, 0, tempest_project::open_file(&first).unwrap())
+                        .is_err()
+                ),
+                _ => unreachable!(),
+            }
+            let doc = docs.get(id).unwrap();
+            assert_eq!(
+                doc.buffer.as_ref().unwrap().serialize(),
+                "// f(a);",
+                "{boundary}"
+            );
+            assert!(doc.syntax.pending_command.is_none(), "{boundary}");
+            let doc = docs.get_mut(id).unwrap();
+            doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+                .unwrap();
+            assert_eq!(
+                doc.buffer.as_ref().unwrap().serialize(),
+                "f(a);",
+                "{boundary}: undo"
+            );
+        }
+    }
+
+    #[test]
+    fn removal_runs_pending_edit_even_when_explicitly_discarding_the_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("a.ts");
+        std::fs::write(&path, "f(a);").unwrap();
+        let mut docs = Documents::default();
+        let id = open(&mut docs, &path);
+        docs.get_mut(id).unwrap().syntax.pending_command =
+            Some(super::super::syntax::PendingCommand {
+                id: super::super::actions::ActionId::ToggleComment
+                    .try_into()
+                    .unwrap(),
+                version: 0,
+                deadline: Duration::MAX,
+            });
+        docs.close(id);
+        assert!(docs.tabs.is_empty());
+        assert!(docs.active.is_none());
+        let edits = docs.history_edits.borrow();
+        assert_eq!(edits.len(), 1, "removal dropped the queued edit");
+        assert_eq!(edits[0].buffer.serialize(), "// f(a);");
+    }
+
     #[test]
     fn group_close_targets_and_decision_count_only_the_requested_dirty_documents() {
         let temp = tempfile::tempdir().unwrap();

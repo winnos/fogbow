@@ -454,6 +454,35 @@ mod tests {
             TEST_SESSION.with(|s| *s.borrow_mut() = None);
         }
     }
+    #[gpui::test]
+    fn find_field_edit_records_a_keystroke_sample(cx: &mut TestAppContext) {
+        let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"word");
+        let _session = SessionGuard::new();
+        v.simulate_keystrokes("cmd-f");
+        v.simulate_input("q");
+        record(|m| {
+            assert_eq!(m.staged_inputs().1, 1);
+            assert!(m.keystroke_samples.is_empty());
+        });
+        owner.read_with(&v, |s, _| {
+            assert_eq!(s.documents.active().unwrap().version, 0)
+        });
+    }
+    #[gpui::test]
+    fn find_field_paint_closes_its_keystroke_sample(cx: &mut TestAppContext) {
+        let (_temp, _owner, mut v) = crate::input::tests::setup(cx, b"word");
+        let _session = SessionGuard::new();
+        v.simulate_keystrokes("cmd-f");
+        let before = super::now();
+        v.simulate_input("q");
+        let after = super::now();
+        record(|m| {
+            assert_eq!(m.staged_inputs().1, 1);
+            m.submitted(before, after, None, None);
+            assert_eq!(m.keystroke_samples.len(), 1);
+            assert_eq!(m.staged_inputs().1, 0);
+        });
+    }
     #[test]
     fn normal_measurement_keeps_coarse_cpu_spans_without_per_row_tracing() {
         let _session = SessionGuard::new();

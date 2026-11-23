@@ -5,9 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 ropey.workspace = true
 unicode-segmentation.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

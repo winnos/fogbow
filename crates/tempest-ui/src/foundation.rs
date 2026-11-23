@@ -14,12 +14,74 @@ use gpui::{prelude::*, *};
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Startup and live reload use the same whole-file validation path.
+pub fn read_settings(
+    directory: &std::path::Path,
+) -> Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError> {
+    let source = match std::fs::read_to_string(directory.join("settings.json")) {
+        Ok(source) => Some(source),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(tempest_project::jsonc::ConfigError::at(
+                "settings.json",
+                "",
+                0,
+                error.to_string(),
+            ));
+        }
+    };
+    crate::state::settings::load(
+        &crate::state::settings::Settings::default(),
+        source.as_deref(),
+    )
+}
+
+pub fn read_keymap(
+    directory: &std::path::Path,
+) -> Result<crate::state::keymap::Keymap, tempest_project::jsonc::ConfigError> {
+    let source = match std::fs::read_to_string(directory.join("keymap.json")) {
+        Ok(source) => Some(source),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(tempest_project::jsonc::ConfigError::at(
+                "keymap.json",
+                "",
+                0,
+                error.to_string(),
+            ));
+        }
+    };
+    crate::state::keymap::load(&Default::default(), source.as_deref())
+}
+
 pub struct Foundation {
+    pub(crate) occurrences: Option<(
+        u64,
+        u64,
+        tempest_text::SelectionSet,
+        crate::state::occurrences::Session,
+    )>,
+    pub(crate) config_directory: Option<PathBuf>,
+    pub(crate) config_comment_paths: Option<tempest_syntax::CommentConfigPaths>,
+    config_watcher: Option<tempest_project::watch::ConfigWatcher>,
+    _config_watch_task: Option<Task<()>>,
+    pub(crate) settings: crate::state::settings::Settings,
+    pub(crate) settings_error: Option<tempest_project::jsonc::ConfigError>,
+    pub(crate) keymap_error: Option<tempest_project::jsonc::ConfigError>,
+    config_notes: std::collections::BTreeMap<
+        tempest_project::watch::ConfigFile,
+        tempest_project::jsonc::ConfigError,
+    >,
     focus: FocusState,
     pub(crate) input: crate::input::EditorInput,
+    pub(crate) line_input: Option<crate::state::line_input::LineInput>,
+    pub(crate) find: Option<crate::state::find::FindBar>,
+    #[cfg(test)]
+    pub(crate) find_gate: Option<crate::find::FindGate>,
     pub(crate) focus_handle: FocusHandle,
     specimen: bool,
     font_sample_recorded: bool,
+    editor_font: Option<(SharedString, f32, f32)>,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
     pub(crate) diagnostic_targets: Vec<crate::state::diagnostics::Target>,
@@ -55,6 +117,12 @@ pub struct Foundation {
     pub(crate) tooltips: TooltipHost,
     pub(crate) project: Option<Entity<ProjectTree>>,
     pub(crate) menu: Option<crate::menu::Session>,
+    pub(crate) popup: Option<crate::popup::Session>,
+    pub(crate) popup_action: Option<ActionId>,
+    pub(crate) popup_generation: u64,
+    pub(crate) file_index_generation: u64,
+    pub(crate) popup_match_generation: u64,
+    pub(crate) quick_open_index: Option<std::sync::Arc<crate::state::popup::Files>>,
     pub(crate) menu_target: Option<crate::tree::ContextMenuRequest>,
     pub(crate) tab_bounds: std::rc::Rc<
         std::cell::RefCell<
@@ -78,11 +146,25 @@ impl Foundation {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let mut shell = Self {
+            occurrences: None,
+            config_directory: None,
+            config_comment_paths: None,
+            config_watcher: None,
+            _config_watch_task: None,
+            settings: Default::default(),
+            settings_error: None,
+            keymap_error: None,
+            config_notes: Default::default(),
             focus: FocusState::default(),
             input: Default::default(),
+            line_input: None,
+            find: None,
+            #[cfg(test)]
+            find_gate: None,
             focus_handle,
             specimen: false,
             font_sample_recorded: false,
+            editor_font: None,
             document_scene: None,
             document_scene_ready: false,
             dialog: None,
@@ -110,6 +192,12 @@ impl Foundation {
             project_root: None,
             project: None,
             menu: None,
+            popup: None,
+            popup_action: None,
+            popup_generation: 0,
+            file_index_generation: 0,
+            popup_match_generation: 0,
+            quick_open_index: None,
             menu_target: None,
             tab_menu_target: None,
             tab_bounds: Default::default(),
@@ -137,6 +225,252 @@ impl Foundation {
         shell
     }
 
+    pub fn with_settings(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        directory: PathBuf,
+        settings: Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError>,
+    ) -> Self {
+        let mut view = Self::new(window, cx);
+        view.config_comment_paths = Some(tempest_syntax::CommentConfigPaths::new(&directory));
+        view.config_directory = Some(directory.clone());
+        let identities = cx
+            .background_executor()
+            .spawn(async move { tempest_syntax::CommentConfigPaths::resolve(&directory) });
+        cx.spawn(async move |this, cx| {
+            let paths = identities.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.config_directory.as_deref() == Some(paths.directory()) {
+                    this.config_comment_paths = Some(paths);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        view.keymap_error = actions::keymap_error(cx);
+        view.apply_settings(settings, cx);
+        view.watch_settings(cx);
+        view
+    }
+
+    fn watch_settings(&mut self, cx: &mut Context<Self>) {
+        use futures::StreamExt;
+        use tempest_project::watch::{ConfigFile, ConfigWatcher};
+        let Some(directory) = self.config_directory.clone() else {
+            return;
+        };
+        let (sender, mut receiver) = futures::channel::mpsc::unbounded();
+        let watched_directory = directory.clone();
+        let identity_sender = sender.clone();
+        let watcher = ConfigWatcher::with_identity_poll(
+            &directory,
+            move |event| match event {
+                Ok(files) => {
+                    let settings = files
+                        .contains(&ConfigFile::Settings)
+                        .then(|| read_settings(&watched_directory));
+                    let keymap = files
+                        .contains(&ConfigFile::Keymap)
+                        .then(|| read_keymap(&watched_directory));
+                    let paths = tempest_syntax::CommentConfigPaths::resolve(&watched_directory);
+                    let _ = sender.unbounded_send((settings, keymap, None, Some(paths)));
+                }
+                Err(error) => {
+                    let _ = sender.unbounded_send((None, None, Some(error), None));
+                }
+            },
+            config_identity_poll(move |paths| {
+                let _ = identity_sender.unbounded_send((None, None, None, Some(paths)));
+            }),
+        );
+        match watcher {
+            Ok(watcher) => self.config_watcher = Some(watcher),
+            Err(error) => {
+                self.settings_error = Some(tempest_project::jsonc::ConfigError::at(
+                    "settings.json",
+                    "",
+                    0,
+                    format!("Could not watch configuration: {error}"),
+                ));
+                cx.notify();
+                return;
+            }
+        }
+        // The worker sends an initial snapshot only after registration succeeds.
+        self._config_watch_task = Some(cx.spawn(async move |this, cx| {
+            while let Some((settings, keymap, error, paths)) = receiver.next().await {
+                if this
+                    .update(cx, |this, cx| {
+                        if let Some(paths) = paths {
+                            this.config_comment_paths = Some(paths);
+                        }
+                        this.apply_configuration((settings, keymap, error), cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    pub(crate) fn apply_configuration(
+        &mut self,
+        (settings, keymap, watch_error): (
+            Option<Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError>>,
+            Option<Result<crate::state::keymap::Keymap, tempest_project::jsonc::ConfigError>>,
+            Option<tempest_project::watch::WatchError>,
+        ),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(error) = watch_error {
+            use tempest_project::watch::ConfigFile;
+            // Availability notes carry their config filename; they coexist with
+            // validation errors and must never replace either file's error.
+            if let Some(file) =
+                [ConfigFile::Settings, ConfigFile::Keymap]
+                    .into_iter()
+                    .find(|file| {
+                        error
+                            .paths
+                            .iter()
+                            .any(|path| path == std::path::Path::new(file.name()))
+                    })
+            {
+                self.config_notes.insert(
+                    file,
+                    tempest_project::jsonc::ConfigError::at(file.name(), "", 0, error.to_string()),
+                );
+                cx.notify();
+            } else {
+                self.apply_settings(
+                    Err(tempest_project::jsonc::ConfigError::at(
+                        "settings.json",
+                        "",
+                        0,
+                        format!("Could not watch configuration: {error}"),
+                    )),
+                    cx,
+                );
+            }
+        }
+        if let Some(settings) = settings {
+            self.apply_settings(settings, cx);
+        }
+        if let Some(keymap) = keymap {
+            self.config_notes
+                .remove(&tempest_project::watch::ConfigFile::Keymap);
+            self.keymap_error = actions::reload_keymap(keymap, cx).err();
+            self.tooltips.hide_on_input();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn apply_settings(
+        &mut self,
+        result: Result<crate::state::settings::Settings, tempest_project::jsonc::ConfigError>,
+        cx: &mut Context<Self>,
+    ) {
+        self.config_notes
+            .remove(&tempest_project::watch::ConfigFile::Settings);
+        match result {
+            Ok(settings) => {
+                crate::theme_adapter::apply_settings(&settings, cx);
+                self.settings = settings;
+                self.settings_error = None;
+            }
+            Err(error) => self.settings_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_configuration("settings.json", crate::state::settings::default_file(), cx);
+    }
+
+    fn open_keymap(&mut self, cx: &mut Context<Self>) {
+        self.open_configuration("keymap.json", String::from(
+            "// User key bindings, applied over the defaults.\n// Actions use table identifiers; null removes a key.\n// Example: {\"key\":\"cmd-j\",\"action\":\"GoToFile\"}\n// Chord example: {\"key\":\"cmd-k cmd-s\",\"action\":\"Save\"}\n[\n]\n"
+        ), cx);
+    }
+
+    fn open_configuration(&mut self, file: &'static str, defaults: String, cx: &mut Context<Self>) {
+        let Some(directory) = self.config_directory.clone() else {
+            return;
+        };
+        let path = directory.join(file);
+        let task = cx.background_executor().spawn(async move {
+            tempest_project::create_config_file(&path, defaults.as_bytes()).map(|()| path)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(path) => this.open_document(path, cx),
+                    Err(error) => {
+                        let error = Some(tempest_project::jsonc::ConfigError::at(
+                            file,
+                            "",
+                            0,
+                            error.to_string(),
+                        ));
+                        if file == "settings.json" {
+                            this.settings_error = error;
+                        } else {
+                            this.keymap_error = error;
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn configuration_error(&self, a: &ThemeAdapter) -> Option<AnyElement> {
+        let error = self
+            .settings_error
+            .as_ref()
+            .or(self.keymap_error.as_ref())
+            .or_else(|| self.config_notes.values().next())?;
+        let location = format!("{}:{}:{}", error.file, error.line, error.column);
+        Some(
+            div()
+                .debug_selector(|| "config-error".into())
+                .flex()
+                .items_center()
+                .min_w(length(a.scales.space.step_0))
+                .max_w(length(a.scales.metric.status_config_error_max_width))
+                .gap(length(a.scales.space.step_1_5))
+                .text_color(color(a.theme.color.diag_error))
+                .child(
+                    svg()
+                        .path("icons/circle-x.svg")
+                        .debug_selector(|| "config-error-icon".into())
+                        .text_color(color(a.theme.color.diag_error))
+                        .size(length(a.scales.metric.icon_sm))
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .debug_selector({
+                            let location = location.clone();
+                            move || format!("config-error-location:{location}")
+                        })
+                        .flex_shrink_0()
+                        .child(location),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "config-error-message".into())
+                        .min_w(length(a.scales.space.step_0))
+                        .text_ellipsis()
+                        .child(error.message.clone()),
+                )
+                .into_any_element(),
+        )
+    }
+
     pub fn show_shell(&mut self, cx: &mut Context<Self>) {
         self.specimen = false;
         cx.notify();
@@ -147,7 +481,12 @@ impl Foundation {
         cx.notify();
     }
 
-    fn focus_region(&mut self, region: FocusRegion, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_region(
+        &mut self,
+        region: FocusRegion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.break_edit_run();
         self.focus.set(region);
         if let Some(project) = &self.project {
@@ -178,12 +517,149 @@ impl Foundation {
         cx.subscribe(
             &project,
             |this, _, request: &crate::tree::ContextMenuRequest, cx| {
-                this.open_tree_menu(request.clone(), cx);
+                if this.popup.is_none() {
+                    this.open_tree_menu(request.clone(), cx);
+                }
             },
         )
         .detach();
         self.project = Some(project);
         cx.notify();
+    }
+
+    pub fn arrange_settings_error(&mut self, cx: &mut Context<Self>) {
+        // Discard any queued pre-scene snapshot before changing the file. The
+        // replacement subscription can only read the arranged invalid source.
+        self._config_watch_task = None;
+        self.config_watcher = None;
+        let directory = self
+            .config_directory
+            .as_ref()
+            .expect("scene config directory");
+        let source = crate::state::settings::default_file().replace(
+            "// \"editor.fontSize\": 13,",
+            "\"editor.fontSize\": \"13 pixels; editor font sizes must be whole numbers between 10 and 32\",",
+        );
+        std::fs::write(directory.join("settings.json"), source).expect("scene settings file");
+        self.apply_settings(read_settings(directory), cx);
+        self.watch_settings(cx);
+        self.open_settings(cx);
+    }
+
+    pub fn arrange_settings_error_ready(&self) -> bool {
+        self.settings_error.is_some()
+            && self.documents.active().is_some_and(|document| {
+                self.config_directory.as_ref().is_some_and(|directory| {
+                    directory
+                        .join("settings.json")
+                        .canonicalize()
+                        .is_ok_and(|path| document.path == path)
+                })
+            })
+    }
+
+    pub fn arrange_picker(
+        &mut self,
+        step: crate::state::scenes::Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::scenes::Step;
+        if self.popup.is_some() {
+            return;
+        }
+        let query = match step {
+            Step::Palette => {
+                self.open_palette(window, cx);
+                "re"
+            }
+            Step::QuickOpen => {
+                self.open_quick_open(window, cx);
+                "stts"
+            }
+            Step::RecentFiles => {
+                self.open_recent_files(window, cx);
+                "vi"
+            }
+            Step::GoToLine => {
+                self.open_go_to_line(window, cx);
+                "42:7"
+            }
+            Step::Switcher => {
+                // Establish the previous/current pair through normal activation.
+                for name in ["view.tsx", "store.ts"] {
+                    if let Some(id) = self
+                        .documents
+                        .tabs
+                        .iter()
+                        .find(|doc| doc.name() == name)
+                        .map(|doc| doc.id)
+                    {
+                        self.switch_document(id, window, cx);
+                    }
+                }
+                self.open_tab_switcher(true, window, cx);
+                return;
+            }
+            _ => return,
+        };
+        self.replace_text_in_range(None, query, window, cx);
+    }
+
+    pub fn arrange_multi_caret(&mut self, cx: &mut Context<Self>) {
+        use tempest_text::{Selection, SelectionSet};
+        let doc = self.documents.active().expect("scene document");
+        let buffer = doc.buffer.as_ref().expect("scene buffer");
+        let at = |row, text| {
+            buffer.line_to_byte(row)
+                + buffer
+                    .line(row)
+                    .expect("scene line")
+                    .to_string()
+                    .find(text)
+                    .expect("scene text")
+        };
+        let first = at(24, "const");
+        let selected = at(25, "const");
+        let primary = at(26, "this");
+        let id = doc.id;
+        let doc = self.documents.get_mut(id).expect("scene document");
+        doc.selections = SelectionSet {
+            selections: vec![
+                Selection::caret(primary),
+                Selection::caret(first),
+                Selection {
+                    anchor: selected + "const".len(),
+                    head: selected,
+                },
+            ],
+        };
+        doc.selections.normalize();
+        doc.viewport.borrow_mut().reveal_caret = true;
+        self.reset_caret(cx);
+    }
+
+    pub fn arrange_occurrences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = self.documents.active().expect("scene document");
+        let buffer = doc.buffer.as_ref().expect("scene buffer");
+        let start = buffer.line_to_byte(17)
+            + buffer
+                .line(17)
+                .expect("scene line")
+                .to_string()
+                .find("id:")
+                .expect("scene identifier");
+        self.select_at(start, false, false, cx);
+        for _ in 0..2 {
+            self.editor_command(ActionId::SelectNextOccurrence, window, cx);
+        }
+    }
+
+    pub fn arrange_occurrences_ready(&self) -> bool {
+        self.editor_selection_count() == 2
+            && self
+                .occurrence_session()
+                .is_some_and(|session| session.highlight)
     }
 
     pub fn arrange_tree(&mut self, scene: TreeScene, cx: &mut Context<Self>) {
@@ -219,11 +695,94 @@ impl Foundation {
         self.reset_caret(cx);
     }
 
+    pub(crate) fn open_line_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_pending_syntax(cx);
+        self.break_edit_run();
+        self.line_input = Some(Default::default());
+        self.input.line_bounds = None;
+        window.focus(&self.focus_handle, cx);
+        self.reset_caret(cx);
+    }
+    pub(crate) fn close_line_input(&mut self, cx: &mut Context<Self>) {
+        self.line_input = None;
+        self.input.line_bounds = None;
+        self.clear_composition();
+        self.reset_caret(cx);
+    }
+    pub(crate) fn text_target(&self) -> Option<&crate::state::line_input::LineInput> {
+        crate::state::find::line_target(&self.line_input, &self.find, self.focus.owner())
+    }
+    pub(crate) fn text_target_mut(&mut self) -> Option<&mut crate::state::line_input::LineInput> {
+        crate::state::find::line_target_mut(
+            &mut self.line_input,
+            &mut self.find,
+            self.focus.owner(),
+        )
+    }
+    pub(crate) fn line_input_element(&self, cx: &Context<Self>) -> impl IntoElement {
+        let owner = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let focus = owner.read(cx).focus_handle.clone();
+                let bounds = owner.update(cx, |view, cx| {
+                    let (Some(popup), Some(input)) = (&view.popup, &view.line_input) else {
+                        return bounds;
+                    };
+                    let placeholder = if popup.state.mode == crate::state::popup::Mode::InputOnly {
+                        "Line or line:column"
+                    } else if popup.files.as_ref().is_some_and(|files| files.recent) {
+                        "Filter recent files"
+                    } else if popup.files.is_some() {
+                        "Type a file name"
+                    } else {
+                        "Type a command name"
+                    };
+                    crate::popup::paint_query(
+                        view,
+                        crate::popup::QueryPaint {
+                            input,
+                            placeholder,
+                            scroll: &popup.query_scroll,
+                            target: crate::state::measurement::Target::LineInput {
+                                session: view.popup_generation,
+                                revision: input.revision,
+                                generation: view.input.composition_generation,
+                            },
+                        },
+                        bounds,
+                        window,
+                        cx,
+                    )
+                });
+                owner.update(cx, |this, _| this.input.line_bounds = Some(bounds));
+                window.handle_input(&focus, ElementInputHandler::new(bounds, owner.clone()), cx);
+                let at = crate::measurement::now();
+                let view = owner.read(cx);
+                if let Some(input) = &view.line_input {
+                    crate::measurement::record(|m| {
+                        m.edit_painted((0, input.revision, view.input.composition_generation), at)
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+    }
     pub(crate) fn editor_focused(&self) -> bool {
-        self.focus.owns(FocusRegion::Editor)
+        self.line_input.is_none()
+            && self.focus.owns(FocusRegion::Editor)
             && !self.quit_started
             && self.dialog.is_none()
             && self.menu.is_none()
+    }
+    pub(crate) fn find_focused(&self) -> bool {
+        self.focus.owns(FocusRegion::Find) && self.line_input.is_none()
+    }
+    pub fn editor_selection_count(&self) -> usize {
+        self.documents
+            .active()
+            .map_or(0, |doc| doc.selections.selections.len())
     }
     pub fn tooltip_visible(&self) -> bool {
         self.tooltips.visible()
@@ -370,16 +929,44 @@ impl Foundation {
     }
 
     pub(crate) fn action_context(&self) -> ActionContext {
-        ActionContext {
+        let mut context = ActionContext {
+            has_comment_token: self.documents.active().is_some_and(|doc| {
+                tempest_syntax::comment_tokens_for_path(
+                    &doc.path,
+                    self.config_comment_paths.as_ref(),
+                )
+                .is_some()
+            }),
+            editor_focused: self.editor_focused(),
+            composing: self.composition().is_some(),
+            selection_count: self
+                .documents
+                .active()
+                .map_or(0, |d| d.selections.selections.len()),
+            popup_open: self.popup.is_some(),
+            tab_switcher_open: self
+                .popup
+                .as_ref()
+                .is_some_and(|popup| popup.tabs.is_some()),
             dialog_open: self.dialog.is_some() || self.save_batch.is_some() || self.quit_started,
             has_active_tab: self.documents.active.is_some(),
             read_only: self
                 .documents
                 .active()
                 .is_some_and(|d| d.read_only_reason.is_some()),
+            document_writable: self
+                .documents
+                .active()
+                .is_some_and(|d| d.buffer.is_some() && d.read_only_reason.is_none()),
+            find_open: self.find_open(),
+            replace_open: self.replace_open(),
+            find_scoped: self.find_open() && self.find.as_ref().is_some_and(|bar| bar.in_selection),
+            document_has_selection: self
+                .visible_snapshot()
+                .is_some_and(|(_, s)| s.selections.iter().any(|selection| !selection.is_empty())),
             has_selection: self
                 .visible_snapshot()
-                .is_some_and(|(_, s)| !s.selections[0].is_empty()),
+                .is_some_and(|(_, s)| s.selections.iter().any(|selection| !selection.is_empty())),
             can_undo: self
                 .documents
                 .active()
@@ -389,6 +976,9 @@ impl Foundation {
                 .documents
                 .active()
                 .is_some_and(|d| d.history.can_redo()),
+            can_go_to_edit: !self.history_pending
+                && (self.history.edit_target().is_some()
+                    || !self.documents.history_edits.borrow().is_empty()),
             can_go_back: !self.history_pending
                 && self
                     .history
@@ -410,7 +1000,9 @@ impl Foundation {
             tab_count: self.documents.tabs.len(),
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             ..Default::default()
-        }
+        };
+        crate::state::find::line_action_context(&mut context, self.text_target());
+        context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
         let (buffer, selections) = self.visible_snapshot()?;
@@ -462,9 +1054,30 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let adapter = cx.global::<ThemeAdapter>();
+        let font = (
+            adapter.code_family(),
+            adapter.scales.typography.code_md.size,
+            adapter.scales.typography.code_md.line,
+        );
+        if self.editor_font.as_ref() != Some(&font) {
+            self.editor_font = Some(font);
+            self.font_sample_recorded = false;
+            for document in &self.documents.tabs {
+                document.viewport.borrow_mut().invalidate_font();
+            }
+        }
         self.sync_navigation_history();
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
+        if self.dialog.is_some() && self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+        self.sync_popup(cx);
+        self.sync_find(window, cx);
+        if let Some(id) = self.popup_action.take() {
+            window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
+        }
         let _span = crate::measurement::WorkSpan::new("shell.build");
         let a = cx.global::<ThemeAdapter>();
         if self.specimen {
@@ -481,8 +1094,84 @@ impl Render for Foundation {
             .relative()
             .track_focus(&self.focus_handle)
             .key_context("Tempest")
+            .map(|el| crate::editor_commands::register(el, &context, cx))
+            .map(|el| crate::find::register(el, &context, cx))
+            .when(
+                ActionId::CommandPalette.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::CommandPalette, window, cx| {
+                            this.open_palette(window, cx)
+                        }),
+                    )
+                },
+            )
+            .when(
+                ActionId::NextRecentTab.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::NextRecentTab, window, cx| {
+                        this.open_tab_switcher(true, window, cx)
+                    }))
+                },
+            )
+            .when(
+                ActionId::PreviousRecentTab.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::PreviousRecentTab, window, cx| {
+                            this.open_tab_switcher(false, window, cx)
+                        }),
+                    )
+                },
+            )
+            .on_modifiers_changed(cx.listener(|this, event, window, cx| {
+                this.popup_modifiers_changed(event, window, cx)
+            }))
+            .when(ActionId::RecentFiles.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::RecentFiles, window, cx| {
+                    this.open_recent_files(window, cx)
+                }))
+            })
+            .when(ActionId::GoToLine.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::GoToLine, window, cx| {
+                    this.open_go_to_line(window, cx)
+                }))
+            })
+            .when(ActionId::GoToFile.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::GoToFile, window, cx| {
+                    this.open_quick_open(window, cx)
+                }))
+            })
+            .when(ActionId::Settings.spec().enabled(&context, true), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &actions::Settings, _, cx| this.open_settings(cx)),
+                )
+            })
+            .when(
+                ActionId::KeyboardShortcuts.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::KeyboardShortcuts, _, cx| {
+                        this.open_keymap(cx)
+                    }))
+                },
+            )
             .when(ActionId::Quit.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Quit, _, cx| this.request_quit(cx)))
+            })
+            .when(ActionId::ZoomIn.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|_, _: &actions::ZoomIn, _, cx| {
+                    crate::theme_adapter::zoom_editor(Some(1), cx)
+                }))
+            })
+            .when(ActionId::ZoomOut.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|_, _: &actions::ZoomOut, _, cx| {
+                    crate::theme_adapter::zoom_editor(Some(-1), cx)
+                }))
+            })
+            .when(ActionId::ActualSize.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|_, _: &actions::ActualSize, _, cx| {
+                    crate::theme_adapter::zoom_editor(None, cx)
+                }))
             })
             .when(ActionId::CloseWindow.spec().enabled(&context, true), |el| {
                 el.on_action(
@@ -576,27 +1265,31 @@ impl Render for Foundation {
                     window.notify_text_input_changed(&this.focus_handle);
                 }))
             })
-            .when(self.menu_target.is_some() && self.dialog.is_none(), |el| {
-                el.on_action(cx.listener(|this, _: &actions::Open, _, cx| {
-                    this.run_menu_action(ActionId::Open, cx)
-                }))
-                .on_action(cx.listener(|this, _: &actions::Expand, _, cx| {
-                    this.run_menu_action(ActionId::Expand, cx)
-                }))
-                .on_action(cx.listener(|this, _: &actions::Collapse, _, cx| {
-                    this.run_menu_action(ActionId::Collapse, cx)
-                }))
-                .on_action(cx.listener(
-                    |this, _: &actions::CopyRelativePath, _, cx| {
-                        this.run_menu_action(ActionId::CopyRelativePath, cx)
-                    },
-                ))
-            })
+            .when(
+                self.menu_target.is_some() && self.dialog.is_none() && self.popup.is_none(),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::Open, _, cx| {
+                        this.run_menu_action(ActionId::Open, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::Expand, _, cx| {
+                        this.run_menu_action(ActionId::Expand, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::Collapse, _, cx| {
+                        this.run_menu_action(ActionId::Collapse, cx)
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &actions::CopyRelativePath, _, cx| {
+                            this.run_menu_action(ActionId::CopyRelativePath, cx)
+                        },
+                    ))
+                },
+            )
             .when(
                 (self.menu_target.is_some()
                     || self.project_menu_target
                     || self.tab_menu_target.is_some())
-                    && self.dialog.is_none(),
+                    && self.dialog.is_none()
+                    && self.popup.is_none(),
                 |el| {
                     el.on_action(cx.listener(|this, _: &actions::CopyPath, _, cx| {
                         this.run_menu_action(ActionId::CopyPath, cx)
@@ -608,13 +1301,14 @@ impl Render for Foundation {
                     ))
                 },
             )
-            .when(self.project_root.is_some() && self.dialog.is_none(), |el| {
-                el.on_action(
-                    cx.listener(|this, _: &actions::ProjectMenu, _, cx| {
+            .when(
+                self.project_root.is_some() && self.dialog.is_none() && self.popup.is_none(),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::ProjectMenu, _, cx| {
                         this.toggle_project_menu(cx)
-                    }),
-                )
-            })
+                    }))
+                },
+            )
             .when(crate::measurement::enabled(), |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
@@ -651,8 +1345,27 @@ impl Render for Foundation {
                     cx.notify();
                 }),
             )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                if let Some(popup) = &mut this.popup {
+                    popup.query_dragging = false;
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if event.pressed_button != Some(MouseButton::Left)
+                    && let Some(popup) = &mut this.popup
+                {
+                    popup.query_dragging = false;
+                }
                 if this.dialog.is_some() {
+                    return;
+                }
+                if event.pressed_button == Some(MouseButton::Left)
+                    && this
+                        .popup
+                        .as_ref()
+                        .is_some_and(|popup| popup.query_dragging)
+                {
+                    this.query_pointer(event.position, true, 1, window, cx);
                     return;
                 }
                 if event.pressed_button.is_some() {
@@ -660,12 +1373,30 @@ impl Render for Foundation {
                     cx.notify();
                     return;
                 }
-                this.hover_diagnostic_at(event.position.x.into(), event.position.y.into(), cx);
+                if this.popup.is_none() {
+                    this.hover_diagnostic_at(event.position.x.into(), event.position.y.into(), cx);
+                }
                 let id = this
                     .tooltips
                     .target_at(event.position.x.into(), event.position.y.into());
                 this.hover_tooltip(id.as_deref(), cx);
             }))
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if let Some(popup) = &mut this.popup {
+                        popup.query_dragging = false;
+                    }
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if let Some(popup) = &mut this.popup {
+                        popup.query_dragging = false;
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -701,7 +1432,29 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
-                this.editor_key(event, cx);
+                if this.popup.is_some() && this.popup_key(event, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this
+                    .popup
+                    .as_ref()
+                    .is_some_and(|popup| popup.tabs.is_some())
+                {
+                    return;
+                }
+                if this.find_key(event, window, cx) {
+                    cx.stop_propagation();
+                    window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
+                if this.line_input.is_some() {
+                    if this.line_input_key(event, cx) {
+                        cx.stop_propagation();
+                    }
+                    window.notify_text_input_changed(&this.focus_handle);
+                    return;
+                }
                 window.notify_text_input_changed(&this.focus_handle);
             }))
             .size_full()
@@ -760,6 +1513,7 @@ impl Render for Foundation {
                                 }),
                             )
                             .child(self.tabstrip(a, cx))
+                            .children(self.find_bar(a, cx))
                             .child(
                                 div()
                                     .id("editor-region")
@@ -770,7 +1524,8 @@ impl Render for Foundation {
                                     .children(self.editor(
                                         self.focus.owns(FocusRegion::Editor)
                                             && self.dialog.is_none()
-                                            && self.menu.is_none(),
+                                            && self.menu.is_none()
+                                            && self.line_input.is_none(),
                                         cx,
                                     )),
                             ),
@@ -792,9 +1547,10 @@ impl Render for Foundation {
                     .text_size(length(a.scales.typography.ui_xs.size))
                     .line_height(length(a.scales.typography.ui_xs.line))
                     .text_color(color(a.theme.color.text_secondary))
-                    .child(self.server_status(a))
+                    .child(div().flex_shrink_0().child(self.server_status(a)))
                     .child(
                         div()
+                            .min_w(length(a.scales.space.step_0))
                             .flex()
                             .items_center()
                             .gap(length(a.scales.space.step_4))
@@ -808,17 +1564,31 @@ impl Render for Foundation {
                                             .child(text)
                                     }),
                             )
+                            .children(self.input.selection_cap.as_ref().map(|_| {
+                                div()
+                                    .debug_selector(|| "selection-cap-note".into())
+                                    .child("Stopped at 1000 selections")
+                            }))
+                            .children(self.configuration_error(a))
                             .children(self.caret_position().map(|text| {
                                 div()
                                     .debug_selector(|| "caret-position".into())
+                                    .flex_shrink_0()
                                     .font_features(crate::theme_adapter::tabular_figures())
                                     .child(text)
                             })),
                     ),
             )
+            .when(self.line_input.is_some() && self.popup.is_none(), |el| {
+                el.child(self.line_input_element(cx))
+            })
             .children(self.render_diagnostic_hover(a, cx))
+            .children(self.render_popup(a, window, cx))
             .children(self.render_menu(a, cx))
-            .when_some(self.tooltips.render(a), |el, tooltip| el.child(tooltip))
+            .when_some(
+                self.tooltips.render(a, &actions::effective_keymap(cx)),
+                |el, tooltip| el.child(tooltip),
+            )
             .when_some(self.dialog.as_ref(), |el, dialog| {
                 let weak = cx.entity().downgrade();
                 el.child(crate::dialog::render(dialog, a, move |choice, _, cx| {
@@ -1193,5 +1963,62 @@ mod large_file_tests {
         owner.update(&mut visual, |view, cx| view.open_document(large, cx));
         visual.run_until_parked();
         assert!(visual.debug_bounds("large-file-status").is_some());
+    }
+}
+
+#[cfg(test)]
+#[path = "keymap_tests.rs"]
+mod keymap_tests;
+
+#[cfg(test)]
+#[path = "zoom_tests.rs"]
+mod zoom_tests;
+
+#[cfg(test)]
+mod config_identity_tests {
+    use super::Foundation;
+    use crate::{state::theme::Appearance, theme_adapter::ThemeAdapter};
+    use gpui::TestAppContext;
+    #[gpui::test]
+    fn initial_config_identity_does_not_depend_on_watcher_delivery(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("config");
+        std::fs::create_dir(&directory).unwrap();
+        let target = temp.path().join("custom.json");
+        std::fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, directory.join("settings.json")).unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::with_settings(window, cx, directory, Ok(Default::default()));
+            // Disable watcher delivery before the executor runs, as when registration fails.
+            view.config_watcher = None;
+            view._config_watch_task = None;
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        cx.run_until_parked();
+        owner.read_with(cx, |view, _| {
+            assert!(
+                tempest_syntax::comment_tokens_for_path(
+                    target.canonicalize().unwrap(),
+                    view.config_comment_paths.as_ref()
+                )
+                .is_some()
+            );
+        });
+    }
+}
+
+/// The watcher installs this callback directly; reload/startup publications are separate.
+pub(crate) fn config_identity_poll(
+    mut publish: impl FnMut(tempest_syntax::CommentConfigPaths) + Send + 'static,
+) -> impl FnMut(&std::path::Path) + Send + 'static {
+    move |directory| {
+        let paths = tempest_syntax::CommentConfigPaths::resolve(directory);
+        publish(paths);
     }
 }

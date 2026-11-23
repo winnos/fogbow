@@ -1,0 +1,312 @@
+# Settings and key bindings
+
+Tempest reads two user-level files on macOS:
+
+- `~/Library/Application Support/Tempest/settings.json`
+- `~/Library/Application Support/Tempest/keymap.json`
+
+Open **Settings…** with ⌘, to edit `settings.json`. Run **Keyboard Shortcuts**
+from the Command Palette (⇧⌘P) to edit `keymap.json`; that action has no default
+binding. Each action creates a commented default file if it is missing, then
+opens it in a tab. An existing file is preserved.
+
+Both files use JSONC: JSON with `//` and `/* … */` comments and trailing commas.
+Property names and string values require double quotes. Settings use flat keys
+such as `"editor.fontSize"`, rather than a nested `editor` object. There are no
+project-level settings or keymap files.
+
+## Settings
+
+Only the keys below are accepted. A file may contain any subset; omitted keys
+use their defaults. For example:
+
+```jsonc
+{
+  "theme": "system",
+  "editor.fontSize": 16,
+  "editor.lineHeight": 1.6,
+  "editor.tabSize": 2,
+  "editor.insertSpaces": true,
+}
+```
+
+<!-- settings -->
+
+| Setting | Default | Allowed values |
+|---|---|---|
+| `theme` | `"system"` | `"system"`, `"light"`, or `"dark"` |
+| `editor.fontFamily` | `"IBM Plex Mono"` | Font family string; unavailable fonts fall back to bundled IBM Plex Mono |
+| `editor.fontSize` | `13` | Integer from 10 through 32, in pixels |
+| `editor.lineHeight` | `1.54` | Number from 1.0 through 2.0, multiplied by the editor font size |
+| `editor.tabSize` | `4` | Integer from 1 through 16; indentation size and displayed tab width |
+| `editor.insertSpaces` | `true` | Boolean; Tab inserts indentation spaces when true, a literal tab when false |
+| `editor.camelHumps` | `false` | Boolean; word movement, word deletion and double-click stop inside camelCase, acronym, underscore and letter/digit runs |
+| `editor.autoClosingBrackets` | `true` | Boolean; automatically close typed brackets |
+| `editor.autoClosingQuotes` | `true` | Boolean; automatically close typed quotes using line text rules |
+| `editor.autoSurround` | `true` | Boolean; wrap selected text with a typed bracket or quote |
+| `editor.autoIndent` | `true` | Boolean; keep and adjust indentation on Enter and typed closing brackets |
+<!-- /settings -->
+
+`theme` follows macOS appearance by default, including live appearance changes.
+`light` and `dark` select the corresponding Squall theme. The diagnostic
+`TEMPEST_APPEARANCE` override still takes precedence. Font preferences affect
+editor text; the rest of the interface keeps its normal typography.
+
+Zoom In (⌘=) and Zoom Out (⌘-) change only the editor font size, one pixel at a
+time within 10–32. Actual Size (⌘0) restores the current `editor.fontSize` setting.
+Zoom is session-only and writes nothing to `settings.json`; it does not zoom
+the entire interface. EditorConfig may override indentation for an individual
+file, as described below.
+
+## Keymap
+
+`keymap.json` is an array of entries containing exactly `key` and `action`:
+
+```jsonc
+[
+  // Add a new binding; other keys for the action remain bound.
+  { "key": "cmd-j", "action": "GoToFile" },
+  // Remove every registry binding of this complete key sequence.
+  { "key": "cmd-p", "action": null },
+  // Two keystrokes separated by a space form a chord.
+  { "key": "cmd-k cmd-s", "action": "KeyboardShortcuts" },
+]
+```
+
+Use toolkit keystroke spelling: `cmd`, `ctrl`, `alt`, and `shift`, followed by
+the key with hyphens, for example `cmd-shift-p`. A space separates chord strokes.
+There are no chords in the defaults. Entries apply in order over the defaults;
+the last entry for a complete key sequence wins. An additional key for an
+action keeps its original default unless that key is removed with `null`.
+Removing a user entry from the file restores the corresponding default on reload.
+
+Action identifiers are case-sensitive and are listed in full below. There is
+no `context` field: adding one rejects the file. Editing and movement actions can be rebound. All require editor focus; plain
+caret actions require no composition, command caret actions commit composition
+before moving, plain text actions require no composition and a writable document,
+and command text actions commit composition before editing a writable document.
+The rule belongs to the action, including when rebound. Pickers keep fixed editing
+keys; the find bar keeps Enter, Shift-Enter, Tab, Shift-Tab and Escape fixed while
+a field has focus. See [find and replace](find-and-replace.md) for their behaviour,
+patterns and replacement templates. Write a symbol key with Shift as the shifted character (for example `cmd-|`).
+
+Extra default bindings (the action table below shows the primary default):
+
+| Action | Extra default |
+|---|---|
+| `MoveToLineStart` | `home` |
+| `MoveToLineEnd` | `end` |
+| `SelectToLineStart` | `shift-home` |
+| `SelectToLineEnd` | `shift-end` |
+| `DeleteLeft` | `shift-backspace` |
+| `DeleteRight` | `shift-delete` |
+| `DeleteWordLeft` | `alt-shift-backspace` |
+| `InsertNewline` | `shift-enter` |
+
+## Reload and errors
+
+Startup reads both files before the first window. Saving either file applies
+it without a restart after a 200 ms quiet period, including saves made by an
+external editor using atomic replacement. Only `settings.json` and `keymap.json`
+events in the app-support directory enter that debounce. Symlink targets outside
+that directory are checked every second for a changed resolved target,
+modification time, or size. Any detected change rereads both files; each valid
+file applies independently. A missing target directory uses defaults and shows
+a status note until the directory returns; polling continues and local reloads
+remain active. Deleting a file while Tempest is running restores that file's
+defaults; a file missing at startup also uses defaults. `{}` is a valid default
+settings file and `[]` is a valid default keymap.
+
+An invalid, empty, comments-only, or partially written file is rejected as a
+whole. Syntax errors, wrong types, out-of-range values, unknown settings keys,
+unknown or duplicate keymap-entry fields, missing fields, unknown action names,
+unparsable keystrokes, and keystrokes rejected by the toolkit all keep the
+previous configuration. At startup, **previous means the defaults**. The status
+bar reports the file, line, and message; fixing and saving the file applies it
+and clears its error. If both files are invalid, the settings error is shown
+first. Unrelated files such as `trust.json`, `trust.lock` and staging files do
+not trigger a configuration reload.
+
+## EditorConfig
+
+For each opened file, Tempest reads matching `.editorconfig` sections from its
+directory up to the project root or a file with `root = true`. Nearer files and
+later matching sections override earlier values. Section globs support `*`,
+`**`, `?`, character classes such as `[ab]`, and alternatives such as `{ts,tsx}`.
+Resolution uses the canonical file path, stays within the project root, and
+applies in **untrusted folders too**. Properties are resolved at open time;
+close and reopen the tab after editing `.editorconfig`.
+
+The five applied keys are:
+
+| EditorConfig key | Effect |
+|---|---|
+| `indent_style` | `space` inserts indentation spaces; `tab` inserts a literal tab |
+| `indent_size` | Integer indentation size from 1 through 16, or `tab` to use the displayed tab width |
+| `tab_width` | Integer from 1 through 16 display columns per tab stop; defaults to numeric `indent_size` when supplied |
+| `trim_trailing_whitespace` | `true` removes trailing whitespace on save; `false` preserves it |
+| `insert_final_newline` | `true` adds a missing final newline to nonempty text; `false` removes terminal newlines |
+
+Indentation precedence is EditorConfig, then `editor.tabSize` /
+`editor.insertSpaces`, then their defaults. A tab-width change rebuilds cached
+long-line segments. Unknown keys and invalid values, including indentation sizes
+and tab widths outside 1–16, are ignored and fall back to the setting.
+`end_of_line`, `charset` and `max_line_length` are parsed and ignored. Cleanup is
+one undo step and is skipped for read-only, invalid-UTF-8 and large-file
+buffers. See [file saving](file-saving.md) for empty-file, newline and encoding
+behavior.
+
+## Action identifiers and default bindings
+
+These are all identifiers recognized by the keymap, including contextual and
+future actions. **Not built** actions remain unavailable even if assigned a
+key. Built actions are enabled only when their current context permits them;
+some require a selected file, a writable tab, history, or a ready server.
+`Unbound` means there is no default key. ⌃ is Control, ⌥ is Option, ⇧ is Shift,
+and ⌘ is Command; the table uses the JSON spelling accepted by `keymap.json`.
+
+While a query picker is open, edit/clipboard actions target its query and
+⌘P / ⇧⌘P can switch providers. Tab-switcher navigation remains live in its own popup.
+Other commands, including Save, Close Tab and Quit, wait until the popup is
+closed with Escape or a selection.
+
+<!-- actions -->
+
+| Identifier | Title | Default key | Availability |
+|---|---|---|---|
+| `About` | About Tempest | `Unbound` | Built |
+| `Settings` | Settings… | `cmd-,` | Built |
+| `Quit` | Quit Tempest | `cmd-q` | Built |
+| `NewFile` | New File | `cmd-n` | Not built |
+| `OpenFolder` | Open Folder… | `cmd-o` | Not built |
+| `OpenRecent` | Open Recent | `Unbound` | Not built |
+| `Save` | Save | `cmd-s` | Built |
+| `SaveAll` | Save All | `alt-cmd-s` | Built |
+| `CloseTab` | Close Tab | `cmd-w` | Built |
+| `CloseWindow` | Close Window | `shift-cmd-w` | Built |
+| `Undo` | Undo | `cmd-z` | Built |
+| `Redo` | Redo | `shift-cmd-z` | Built |
+| `Cut` | Cut | `cmd-x` | Built |
+| `Copy` | Copy | `cmd-c` | Built |
+| `Paste` | Paste | `cmd-v` | Built |
+| `SelectAll` | Select All | `cmd-a` | Built |
+| `MoveLeft` | Move Left | `left` | Built |
+| `SelectLeft` | Select Left | `shift-left` | Built |
+| `MoveRight` | Move Right | `right` | Built |
+| `SelectRight` | Select Right | `shift-right` | Built |
+| `MoveUp` | Move Up | `up` | Built |
+| `SelectUp` | Select Up | `shift-up` | Built |
+| `MoveDown` | Move Down | `down` | Built |
+| `SelectDown` | Select Down | `shift-down` | Built |
+| `MoveWordLeft` | Move Word Left | `alt-left` | Built |
+| `SelectWordLeft` | Select Word Left | `alt-shift-left` | Built |
+| `MoveWordRight` | Move Word Right | `alt-right` | Built |
+| `SelectWordRight` | Select Word Right | `alt-shift-right` | Built |
+| `MoveToLineStart` | Move to Line Start | `cmd-left` | Built |
+| `SelectToLineStart` | Select to Line Start | `shift-cmd-left` | Built |
+| `MoveToLineEnd` | Move to Line End | `cmd-right` | Built |
+| `SelectToLineEnd` | Select to Line End | `shift-cmd-right` | Built |
+| `MoveToDocumentStart` | Move to Document Start | `cmd-up` | Built |
+| `SelectToDocumentStart` | Select to Document Start | `shift-cmd-up` | Built |
+| `MoveToDocumentEnd` | Move to Document End | `cmd-down` | Built |
+| `SelectToDocumentEnd` | Select to Document End | `shift-cmd-down` | Built |
+| `DeleteLeft` | Delete Left | `backspace` | Built |
+| `DeleteRight` | Delete Right | `delete` | Built |
+| `DeleteWordLeft` | Delete Word Left | `alt-backspace` | Built |
+| `DeleteToLineStart` | Delete to Line Start | `cmd-backspace` | Built |
+| `InsertNewline` | Insert Line Break | `enter` | Built |
+| `Indent` | Indent | `tab` | Built |
+| `Outdent` | Outdent | `shift-tab` | Built |
+| `CollapseSelections` | Collapse to One Caret | `escape` | Built |
+| `AddCaretAbove` | Add Caret Above | `alt-cmd-up` | Built |
+| `AddCaretBelow` | Add Caret Below | `alt-cmd-down` | Built |
+| `AddCaretsToLineEnds` | Add Carets to Line Ends | `alt-shift-i` | Built |
+| `SelectNextOccurrence` | Select Next Occurrence | `cmd-d` | Built |
+| `SelectAllOccurrences` | Select All Occurrences | `shift-cmd-l` | Built |
+| `UnselectLastOccurrence` | Unselect Last Occurrence | `cmd-u` | Built |
+| `SkipOccurrence` | Skip Occurrence | `Unbound` | Built |
+| `MoveLineUp` | Move Line Up | `alt-up` | Built |
+| `MoveLineDown` | Move Line Down | `alt-down` | Built |
+| `DuplicateLine` | Duplicate Line | `alt-shift-down` | Built |
+| `DeleteLine` | Delete Line | `shift-cmd-k` | Built |
+| `NewLineBelow` | New Line Below | `cmd-enter` | Built |
+| `NewLineAbove` | New Line Above | `shift-cmd-enter` | Built |
+| `MoveToMatchingBracket` | Go to Matching Bracket | `cmd-\|` | Built |
+| `MoveToBlockStart` | Go to Block Start | `ctrl-alt-[` | Built |
+| `MoveToBlockEnd` | Go to Block End | `ctrl-alt-]` | Built |
+| `ExpandSelection` | Expand Selection | `ctrl-shift-right` | Built |
+| `ShrinkSelection` | Shrink Selection | `ctrl-shift-left` | Built |
+| `CopyReference` | Copy Reference | `alt-shift-cmd-c` | Built |
+| `Find` | Find… | `cmd-f` | Built |
+| `FindNext` | Find Next | `cmd-g` | Built |
+| `FindPrevious` | Find Previous | `shift-cmd-g` | Built |
+| `ToggleFindCaseSensitive` | Match Case | `alt-cmd-c` | Built |
+| `ToggleFindWholeWord` | Match Whole Word | `alt-cmd-w` | Built |
+| `ToggleFindRegex` | Use Regular Expression | `alt-cmd-r` | Built |
+| `ToggleFindInSelection` | Find in Selection | `alt-cmd-l` | Built |
+| `SelectAllMatches` | Select All Matches | `alt-enter` | Built |
+| `Replace` | Replace… | `alt-cmd-f` | Built |
+| `ReplaceOne` | Replace | Unbound | Built |
+| `ReplaceAll` | Replace All | `alt-cmd-enter` | Built |
+| `ReindentLines` | Reindent Lines | `ctrl-alt-i` | Built |
+| `ToggleBlockComment` | Toggle Block Comment | `alt-shift-a` | Built |
+| `ToggleComment` | Toggle Comment | `cmd-/` | Built |
+| `Project` | Project | `cmd-1` | Built |
+| `Structure` | Structure | `cmd-7` | Not built |
+| `Git` | Git | `cmd-9` | Not built |
+| `Problems` | Problems | `cmd-6` | Not built |
+| `Terminal` | Terminal | `alt-f12` | Not built |
+| `Run` | Run | `cmd-4` | Not built |
+| `Debug` | Debug | `cmd-5` | Not built |
+| `CommandPalette` | Command Palette… | `shift-cmd-p` | Built |
+| `ZoomIn` | Zoom In | `cmd-=` | Built |
+| `ZoomOut` | Zoom Out | `cmd--` | Built |
+| `ActualSize` | Actual Size | `cmd-0` | Built |
+| `LastEditLocation` | Last Edit Location | `shift-cmd-backspace` | Built |
+| `Back` | Back | `cmd-[` | Built |
+| `Forward` | Forward | `cmd-]` | Built |
+| `GoToDefinition` | Go to Definition | `f12` | Built |
+| `GoToFile` | Go to File… | `cmd-p` | Built |
+| `GoToLine` | Go to Line… | `ctrl-g` | Built |
+| `RecentFiles` | Recent Files | `ctrl-r` | Built |
+| `NextRecentTab` | Next Recent Tab | `ctrl-tab` | Built |
+| `PreviousRecentTab` | Previous Recent Tab | `ctrl-shift-tab` | Built |
+| `NextProblem` | Next Problem | `Unbound` | Not built |
+| `KeyboardShortcuts` | Keyboard Shortcuts | `Unbound` | Built |
+| `ProjectMenu` | Project menu | `Unbound` | Built |
+| `RunConfigurations` | Run configurations | `Unbound` | Not built |
+| `Open` | Open | `Unbound` | Built |
+| `Expand` | Expand | `Unbound` | Built |
+| `Collapse` | Collapse | `Unbound` | Built |
+| `New` | New | `Unbound` | Not built |
+| `NewFolder` | New Folder | `Unbound` | Not built |
+| `CopyPath` | Copy Path | `Unbound` | Built |
+| `CopyRelativePath` | Copy Relative Path | `Unbound` | Built |
+| `RevealInFinder` | Reveal in Finder | `Unbound` | Built |
+| `Rename` | Rename… | `Unbound` | Not built |
+| `MoveToTrash` | Move to Trash | `Unbound` | Not built |
+| `CloseOthers` | Close Others | `Unbound` | Built |
+| `CloseAll` | Close All | `Unbound` | Built |
+
+<!-- /actions -->
+
+`alt-shift-i` adds carets to line ends and replaces the character `ˆ` that this key types on a US layout.
+
+Go to Matching Bracket uses ⇧⌘\, registered as `cmd-\|` because macOS reports the shifted symbol without Shift. For symbol keys, write the shifted character in `keymap.json` instead of adding `shift-` to the unshifted symbol.
+
+With no selection, ⌘C copies the whole line and ⌘X cuts it; at multiple carets,
+each distinct line is taken once. Cutting an unterminated last line also removes
+the preceding newline, leaving no empty last line. The clipboard keeps the line's
+trailing newline so pasting inserts it above the current line.
+
+Toggle Comment uses `//` in TypeScript/JavaScript and approved JSONC files:
+`tsconfig.json`, `jsconfig.json`, `tsconfig.*.json`, `jsconfig.*.json`, and the
+settings/keymap paths loaded by Tempest. TypeScript reads extended compiler configurations as JSONC,
+so the dotted compiler-config names retain comment support. Other JSON files
+have no comment action. Among JSX children, a current syntax tree selects
+`{/* … */}`; a command waits at most 100 ms for a fresh tree before using the
+text fallback.
+
+Toggle Block Comment uses `alt-shift-a`; this binding replaces the character `Å` that the key types on a US layout. It wraps selections with `/* … */` (or `{/* … */}` among JSX children), and toggles an exact enclosing wrapper off.
+
+Reindent Lines rewrites the leading whitespace of the selected lines (or each caret’s line) in one undo step, using the document’s indentation settings. A current tree supplies nesting levels and protects template-string and block-comment contents; without one, bracket depth supplies the level.

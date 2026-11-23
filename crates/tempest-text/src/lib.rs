@@ -3,16 +3,26 @@
 mod buffer;
 mod commands;
 mod history;
+pub mod lines;
 mod position;
+mod search;
 mod transaction;
+
+#[cfg(feature = "test-support")]
+pub use search::search_calls;
 
 pub use buffer::{Buffer, LineEnding, TextError, TextSlice};
 pub use commands::{
-    EditCommand, MovedSelection, Movement, edit_transaction, move_selection, select_all,
-    word_range_at_offset,
+    EditCommand, MovedSelection, Movement, Replacement, edit_selections, edit_transaction,
+    move_selection, move_selections, replace_each, select_all, word_range_at_offset,
+    word_range_at_offset_with_humps,
 };
 pub use history::{EditKind, UndoHistory};
 pub use position::{BytePoint, Utf16Point};
+pub use search::{
+    Matches, ReplaceTemplate, Replacements, SearchError, SearchOptions, SearchQuery, Seek, escape,
+    replace_transaction,
+};
 pub use transaction::{
     AppliedEdit, AppliedTransaction, Change, Selection, SelectionSet, Transaction, TransactionError,
 };

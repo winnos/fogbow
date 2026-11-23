@@ -46,10 +46,178 @@ pub struct FileTiming {
     pub text: Option<f64>,
     pub coloured: Option<f64>,
 }
+/// A query revision cannot be satisfied by a document's paint stamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Document(u64, u64, u64),
+    LineInput {
+        session: u64,
+        revision: u64,
+        generation: u64,
+    },
+    FindField {
+        replace: bool,
+        revision: u64,
+        generation: u64,
+    },
+}
+impl From<(u64, u64, u64)> for Target {
+    fn from((document, version, generation): (u64, u64, u64)) -> Self {
+        Self::Document(document, version, generation)
+    }
+}
+impl Target {
+    fn painted_by(self, painted: Self) -> bool {
+        match (self, painted) {
+            (Self::Document(id, version, generation), Self::Document(other, newer, composed)) => {
+                id == other && (version, generation) <= (newer, composed)
+            }
+            (
+                Self::LineInput {
+                    session,
+                    revision,
+                    generation,
+                },
+                Self::LineInput {
+                    session: other,
+                    revision: newer,
+                    generation: composed,
+                },
+            ) => session == other && (revision, generation) <= (newer, composed),
+            (
+                Self::FindField {
+                    replace,
+                    revision,
+                    generation,
+                },
+                Self::FindField {
+                    replace: other,
+                    revision: newer,
+                    generation: composed,
+                },
+            ) => replace == other && (revision, generation) <= (newer, composed),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod find_target_tests {
+    use super::*;
+
+    fn rejects_paint(painted: Target) {
+        let mut m = Measurement::default();
+        let target = Target::FindField {
+            replace: false,
+            revision: 1,
+            generation: 0,
+        };
+        m.edited(1., target);
+        m.edit_painted(painted, 2.);
+        m.submitted(1.5, 3., None, None);
+        assert!(m.keystroke_samples.is_empty());
+        assert_eq!(m.staged_inputs().1, 0);
+        m.edit_painted(target, 4.);
+        m.submitted(3.5, 5., None, None);
+        assert_eq!(m.keystroke_samples, [4.]);
+    }
+    #[test]
+    fn replace_field_paint_does_not_close_a_find_field_sample() {
+        rejects_paint(Target::FindField {
+            replace: true,
+            revision: 1,
+            generation: 0,
+        });
+    }
+    #[test]
+    fn picker_paint_does_not_close_a_find_field_sample() {
+        rejects_paint(Target::LineInput {
+            session: 0,
+            revision: 1,
+            generation: 0,
+        });
+    }
+    fn find_target(revision: u64) -> Target {
+        Target::FindField {
+            replace: false,
+            revision,
+            generation: 0,
+        }
+    }
+    #[test]
+    fn find_phase_records_its_match_count() {
+        let mut m = Measurement::default();
+        m.find_phase = Some(FindPhaseKind::Editor);
+        m.find_results_applied(find_target(1), 1., 20_000);
+        m.edited(2., Target::Document(1, 1, 0));
+        m.edit_painted(Target::Document(1, 1, 0), 3.);
+        m.submitted(2.5, 4., None, None);
+        assert_eq!(m.find_phases[2].match_count, 20_000);
+        assert_eq!(m.find_phases[2].keystroke_samples, [2.]);
+    }
+    #[test]
+    fn find_result_sample_ends_when_results_for_that_query_apply() {
+        let mut m = Measurement::default();
+        m.find_phase = Some(FindPhaseKind::Results);
+        m.edited(1., find_target(2));
+        m.edit_painted(find_target(2), 3.);
+        m.submitted(2., 4., None, None);
+        m.find_results_applied(find_target(1), 5., 1);
+        assert!(m.find_phases[1].result_samples.is_empty());
+        m.find_results_applied(find_target(2), 8., 12);
+        assert_eq!(m.find_phases[1].result_samples, [7.]);
+        assert_eq!(m.find_phases[1].match_count, 12);
+        assert!(m.keystroke_samples.is_empty());
+    }
+    #[test]
+    fn find_results_do_not_enter_the_quick_open_bucket() {
+        let mut m = Measurement::default();
+        m.picker_phase = Some(PickerPhase::QuickOpen);
+        m.find_phase = Some(FindPhaseKind::Results);
+        m.edited(1., find_target(1));
+        m.find_results_applied(find_target(1), 6., 10);
+        assert_eq!(m.find_phases[1].result_samples, [5.]);
+        assert!(m.quick_open_results_samples.is_empty());
+        assert!(m.pending_results.is_empty());
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerPhase {
+    Palette,
+    QuickOpen,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct CaretPhase {
+    /// Minimum live selection count among this phase's sampled keys.
+    pub selection_count: usize,
+    pub samples: Vec<f64>,
+}
+#[derive(Debug, Default, Serialize)]
+pub struct FindPhase {
+    pub match_count: usize,
+    pub keystroke_samples: Vec<f64>,
+    pub result_samples: Vec<f64>,
+}
+#[derive(Debug, Serialize)]
+pub struct ReplaceTiming {
+    pub apply_ms: f64,
+    pub undo_ms: f64,
+    pub match_count: usize,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindPhaseKind {
+    Field,
+    Results,
+    Editor,
+    Huge,
+}
 #[derive(Debug)]
 struct PendingKey {
     start: f64,
-    target: (u64, u64, u64),
+    target: Target,
+    phase: Option<PickerPhase>,
+    caret_phase: Option<(usize, usize)>,
+    find_phase: Option<usize>,
     painted: Vec<f64>,
 }
 #[derive(Debug, Default, Serialize)]
@@ -75,6 +243,35 @@ pub struct Measurement {
     pub refresh_ms: Option<f64>,
     pub input_samples: Vec<f64>,
     pub keystroke_samples: Vec<f64>,
+    pub caret_phases: [CaretPhase; 3],
+    pub find_phases: [FindPhase; 3],
+    pub replace_all: Option<ReplaceTiming>,
+    pub replace_all_line_start: Option<ReplaceTiming>,
+    #[serde(skip)]
+    pub replace_match_count: usize,
+    pub find_huge_results_samples: Vec<f64>,
+    pub find_huge_match_count: usize,
+    pub find_next_sync_huge_ms: Option<f64>,
+    pub find_huge_resident_before_mb: Option<f64>,
+    pub find_huge_resident_after_mb: Option<f64>,
+    #[serde(skip)]
+    pub find_phase: Option<FindPhaseKind>,
+    #[serde(skip)]
+    pub find_match_count: usize,
+    #[serde(skip)]
+    pending_find_results: Vec<(Target, f64, FindPhaseKind)>,
+    #[serde(skip)]
+    pub caret_phase: Option<(usize, usize)>,
+    pub palette_keystroke_samples: Vec<f64>,
+    pub quick_open_keystroke_samples: Vec<f64>,
+    pub quick_open_results_max_ms: Option<f64>,
+    pub quick_open_results_samples: Vec<f64>,
+    #[serde(skip)]
+    pub picker_results_only: bool,
+    #[serde(skip)]
+    pub picker_phase: Option<PickerPhase>,
+    #[serde(skip)]
+    pending_results: Vec<(Target, f64)>,
     pub window_focus: Vec<(f64, bool)>,
     #[serde(skip)]
     pending_keys: Vec<PendingKey>,
@@ -111,7 +308,41 @@ impl Measurement {
                 .count(),
         )
     }
-    pub fn edited(&mut self, start: f64, target: (u64, u64, u64)) {
+    pub fn edited(&mut self, start: f64, target: impl Into<Target>) {
+        let target = target.into();
+        let phase = matches!(target, Target::LineInput { .. })
+            .then_some(self.picker_phase)
+            .flatten();
+        if phase == Some(PickerPhase::QuickOpen) {
+            if let Some(entry) = self.pending_results.iter_mut().find(|(_, at)| *at == start) {
+                entry.0 = target;
+            } else {
+                self.pending_results.push((target, start));
+            }
+        }
+        if matches!(target, Target::FindField { replace: false, .. })
+            && let Some(find_phase @ (FindPhaseKind::Results | FindPhaseKind::Huge)) =
+                self.find_phase
+        {
+            if let Some(entry) = self
+                .pending_find_results
+                .iter_mut()
+                .find(|(_, at, _)| *at == start)
+            {
+                entry.0 = target;
+            } else {
+                self.pending_find_results.push((target, start, find_phase));
+            }
+        }
+        if matches!(
+            self.find_phase,
+            Some(FindPhaseKind::Results | FindPhaseKind::Huge)
+        ) {
+            return;
+        }
+        if self.picker_results_only {
+            return;
+        }
         if let Some(key) = self.pending_keys.iter_mut().find(|key| key.start == start) {
             key.target = target;
             key.painted.clear();
@@ -119,19 +350,71 @@ impl Measurement {
             self.pending_keys.push(PendingKey {
                 start,
                 target,
+                phase,
+                caret_phase: matches!(target, Target::Document(..))
+                    .then_some(self.caret_phase)
+                    .flatten(),
+                find_phase: match (self.find_phase, target) {
+                    (Some(FindPhaseKind::Field), Target::FindField { replace: false, .. }) => {
+                        Some(0)
+                    }
+                    (Some(FindPhaseKind::Editor), Target::Document(..)) => Some(2),
+                    _ => None,
+                },
                 painted: Vec::new(),
             });
         }
     }
-    pub fn edit_painted(&mut self, target: (u64, u64, u64), at: f64) {
+    pub fn edit_painted(&mut self, target: impl Into<Target>, at: f64) {
+        let target = target.into();
         for key in &mut self.pending_keys {
-            if key.target.0 == target.0
-                && (key.target.1, key.target.2) <= (target.1, target.2)
-                && key.start <= at
-            {
+            if key.target.painted_by(target) && key.start <= at {
                 key.painted.push(at);
             }
         }
+    }
+    pub fn has_pending_results(&self) -> bool {
+        !self.pending_results.is_empty()
+    }
+    pub fn find_results_applied(&mut self, target: Target, at: f64, matches: usize) {
+        self.find_match_count = matches;
+        match self.find_phase {
+            Some(FindPhaseKind::Field) => {
+                self.find_phases[0].match_count = self.find_phases[0].match_count.max(matches)
+            }
+            Some(FindPhaseKind::Editor) => {
+                self.find_phases[2].match_count = self.find_phases[2].match_count.max(matches)
+            }
+            _ => {}
+        }
+        self.pending_find_results.retain(|(pending, start, phase)| {
+            if *pending == target {
+                match phase {
+                    FindPhaseKind::Results => {
+                        self.find_phases[1].result_samples.push(at - start);
+                        self.find_phases[1].match_count =
+                            self.find_phases[1].match_count.max(matches);
+                    }
+                    FindPhaseKind::Huge => {
+                        self.find_huge_results_samples.push(at - start);
+                        self.find_huge_match_count = self.find_huge_match_count.max(matches);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            !pending.painted_by(target)
+        });
+    }
+    pub fn results_applied(&mut self, target: Target, at: f64) {
+        self.pending_results.retain(|(pending, start)| {
+            if *pending == target {
+                let elapsed = at - start;
+                self.quick_open_results_samples.push(elapsed);
+                self.quick_open_results_max_ms =
+                    Some(self.quick_open_results_max_ms.unwrap_or(0.).max(elapsed));
+            }
+            !pending.painted_by(target)
+        });
     }
     pub fn text_drawn(&mut self, document: u64, at: f64) {
         if self
@@ -171,7 +454,29 @@ impl Measurement {
                 .iter()
                 .any(|at| *at >= draw_start && *at <= submitted)
             {
-                self.keystroke_samples.push(submitted - key.start);
+                let elapsed = submitted - key.start;
+                if let Some(phase) = key.find_phase {
+                    self.find_phases[phase].keystroke_samples.push(elapsed);
+                    self.find_phases[phase].match_count = self.find_phases[phase]
+                        .match_count
+                        .max(self.find_match_count);
+                } else if let Some((phase, count)) = key.caret_phase {
+                    let record = &mut self.caret_phases[phase];
+                    record.selection_count = if record.samples.is_empty() {
+                        count
+                    } else {
+                        record.selection_count.min(count)
+                    };
+                    record.samples.push(elapsed);
+                } else {
+                    match key.phase {
+                        Some(PickerPhase::Palette) => self.palette_keystroke_samples.push(elapsed),
+                        Some(PickerPhase::QuickOpen) => {
+                            self.quick_open_keystroke_samples.push(elapsed)
+                        }
+                        None => self.keystroke_samples.push(elapsed),
+                    }
+                }
                 false
             } else {
                 key.painted.retain(|at| *at > submitted);
@@ -426,5 +731,141 @@ mod busy_window_tests {
             record["definition_requests"],
             serde_json::json!([[20., null]])
         );
+    }
+}
+
+#[cfg(test)]
+mod picker_tests {
+    use super::*;
+    fn query(session: u64, revision: u64, generation: u64) -> Target {
+        Target::LineInput {
+            session,
+            revision,
+            generation,
+        }
+    }
+    #[test]
+    fn line_input_key_finishes_on_the_frame_that_painted_its_revision() {
+        let mut m = Measurement {
+            picker_phase: Some(PickerPhase::Palette),
+            ..Default::default()
+        };
+        m.edited(10., query(1, 2, 1));
+        m.edit_painted(query(1, 1, 1), 12.);
+        m.edit_painted(query(2, 2, 1), 12.);
+        m.submitted(11., 13., None, None);
+        assert!(m.palette_keystroke_samples.is_empty());
+        m.edit_painted(query(1, 2, 1), 15.);
+        m.edit_painted(query(1, 3, 0), 18.);
+        m.submitted(14., 16., None, None);
+        assert_eq!(m.palette_keystroke_samples, [6.]);
+        m.picker_phase = Some(PickerPhase::QuickOpen);
+        m.edited(20., query(2, 1, 0));
+        m.edit_painted(query(2, 1, 0), 22.);
+        m.results_applied(query(2, 1, 0), 23.);
+        m.submitted(21., 24., None, None);
+        assert_eq!(m.quick_open_keystroke_samples, [4.]);
+        assert_eq!(m.quick_open_results_max_ms, Some(3.));
+        assert!(m.keystroke_samples.is_empty());
+    }
+    #[test]
+    fn editor_paint_alone_does_not_finish_a_palette_key() {
+        let mut m = Measurement {
+            picker_phase: Some(PickerPhase::Palette),
+            ..Default::default()
+        };
+        m.edited(10., query(1, 2, 0));
+        m.edit_painted(Target::Document(0, 2, 0), 12.);
+        m.edit_painted(Target::Document(1, 2, 0), 12.);
+        m.submitted(11., 14., None, None);
+        assert!(m.palette_keystroke_samples.is_empty());
+        assert!(m.keystroke_samples.is_empty());
+        assert_eq!(m.pending_keys.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod result_latency_tests {
+    use super::*;
+    #[test]
+    fn quick_open_result_samples_keep_only_applied_query_latencies() {
+        let mut m = Measurement {
+            picker_phase: Some(PickerPhase::QuickOpen),
+            ..Default::default()
+        };
+        let target = |revision| Target::LineInput {
+            session: 1,
+            revision,
+            generation: 0,
+        };
+        m.edited(10., target(1));
+        m.edited(20., target(2));
+        m.results_applied(target(2), 23.);
+        m.edited(30., target(3));
+        m.results_applied(target(3), 35.);
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(
+            json["quick_open_results_samples"],
+            serde_json::json!([3., 5.])
+        );
+        assert_eq!(m.quick_open_results_max_ms, Some(5.));
+    }
+}
+
+#[cfg(test)]
+mod result_phase_tests {
+    use super::*;
+    #[test]
+    fn result_sampling_phase_does_not_change_the_rapid_keystroke_samples() {
+        let mut m = Measurement {
+            picker_phase: Some(PickerPhase::QuickOpen),
+            picker_results_only: true,
+            ..Default::default()
+        };
+        let target = Target::LineInput {
+            session: 1,
+            revision: 1,
+            generation: 0,
+        };
+        m.edited(10., target);
+        m.results_applied(target, 15.);
+        m.edit_painted(target, 16.);
+        m.submitted(16., 18., None, None);
+        assert_eq!(m.quick_open_results_samples, [5.]);
+        assert!(m.quick_open_keystroke_samples.is_empty());
+        assert!(m.keystroke_samples.is_empty());
+        assert!(!m.has_pending_results());
+    }
+}
+
+#[cfg(test)]
+mod caret_tests {
+    use super::*;
+    #[test]
+    fn multi_caret_phase_records_its_selection_count() {
+        let mut m = Measurement::default();
+        for (phase, count) in [(0, 100), (1, 100), (2, 1000)] {
+            m.caret_phase = Some((phase, count));
+            m.edited(10., (1, phase as u64 + 1, 0));
+            // Attribution belongs to the input even if the active phase changes
+            // before its submitted frame arrives.
+            m.caret_phase = None;
+            m.edit_painted((1, phase as u64 + 1, 0), 12.);
+            m.submitted(11., 14., None, None);
+            assert_eq!(m.caret_phases[phase].selection_count, count);
+            assert_eq!(m.caret_phases[phase].samples, [4.]);
+        }
+        assert!(m.keystroke_samples.is_empty());
+        m.caret_phase = Some((0, 99));
+        m.edited(20., (1, 4, 0));
+        m.edit_painted((1, 4, 0), 22.);
+        m.submitted(21., 24., None, None);
+        let record = serde_json::to_value(m).unwrap();
+        assert_eq!(record["caret_phases"][0]["selection_count"], 99);
+        assert_eq!(
+            record["caret_phases"][0]["samples"],
+            serde_json::json!([4., 4.])
+        );
+        assert_eq!(record["caret_phases"][2]["selection_count"], 1000);
     }
 }

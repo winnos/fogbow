@@ -139,3 +139,271 @@ P7 requires the native menu action walk-through; P8 requires real hover/press,
 tooltip timing, IME underline, narrow title and appearance switching. P9 is the
 user's final M1 visual verdict. No 2× Retina capture or physical input-method
 retest was performed in this review.
+
+## PR-2 settings review — 2026-11-20
+
+User verdicts and live input checks are **pending-user**, deferred to the user
+session. This is an author self-check, not CP-C approval. The scene loads a real
+invalid `settings.json` from its isolated temporary config directory, opens that
+file in a tab, and waits for its validation error and submitted document frame.
+The invalid string value exercises the status message's ellipsis; defaults stay
+in force.
+
+Release source: `f75175c`. SHA-256:
+`8a9020e98cfaca63aa6f1b13dc1648ad99362f99aac4fe357751a6731056964f`.
+Captured on Color LCD / Built-in Retina Display, main, 120 Hz mode, scale 2×.
+Both originals are **2880×1802**, untouched, including the extra two native
+border pixels. The unmodified `scripts/shots.sh pr2 settings-error` returned 1
+because it expects 2880×1800 at this scale. An explicitly approved evidence-only
+wrapper retained the native dimensions and completed both captures; the harness
+was not changed. Formal 1× capture on the DELL main display is pending-user.
+Original failure, capture logs, hashes, copied PNGs and an HTML side-by-side are
+preserved under
+`<plans>/reports/cook-b11-evidence/` (`218-shots.log`,
+`capture-retina.py`, `218-final-shots-retina.log`, `shots-audit.json`, `pr2/`,
+`settings-comparison.html`).
+
+| Scene | Dark original | Light original | User verdict |
+|---|---|---|---|
+| settings-error | [PNG](../target/shots/pr2/settings-error-dark.png) | [PNG](../target/shots/pr2/settings-error-light.png) | pending-user |
+
+Mock-versus-shot comparison (displayed to fit the columns; originals unchanged):
+
+| Theme | Approved mock | Native scene |
+|---|---|---|
+| Dark | ![Dark mock](design/reference/tempest-m2-dark-settings-error.png) | ![Dark native capture](../target/shots/pr2/settings-error-dark.png) |
+| Light | ![Light mock](design/reference/tempest-m2-light-settings-error.png) | ![Light native capture](../target/shots/pr2/settings-error-light.png) |
+
+The mock keeps a project document and its diagnostic hover. The requested native
+scene instead shows the actual generated settings file, with the invalid value
+on line 8 and the real `settings.json:8:22` type error. Its temporary absolute
+path appears in the title and no project language server is started. Comments
+appear muted and italic in these captures; their readability remains a user
+observation, without relying on guaranteed JSON comment styling. The light
+capture has a dirty indicator and `1:2`, while dark has a close control and
+`1:1`; these captures do not establish a controlled physical-input comparison.
+
+| Clause | Author self-check / remaining check | User verdict |
+|---|---|---|
+| CE.1 | Error item immediately precedes line:col in both PNGs; layout uses the existing 16 px gap. The existing long-message layout test preserves the caret widget's bounds. | pending-user |
+| CE.2 | Whole `settings.json:8:22` location and an ellipsis are visible in both themes; the item is constrained by the existing 480 px token and long-message layout test. | pending-user |
+| CE.3 | Circle-x and text use the error colour on the ordinary chrome surface, without a fill or pipe. | pending-user |
+| CE.4 | Error text and line:col appear vertically centred in the same 24 px strip; precise native ±0.5 px geometry was not separately measured. | pending-user |
+| CE.5 | LIVE: fix and save the invalid settings file; the item must disappear without restart. Break both config files, confirm settings error precedence, then fix settings and confirm the keymap error appears. Automated reload/precedence tests passed; the live check is deferred. | pending-user |
+
+| Live input / observation line | User result |
+|---|---|
+| Edit and save `settings.json` in its tab with Gõ Nhanh; confirm the editor path preserves Vietnamese text and applies valid changes without restart. | pending-user |
+| Edit and save `keymap.json` in its tab with Gõ Nhanh; confirm the editor path preserves Vietnamese text and reloads the bindings. | pending-user |
+| Use a rebound key while Gõ Nhanh is composing; check the intended action and composition behaviour. | pending-user |
+| Observe how the generated files' comments render and whether they remain readable; JSON comment styling is not an acceptance assumption. | pending-user |
+| Open a project `settings.json` alongside the user configuration file; judge whether tabs, title and path affordances distinguish them. Observation only; no tab redesign is included. | pending-user |
+| Review both settings-error PNGs against the approved mocks and CE clauses; record Approve or Fix by clause. | pending-user |
+| Capture and review the formal 1× DELL-main originals. | pending-user |
+
+The user's physical-key run at a non-default editor font size and the formal
+three-batch performance record are tracked in
+[the PR-2 measurement record](performance-measurement.md#pr-2-record--pending-user).
+CP-C remains pending-user; no user verdict has been filled.
+
+## PR-3 multi-caret review — 2026-11-21
+
+Author self-check only; every user verdict and physical-input check remains
+**pending-user**. CP-3B review and reconciliation remain open under the standing
+manual-session deferral. The separate Gõ Nhanh gate below still blocks PR-4.
+
+Source: `c92387c5bebafbc1bbc276a03d08de0bd912eb19`. One unchanged release
+binary produced all four originals, SHA-256
+`9f1c706cd077f61b4db16c30b78d2ceefc61cc7a509c31b0dc13246abc5ee3c6`.
+`scripts/shots.sh pr3 multi-caret occurrences` exited 0. Actual display:
+**GIGABYTE G24F, main, 1920×1080, 60 Hz, scale 1×**; all four PNGs are
+**1440×900**. No 2× display was available, so these establish 1× evidence only.
+No display setting was changed. Originals retain their ICC profiles and were
+copied byte-for-byte to
+`<plans>/reports/cook-b20-evidence/`; none was resized,
+cropped, repainted or color-converted on disk. On a later 2× display, retain
+and document the untouched native captures, including their actual dimensions.
+
+### PR-3 scene inventory and mock comparison
+
+Each row links the approved mock and its full native original side by side.
+All four pairs were opened for this self-check. The real fixture has additional
+tree entries and a `typescript.d.ts` definition tab; its existing unused-constant
+diagnostic also differs from the mock. No static contract-P clause miss was
+found. PNGs cannot establish blinking, composition or physical-key behavior.
+
+| Scene / theme | Approved mock | Native original | User verdict |
+|---|---|---|---|
+| multi-caret / dark | [Mock](design/reference/tempest-m2-dark-carets.png) | [PNG](../target/shots/pr3/multi-caret-dark.png) | pending-user |
+| multi-caret / light | [Mock](design/reference/tempest-m2-light-carets.png) | [PNG](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| occurrences / dark | [Mock](design/reference/tempest-m2-dark-occurrences.png) | [PNG](../target/shots/pr3/occurrences-dark.png) | pending-user |
+| occurrences / light | [Mock](design/reference/tempest-m2-light-occurrences.png) | [PNG](../target/shots/pr3/occurrences-light.png) | pending-user |
+
+### PR-3 bar sheet
+
+Static observations apply to both themes. UNIT rows name the existing tests;
+their results are retained with the batch's workspace-test output. LIVE rows
+remain pending-user, with a PNG only as a static reference.
+
+| Clause | Author self-check / remaining live check | Evidence | User verdict |
+|---|---|---|---|
+| MC-1 | Three full-line-height caret bars between glyphs on lines 25–27; each measures 2×20 physical pixels at 1×. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-2 | Line 27 is the primary caret; the two secondary bars use the dimmer secondary token in both themes. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-3 | Only primary line 27 has the band, including its gutter, and the active line-number color. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-4 | Line 26 has a quiet blue secondary `const` selection, rounded ends, and the caret at its backward head. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-5 | Status `27:9` matches the primary head. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-6 | The primary caret is the only editor accent; the other caret bars are dimmer. | [Dark](../target/shots/pr3/multi-caret-dark.png), [light](../target/shots/pr3/multi-caret-light.png) | pending-user |
+| MC-7 UNIT | Inactive selections and absence of carets are checked by `unfocused_editor_paints_no_carets_and_inactive_selections`. | [Test](../crates/tempest-ui/src/editor.rs) | pending-user |
+| MC-8 UNIT | `carets_outside_the_viewport_paint_nothing` and `moving_a_secondary_caret_does_not_scroll_the_view` cover clipping and primary-only reveal. | [Tests](../crates/tempest-ui/src/editor.rs) | pending-user |
+| MC-9 LIVE | Check that all carets blink together and stay solid while typing; the held-caret scene does not prove this. | [Static reference](../target/shots/pr3/multi-caret-dark.png) | pending-user |
+| OC-1 | Two selected whole-word `id` matches on lines 18/19; newest line 19 is primary, line 18 uses secondary tokens. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
+| OC-2 | Four other visible matches on lines 25/27/30/39 have neutral fills, inset 1 px outlines and rounded corners; no blue occurrence box. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
+| OC-3 | Identifier/string syntax colors remain visible inside selections and occurrence boxes. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
+| OC-4 | `SessionId` contains the query but has no box. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
+| OC-5 | The selected matches on lines 18/19 have selection paint and no occurrence outline. | [Dark](../target/shots/pr3/occurrences-dark.png), [light](../target/shots/pr3/occurrences-light.png) | pending-user |
+| OC-6 UNIT | `occurrence_highlight_covers_unselected_matches_in_view_only` and `moving_the_caret_ends_the_occurrence_session` cover visibility and dismissal. | [Tests](../crates/tempest-ui/src/caret_tests.rs) | pending-user |
+| IM-1 UNIT | `marked_text_previews_at_the_primary_caret_only` checks that only the primary preview is underlined. | [Test](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
+| IM-2 UNIT | `marked_text_preview_keeps_secondary_selections_in_place` checks secondary ranges during composition. | [Test](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
+| IM-3 LIVE | With macOS Telex, commit `việt` at three carets and undo once to remove all three; check the primary-only underline. | [Automated companion: committing_marked_text_inserts_it_at_every_caret_in_one_undo_step](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
+| IM-4 LIVE | With Gõ Nhanh, type `tiếng` at three carets and check identical text at every caret. | [Automated companion: backspace_reconstruction_yields_tiếng_at_every_caret](../crates/tempest-ui/src/ime/tests.rs) | pending-user |
+| SEL-1 UNIT | `touching_selections_paint_two_quads` checks separate rounded quads for touching ranges. | [Test](../crates/tempest-ui/src/editor.rs) | pending-user |
+
+### PR-3 live input checklist
+
+The first **three Gõ Nhanh lines are the gate before PR-4**, to be performed
+by the user in the same approximately five-minute session. The coordinator
+records that result in `decisions-pr3-user-check.md` in the plan directory;
+neither PR-4 planning nor implementation starts before that record. The other
+lines remain part of CP-3B's deferred live review. Automated companions above
+do not fill a physical-input result or a user verdict.
+
+| Live input / observation line | User result |
+|---|---|
+| Gate before PR-4 — Gõ Nhanh on, three carets: type `tiếng việt`; all three must match with no dropped or doubled letter. | pending-user |
+| Gate before PR-4 — Gõ Nhanh on: type `("tiếng việt")` character by character; the result must be exactly that text. | pending-user |
+| Gate before PR-4 — Gõ Nhanh on: press ⌥↑ / ⌥↓ and check that the line moves. | pending-user |
+| Gõ Nhanh on: type `useState`; no diacritics are introduced. | pending-user |
+| macOS Telex on: the marked underline appears at one caret; committing `việt` inserts it at all three, and one undo removes all three (IM-3). | pending-user |
+| Gõ Nhanh on: typing `tiếng` gives it at every caret (IM-4). | pending-user |
+| ⌥⌘↓ reaches Tempest and adds a caret; macOS does not take the shortcut. | pending-user |
+| ⌃⇧→ / ⌃⇧← reach Tempest on this machine. | pending-user |
+| Rebind a movement action in `keymap.json`, save it, and check that the new key moves the caret. | pending-user |
+| All carets blink together and stay solid while typing (MC-9). | pending-user |
+| Type at many carets in a large file; highlight colors do not flicker. | pending-user |
+| Review both scenes in both themes against their approved mocks and every bar clause; record Approve or Fix by clause. | pending-user |
+| Capture untouched originals on a 2× display and record their native scale and dimensions. | pending-user |
+
+## PR-4 find and replace review — 2026-11-22
+
+Author self-check only; every user verdict and live-input line remains
+**pending-user**. CP-4B review and reconciliation remain open. The six input
+lines labelled **Gate before PR-5** below must be checked by the user before
+PR-5 planning or implementation starts.
+
+Release source: `a01fec1274ae982d9258f5c97206808b615e20e7`, including the glyph
+colours, focused-edge precedence and scene-caret fixes. One unchanged
+`target/release/tempest` produced all ten originals, SHA-256:
+`5b7b8350378089d058acf6fd1be76c65076b1d645696409e3bea5f2858360e42`.
+`scripts/shots.sh pr4-b28 find-bar replace find-no-results find-invalid-regex find-in-selection`
+exited 0. The shell runner used an evidence-local `python3` wrapper that adds
+`-B`; no native script built the application.
+
+Actual display: **GIGABYTE G24F main, 1920×1080 at 60 Hz, scale 1×**; the
+other attached display is DELL P2419H, also 1920×1080 at 60 Hz. All ten PNGs
+are **1440×900 at 1×**. No 2× display is attached; 2× capture remains
+pending-user. No display setting was changed. Originals retain their embedded
+ICC profiles and were copied byte-for-byte, with their app logs, to
+`<plans>/reports/cook-b28-evidence/pr4/`.
+None was resized, cropped, repainted, re-encoded or colour-converted on disk.
+The evidence directory holds the capture log, display inventory, SHA-256
+manifest, per-image audit and a side-by-side comparison HTML. Pixel checks
+convert the ICC profile to sRGB in memory before comparing theme tokens.
+
+### PR-4 scene inventory and mock comparison
+
+The five scenes are `find-bar`, `replace`, `find-no-results`,
+`find-invalid-regex` and `find-in-selection`, each in both themes. Every
+native original below was opened against its approved mock. The real fixture
+has extra tree entries, a `typescript.d.ts` definition tab and an existing
+unused-constant diagnostic. Its text metrics also differ slightly from the
+mock; none of these differences fails a bar clause. No static clause miss was
+found. The reference-only `find-controls` mocks ([dark](design/reference/tempest-m2-dark-find-controls.png),
+[light](design/reference/tempest-m2-light-find-controls.png)) have no scene.
+
+| Scene / theme | Approved mock | Untouched native original | User verdict |
+|---|---|---|---|
+| find-bar / dark | [Mock](design/reference/tempest-m2-dark-find.png) | [PNG](../target/shots/pr4-b28/find-bar-dark.png) | pending-user |
+| find-bar / light | [Mock](design/reference/tempest-m2-light-find.png) | [PNG](../target/shots/pr4-b28/find-bar-light.png) | pending-user |
+| replace / dark | [Mock](design/reference/tempest-m2-dark-replace.png) | [PNG](../target/shots/pr4-b28/replace-dark.png) | pending-user |
+| replace / light | [Mock](design/reference/tempest-m2-light-replace.png) | [PNG](../target/shots/pr4-b28/replace-light.png) | pending-user |
+| find-no-results / dark | [Mock](design/reference/tempest-m2-dark-find-no-results.png) | [PNG](../target/shots/pr4-b28/find-no-results-dark.png) | pending-user |
+| find-no-results / light | [Mock](design/reference/tempest-m2-light-find-no-results.png) | [PNG](../target/shots/pr4-b28/find-no-results-light.png) | pending-user |
+| find-invalid-regex / dark | [Mock](design/reference/tempest-m2-dark-find-invalid-regex.png) | [PNG](../target/shots/pr4-b28/find-invalid-regex-dark.png) | pending-user |
+| find-invalid-regex / light | [Mock](design/reference/tempest-m2-light-find-invalid-regex.png) | [PNG](../target/shots/pr4-b28/find-invalid-regex-light.png) | pending-user |
+| find-in-selection / dark | [Mock](design/reference/tempest-m2-dark-find-in-selection.png) | [PNG](../target/shots/pr4-b28/find-in-selection-dark.png) | pending-user |
+| find-in-selection / light | [Mock](design/reference/tempest-m2-light-find-in-selection.png) | [PNG](../target/shots/pr4-b28/find-in-selection-light.png) | pending-user |
+
+### PR-4 bar sheet
+
+Static self-checks apply to both themes. UNIT evidence names the tests run
+with the workspace gates; it does not settle a LIVE observation. The native
+glyph regression also passes all 72 rest/on/disabled glyph appearances.
+
+| Clause | Author self-check / remaining live check | Evidence | User verdict |
+|---|---|---|---|
+| FB-1 | Pass — the chrome bar spans the editor column between tabs and text. One find row or two replace rows precede the same first document line. | [Find dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [replace dark](../target/shots/pr4-b28/replace-dark.png), [light](../target/shots/pr4-b28/replace-light.png) | pending-user |
+| FB-2 | Pass — only the focused field has the 2 px ring and a visible caret. The replace scene's find field has a normal hairline and no caret. The image audit measures a 2×18 px caret in every focused field, including invalid regex. | [Find dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [replace dark](../target/shots/pr4-b28/replace-dark.png), [light](../target/shots/pr4-b28/replace-light.png); `invalid_fields_use_the_focus_ring_only_while_focused` | pending-user |
+| FB-3 | Pass — the selected regex/scope glyph has an active box and inset outline; rest toggles have no box. | [Regex dark](../target/shots/pr4-b28/find-invalid-regex-dark.png), [light](../target/shots/pr4-b28/find-invalid-regex-light.png); [scope dark](../target/shots/pr4-b28/find-in-selection-dark.png), [light](../target/shots/pr4-b28/find-in-selection-light.png); `toggle_by_key_and_by_click_agree` | pending-user |
+| FB-4 | Pass — scenes read `3 of 12`, `2 of 3`, `2 of 4` and `No results`. Empty and capped states are covered by `counter_shows_the_current_index_and_total`, `match_list_stops_at_the_limit_and_the_counter_says_so` and `empty_query_clears_highlights_and_counter`. | [Find](../target/shots/pr4-b28/find-bar-dark.png), [replace](../target/shots/pr4-b28/replace-light.png), [scope](../target/shots/pr4-b28/find-in-selection-dark.png), [no results](../target/shots/pr4-b28/find-no-results-light.png); [tests](../crates/tempest-ui/src/find_tests.rs) | pending-user |
+| FB-5 | Pass — `No results` is plain secondary text; invalid regex has a red circle-x and `Look-around is not supported`. Both have no highlights and dim arrows. | [No results dark](../target/shots/pr4-b28/find-no-results-dark.png), [light](../target/shots/pr4-b28/find-no-results-light.png); [invalid dark](../target/shots/pr4-b28/find-invalid-regex-dark.png), [light](../target/shots/pr4-b28/find-invalid-regex-light.png); `lookaround_pattern_says_it_is_not_supported`, `invalid_pattern_shows_its_message_and_no_highlights` | pending-user |
+| FB-6 UNIT / LIVE | Pass (UNIT) — `toggle_tooltip_shows_the_effective_shortcut` and `regex_tooltip_states_the_limit` check effective keys and the regex limit. Hover every control to check native tooltip placement, title/key and the regex second line. | [Tests](../crates/tempest-ui/src/find_tests.rs); LIVE pending-user | pending-user |
+| FB-7 UNIT / LIVE | Pass (UNIT) — `marked_text_in_the_find_field_is_underlined_and_not_in_the_document` and `marked_text_in_the_find_field_searches_the_visible_query` cover the underline and visible-query results. Check native Telex underline, candidate placement and updates while marked. | [Tests](../crates/tempest-ui/src/find_tests.rs); LIVE pending-user | pending-user |
+| FM-1 | Pass — visible noncurrent matches have the warm match fill; `typing_a_query_highlights_every_visible_match` and `matches_outside_the_viewport_paint_nothing` cover completeness/clipping. | [Dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [tests](../crates/tempest-ui/src/find_tests.rs) | pending-user |
+| FM-2 | Pass — exactly one match has the current fill and accent outline; `current_match_uses_its_own_tokens` checks both themes. | [Find dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png); [replace](../target/shots/pr4-b28/replace-dark.png), [scope](../target/shots/pr4-b28/find-in-selection-light.png) | pending-user |
+| FM-3 | Pass — type/identifier, comment and local-variable matches retain their syntax colours inside the fill. | [Dark](../target/shots/pr4-b28/find-bar-dark.png), [light](../target/shots/pr4-b28/find-bar-light.png) | pending-user |
+| FM-4 | Pass — the inactive-selected current `cached`/`this` keeps its accent outline above the selection. `current_match_outline_is_painted_above_selections` verifies paint order. | [Replace dark](../target/shots/pr4-b28/replace-dark.png), [light](../target/shots/pr4-b28/replace-light.png); [scope dark](../target/shots/pr4-b28/find-in-selection-dark.png), [light](../target/shots/pr4-b28/find-in-selection-light.png) | pending-user |
+| FM-5 UNIT | Pass — `match_fill_is_painted_below_selections_and_text` verifies that a focused-editor selection covers the match fill while the current outline stays above it. | [Test](../crates/tempest-ui/src/find_tests.rs) | pending-user |
+| FS-1 | Pass — the faint indigo scope covers method lines 18–34, including blank lines and line ends, without entering the gutter. Only the four `this` matches inside it are highlighted. `scope_ranges_paint_the_scope_token`, `scope_tint_covers_blank_lines_inside_the_scope` and `find_in_selection_keeps_only_matches_inside_the_selection` verify geometry and filtering. | [Dark](../target/shots/pr4-b28/find-in-selection-dark.png), [light](../target/shots/pr4-b28/find-in-selection-light.png); [tests](../crates/tempest-ui/src/find_tests.rs) | pending-user |
+| FR-1 UNIT | Pass — `replace_row_is_hidden_for_a_read_only_document` checks the absent replace row. | [Test](../crates/tempest-ui/src/replace_tests.rs) | pending-user |
+
+The capped-counter root ruling is also self-checked: `counter_marks_a_capped_list`
+expects `3 of 20000+`; `counter_beyond_the_list_has_no_index` expects `20000+`.
+Both use the same Count renderer as the pictured counters: `ui.sm`,
+`text.secondary`, tabular figures and the reserved counter width, with no
+error glyph. The shorter no-index text fits that approved counter style.
+This combines the [state tests](../crates/tempest-ui/src/state/find.rs) and
+[shared renderer](../crates/tempest-ui/src/find.rs) with the pictured style;
+there is no separate capped-counter scene or new mock. The refusal text
+`Too many matches to replace (100000+)` is covered by
+`replace_all_above_the_cap_changes_nothing_and_says_so` in the
+[replace tests](../crates/tempest-ui/src/replace_tests.rs).
+
+### PR-4 live input checklist
+
+The first **six lines are the Gate before PR-5**, to be performed by the user
+in an approximately five-minute Gõ Nhanh / Telex session. The coordinator
+records the result in `decisions-pr4-user-check.md` in the plan directory.
+No PR-5 planning or cook starts before that record. The remaining lines
+belong to the deferred CP-4B live review. Automated tests and static PNGs do
+not fill a physical-input result or a user verdict.
+
+| Live input / observation line | User result |
+|---|---|
+| Gate before PR-5 — Gõ Nhanh on: type `tiếng việt` in the find field; it must give exactly that text. | pending-user |
+| Gate before PR-5 — Gõ Nhanh on: type `useState` in the find field; no diacritics are introduced. | pending-user |
+| Gate before PR-5 — replace `user` by `người dùng` typed in the replace field; the document must contain exactly that replacement. | pending-user |
+| Gate before PR-5 — macOS Telex: the underline appears in the field, the candidate window sits under it, and highlights update while the word is still underlined (FB-7). | pending-user |
+| Gate before PR-5 — Tab to the replace field in the middle of a Telex word; the find-field word is committed first. | pending-user |
+| Gate before PR-5 — type Vietnamese in the editor with the bar open; every highlight stays on its letters. | pending-user |
+| ⌥⌘C reaches Tempest and toggles Match Case on this machine. | pending-user |
+| ⌥⌘W reaches Tempest and toggles Match Whole Word on this machine. | pending-user |
+| ⌥⌘R reaches Tempest and toggles Use Regular Expression on this machine. | pending-user |
+| ⌥⌘L reaches Tempest and toggles Find in Selection on this machine. | pending-user |
+| ⌥⏎ reaches Tempest and selects all matches on this machine. | pending-user |
+| ⌥⌘⏎ reaches Tempest and runs Replace All on this machine. | pending-user |
+| Type in the editor with the bar open on a large file; highlights do not flicker. | pending-user |
+| Type a query; the counter does not flicker or show `Searching…` before 200 ms. | pending-user |
+| Replace All on `checker.ts` does not visibly freeze. | pending-user |
+| Hover every toggle, arrow, replace button and close control; verify title/effective key, placement and the regex limit line (FB-6). | pending-user |
+| Review all five scenes in both themes against their approved mocks and every bar clause; record Approve or Fix by clause. | pending-user |
+| Capture untouched originals on a 2× display and record their native scale and dimensions. | pending-user |

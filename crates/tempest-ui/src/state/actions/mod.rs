@@ -7,56 +7,89 @@ pub const CTRL: u8 = 1;
 pub const ALT: u8 = 2;
 pub const SHIFT: u8 = 4;
 pub const CMD: u8 = 8;
+pub const FN: u8 = 16;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct Shortcut {
-    pub key: &'static str,
+pub struct Shortcut<Key = String> {
+    pub key: Key,
     pub modifiers: u8,
 }
 
-impl Shortcut {
-    pub fn text(self) -> String {
+impl<Key: AsRef<str>> Shortcut<Key> {
+    pub fn text(&self) -> String {
         let mut text = String::new();
-        for (flag, glyph) in [(CTRL, "⌃"), (ALT, "⌥"), (SHIFT, "⇧"), (CMD, "⌘")] {
+        for (flag, glyph) in [
+            (CTRL, "⌃"),
+            (ALT, "⌥"),
+            (SHIFT, "⇧"),
+            (CMD, "⌘"),
+            (FN, "fn"),
+        ] {
             if self.modifiers & flag != 0 {
                 text.push_str(glyph);
             }
         }
-        text.push_str(&self.key.to_uppercase());
+        text.push_str(&match self.key.as_ref() {
+            "tab" => "⇥".into(),
+            "left" => "←".into(),
+            "right" => "→".into(),
+            "up" => "↑".into(),
+            "down" => "↓".into(),
+            "enter" => "⏎".into(),
+            "backspace" => "⌫".into(),
+            "delete" => "⌦".into(),
+            "escape" => "⎋".into(),
+            "home" => "↖".into(),
+            "end" => "↘".into(),
+            key => key.to_uppercase(),
+        });
         text
     }
 
-    pub fn keystroke(self) -> String {
+    pub fn keystroke(&self) -> String {
         let mut text = String::new();
         for (flag, name) in [
             (CTRL, "ctrl-"),
             (ALT, "alt-"),
             (SHIFT, "shift-"),
             (CMD, "cmd-"),
+            (FN, "fn-"),
         ] {
             if self.modifiers & flag != 0 {
                 text.push_str(name);
             }
         }
-        text.push_str(self.key);
+        text.push_str(self.key.as_ref());
         text
     }
 }
 
-const fn key(key: &'static str, modifiers: u8) -> Option<Shortcut> {
+const fn key(key: &'static str, modifiers: u8) -> Option<Shortcut<&'static str>> {
     Some(Shortcut { key, modifiers })
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ActionContext {
+    pub editor_focused: bool,
+    pub has_comment_token: bool,
+    pub composing: bool,
+    pub selection_count: usize,
     pub dialog_open: bool,
+    pub popup_open: bool,
+    pub tab_switcher_open: bool,
     pub has_active_tab: bool,
     pub read_only: bool,
     pub large_file: bool,
     pub has_selection: bool,
+    pub document_writable: bool,
+    pub document_has_selection: bool,
+    pub find_open: bool,
+    pub replace_open: bool,
+    pub find_scoped: bool,
     pub can_undo: bool,
     pub can_redo: bool,
     pub can_go_back: bool,
+    pub can_go_to_edit: bool,
     pub can_go_forward: bool,
     pub server_ready: bool,
     pub dirty_count: usize,
@@ -69,20 +102,57 @@ pub type EnabledRule = fn(&ActionContext) -> bool;
 #[derive(Debug)]
 pub struct ActionSpec {
     pub id: ActionId,
+    pub identifier: &'static str,
     pub title: &'static str,
     /// Short labels mandated by nested/context menus, still from this table.
     pub context_title: Option<&'static str>,
-    pub shortcut: Option<Shortcut>,
+    pub shortcut: Option<Shortcut<&'static str>>,
     pub milestone: u8,
+    pub palette_listable: bool,
     pub enabled_rule: Option<EnabledRule>,
 }
 
 impl ActionSpec {
+    pub fn is_built(&self) -> bool {
+        self.enabled_rule.is_some()
+    }
+
     pub fn enabled(&self, context: &ActionContext, handler_present: bool) -> bool {
         !context.dialog_open
+            && (!context.popup_open
+                || matches!(self.id, ActionId::GoToFile | ActionId::CommandPalette)
+                || (!context.tab_switcher_open
+                    && matches!(
+                        self.id,
+                        ActionId::Undo
+                            | ActionId::Redo
+                            | ActionId::Cut
+                            | ActionId::Copy
+                            | ActionId::Paste
+                            | ActionId::SelectAll
+                    ))
+                || (context.tab_switcher_open
+                    && matches!(
+                        self.id,
+                        ActionId::NextRecentTab | ActionId::PreviousRecentTab
+                    )))
             && handler_present
-            && self.milestone == 1
             && self.enabled_rule.is_some_and(|rule| rule(context))
+    }
+
+    pub fn effective_tooltip_shortcut(&self, keymap: &super::keymap::Keymap) -> Option<String> {
+        keymap
+            .effective_shortcut(self.id)
+            .map(|binding| format!("({})", binding.text()))
+    }
+
+    pub fn effective_tooltip_lines(&self, keymap: &super::keymap::Keymap) -> Vec<String> {
+        let mut lines = self.tooltip_lines();
+        lines[0] = match self.effective_tooltip_shortcut(keymap) {
+            Some(shortcut) => format!("{} {}", self.title, shortcut),
+            None => self.title.to_owned(),
+        };
+        lines
     }
 
     pub fn tooltip_shortcut(&self) -> Option<String> {
@@ -96,7 +166,7 @@ impl ActionSpec {
             None => self.title.to_owned(),
         };
         let mut lines = vec![title];
-        if self.milestone > 1 {
+        if !self.is_built() {
             lines.push(format!("Coming in milestone {}", self.milestone));
         }
         lines
@@ -104,15 +174,19 @@ impl ActionSpec {
 }
 
 macro_rules! define_table {
-    ($( $id:ident, $title:literal, $context_title:expr, $shortcut:expr, $milestone:literal, $rule:expr; )*) => {
+    ($( $id:ident, $identifier:literal, $title:literal, $context_title:expr, $shortcut:expr, $milestone:literal, $rule:expr, $palette_listable:literal; )*) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
         pub enum ActionId { $( $id, )* }
         pub static ACTIONS: &[ActionSpec] = &[$(ActionSpec {
-            id: ActionId::$id, title: $title, context_title: $context_title,
+            id: ActionId::$id, identifier: $identifier, title: $title, context_title: $context_title,
             shortcut: $shortcut, milestone: $milestone, enabled_rule: $rule,
+            palette_listable: $palette_listable,
         },)*];
         impl ActionId {
             pub fn spec(self) -> &'static ActionSpec { &ACTIONS[self as usize] }
+            pub fn from_identifier(identifier: &str) -> Option<Self> {
+                match identifier { $($identifier => Some(Self::$id),)* _ => None }
+            }
         }
     }
 }
@@ -124,14 +198,29 @@ fn always(_: &ActionContext) -> bool {
 fn active(c: &ActionContext) -> bool {
     c.has_active_tab
 }
+fn find(c: &ActionContext) -> bool {
+    active(c)
+}
+fn find_command(c: &ActionContext) -> bool {
+    active(c) && c.find_open
+}
+fn find_scope(c: &ActionContext) -> bool {
+    find_command(c) && (c.find_scoped || c.document_has_selection)
+}
+fn replace_command(c: &ActionContext) -> bool {
+    c.find_open && c.replace_open && c.document_writable
+}
 fn writable(c: &ActionContext) -> bool {
     active(c) && !c.read_only
 }
+fn save(c: &ActionContext) -> bool {
+    writable(c) && c.document_writable
+}
 fn selected(c: &ActionContext) -> bool {
-    active(c) && c.has_selection
+    active(c) && (c.has_selection || c.editor_focused)
 }
 fn cut(c: &ActionContext) -> bool {
-    writable(c) && c.has_selection
+    writable(c) && (c.has_selection || c.editor_focused)
 }
 fn undo(c: &ActionContext) -> bool {
     writable(c) && c.can_undo
@@ -160,3 +249,28 @@ fn tabs(c: &ActionContext) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+fn caret_plain(c: &ActionContext) -> bool {
+    caret_command(c) && !c.composing
+}
+fn caret_command(c: &ActionContext) -> bool {
+    active(c) && c.editor_focused
+}
+fn text_plain(c: &ActionContext) -> bool {
+    caret_plain(c) && !c.read_only
+}
+fn text_command(c: &ActionContext) -> bool {
+    caret_command(c) && !c.read_only
+}
+
+fn multiple_carets(c: &ActionContext) -> bool {
+    caret_command(c) && c.selection_count > 1
+}
+
+fn comment(c: &ActionContext) -> bool {
+    text_command(c) && c.has_comment_token
+}
+
+fn last_edit(c: &ActionContext) -> bool {
+    c.can_go_to_edit
+}

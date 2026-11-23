@@ -3,17 +3,63 @@ use std::collections::HashSet;
 
 fn ready() -> ActionContext {
     ActionContext {
+        editor_focused: true,
+        has_comment_token: true,
+        selection_count: 2,
         has_active_tab: true,
         has_selection: true,
+        document_writable: true,
+        document_has_selection: true,
+        find_open: true,
+        replace_open: true,
         can_undo: true,
         can_redo: true,
         can_go_back: true,
+        can_go_to_edit: true,
         can_go_forward: true,
         server_ready: true,
         dirty_count: 2,
         tab_count: 2,
         project_visible: true,
         ..Default::default()
+    }
+}
+
+#[test]
+fn document_writable_ignores_the_single_line_input_override() {
+    for document_writable in [false, true] {
+        let mut context = ActionContext {
+            document_writable,
+            read_only: !document_writable,
+            ..Default::default()
+        };
+        super::super::find::line_action_context(&mut context, Some(&Default::default()));
+        assert!(context.has_active_tab && !context.read_only);
+        assert_eq!(context.document_writable, document_writable);
+    }
+}
+
+#[test]
+fn document_has_selection_ignores_the_single_line_input_override() {
+    let mut input = super::super::line_input::LineInput::default();
+    input.buffer = tempest_text::Buffer::new("query");
+    for document_has_selection in [false, true] {
+        for selected in [false, true] {
+            input.selections = tempest_text::SelectionSet {
+                selections: vec![tempest_text::Selection {
+                    anchor: 0,
+                    head: if selected { 5 } else { 0 },
+                }],
+            };
+            let mut context = ActionContext {
+                document_has_selection,
+                has_selection: document_has_selection,
+                ..Default::default()
+            };
+            super::super::find::line_action_context(&mut context, Some(&input));
+            assert_eq!(context.has_selection, selected);
+            assert_eq!(context.document_has_selection, document_has_selection);
+        }
     }
 }
 
@@ -39,24 +85,164 @@ fn no_two_actions_share_a_shortcut() {
 }
 
 #[test]
-fn future_actions_have_a_milestone_and_no_enabled_rule() {
+fn unbuilt_actions_have_a_future_milestone() {
     for spec in ACTIONS {
-        if spec.milestone > 1 {
+        if !spec.is_built() {
             assert!((2..=5).contains(&spec.milestone));
-            assert!(spec.enabled_rule.is_none());
             assert!(!spec.enabled(&ready(), true));
-        } else {
-            assert_eq!(spec.milestone, 1);
-            assert!(spec.enabled_rule.is_some());
         }
     }
+}
+
+#[test]
+fn action_with_rule_and_handler_is_enabled_whatever_its_milestone() {
+    for milestone in 1..=5 {
+        let spec = ActionSpec {
+            milestone,
+            ..*ActionId::Save.spec()
+        };
+        assert!(spec.is_built());
+        assert!(spec.enabled(&ready(), true));
+        assert!(!spec.enabled(&ready(), false));
+    }
+}
+
+#[test]
+fn built_action_tooltip_has_no_milestone_line() {
+    for milestone in 1..=5 {
+        let spec = ActionSpec {
+            milestone,
+            ..*ActionId::Save.spec()
+        };
+        assert_eq!(spec.tooltip_lines(), ["Save (⌘S)"]);
+    }
+}
+
+#[test]
+fn palette_excludes_actions_that_need_a_menu_target() {
+    use ActionId::*;
+    let excluded: HashSet<_> = [
+        CollapseSelections,
+        MoveLeft,
+        SelectLeft,
+        MoveRight,
+        SelectRight,
+        MoveUp,
+        SelectUp,
+        MoveDown,
+        SelectDown,
+        MoveWordLeft,
+        SelectWordLeft,
+        MoveWordRight,
+        SelectWordRight,
+        MoveToLineStart,
+        SelectToLineStart,
+        MoveToLineEnd,
+        SelectToLineEnd,
+        MoveToDocumentStart,
+        SelectToDocumentStart,
+        MoveToDocumentEnd,
+        SelectToDocumentEnd,
+        DeleteLeft,
+        DeleteRight,
+        DeleteWordLeft,
+        DeleteToLineStart,
+        InsertNewline,
+        Indent,
+        ProjectMenu,
+        RunConfigurations,
+        Open,
+        Expand,
+        Collapse,
+        New,
+        NewFolder,
+        CopyPath,
+        CopyRelativePath,
+        RevealInFinder,
+        Rename,
+        MoveToTrash,
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        ACTIONS
+            .iter()
+            .filter(|spec| !spec.palette_listable)
+            .map(|spec| spec.id)
+            .collect::<HashSet<_>>(),
+        excluded
+    );
 }
 
 #[test]
 fn enabled_rule_table() {
     use ActionId::*;
     let live: HashSet<_> = [
+        Replace,
+        Find,
+        FindNext,
+        FindPrevious,
+        ToggleFindCaseSensitive,
+        ToggleFindWholeWord,
+        ToggleFindRegex,
+        ToggleFindInSelection,
+        SelectAllMatches,
+        ReplaceOne,
+        ReplaceAll,
+        LastEditLocation,
+        ReindentLines,
+        ToggleBlockComment,
+        ToggleComment,
+        MoveToMatchingBracket,
+        MoveToBlockStart,
+        MoveToBlockEnd,
+        ExpandSelection,
+        ShrinkSelection,
+        Outdent,
+        MoveLineUp,
+        MoveLineDown,
+        DuplicateLine,
+        DeleteLine,
+        NewLineBelow,
+        NewLineAbove,
+        CopyReference,
+        SelectNextOccurrence,
+        SelectAllOccurrences,
+        UnselectLastOccurrence,
+        SkipOccurrence,
+        CollapseSelections,
+        AddCaretAbove,
+        AddCaretBelow,
+        AddCaretsToLineEnds,
+        MoveLeft,
+        SelectLeft,
+        MoveRight,
+        SelectRight,
+        MoveUp,
+        SelectUp,
+        MoveDown,
+        SelectDown,
+        MoveWordLeft,
+        SelectWordLeft,
+        MoveWordRight,
+        SelectWordRight,
+        MoveToLineStart,
+        SelectToLineStart,
+        MoveToLineEnd,
+        SelectToLineEnd,
+        MoveToDocumentStart,
+        SelectToDocumentStart,
+        MoveToDocumentEnd,
+        SelectToDocumentEnd,
+        DeleteLeft,
+        DeleteRight,
+        DeleteWordLeft,
+        DeleteToLineStart,
+        InsertNewline,
+        Indent,
         About,
+        Settings,
+        KeyboardShortcuts,
         Quit,
         Save,
         SaveAll,
@@ -69,6 +255,15 @@ fn enabled_rule_table() {
         Paste,
         SelectAll,
         Project,
+        CommandPalette,
+        ZoomIn,
+        ZoomOut,
+        ActualSize,
+        GoToFile,
+        RecentFiles,
+        GoToLine,
+        NextRecentTab,
+        PreviousRecentTab,
         Back,
         Forward,
         GoToDefinition,
@@ -86,9 +281,14 @@ fn enabled_rule_table() {
     .collect();
     let always: HashSet<_> = [
         About,
+        Settings,
+        KeyboardShortcuts,
         Quit,
         CloseWindow,
         Project,
+        CommandPalette,
+        GoToFile,
+        RecentFiles,
         ProjectMenu,
         Open,
         Expand,
@@ -114,9 +314,35 @@ fn enabled_rule_table() {
                 read_only: true,
                 ..ready()
             },
-            live.difference(&[Save, Undo, Redo, Cut, Paste].into_iter().collect())
-                .copied()
+            live.difference(
+                &[
+                    ReindentLines,
+                    ToggleBlockComment,
+                    ToggleComment,
+                    Outdent,
+                    MoveLineUp,
+                    MoveLineDown,
+                    DuplicateLine,
+                    DeleteLine,
+                    NewLineBelow,
+                    NewLineAbove,
+                    Save,
+                    Undo,
+                    Redo,
+                    Cut,
+                    Paste,
+                    DeleteLeft,
+                    DeleteRight,
+                    DeleteWordLeft,
+                    DeleteToLineStart,
+                    InsertNewline,
+                    Indent,
+                ]
+                .into_iter()
                 .collect(),
+            )
+            .copied()
+            .collect(),
         ),
         (
             ActionContext {
@@ -125,6 +351,65 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    ReindentLines,
+                    ToggleBlockComment,
+                    ToggleComment,
+                    MoveToMatchingBracket,
+                    MoveToBlockStart,
+                    MoveToBlockEnd,
+                    ExpandSelection,
+                    ShrinkSelection,
+                    Outdent,
+                    MoveLineUp,
+                    MoveLineDown,
+                    DuplicateLine,
+                    DeleteLine,
+                    NewLineBelow,
+                    NewLineAbove,
+                    CopyReference,
+                    SelectNextOccurrence,
+                    SelectAllOccurrences,
+                    UnselectLastOccurrence,
+                    SkipOccurrence,
+                    CollapseSelections,
+                    AddCaretAbove,
+                    AddCaretBelow,
+                    AddCaretsToLineEnds,
+                    MoveLeft,
+                    SelectLeft,
+                    MoveRight,
+                    SelectRight,
+                    MoveUp,
+                    SelectUp,
+                    MoveDown,
+                    SelectDown,
+                    MoveWordLeft,
+                    SelectWordLeft,
+                    MoveWordRight,
+                    SelectWordRight,
+                    MoveToLineStart,
+                    SelectToLineStart,
+                    MoveToLineEnd,
+                    SelectToLineEnd,
+                    MoveToDocumentStart,
+                    SelectToDocumentStart,
+                    MoveToDocumentEnd,
+                    SelectToDocumentEnd,
+                    DeleteLeft,
+                    DeleteRight,
+                    DeleteWordLeft,
+                    DeleteToLineStart,
+                    InsertNewline,
+                    Indent,
+                    Replace,
+                    Find,
+                    FindNext,
+                    FindPrevious,
+                    ToggleFindCaseSensitive,
+                    ToggleFindWholeWord,
+                    ToggleFindRegex,
+                    ToggleFindInSelection,
+                    SelectAllMatches,
                     Save,
                     CloseTab,
                     Undo,
@@ -134,6 +419,10 @@ fn enabled_rule_table() {
                     Paste,
                     SelectAll,
                     GoToDefinition,
+                    GoToLine,
+                    ZoomIn,
+                    ZoomOut,
+                    ActualSize,
                     CloseOthers,
                 ]
                 .into_iter()
@@ -156,9 +445,7 @@ fn enabled_rule_table() {
                 has_selection: false,
                 ..ready()
             },
-            live.difference(&[Cut, Copy].into_iter().collect())
-                .copied()
-                .collect(),
+            live.clone(),
         ),
         (
             ActionContext {
@@ -219,9 +506,13 @@ fn enabled_rule_table() {
                 tab_count: 0,
                 ..ready()
             },
-            live.difference(&[CloseOthers, CloseAll].into_iter().collect())
-                .copied()
-                .collect(),
+            live.difference(
+                &[CloseOthers, CloseAll, NextRecentTab, PreviousRecentTab]
+                    .into_iter()
+                    .collect(),
+            )
+            .copied()
+            .collect(),
         ),
         (
             ActionContext {
@@ -243,7 +534,7 @@ fn enabled_rule_table() {
     assert_eq!(
         ACTIONS
             .iter()
-            .filter(|spec| spec.milestone == 1)
+            .filter(|spec| spec.is_built())
             .map(|spec| spec.id)
             .collect::<HashSet<_>>(),
         live
@@ -306,7 +597,7 @@ fn tooltip_lines_for_live_and_future_actions() {
     );
     assert_eq!(
         ActionId::Settings.spec().tooltip_lines(),
-        ["Settings… (⌘,)", "Coming in milestone 2"]
+        ["Settings… (⌘,)"]
     );
     assert_eq!(
         ActionId::RunConfigurations.spec().tooltip_lines(),
@@ -319,6 +610,56 @@ fn tooltip_lines_for_live_and_future_actions() {
 fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
     use ActionId::*;
     let expected: HashSet<_> = [
+        LastEditLocation,
+        ReindentLines,
+        ToggleBlockComment,
+        MoveToMatchingBracket,
+        MoveToBlockStart,
+        MoveToBlockEnd,
+        ExpandSelection,
+        ShrinkSelection,
+        Outdent,
+        MoveLineUp,
+        MoveLineDown,
+        DuplicateLine,
+        DeleteLine,
+        NewLineBelow,
+        NewLineAbove,
+        CopyReference,
+        SelectNextOccurrence,
+        SelectAllOccurrences,
+        UnselectLastOccurrence,
+        SkipOccurrence,
+        CollapseSelections,
+        AddCaretAbove,
+        AddCaretBelow,
+        AddCaretsToLineEnds,
+        MoveLeft,
+        SelectLeft,
+        MoveRight,
+        SelectRight,
+        MoveUp,
+        SelectUp,
+        MoveDown,
+        SelectDown,
+        MoveWordLeft,
+        SelectWordLeft,
+        MoveWordRight,
+        SelectWordRight,
+        MoveToLineStart,
+        SelectToLineStart,
+        MoveToLineEnd,
+        SelectToLineEnd,
+        MoveToDocumentStart,
+        SelectToDocumentStart,
+        MoveToDocumentEnd,
+        SelectToDocumentEnd,
+        DeleteLeft,
+        DeleteRight,
+        DeleteWordLeft,
+        DeleteToLineStart,
+        InsertNewline,
+        Indent,
         About,
         Settings,
         Quit,
@@ -337,6 +678,14 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         SelectAll,
         Find,
         FindNext,
+        FindPrevious,
+        ToggleFindCaseSensitive,
+        ToggleFindWholeWord,
+        ToggleFindRegex,
+        ToggleFindInSelection,
+        SelectAllMatches,
+        ReplaceOne,
+        ReplaceAll,
         Replace,
         ToggleComment,
         Project,
@@ -356,6 +705,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         GoToFile,
         GoToLine,
         RecentFiles,
+        NextRecentTab,
+        PreviousRecentTab,
         NextProblem,
         KeyboardShortcuts,
         ProjectMenu,
@@ -383,4 +734,99 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
     assert_eq!(NewFile.spec().context_title, Some("File…"));
     assert_eq!(NewFolder.spec().context_title, Some("Folder…"));
     assert_eq!(Find.spec().context_title, Some("Find"));
+}
+
+#[test]
+fn every_default_with_shift_names_a_letter_or_a_named_key() {
+    for shortcut in ACTIONS
+        .iter()
+        .filter_map(|s| s.shortcut)
+        .chain(crate::state::keymap::EXTRA_DEFAULTS.iter().map(|(_, s)| *s))
+    {
+        if shortcut.modifiers & SHIFT != 0 {
+            assert!(
+                shortcut.key.len() > 1 || shortcut.key.chars().all(char::is_alphabetic),
+                "{shortcut:?}"
+            );
+        }
+    }
+}
+#[test]
+fn no_extra_default_repeats_a_table_shortcut() {
+    let mut keys: HashSet<_> = ACTIONS.iter().filter_map(|s| s.shortcut).collect();
+    for (_, shortcut) in crate::state::keymap::EXTRA_DEFAULTS {
+        assert!(keys.insert(*shortcut), "{shortcut:?}");
+    }
+}
+#[test]
+fn shortcut_text_uses_glyphs_for_named_keys() {
+    for (key, glyph) in [
+        ("left", "←"),
+        ("right", "→"),
+        ("up", "↑"),
+        ("down", "↓"),
+        ("enter", "⏎"),
+        ("backspace", "⌫"),
+        ("delete", "⌦"),
+        ("escape", "⎋"),
+        ("home", "↖"),
+        ("end", "↘"),
+        ("tab", "⇥"),
+    ] {
+        assert_eq!(
+            Shortcut {
+                key,
+                modifiers: ALT | CMD
+            }
+            .text(),
+            format!("⌥⌘{glyph}")
+        );
+    }
+}
+#[test]
+fn editor_rule_families_follow_the_action_during_composition() {
+    for (context, plain, command, text) in [
+        (ready(), true, true, true),
+        (
+            ActionContext {
+                composing: true,
+                ..ready()
+            },
+            false,
+            true,
+            true,
+        ),
+        (
+            ActionContext {
+                editor_focused: false,
+                ..ready()
+            },
+            false,
+            false,
+            false,
+        ),
+        (
+            ActionContext {
+                read_only: true,
+                ..ready()
+            },
+            true,
+            true,
+            false,
+        ),
+    ] {
+        assert_eq!(ActionId::MoveLeft.spec().enabled(&context, true), plain);
+        assert_eq!(
+            ActionId::MoveToLineStart.spec().enabled(&context, true),
+            command
+        );
+        assert_eq!(
+            ActionId::DeleteLeft.spec().enabled(&context, true),
+            plain && text
+        );
+        assert_eq!(
+            ActionId::DeleteToLineStart.spec().enabled(&context, true),
+            command && text
+        );
+    }
 }

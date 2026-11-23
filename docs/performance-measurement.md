@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -64,6 +64,101 @@ project-local server on PATH; the untrusted large project is forced to use that
 server's adjacent TypeScript. Each run retains a JSONL LSP trace beside the
 measurement log. A real definition request is sent once the connection is ready; the comparator
 requires its pending interval to overlap the serialized ten-second scroll window.
+
+`perf-palette` opens `src/compiler/checker.ts` on the pinned large fixture, then
+runs the command palette and quick open in separate phases. Quick open waits for
+its file index before typing. Each phase dispatches 100 query-changing keys
+(alternating `a` and Backspace), one display frame apart, through
+`window.dispatch_keystroke` and the registered platform text handler. Samples
+start at key-down capture and end at submission of the frame that painted the
+matching query session/revision/composition stamp. Editor paint cannot complete
+a query sample. The record keeps `palette_keystroke_samples` and
+`quick_open_keystroke_samples` separate; the comparator rejects either phase
+with fewer than 100 samples and reads its nearest-rank p95 into
+`palette_keystroke_p95` and `quick_open_keystroke_p95`, each with the approved
+10 ms limit. A separate quick-open results phase dispatches 100 further query-changing
+keys, each on a display frame after the previous query's results have applied.
+It repeatedly types `checker` character by character and backspaces to `c`, then
+selects the query and types `tsc` (a many-hit query), backspacing to `t` before
+starting the next cycle. Selection changes add no result samples; every sampled
+key changes the query to a nonempty value and runs real matching.
+Those keys retain key-down → results-applied latency in `quick_open_results_samples`
+and do not enter the keystroke-submit arrays. This avoids sampling only the jobs
+that survived the rapid typing phase. The nearest-rank `quick_open_results_p95`
+is gated at **150 ms** on the same pinned 74k-file large fixture; fewer than 100
+applied samples is an error. `quick_open_results_max_ms` retains the longest
+observed applied-result interval across both quick-open phases. Superseded
+results are dropped, and their match workers stop cooperatively.
+These framework-dispatched readings gate popup regressions; they do not settle
+the separate physical-key target or prove Gõ Nhanh/Telex behavior.
+
+`perf-carets` opens the pinned large fixture's `src/compiler/checker.ts` and
+runs three editor phases. Phase 1 makes 100 carets on consecutive lines with
+99 AddCaretBelow keystrokes; phase 2 makes 100 selections of the identifier
+`type` using SelectNextOccurrence; phase 3 uses SelectAllOccurrences on the
+same identifier, capped at 1000 selections. Each phase alternates `a` and
+Backspace through `window.dispatch_keystroke`, one display frame apart, for
+100, 100 and 50 text-changing keys respectively. The selected-word replacement
+and subsequent typing groups are undone before phase 3 to restore the seed.
+The JSON `caret_phases` array retains each phase's samples separately. Its
+`selection_count` is the minimum live count among that phase's sampled keys,
+so later counts cannot hide a dropped caret. The comparator requires at least
+100 phase-1 samples and exactly 100 selections, and gates only their
+nearest-rank p95 as `multi_caret_keystroke_p95` at **10 ms**. The occurrence
+and capped phase p95 values print as informational; a capped p95 above 50 ms
+is marked for investigation. `perf-carets` is part of the default scenario set.
+
+`perf-find` opens the pinned large fixture's `src/compiler/checker.ts` and keeps
+three phases separate in `find_phases`. Phase 1 dispatches 100 alternating `a`
+and Backspace keys in the find field, one display frame apart. Its matching
+field-revision paint and submitted frame close each sample; the nearest-rank
+`find_keystroke_p95` is gated at **10 ms**. Phase 2 dispatches 100 changed,
+nonempty queries from a fixed stroke list containing `a` (the 20,000-match list
+limit), `interface` (a few hundred matches), and `zzz` (no matches). Each key
+waits for its own results to apply before the next frame dispatches another,
+so cancellation cannot bias the nearest-rank `find_results_p95`, gated at
+**50 ms**. Results have their own pending list and bucket. Phase 3 leaves the
+bar open on the capped `a` query, focuses the editor, and dispatches 100
+alternating edit/Backspace keys; `find_open_editor_keystroke_p95` is
+informational, with a report threshold of 10 ms. Every phase retains its match
+count; phases 2 and 3 must have observed matches, and all phases require at
+least 100 samples.
+
+The same scenario then opens the sample fixture's 27,337,716-byte
+`perf/huge.js` in large-file mode and repeats the result stroke list for 100
+samples. `find_results_huge_p95` is informational (report above 500 ms).
+One editor edit followed by Enter in the find field without an intervening
+frame records `find_next_sync_huge_ms` (report above 250 ms). Decimal MB RSS
+before opening the huge file and after the huge-file phases is retained as
+`find_huge_resident_before_mb` and `find_huge_resident_after_mb`. These values
+are printed and do not gate the comparator. `perf-find` joins the default set.
+The first informational find batch additionally compares field typing with
+8 ms and results with 30 ms: above either threshold, its report says `STOP`
+before work continues on find options. A native run that cannot be performed
+is recorded `NOT RUN` with its reason. Formal acceptance still requires the
+approved 3/3 rule at 10/50 ms.
+
+The end-of-batch informational runs use a fixed release binary. Record the
+three p95 values, load1, and once-per-second `ps -o pcpu=` samples of the
+TypeScript server process over the run. Foreground loss is recorded as
+`NOT RUN` with its reason. The later three-batch acceptance uses the existing
+no-regression and one-re-run rules. The first informational reading follows
+caret implementation; the second follows smart-key implementation. An increase
+above 2 ms in phase-1 p95 stops work on the subsequent screenshot scenes. If
+either reading is `NOT RUN`, the comparison is not evaluated.
+
+For the popup changes, run three complete warm/read batches on one frozen
+binary. All three new rows must meet their limits in all three batches. An M1 row
+regresses only if it met the limit in all three recorded M1 batches and misses
+it in at least two of the three current batches. One re-run of the entire
+three-batch set is allowed; a second failure stops acceptance. Preserve every
+attempt and report load1 for every batch. The existing M1 misses
+(`input_frame_max`, all three scroll rows, and `closed_tabs_resident_over_idle`)
+remain reported, without gating this no-regression decision. The comparator's
+nonzero exit alone cannot decide popup acceptance because those M1 rows already
+missed. The controlled display/idle protocol below still applies to the formal
+record; functional runs on another display must state its actual cadence and
+cannot claim target acceptance.
 
 Lines above 10,000 bytes use 1,024-byte segments extended to a grapheme boundary.
 Only visible segments plus one segment of overscan on either side are shaped.
@@ -207,3 +302,317 @@ Physical-key p95/PT8, real scrolling feel, Gõ Nhanh/Telex and user visual verdi
 remain unmeasured here. [The visual record](visual-review.md) tracks the final
 36 PNGs and live checks. Full raw logs and machine/binary audits remain under
 `target/perf/final-{a,b,c}/`; tables are `target/perf/final-{a,b,c}.txt`.
+
+## PR-2 record — pending-user
+
+The formal record and all physical-key evidence are **pending-user**, deferred
+to the user session. No PR-2 performance acceptance or no-regression decision
+has been made. Keep one frozen release binary for the whole formal set, with
+no user settings or keymap, DELL P2425H main at 100 Hz, the controlled idle
+protocol above, and load1 recorded for every batch.
+
+| Formal batch | Required command | Load1 / raw record / target decision |
+|---|---|---|
+| pr2-a | `scripts/perf.sh pr2-a` | pending-user |
+| pr2-b | `scripts/perf.sh pr2-b` | pending-user |
+| pr2-c | `scripts/perf.sh pr2-c` | pending-user |
+
+| Formal check / physical-key slot | Record |
+|---|---|
+| Both picker keystroke rows for palette and quick open at their approved limits, plus the separately documented quick-open results row | pending-user |
+| `folder_interactive` and `folder_over_sample` no-regression decision, covering synchronous configuration reads | pending-user |
+| Remaining M1 rows under the existing 3/3 baseline versus ≥2/3 current-miss rule; one complete three-batch re-run allowed, preserving every attempt | pending-user |
+| Existing M1 misses (`input_frame_max`, three scroll rows, `closed_tabs_resident_over_idle`) reported without gating that no-regression decision | pending-user |
+| Physical-key ABC runs: input source, ≥100 edits per run, block-1 p95 and sample count, original/final fixture hashes, raw records | pending-user |
+| Physical-key `checker.ts` block-1 maximum | pending-user |
+| Physical-key run at a non-default editor font size: actual font size, input source, edit count, block-1 p95/max, fixture hashes and raw record | pending-user |
+| CP-C user performance verdict | pending-user |
+
+The two keystroke rows and the results row each require all three formal batches
+to meet their limits. The comparator exit alone cannot decide acceptance because
+M1 already recorded misses. No physical-key value or user verdict is pre-filled.
+
+### Informational native subset — 2026-11-20
+
+Source `f75175c`, release SHA-256:
+`8a9020e98cfaca63aa6f1b13dc1648ad99362f99aac4fe357751a6731056964f`.
+The same binary produced the PR-2 screenshots and remained byte-identical before
+and after the native attempts. A preserved copy is
+`<plans>/reports/cook-b11-evidence/pr2-release-tempest`.
+Every launch used the application's temporary scene configuration directory;
+no user settings or keymap was loaded. The large fixture stayed clean at pin
+`c63de15a992d37f0d6cec03ac7631872838602cb`.
+
+Actual main display: **Color LCD / Built-in Retina Display, 3024×1964 pixels,
+scale 2×, 120 Hz mode**. CoreGraphics supplied its current main-display mode and
+AppKit reported 120 maximum FPS; `system_profiler` omits the built-in cadence.
+All 18 completed native records reported **8.333333 ms** refresh intervals.
+The evidence-only runner reused `scripts/perf.py`'s native `run` and `readings`
+functions, including refresh/integrity checks, without running the target
+comparator or changing the display, limits or fixtures.
+
+Completed **18 launches**: warm/read pairs for large and sample startup, tree,
+`checker.ts`, `typescript.js`, `min.js`, `huge.js`, and large/sample memory.
+Load1 was 22.79 at start and ranged 17.94–24.87 in the retained machine samples.
+These are warm-second functional readings on the available display, with no
+quiet-machine or formal target claim. Scroll/input figures below cover only the
+completed tree/file cases; they exclude busy scrolling.
+
+| Metric | Informational warm-second value |
+|---|---:|
+| folder_interactive | 699.387 ms |
+| folder_over_sample | -193.873 ms |
+| folder_listings_before_interactive | 1.000 count |
+| idle_resident | 119.112 MB |
+| idle_resident_over_sample | -0.573 MB |
+| huge_directory_expand | 67.363 ms |
+| input_frame_max | 47.288 ms |
+| scroll_frame_p95 | 7.026 ms |
+| scroll_frame_max | 30.130 ms |
+| scroll_ticks_missed | 5.399 percent |
+| checker_open | 31.875 ms |
+| checker_coloured | 281.480 ms |
+| typescript_open | 41.660 ms |
+| typescript_coloured | 1172.757 ms |
+| minified_open | 66.381 ms |
+| huge_open | 55.712 ms |
+| source_tabs_resident | 261.390 MB |
+| performance_tabs_resident | 327.680 MB |
+| closed_tabs_resident_over_idle | 113.918 MB |
+
+| Uncompleted scenario / input evidence | Status |
+|---|---|
+| `perf-busy`, including busy scroll, definition overlap and server-memory readings | **NOT RUN to completion** — first attempt interrupted: `tempest-perf-failed: foreground lost before scripted input` while the user was active; HID idle 0.065 s. Attempt preserved. |
+| `perf-palette`: palette and quick-open submitted-key phases, result phase, their p95 rows and sample counts | **NOT RUN** — skipped after the foreground interruption while the user was active. No picker measurements are inferred. |
+| Physical-key readings, including the non-default font-size run | pending-user |
+
+The smaller informational subset was explicitly accepted after the interruption;
+no retry was made while the user was using the machine. It does not replace any
+`pr2-a`/`pr2-b`/`pr2-c` slot. Full default `scripts/perf.sh` batches and the picker
+readings remain unmeasured here. Raw completed launches and the interrupted
+busy attempt remain under `target/perf/pr2-functional/`, with copied evidence in
+`<plans>/reports/cook-b11-evidence/pr2-functional/`.
+`audit.json` records the display, binary and interruption; the subset values are
+in `readings-informational-subset.json`. The runner and its complete failure
+output are preserved as `run-functional-perf.py` and `221-functional.log` in the
+evidence directory. The interrupted command returned 1; it is not a completed
+full-batch result.
+
+## PR-3 record — 2026-11-21, formal batches NOT RUN
+
+The formal three-batch record remains deferred under the standing manual-session
+decision. The required **DELL P2425H main at 100 Hz is unavailable**: the actual
+main display is **GIGABYTE G24F, 1920×1080 at 60 Hz, scale 1×**; the other online
+display is DELL P2419H at 60 Hz. No display setting, target or fixture pin was
+changed. The controlled protocol above requires the 100 Hz display; functional
+runs on this 60 Hz display cannot establish formal target acceptance.
+
+Release source: `c92387c5bebafbc1bbc276a03d08de0bd912eb19`. Frozen binary
+identity for this evidence set, SHA-256:
+`9f1c706cd077f61b4db16c30b78d2ceefc61cc7a509c31b0dc13246abc5ee3c6`.
+The same unchanged `target/release/tempest` produced the PR-3 screenshots and
+the informational caret run below. Native scripts built no application binary.
+Its hash was checked before and after the native work. The evidence and display
+inventory are preserved under
+`<plans>/reports/cook-b20-evidence/`.
+
+| Formal batch | Required command | Preflight load1 | Status / reason |
+|---|---|---:|---|
+| pr3-a | `scripts/perf.sh pr3-a` | 87.83 | NOT RUN — required 100 Hz main display unavailable; not launched |
+| pr3-b | `scripts/perf.sh pr3-b` | 87.83 | NOT RUN — required 100 Hz main display unavailable; not launched |
+| pr3-c | `scripts/perf.sh pr3-c` | 87.83 | NOT RUN — required 100 Hz main display unavailable; not launched |
+
+These are preflight machine snapshots, not attempted-batch readings. HID idle
+was 1089.43–1089.57 seconds, so idle eligibility alone did not supply the required
+display. `formal-perf-preflight.json` retains each slot, reason, time, load and
+the binary hash. No comparator table exists for these unlaunched slots. The
+one complete three-batch re-run allowance remains unused.
+
+### PR-3 formal measurement slots
+
+All limits are unchanged. No measurement or verdict is inferred for an
+unlaunched slot, including the two informational phases.
+
+| Metric | Limit / role | pr3-a | pr3-b | pr3-c |
+|---|---|---|---|---|
+| folder_interactive | 400 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_over_sample | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_listings_before_interactive | 1 count | NOT RUN | NOT RUN | NOT RUN |
+| huge_directory_expand | 250 ms | NOT RUN | NOT RUN | NOT RUN |
+| input_frame_max | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_open | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| minified_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| huge_open | 800 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_coloured | 3000 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_coloured | 10000 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_max | 20 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_ticks_missed | 1 percent | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident | 300 MB | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident_over_sample | 30 MB | NOT RUN | NOT RUN | NOT RUN |
+| source_tabs_resident | 700 MB | NOT RUN | NOT RUN | NOT RUN |
+| performance_tabs_resident | 1200 MB | NOT RUN | NOT RUN | NOT RUN |
+| closed_tabs_resident_over_idle | 100 MB | NOT RUN | NOT RUN | NOT RUN |
+| tsserver_memory_default | 4096 MB | NOT RUN | NOT RUN | NOT RUN |
+| keystroke_submitted_p95 | 10 ms; physical-key evidence separate | NOT RUN | NOT RUN | NOT RUN |
+| palette_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_results_p95 | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| multi_caret_keystroke_p95 | 10 ms; phase 1 | NOT RUN | NOT RUN | NOT RUN |
+| occurrence_caret_keystroke_p95 | Informational; phase 2 | NOT RUN | NOT RUN | NOT RUN |
+| capped_caret_keystroke_p95 | Informational; investigate above 50 ms; phase 3 | NOT RUN | NOT RUN | NOT RUN |
+
+The 100-caret row's required 3/3 decision, all three picker-row decisions and
+M1 no-regression are **not evaluated**. When the formal set runs, phase 1 must
+retain 100 live selections and at least 100 submitted samples in each batch;
+its p95 and the picker rows must meet their limits in all three. A row met in
+all three M1 batches must not miss in at least two current batches. Report the
+existing M1 misses (`input_frame_max`, all three scroll rows and
+`closed_tabs_resident_over_idle`) without gating them as new regressions.
+Preserve all attempts and comparator tables; if a gated row still fails after
+the one full re-run, stop and hand back all six tables. No target is relaxed.
+
+### PR-3 informational caret run on the available display
+
+`scripts/perf.sh pr3-b20-info perf-carets` exited 0 on the same binary, using
+the clean large fixture at `c63de15a992d37f0d6cec03ac7631872838602cb` and isolated
+scene configuration. Both native launches reported **16.666667 ms** refresh,
+consistent with the actual 60 Hz main display, and completed without a runner
+foreground-loss, submission or sample-integrity error. Warm/read starting
+load1 was **66.04 / 83.85**. This is an informational scenario-only run;
+it supplies none of the three formal slots above.
+
+| Phase | Live selection count | Submitted samples | Warm-second p95 |
+|---|---:|---:|---:|
+| 100 consecutive carets | 100 | 100 | 6.036583 ms |
+| Occurrence selections | 100 | 100 | 2.900583 ms |
+| Select all occurrences, capped | 1000 | 50 | 7.366292 ms |
+
+The capped informational value is below the 50 ms investigation threshold.
+The native raw logs, LSP traces, machine snapshots and original comparator
+table remain in `target/perf/pr3-b20-info/` and `target/perf/pr3-b20-info.txt`,
+with byte-for-byte evidence copies and `perf-info-audit.json` in the evidence
+directory. The comparator's generic `not built yet` cells mean those scenarios
+were not selected for this run; they provide no picker or M1 measurement.
+
+Physical-key p95, Gõ Nhanh/Telex behavior, formal performance acceptance and the
+CP-3B user verdict remain **pending-user**. The visual/input checklist and the
+separate gate before PR-4 are in [the PR-3 visual record](visual-review.md#pr-3-multi-caret-review--2026-11-21).
+
+## PR-4 record — 2026-11-22, formal batches NOT RUN
+
+The formal three-batch record remains deferred under the standing manual-session
+decision. The required **DELL P2425H main at 100 Hz is unavailable**: actual
+main display **GIGABYTE G24F, 1920×1080 at 60 Hz, scale 1×**; the other attached
+display is DELL P2419H at 60 Hz. No display setting, target or fixture pin was
+changed. Functional readings on this display cannot establish formal acceptance
+under the controlled protocol above, so no native performance batch was launched.
+
+Release source: `a01fec1274ae982d9258f5c97206808b615e20e7`, including the three
+find-bar fixes after the screenshot-scene item. Frozen `target/release/tempest`
+SHA-256:
+`5b7b8350378089d058acf6fd1be76c65076b1d645696409e3bea5f2858360e42`.
+The same unchanged binary produced the ten PR-4 screenshots. Its hash was
+checked before and after native capture and at each formal-slot preflight.
+Native scripts built no application binary; no frozen binary under the reports
+directory was modified. The large fixture is clean at the unchanged pin
+`c63de15a992d37f0d6cec03ac7631872838602cb`.
+
+| Formal batch | Required command | Preflight load1 | Status / reason |
+|---|---|---:|---|
+| pr4-a | `scripts/perf.sh pr4-a` | 46.03 | NOT RUN — required 100 Hz main display unavailable; not launched |
+| pr4-b | `scripts/perf.sh pr4-b` | 46.03 | NOT RUN — required 100 Hz main display unavailable; not launched |
+| pr4-c | `scripts/perf.sh pr4-c` | 46.03 | NOT RUN — required 100 Hz main display unavailable; not launched |
+
+These are preflight snapshots, not attempted-batch readings. HID idle was
+1060.50–1060.63 seconds; idle eligibility alone did not supply the required
+display. The display inventory, per-slot UTC time, load1, HID idle, source and
+binary hash are retained in `formal-perf-preflight.json` under
+`<plans>/reports/cook-b28-evidence/`.
+No comparator table or timing sample exists for an unlaunched slot. No separate
+informational `perf-find` run was taken. The one complete three-batch re-run
+allowance remains unused.
+
+### PR-4 formal measurement slots
+
+Every `NOT RUN` cell below has the display-unavailability reason above. Limits
+are unchanged; neither new-row acceptance nor no-regression is inferred.
+
+| Metric | Limit / role | pr4-a | pr4-b | pr4-c |
+|---|---|---|---|---|
+| folder_interactive | 400 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_over_sample | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_listings_before_interactive | 1 count | NOT RUN | NOT RUN | NOT RUN |
+| huge_directory_expand | 250 ms | NOT RUN | NOT RUN | NOT RUN |
+| input_frame_max | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_open | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| minified_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| huge_open | 800 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_coloured | 3000 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_coloured | 10000 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_max | 20 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_ticks_missed | 1 percent | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident | 300 MB | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident_over_sample | 30 MB | NOT RUN | NOT RUN | NOT RUN |
+| source_tabs_resident | 700 MB | NOT RUN | NOT RUN | NOT RUN |
+| performance_tabs_resident | 1200 MB | NOT RUN | NOT RUN | NOT RUN |
+| closed_tabs_resident_over_idle | 100 MB | NOT RUN | NOT RUN | NOT RUN |
+| tsserver_memory_default | 4096 MB | NOT RUN | NOT RUN | NOT RUN |
+| keystroke_submitted_p95 | 10 ms; physical-key evidence separate | NOT RUN | NOT RUN | NOT RUN |
+| palette_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_results_p95 | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| multi_caret_keystroke_p95 | 10 ms; 100 live carets | NOT RUN | NOT RUN | NOT RUN |
+| find_keystroke_p95 | 10 ms; checker.ts, phase 1 | NOT RUN | NOT RUN | NOT RUN |
+| find_results_p95 | 50 ms; checker.ts, phase 2 | NOT RUN | NOT RUN | NOT RUN |
+
+The two find rows, three picker rows and 100-caret row must each meet their
+limits in **3/3** completed formal batches on one frozen release binary.
+Find phases 1–3 each require at least 100 samples, kept apart, and their match
+counts; results and editor phases must observe matches. The huge-file results
+phase also requires at least 100 applied samples and a nonzero match count.
+Picker phases retain their separate sample buckets; caret phase 1 must retain
+100 live selections and at least 100 submitted samples in every batch.
+
+A row met in all three M1 batches must not miss in at least two current
+batches. Previously met rows include startup, file-open/colour, directory,
+memory and server-limit rows; no such decision is evaluated here. Existing M1
+misses (`input_frame_max`, the three scroll rows and
+`closed_tabs_resident_over_idle`) must still be reported without treating them
+as new regressions. Preserve every attempt and comparator table. One complete
+three-batch re-run is allowed; if a gated row still fails, stop and hand back
+all six comparator tables. No target is relaxed.
+
+### PR-4 informational measurement slots
+
+All readings are absent for the same display reason. Apply duration, undo
+duration and match count are separate values; no apply or undo was timed.
+
+| Metric | Report threshold / role | pr4-a | pr4-b | pr4-c |
+|---|---|---|---|---|
+| find_open_editor_keystroke_p95 | Report above 10 ms; checker.ts, bar open on capped query, phase 3 | NOT RUN | NOT RUN | NOT RUN |
+| find_results_huge_p95 | Report above 500 ms; huge.js, large-file mode | NOT RUN | NOT RUN | NOT RUN |
+| find_next_sync_huge_ms | Report above 250 ms; edit then Enter before results arrive | NOT RUN | NOT RUN | NOT RUN |
+| find_huge_resident_before_mb | Decimal MB RSS before opening huge.js; no threshold | NOT RUN | NOT RUN | NOT RUN |
+| find_huge_resident_after_mb | Decimal MB RSS after huge-file phases; no threshold | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_ms | Report above 250 ms; checker.ts, `const` → `let` apply | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_undo_ms | Undo duration, ms; informational, no threshold | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_match_count | Real `const` match count; must be nonzero | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_line_start_ms | Report above 250 ms; checker.ts, regex `^` → `// ` apply | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_line_start_undo_ms | Undo duration, ms; informational, no threshold | NOT RUN | NOT RUN | NOT RUN |
+| replace_all_line_start_match_count | Real line-start match count; about 53,777 expected, not measured | NOT RUN | NOT RUN | NOT RUN |
+| occurrence_caret_keystroke_p95 | Caret phase 2; informational, no threshold | NOT RUN | NOT RUN | NOT RUN |
+| capped_caret_keystroke_p95 | Caret phase 3; investigate above 50 ms | NOT RUN | NOT RUN | NOT RUN |
+
+### Report to the user
+
+The **250 ms, 500 ms and 10 ms informational comparisons are NOT RUN**;
+there is no measured exceedance or pass to report. Formal find acceptance,
+picker/multi-caret acceptance and no-regression remain unevaluated because the
+required 100 Hz main display is unavailable. Physical-key p95 and Gõ Nhanh /
+Telex behavior remain **pending-user**. The six input checks that gate PR-5
+and the remaining CP-4B visual/live checks are in
+[the PR-4 visual record](visual-review.md#pr-4-find-and-replace-review--2026-11-22).

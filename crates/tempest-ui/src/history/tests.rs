@@ -279,3 +279,183 @@ fn history_locations_follow_edits_before_the_saved_origin(cx: &mut TestAppContex
         )
     });
 }
+
+fn open_other(owner: &Entity<Foundation>, v: &mut VisualTestContext, temp: &tempfile::TempDir) {
+    let path = temp.path().join("other.ts");
+    std::fs::write(&path, "other").unwrap();
+    owner.update(v, |s, cx| s.open_document(path, cx));
+    v.run_until_parked();
+}
+#[gpui::test]
+fn last_edit_location_returns_from_another_file(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = crate::input::tests::setup(cx, b"abc");
+    v.simulate_input("x");
+    open_other(&owner, &mut v, &temp);
+    v.simulate_keystrokes("shift-cmd-backspace");
+    v.run_until_parked();
+    owner.read_with(&v, |s, _| {
+        let d = s.documents.active().unwrap();
+        assert_eq!(d.name(), "a.ts");
+        assert_eq!(d.selections.selections[0].head, 1);
+    });
+}
+#[gpui::test]
+fn second_press_goes_to_the_edit_before(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = crate::input::tests::setup(cx, b"a");
+    v.simulate_input("x");
+    open_other(&owner, &mut v, &temp);
+    v.simulate_input("y");
+    v.simulate_keystrokes("end shift-cmd-backspace");
+    owner.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().name(), "other.ts")
+    });
+    assert_eq!(crate::input::tests::state(&owner, &v).1.head, 1);
+    v.simulate_keystrokes("shift-cmd-backspace");
+    v.run_until_parked();
+    owner.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().name(), "a.ts")
+    });
+    assert_eq!(crate::input::tests::state(&owner, &v).1.head, 1);
+    v.simulate_keystrokes("shift-cmd-backspace");
+    assert_eq!(crate::input::tests::state(&owner, &v).0, "xa");
+}
+#[gpui::test]
+fn last_edit_location_reopens_a_closed_file(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = crate::input::tests::setup(cx, b"abc");
+    v.simulate_input("x");
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    let id = owner.read_with(&v, |s, _| s.documents.active.unwrap());
+    open_other(&owner, &mut v, &temp);
+    owner.update(&mut v, |s, cx| s.close_document(id, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("shift-cmd-backspace");
+    v.run_until_parked();
+    owner.read_with(&v, |s, _| {
+        let d = s.documents.active().unwrap();
+        assert_eq!(d.name(), "a.ts");
+        assert_ne!(d.id, id);
+    });
+    assert_eq!(
+        crate::input::tests::state(&owner, &v),
+        ("xabc".into(), tempest_text::Selection::caret(1))
+    );
+}
+#[gpui::test]
+fn back_returns_to_where_the_jump_started(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = crate::input::tests::setup(cx, b"abc");
+    v.simulate_input("x");
+    open_other(&owner, &mut v, &temp);
+    v.simulate_keystrokes("end");
+    v.simulate_keystrokes("shift-cmd-backspace cmd-[");
+    v.run_until_parked();
+    owner.read_with(&v, |s, _| {
+        assert_eq!(s.documents.active().unwrap().name(), "other.ts")
+    });
+    assert_eq!(crate::input::tests::state(&owner, &v).1.head, 5);
+}
+#[gpui::test]
+fn action_is_disabled_before_the_first_edit(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"abc");
+    owner.read_with(&v, |s, _| {
+        assert!(
+            !ActionId::LastEditLocation
+                .spec()
+                .enabled(&s.action_context(), true)
+        )
+    });
+    v.simulate_keystrokes("end shift-cmd-backspace");
+    assert_eq!(crate::input::tests::state(&owner, &v).0, "abc");
+    v.simulate_input("x");
+    v.run_until_parked();
+    owner.read_with(&v, |s, _| {
+        assert!(
+            ActionId::LastEditLocation
+                .spec()
+                .enabled(&s.action_context(), true)
+        )
+    });
+}
+#[gpui::test]
+fn shift_cmd_backspace_jumps_and_deletes_nothing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"abc");
+    v.simulate_input("x");
+    v.simulate_keystrokes("end shift-cmd-backspace");
+    assert_eq!(
+        crate::input::tests::state(&owner, &v),
+        ("xabc".into(), tempest_text::Selection::caret(1))
+    );
+}
+#[gpui::test]
+fn last_edit_location_can_reopen_when_every_tab_is_closed(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"abc");
+    v.simulate_input("x");
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    let id = owner.read_with(&v, |s, _| s.documents.active.unwrap());
+    owner.update(&mut v, |s, cx| s.close_document(id, cx));
+    v.run_until_parked();
+    v.simulate_keystrokes("shift-cmd-backspace");
+    v.run_until_parked();
+    assert_eq!(crate::input::tests::state(&owner, &v).0, "xabc");
+}
+#[gpui::test]
+fn edits_shift_older_locations_and_reset_the_edit_walk(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, "x\n".repeat(20).as_bytes());
+    v.simulate_keystrokes("cmd-down");
+    v.simulate_input("y");
+    v.simulate_keystrokes("cmd-up");
+    v.simulate_input("z");
+    v.simulate_keystrokes("shift-cmd-backspace shift-cmd-backspace");
+    assert_eq!(crate::input::tests::state(&owner, &v).1.head, 42);
+    v.simulate_keystrokes("cmd-up");
+    v.simulate_input("q");
+    v.simulate_keystrokes("cmd-down shift-cmd-backspace");
+    assert_eq!(crate::input::tests::state(&owner, &v).1.head, 1);
+}
+#[gpui::test]
+fn last_edit_tracks_the_primary_of_a_multi_caret_transaction(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"\n\n");
+    v.simulate_keystrokes("alt-cmd-down alt-cmd-down");
+    v.simulate_input("x");
+    v.simulate_keystrokes("cmd-up shift-cmd-backspace");
+    assert_eq!(
+        crate::input::tests::state(&owner, &v),
+        ("x\nx\nx".into(), tempest_text::Selection::caret(5))
+    );
+}
+#[gpui::test]
+fn last_edit_after_the_text_around_it_was_deleted_lands_where_it_was(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, "x\n".repeat(20).as_bytes());
+    v.simulate_keystrokes("cmd-down");
+    v.simulate_input("y");
+    // Delete lines 2..=20 (the edit location among them) from far away: the edit
+    // location collapses onto the deletion, and the walk still lands inside the text.
+    owner.update(&mut v, |s, cx| {
+        s.select_at(2, false, false, cx);
+        s.select_at(41, true, false, cx);
+    });
+    v.run_until_parked();
+    v.simulate_keystrokes("backspace cmd-up shift-cmd-backspace");
+    let (text, caret) = crate::input::tests::state(&owner, &v);
+    assert_eq!(text, "x\n");
+    assert_eq!(caret, tempest_text::Selection::caret(2));
+}
+#[gpui::test]
+fn last_edit_in_a_closed_file_that_shrank_on_disk_stays_inside_the_text(cx: &mut TestAppContext) {
+    let (temp, owner, mut v) = crate::input::tests::setup(cx, "x\n".repeat(20).as_bytes());
+    v.simulate_keystrokes("cmd-down");
+    v.simulate_input("y");
+    v.simulate_keystrokes("cmd-s");
+    v.run_until_parked();
+    let id = owner.read_with(&v, |s, _| s.documents.active.unwrap());
+    owner.update(&mut v, |s, cx| s.close_document(id, cx));
+    v.run_until_parked();
+    std::fs::write(temp.path().join("a.ts"), "ab").unwrap();
+    v.simulate_keystrokes("shift-cmd-backspace");
+    v.run_until_parked();
+    assert_eq!(
+        crate::input::tests::state(&owner, &v),
+        ("ab".into(), tempest_text::Selection::caret(2))
+    );
+}

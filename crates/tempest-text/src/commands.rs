@@ -14,6 +14,8 @@ pub enum Movement {
     LineEnd,
     WordLeft,
     WordRight,
+    WordLeftHumps,
+    WordRightHumps,
     DocumentStart,
     DocumentEnd,
 }
@@ -51,8 +53,10 @@ pub fn move_selection(
             Movement::LineEnd => line_end(buffer, row),
             Movement::DocumentStart => 0,
             Movement::DocumentEnd => buffer.len_bytes(),
-            Movement::WordLeft => word_boundary(buffer, byte, false),
-            Movement::WordRight => word_boundary(buffer, byte, true),
+            Movement::WordLeft => word_boundary(buffer, byte, false, false),
+            Movement::WordLeftHumps => word_boundary(buffer, byte, false, true),
+            Movement::WordRight => word_boundary(buffer, byte, true, false),
+            Movement::WordRightHumps => word_boundary(buffer, byte, true, true),
             Movement::Up | Movement::Down => {
                 let column = goal_column.unwrap_or_else(|| {
                     let mut cursor = buffer.line_to_byte(row);
@@ -90,6 +94,35 @@ pub fn move_selection(
     })
 }
 
+/// Move every selection, retaining index-aligned logical goal columns. When
+/// selections merge, the goal follows the same survivor as normalization.
+/// A mismatched goal count is an invalid range in selection index space.
+pub fn move_selections(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    movement: Movement,
+    extend: bool,
+    goals: &[Option<usize>],
+) -> Result<(SelectionSet, Vec<Option<usize>>), TextError> {
+    if goals.len() != selections.selections.len() {
+        return Err(TextError::InvalidRange {
+            start: goals.len(),
+            end: goals.len(),
+            len: selections.selections.len(),
+        });
+    }
+    let mut after = selections.clone();
+    let mut next_goals = Vec::with_capacity(goals.len());
+    for (index, selection) in after.selections.iter_mut().enumerate() {
+        let moved = move_selection(buffer, *selection, movement, extend, goals[index])?;
+        *selection = moved.selection;
+        next_goals.push(moved.goal_column);
+    }
+    let origins = after.normalize_with_origins();
+    let goals = origins.into_iter().map(|index| next_goals[index]).collect();
+    Ok((after, goals))
+}
+
 pub fn select_all(buffer: &Buffer) -> Selection {
     Selection {
         anchor: 0,
@@ -104,6 +137,7 @@ pub enum EditCommand<'a> {
     Backspace,
     Delete,
     DeleteWordLeft,
+    DeleteWordLeftHumps,
     DeleteToLineStart,
 }
 
@@ -139,7 +173,10 @@ pub fn edit_transaction(
                             boundary(buffer, end, false)
                         })..end
                     }
-                    EditCommand::DeleteWordLeft => word_boundary(buffer, byte, false)..byte,
+                    EditCommand::DeleteWordLeft => word_boundary(buffer, byte, false, false)..byte,
+                    EditCommand::DeleteWordLeftHumps => {
+                        word_boundary(buffer, byte, false, true)..byte
+                    }
                     EditCommand::DeleteToLineStart => {
                         let start = buffer.line_to_byte(buffer.byte_to_line(byte));
                         if start == byte {
@@ -170,10 +207,140 @@ pub fn edit_transaction(
     ))
 }
 
+/// One index-aligned replacement. Selection offsets refer to the inserted,
+/// LF-normalized text, and may select a range rather than just leave a caret.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Replacement {
+    pub range: Range<usize>,
+    pub text: String,
+    pub selection_in_text: Selection,
+}
+
+/// Apply the single-selection command at every selection in one transaction.
+pub fn edit_selections(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    command: EditCommand<'_>,
+) -> Result<Transaction, TextError> {
+    let replacements = selections
+        .selections
+        .iter()
+        .map(|&selection| {
+            let transaction = edit_transaction(buffer, selection, command)?;
+            let change = transaction
+                .changes
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Change::new(selection.range(), ""));
+            Ok(Replacement {
+                range: change.range.clone(),
+                text: change.text().to_owned(),
+                selection_in_text: Selection::caret(change.text().len()),
+            })
+        })
+        .collect::<Result<Vec<_>, TextError>>()?;
+    replace_each(buffer, selections, &replacements)
+}
+
+/// Build document-ordered changes even when the primary is later in the file.
+/// Overlapping replacements share one union range and the primary's replacement
+/// (otherwise the last supplied replacement). Adjacent deletions also coalesce.
+/// The before-set is preserved exactly so transaction validation and undo retain
+/// the caller's selections. A mismatched replacement count is an invalid range
+/// in the index space of the selection set.
+pub fn replace_each(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    replacements: &[Replacement],
+) -> Result<Transaction, TextError> {
+    if replacements.len() != selections.selections.len() {
+        return Err(TextError::InvalidRange {
+            start: replacements.len(),
+            end: replacements.len(),
+            len: selections.selections.len(),
+        });
+    }
+    struct Group {
+        indices: Vec<usize>,
+        survivor: usize,
+        change: Change,
+        selection: Selection,
+    }
+    let mut ordered = Vec::with_capacity(replacements.len());
+    for (index, replacement) in replacements.iter().enumerate() {
+        buffer.validate_range(&selections.selections[index].range())?;
+        buffer.validate_range(&replacement.range)?;
+        let change = Change::new(replacement.range.clone(), &replacement.text);
+        Buffer::new(change.text()).validate_range(&replacement.selection_in_text.range())?;
+        ordered.push(Group {
+            indices: vec![index],
+            survivor: index,
+            change,
+            selection: replacement.selection_in_text,
+        });
+    }
+    ordered.sort_by_key(|group| (group.change.range.start, group.change.range.end));
+    let mut groups: Vec<Group> = Vec::with_capacity(ordered.len());
+    for group in ordered {
+        if let Some(previous) = groups.last_mut() {
+            let left = &previous.change.range;
+            let right = &group.change.range;
+            if right.start < left.end
+                || (right.start == left.end
+                    && (left.is_empty()
+                        || right.is_empty()
+                        || (previous.change.text().is_empty() && group.change.text().is_empty())))
+            {
+                let range = left.start..left.end.max(right.end);
+                if previous.survivor != 0
+                    && (group.survivor == 0 || group.survivor > previous.survivor)
+                {
+                    previous.survivor = group.survivor;
+                    previous.change = group.change;
+                    previous.selection = group.selection;
+                }
+                previous.change.range = range;
+                previous.indices.extend(group.indices);
+                continue;
+            }
+        }
+        groups.push(group);
+    }
+    let mut after = selections.clone();
+    let mut changes = Vec::with_capacity(groups.len());
+    let (mut old_cursor, mut new_cursor) = (0, 0);
+    for group in groups {
+        let start = new_cursor + (group.change.range.start - old_cursor);
+        for index in group.indices {
+            after.selections[index] = Selection {
+                anchor: start + group.selection.anchor,
+                head: start + group.selection.head,
+            };
+        }
+        old_cursor = group.change.range.end;
+        new_cursor = start + group.change.text().len();
+        if !group.change.range.is_empty() || !group.change.text().is_empty() {
+            changes.push(group.change);
+        }
+    }
+    after.normalize();
+    Ok(Transaction::new(changes, selections.clone(), after))
+}
+
 /// The run under the offset. Identifiers include Unicode letters/numbers and
 /// underscores; whitespace and punctuation form separate runs. EOF selects the
 /// preceding run, and an empty buffer returns an empty range.
 pub fn word_range_at_offset(buffer: &Buffer, byte: usize) -> Result<Range<usize>, TextError> {
+    word_range_at_offset_with_humps(buffer, byte, false)
+}
+
+/// Optionally split identifier runs at camel-case, acronym, underscore and
+/// letter/digit boundaries, using graphemes even across rope chunks.
+pub fn word_range_at_offset_with_humps(
+    buffer: &Buffer,
+    byte: usize,
+    humps: bool,
+) -> Result<Range<usize>, TextError> {
     buffer.validate_range(&(byte..byte))?;
     if buffer.is_empty() {
         return Ok(0..0);
@@ -188,14 +355,18 @@ pub fn word_range_at_offset(buffer: &Buffer, byte: usize) -> Result<Range<usize>
     let class = classify(buffer, start..end);
     while start > 0 {
         let previous = boundary(buffer, start, false);
-        if classify(buffer, previous..start) != class {
+        if classify(buffer, previous..start) != class
+            || (humps && class == Class::Word && hump_boundary(buffer, start))
+        {
             break;
         }
         start = previous;
     }
     while end < buffer.len_bytes() {
         let next = boundary(buffer, end, true);
-        if classify(buffer, end..next) != class {
+        if classify(buffer, end..next) != class
+            || (humps && class == Class::Word && hump_boundary(buffer, end))
+        {
             break;
         }
         end = next;
@@ -204,13 +375,13 @@ pub fn word_range_at_offset(buffer: &Buffer, byte: usize) -> Result<Range<usize>
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Class {
+pub(crate) enum Class {
     Word,
     Space,
     Punctuation,
 }
 
-fn classify(buffer: &Buffer, range: Range<usize>) -> Class {
+pub(crate) fn classify(buffer: &Buffer, range: Range<usize>) -> Class {
     let slice = buffer.slice(range).expect("grapheme boundaries are valid");
     let mut whitespace = true;
     for ch in slice.chunks().flat_map(str::chars) {
@@ -226,7 +397,7 @@ fn classify(buffer: &Buffer, range: Range<usize>) -> Class {
     }
 }
 
-fn word_boundary(buffer: &Buffer, byte: usize, forward: bool) -> usize {
+fn word_boundary(buffer: &Buffer, byte: usize, forward: bool, humps: bool) -> usize {
     let limit = if forward { buffer.len_bytes() } else { 0 };
     let mut cursor = byte;
     // Skip whitespace, then consume one identifier or punctuation run.
@@ -243,14 +414,45 @@ fn word_boundary(buffer: &Buffer, byte: usize, forward: bool) -> usize {
     }
     let next = boundary(buffer, cursor, forward);
     let class = classify(buffer, cursor.min(next)..cursor.max(next));
+    let start = cursor;
     while cursor != limit {
         let next = boundary(buffer, cursor, forward);
-        if classify(buffer, cursor.min(next)..cursor.max(next)) != class {
+        if classify(buffer, cursor.min(next)..cursor.max(next)) != class
+            || (humps && class == Class::Word && cursor != start && hump_boundary(buffer, cursor))
+        {
             break;
         }
         cursor = next;
     }
     cursor
+}
+
+fn hump_boundary(buffer: &Buffer, byte: usize) -> bool {
+    if byte == 0 || byte == buffer.len_bytes() {
+        return true;
+    }
+    let previous = boundary(buffer, byte, false);
+    let next = boundary(buffer, byte, true);
+    let first = |range| {
+        buffer
+            .slice(range)
+            .unwrap()
+            .chunks()
+            .flat_map(str::chars)
+            .next()
+            .unwrap()
+    };
+    let left = first(previous..byte);
+    let right = first(byte..next);
+    left == '_'
+        || right == '_'
+        || (left.is_lowercase() && right.is_uppercase())
+        || (left.is_alphabetic() && right.is_numeric())
+        || (left.is_numeric() && right.is_alphabetic())
+        || (left.is_uppercase()
+            && right.is_uppercase()
+            && next < buffer.len_bytes()
+            && first(next..boundary(buffer, next, true)).is_lowercase())
 }
 
 fn line_end(buffer: &Buffer, row: usize) -> usize {

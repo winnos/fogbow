@@ -1,7 +1,68 @@
 //! Background syntax jobs and versioned viewport caches, independent of the toolkit.
-use std::{ops::Range, sync::Arc};
-use tempest_syntax::{Highlighter, LanguageConfig, Span, SyntaxState, shift_spans};
+use super::actions::ActionId;
+use std::{ops::Range, sync::Arc, time::Duration};
+use tempest_syntax::{Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot, shift_spans};
 use tempest_text::{AppliedTransaction, Buffer};
+
+macro_rules! syntax_commands {
+    ($($id:ident),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub enum SyntaxCommand { $($id),* }
+
+        impl TryFrom<ActionId> for SyntaxCommand {
+            type Error = ();
+            fn try_from(id: ActionId) -> Result<Self, Self::Error> {
+                match id {
+                    $(ActionId::$id => Ok(Self::$id),)*
+                    _ => Err(()),
+                }
+            }
+        }
+        impl From<SyntaxCommand> for ActionId {
+            fn from(command: SyntaxCommand) -> Self {
+                match command { $(SyntaxCommand::$id => Self::$id,)* }
+            }
+        }
+    };
+}
+syntax_commands! {
+    ReindentLines,
+    ToggleComment,
+    ToggleBlockComment,
+    MoveToMatchingBracket,
+    MoveToBlockStart,
+    MoveToBlockEnd,
+    ExpandSelection,
+    ShrinkSelection,
+    DuplicateLine,
+}
+impl SyntaxCommand {
+    pub(crate) fn waits_for_tree(self) -> bool {
+        !matches!(self, Self::ShrinkSelection | Self::DuplicateLine)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PendingCommand {
+    pub id: SyntaxCommand,
+    pub version: u64,
+    pub deadline: Duration,
+}
+
+pub(crate) struct CommandContext {
+    pub settings: super::settings::Settings,
+    pub paths: Option<tempest_syntax::CommentConfigPaths>,
+    pub epoch: std::time::Instant,
+}
+impl Default for CommandContext {
+    fn default() -> Self {
+        Self {
+            settings: Default::default(),
+            paths: None,
+            epoch: std::time::Instant::now(),
+        }
+    }
+}
 
 struct Worker {
     #[cfg(test)]
@@ -17,6 +78,10 @@ pub struct DocumentSyntax {
     pending: Vec<AppliedTransaction>,
     desired: Vec<Range<usize>>,
     completed: Option<(u64, Vec<Range<usize>>)>,
+    published: Option<(u64, TreeSnapshot)>,
+    pub pending_command: Option<PendingCommand>,
+    pub(crate) command_context: CommandContext,
+    pub expansion: super::expand::Expansion,
     pub spans: Arc<Vec<Span>>,
     pub generation: u64,
     pub error: Option<String>,
@@ -38,6 +103,31 @@ pub struct SyntaxResult {
 }
 
 impl DocumentSyntax {
+    pub fn tree(&self, version: u64) -> Option<&TreeSnapshot> {
+        self.published
+            .as_ref()
+            .filter(|(v, _)| *v == version)
+            .map(|(_, tree)| tree)
+    }
+
+    pub fn take_pending(
+        &mut self,
+        version: u64,
+        now: Duration,
+        force: bool,
+    ) -> Option<SyntaxCommand> {
+        let pending = self.pending_command?;
+        if force
+            || pending.version != version
+            || self.tree(version).is_some()
+            || now >= pending.deadline
+        {
+            self.pending_command = None;
+            Some(pending.id)
+        } else {
+            None
+        }
+    }
     #[cfg(test)]
     pub(crate) fn worker_lifetime(&self) -> std::sync::Weak<()> {
         Arc::downgrade(&self.worker.as_ref().expect("completed parser").lifetime)
@@ -89,6 +179,7 @@ impl DocumentSyntax {
         self.busy = false;
         match result {
             Ok(result) => {
+                self.published = Some((result.version, result.worker.state.snapshot()));
                 self.worker = Some(result.worker);
                 if result.version == version && result.ranges == self.desired {
                     self.completed = Some((version, result.ranges));
@@ -230,5 +321,277 @@ mod tests {
             syntax.spans, previous,
             "a stale viewport must not replace the current one"
         );
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+    fn syntax() -> DocumentSyntax {
+        let mut syntax = DocumentSyntax::default();
+        let buffer = Buffer::new("f(a);");
+        let job = syntax
+            .request(
+                tempest_syntax::language_for_path("a.ts").unwrap(),
+                buffer,
+                7,
+                vec![0..5],
+            )
+            .unwrap();
+        syntax.finish(job.run(), 7);
+        syntax
+    }
+    #[test]
+    fn finished_job_publishes_the_tree_with_its_version() {
+        let syntax = syntax();
+        assert_eq!(
+            tempest_syntax::structure::ancestor_ranges(syntax.tree(7).unwrap(), 2..3),
+            vec![2..3, 1..4, 0..4, 0..5]
+        );
+    }
+    #[test]
+    fn tree_is_not_offered_for_a_newer_document_version() {
+        assert!(syntax().tree(8).is_none());
+    }
+    #[test]
+    fn tree_survives_while_the_next_job_runs() {
+        let mut syntax = syntax();
+        let snapshot = syntax.tree(7).unwrap().clone();
+        let _job = syntax
+            .request(
+                tempest_syntax::language_for_path("a.ts").unwrap(),
+                Buffer::new("f(a);"),
+                7,
+                vec![0..1],
+            )
+            .unwrap();
+        assert!(syntax.tree(7).is_some());
+        assert_eq!(
+            tempest_syntax::structure::ancestor_ranges(&snapshot, 2..3)[0],
+            2..3
+        );
+    }
+    #[test]
+    fn pending_command_runs_when_the_tree_for_its_version_arrives() {
+        let mut syntax = DocumentSyntax::default();
+        syntax.pending_command = Some(PendingCommand {
+            id: SyntaxCommand::DuplicateLine,
+            version: 7,
+            deadline: Duration::from_millis(100),
+        });
+        assert_eq!(syntax.take_pending(7, Duration::ZERO, false), None);
+        let job = syntax
+            .request(
+                tempest_syntax::language_for_path("a.ts").unwrap(),
+                Buffer::new("f(a);"),
+                7,
+                vec![0..5],
+            )
+            .unwrap();
+        syntax.finish(job.run(), 7);
+        assert_eq!(
+            syntax.take_pending(7, Duration::ZERO, false),
+            Some(SyntaxCommand::DuplicateLine)
+        );
+        assert!(syntax.pending_command.is_none());
+    }
+    #[test]
+    fn pending_command_survives_a_document_version_change() {
+        for force in [false, true] {
+            let mut syntax = DocumentSyntax::default();
+            syntax.pending_command = Some(PendingCommand {
+                id: SyntaxCommand::MoveToMatchingBracket,
+                version: 7,
+                deadline: Duration::from_millis(100),
+            });
+            assert_eq!(
+                syntax.take_pending(8, Duration::from_millis(100), force),
+                Some(SyntaxCommand::MoveToMatchingBracket)
+            );
+        }
+    }
+    #[test]
+    fn pending_command_falls_back_at_the_deadline() {
+        let mut syntax = DocumentSyntax::default();
+        syntax.pending_command = Some(PendingCommand {
+            id: SyntaxCommand::DuplicateLine,
+            version: 7,
+            deadline: Duration::from_millis(100),
+        });
+        assert_eq!(
+            syntax.take_pending(7, Duration::from_millis(99), false),
+            None
+        );
+        assert_eq!(
+            syntax.take_pending(7, Duration::from_millis(100), false),
+            Some(SyntaxCommand::DuplicateLine)
+        );
+    }
+}
+
+impl super::documents::Document {
+    /// Syntax actions mutate their owner without borrowing any window state.
+    pub(crate) fn run_syntax_command(
+        &mut self,
+        id: SyntaxCommand,
+        settings: &super::settings::Settings,
+        paths: Option<&tempest_syntax::CommentConfigPaths>,
+        now: Duration,
+    ) -> bool {
+        let mut changed = false;
+        let before = self.selections.clone();
+        match id {
+            SyntaxCommand::ReindentLines => {
+                if let Some(tx) = Some(&*self).and_then(|doc| {
+                    let buffer = doc.buffer.as_ref()?;
+                    let indentation = doc.indentation(settings);
+                    let tree = doc.syntax.tree(doc.version);
+                    let fallback = tree
+                        .is_none()
+                        .then(|| tempest_text::lines::fallback_indent_levels(buffer));
+                    tempest_text::lines::reindent_transaction(
+                        buffer,
+                        &doc.selections,
+                        indentation.size,
+                        indentation.insert_spaces,
+                        |row| {
+                            if let Some(tree) = tree {
+                                let language = tempest_syntax::language_for_path(&doc.path)?;
+                                tempest_syntax::structure::indentation_level(
+                                    tree,
+                                    buffer,
+                                    row,
+                                    language.id,
+                                )
+                            } else {
+                                fallback
+                                    .as_ref()
+                                    .and_then(|levels| levels.get(row))
+                                    .copied()
+                            }
+                        },
+                    )
+                    .ok()
+                }) {
+                    changed = self
+                        .apply(&tx, tempest_text::EditKind::Isolated, now)
+                        .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                }
+            }
+            SyntaxCommand::ToggleComment | SyntaxCommand::ToggleBlockComment => {
+                if let Some(tx) = Some(&*self).and_then(|doc| {
+                    let buffer = doc.buffer.as_ref()?;
+                    let tokens = tempest_syntax::comment_tokens_for_path(&doc.path, paths)?;
+                    if id == SyntaxCommand::ToggleBlockComment {
+                        tempest_text::lines::toggle_block_comments(
+                            buffer,
+                            &doc.selections,
+                            tokens.block_open,
+                            tokens.block_close,
+                            |byte| {
+                                doc.syntax.tree(doc.version).is_some_and(|tree| {
+                                    tempest_syntax::structure::among_jsx_children(tree, byte)
+                                })
+                            },
+                        )
+                        .ok()
+                    } else {
+                        tempest_text::lines::toggle_line_comments(
+                            buffer,
+                            &doc.selections,
+                            tokens.line,
+                            |row| {
+                                let line = buffer.line(row).unwrap().to_string();
+                                let point = buffer.line_to_byte(row) + line.len()
+                                    - line.trim_start_matches([' ', '\t']).len();
+                                doc.syntax.tree(doc.version).is_some_and(|tree| {
+                                    tempest_syntax::structure::among_jsx_children(tree, point)
+                                })
+                            },
+                        )
+                        .ok()
+                    }
+                }) {
+                    changed = self
+                        .apply(&tx, tempest_text::EditKind::Isolated, now)
+                        .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                }
+            }
+            SyntaxCommand::MoveToMatchingBracket
+            | SyntaxCommand::MoveToBlockStart
+            | SyntaxCommand::MoveToBlockEnd => {
+                let doc = &mut *self;
+                if let Some(buffer) = &doc.buffer {
+                    let tree = doc.syntax.tree(doc.version);
+                    let braces_only = id != SyntaxCommand::MoveToMatchingBracket;
+                    for selection in &mut doc.selections.selections {
+                        let pair = if let Some(tree) = tree {
+                            tempest_syntax::structure::bracket_pair(
+                                tree,
+                                selection.head,
+                                braces_only,
+                            )
+                        } else {
+                            crate::state::brackets::scan_pair(buffer, selection.head, braces_only)
+                        };
+                        if let Some(pair) = pair {
+                            let target = match id {
+                                SyntaxCommand::MoveToBlockStart => pair.start,
+                                SyntaxCommand::MoveToBlockEnd => pair.end - 1,
+                                _ if selection.head >= pair.end - 1 => pair.start,
+                                _ => pair.end - 1,
+                            };
+                            *selection = tempest_text::Selection::caret(target);
+                        }
+                    }
+                    doc.selections.normalize();
+                    doc.history.break_group();
+                }
+            }
+            SyntaxCommand::ExpandSelection | SyntaxCommand::ShrinkSelection => {
+                let doc = &mut *self;
+                if let Some(buffer) = &doc.buffer {
+                    let tree = doc.syntax.tree(doc.version).cloned();
+                    if id == SyntaxCommand::ShrinkSelection {
+                        doc.syntax
+                            .expansion
+                            .shrink(&mut doc.selections, doc.version);
+                    } else {
+                        doc.syntax.expansion.expand(
+                            buffer,
+                            &mut doc.selections,
+                            doc.version,
+                            tree.as_ref(),
+                            settings.camel_humps,
+                        );
+                    }
+                    doc.history.break_group();
+                }
+            }
+            SyntaxCommand::DuplicateLine => {
+                if let Some(tx) = self.buffer.as_ref().and_then(|buffer| {
+                    tempest_text::lines::line_transaction(
+                        buffer,
+                        &self.selections,
+                        tempest_text::lines::LineCommand::Duplicate,
+                    )
+                    .ok()
+                }) {
+                    changed = self
+                        .apply(&tx, tempest_text::EditKind::Isolated, now)
+                        .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                }
+            }
+        }
+        self.pairs.observe(&self.selections);
+        if self.selections != before
+            && !matches!(
+                id,
+                SyntaxCommand::ExpandSelection | SyntaxCommand::ShrinkSelection
+            )
+        {
+            self.syntax.expansion.clear();
+        }
+        changed
     }
 }
