@@ -22,6 +22,10 @@ impl Usages {
             .any(|(r, _)| byte <= r.end)
     }
     pub fn edited(&mut self, records: &[AppliedTransaction], version: u64) {
+        self.version = version;
+        if self.ranges.is_empty() {
+            return;
+        }
         for record in records.iter().filter(|r| !r.edits.is_empty()) {
             let mut delta = 0isize;
             let edits = record
@@ -61,7 +65,6 @@ impl Usages {
                     .collect(),
             );
         }
-        self.version = version;
     }
 }
 #[derive(Default)]
@@ -103,6 +106,27 @@ pub fn round_ranges(buffer: &Buffer, ranges: &mut [(Range<usize>, Kind)]) {
 mod tests {
     use super::*;
     use tempest_text::{Change, SelectionSet, Transaction};
+    #[test]
+    fn editing_without_marks_keeps_the_shared_empty_ranges() {
+        let mut buffer = Buffer::new("abc");
+        let mut selections = SelectionSet::caret(0);
+        let record = Transaction::new(
+            vec![Change::new(0..0, "x")],
+            selections.clone(),
+            selections.clone(),
+        )
+        .apply(&mut buffer, &mut selections)
+        .unwrap();
+        let mut marks = Usages::default();
+        let empty = marks.ranges.clone();
+        marks.edited(&[record], 2);
+        assert_eq!(marks.version, 2);
+        assert_eq!(marks.answered, 0);
+        assert!(
+            Arc::ptr_eq(&empty, &marks.ranges),
+            "editing without marks allocated a new range list"
+        );
+    }
     #[test]
     fn simultaneous_edits_shift_overlapping_marks_in_common_coordinates() {
         let mut buffer = Buffer::new("x foo foo foo");
