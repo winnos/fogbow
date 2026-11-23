@@ -1,8 +1,8 @@
-use std::{fs, path::Path};
+use std::{env, ffi::OsString, fs, io, path::Path};
 
 use tempest_process::ProcessError;
 
-use crate::{GitError, Repository, invoke::Mode};
+use crate::{ConflictKind, Entry, GitError, Repository, invoke::Mode};
 
 const DEFAULT_MARKER_SIZE: usize = 7;
 
@@ -13,6 +13,16 @@ pub enum Region {
         ours: Vec<u8>,
         base: Option<Vec<u8>>,
         theirs: Vec<u8>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreeWay {
+    Regions(Vec<Region>),
+    Sides {
+        base: Option<Vec<u8>>,
+        ours: Option<Vec<u8>>,
+        theirs: Option<Vec<u8>>,
     },
 }
 
@@ -145,20 +155,89 @@ impl Repository {
                 ));
             }
         };
-        let file = self
-            .worktree
-            .join(path)
-            .canonicalize()
-            .map_err(worktree_io)?;
+        let file = self.worktree.join(path).canonicalize().map_err(io_error)?;
         if !file.starts_with(&self.worktree) {
             return Err(GitError::OutsideProject);
         }
-        let bytes = fs::read(file).map_err(worktree_io)?;
+        let bytes = fs::read(file).map_err(io_error)?;
         Ok(parse_conflict_markers(&bytes, marker_size))
+    }
+
+    /// Build a three-way view from the base, ours and theirs blobs in a conflicted status entry.
+    /// For paths without a three-way text merge, return the available whole-file sides.
+    pub fn conflict_three_way(&self, entry: &Entry) -> Result<ThreeWay, GitError> {
+        let Entry::Conflicted { kind, stages, .. } = entry else {
+            return Err(GitError::Failed {
+                code: None,
+                stderr: "Expected a conflicted status entry".into(),
+            });
+        };
+
+        let read = |oid: &Option<String>| {
+            oid.as_deref()
+                .map(|oid| self.read_stage_blob(oid))
+                .transpose()
+        };
+        let [base, ours, theirs] = stages;
+        let (base, ours, theirs) = (read(base)?, read(ours)?, read(theirs)?);
+        if *kind == ConflictKind::BothModified
+            && let (Some(base), Some(ours), Some(theirs)) = (&base, &ours, &theirs)
+            && [base, ours, theirs].iter().all(|bytes| !bytes.contains(&0))
+        {
+            return self
+                .merge_stage_blobs(ours, base, theirs)
+                .map(ThreeWay::Regions);
+        }
+        Ok(ThreeWay::Sides { base, ours, theirs })
+    }
+
+    fn read_stage_blob(&self, oid: &str) -> Result<Vec<u8>, GitError> {
+        if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(GitError::Parse("invalid conflict stage object ID".into()));
+        }
+        self.git.invoke(
+            &["cat-file", "blob", oid].map(OsString::from),
+            &[],
+            Mode::Read,
+            None,
+        )
+    }
+
+    fn merge_stage_blobs(
+        &self,
+        ours: &[u8],
+        base: &[u8],
+        theirs: &[u8],
+    ) -> Result<Vec<Region>, GitError> {
+        let temp_root = env::temp_dir().canonicalize().map_err(io_error)?;
+        if temp_root.starts_with(&self.worktree) {
+            return Err(io_error(io::Error::other(
+                "Git merge previews require a temp directory outside the worktree",
+            )));
+        }
+        let temporary = tempfile::tempdir_in(temp_root).map_err(io_error)?;
+        let mut args = ["merge-file", "-p", "--diff3", "--"]
+            .map(OsString::from)
+            .to_vec();
+        for (name, bytes) in [("ours", ours), ("base", base), ("theirs", theirs)] {
+            let path = temporary.path().join(name);
+            fs::write(&path, bytes).map_err(io_error)?;
+            args.push(path.into_os_string());
+        }
+
+        let output = self.git.invoke_raw(&args, &[], Mode::Read, None)?;
+        match output.code {
+            // merge-file caps its conflict count at 127. Error exits are separate.
+            Some(0..=127) => Ok(parse_conflict_markers(&output.stdout, DEFAULT_MARKER_SIZE)),
+            code => Err(GitError::Failed {
+                code,
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            }),
+        }
     }
 }
 
-fn worktree_io(error: std::io::Error) -> GitError {
+fn io_error(error: io::Error) -> GitError {
     GitError::Process(ProcessError::Io(error))
 }
 

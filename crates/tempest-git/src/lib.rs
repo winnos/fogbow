@@ -21,7 +21,7 @@ mod test_support;
 use std::{fmt, path::PathBuf};
 
 pub use branch::Branch;
-pub use conflict::{Region, parse_conflict_markers};
+pub use conflict::{Region, ThreeWay, parse_conflict_markers};
 pub use diff::DiffTarget;
 pub use discover::{Discovered, discover};
 pub use repo::Repository;

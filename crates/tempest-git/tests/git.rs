@@ -4,6 +4,8 @@ mod branch;
 mod commit;
 #[path = "git/conflict.rs"]
 mod conflict;
+#[path = "git/conflict_stages.rs"]
+mod conflict_stages;
 #[path = "git/diff.rs"]
 mod diff;
 #[path = "git/discover.rs"]
