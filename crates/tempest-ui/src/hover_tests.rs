@@ -1493,3 +1493,29 @@ fn a_mouse_hover_card_still_hides_on_wheel_scroll(cx: &mut TestAppContext) {
     assert!(!h.docs());
     h.shutdown();
 }
+
+#[gpui::test]
+fn a_server_exit_during_a_hover_request_shows_no_documentation_and_hover_returns_after_restart(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx, "word other", true);
+    let generation = h.owner.read_with(&h.v, |view, _| {
+        view.lsp_status.connection.as_ref().unwrap().generation
+    });
+    std::fs::write(h.fixture.log.with_extension("jsonl.mode"), "closed").unwrap();
+    h.point(1..2, true);
+    h.until(|view| {
+        view.lsp_status
+            .connection
+            .as_ref()
+            .is_some_and(|c| c.generation != generation)
+    });
+    assert!(!h.docs());
+    let crashed = h.requests();
+    assert!(crashed >= 1);
+    std::fs::write(h.fixture.log.with_extension("jsonl.mode"), "normal").unwrap();
+    h.point(7..8, true);
+    h.until(|view| view.hover_documentation.documentation.is_some());
+    assert!(h.requests() > crashed);
+    h.shutdown();
+}
