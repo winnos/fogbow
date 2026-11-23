@@ -94,6 +94,12 @@ impl Fixture {
         self.git(&["commit", "-m", message]);
     }
 
+    pub fn hook(&self, name: &str, body: &str) {
+        let path = self.root.join(".git/hooks").join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
     pub fn git_output(&self, args: &[impl AsRef<OsStr>]) -> Output {
         let mut command = Command::new(&self.git);
         for (name, _) in env::vars_os() {

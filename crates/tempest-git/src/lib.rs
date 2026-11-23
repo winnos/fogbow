@@ -1,5 +1,6 @@
 //! Git repository services for Tempest.
 
+mod commit;
 mod diff;
 mod discover;
 mod invoke;
