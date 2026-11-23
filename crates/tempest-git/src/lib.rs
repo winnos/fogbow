@@ -1,5 +1,6 @@
 //! Git repository services for Tempest.
 
+mod branch;
 mod commit;
 mod diff;
 mod discover;
@@ -18,6 +19,7 @@ mod test_support;
 
 use std::{fmt, path::PathBuf};
 
+pub use branch::Branch;
 pub use diff::DiffTarget;
 pub use discover::{Discovered, discover};
 pub use repo::Repository;

@@ -1,3 +1,5 @@
+#[path = "git/branch.rs"]
+mod branch;
 #[path = "git/commit.rs"]
 mod commit;
 #[path = "git/diff.rs"]
