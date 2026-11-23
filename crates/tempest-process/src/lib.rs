@@ -2,11 +2,17 @@
 
 mod collect;
 mod path;
+#[cfg(unix)]
+mod stream;
+#[cfg(unix)]
+mod unix;
 
-use std::{ffi::OsString, fmt, io, path::PathBuf};
+use std::{ffi::OsString, fmt, io, path::PathBuf, process::Command};
 
 pub use collect::{Collected, Limits, Termination, collect};
 pub use path::find_executable;
+#[cfg(unix)]
+pub use stream::{Event, ExitStatus, Killer, Running, spawn};
 
 /// Program, arguments and changes to the inherited environment.
 pub struct Spec {
@@ -15,6 +21,26 @@ pub struct Spec {
     pub cwd: PathBuf,
     pub env: Vec<(OsString, OsString)>,
     pub env_remove: Vec<OsString>,
+}
+
+impl Spec {
+    fn command(&self) -> Command {
+        debug_assert!(
+            self.env
+                .iter()
+                .all(|(name, _)| !self.env_remove.contains(name)),
+            "a variable cannot be set and removed"
+        );
+        let mut command = Command::new(&self.program);
+        command
+            .args(&self.args)
+            .current_dir(&self.cwd)
+            .envs(self.env.iter().map(|(key, value)| (key, value)));
+        for name in &self.env_remove {
+            command.env_remove(name);
+        }
+        command
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

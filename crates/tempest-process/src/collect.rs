@@ -1,7 +1,7 @@
 use std::{
     io,
     io::{Read, Write},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Child, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -41,23 +41,11 @@ pub fn collect(
     termination: Termination,
 ) -> Result<Collected, ProcessError> {
     let started = Instant::now();
-    debug_assert!(
-        spec.env
-            .iter()
-            .all(|(name, _)| !spec.env_remove.contains(name)),
-        "a variable cannot be set and removed"
-    );
-    let mut command = Command::new(&spec.program);
+    let mut command = spec.command();
     command
-        .args(&spec.args)
-        .current_dir(&spec.cwd)
-        .envs(spec.env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for name in &spec.env_remove {
-        command.env_remove(name);
-    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -79,10 +67,14 @@ pub fn collect(
     let stderr =
         thread::spawn(move || drain(stderr_pipe, limits.stderr, Stream::Stderr, overflow_tx));
 
-    let status = wait_for_exit(&mut child, started, timeout, &overflow_rx);
-    stop_process_group(&mut child, status.is_err(), termination);
+    let result = wait_for_exit(&mut child, started, timeout, &overflow_rx);
+    // A failed OS wait may mean the leader was already reaped.
+    if !matches!(result, Err(ProcessError::Io(_))) {
+        stop_process_group(&mut child, result.is_err(), termination);
+    }
     // The same deadline applies if a descendant has inherited one of the pipes.
-    let status = status?;
+    result?;
+    let status = child.wait().map_err(ProcessError::Io)?;
     while !(writer.is_finished() && stdout.is_finished() && stderr.is_finished()) {
         check_overflow(&overflow_rx)?;
         if !pause(started, timeout) {
@@ -104,11 +96,15 @@ fn wait_for_exit(
     started: Instant,
     timeout: Duration,
     overflow: &Receiver<Stream>,
-) -> Result<ExitStatus, ProcessError> {
+) -> Result<(), ProcessError> {
     loop {
         check_overflow(overflow)?;
-        if let Some(status) = child.try_wait().map_err(ProcessError::Io)? {
-            return Ok(status);
+        #[cfg(unix)]
+        let exited = crate::unix::observe_exit(child.id(), libc::WNOHANG);
+        #[cfg(not(unix))]
+        let exited = child.try_wait().map(|status| status.is_some());
+        if exited.map_err(ProcessError::Io)? {
+            return Ok(());
         }
         if !pause(started, timeout) {
             return Err(ProcessError::TimedOut);
@@ -119,14 +115,15 @@ fn wait_for_exit(
 fn stop_process_group(child: &mut Child, running: bool, _termination: Termination) {
     #[cfg(unix)]
     {
-        let group = -(child.id() as libc::pid_t);
+        use crate::unix::{KILL_GRACE, signal_group};
+
         if running && matches!(_termination, Termination::Graceful) {
             // Keep the leader unreaped while the group has time to clean up.
-            unsafe { libc::kill(group, libc::SIGTERM) };
-            thread::sleep(Duration::from_secs(2));
+            signal_group(child.id(), libc::SIGTERM);
+            thread::sleep(KILL_GRACE);
         }
         // Descendants can keep the group and the pipes open after the leader exits.
-        unsafe { libc::kill(group, libc::SIGKILL) };
+        signal_group(child.id(), libc::SIGKILL);
     }
     if running {
         let _ = child.kill();
