@@ -54,11 +54,11 @@ natural exit notification.
 `Session::kill` and dropping `Session` send SIGHUP to the shell group and
 the current foreground group when it differs. Input and resize return a
 broken-pipe error once teardown starts. The I/O workers release the master
-when they stop. After two seconds the background escalation sends SIGKILL
-to the shell group and to the foreground group if its leader still belongs
-to the shell's session. The waiter can hold the exit notification through
-that grace period to reserve the shell's group ID. Calling kill after exit
-has no effect. [PTY implementation](../crates/tempest-process/src/pty.rs)
+when they stop. A helper in the shell's session joins the foreground group
+and holds its identity through the two-second grace period, including when a
+pipeline's group leader has already exited. The helper escalates against its
+own group, and the waiter reserves the shell group ID through its escalation.
+Calling kill after exit has no effect. [PTY implementation](../crates/tempest-process/src/pty.rs)
 
 The terminal core is trust-agnostic. Shell startup and prompt hooks can
 execute project configuration. Whether opening a terminal requires project

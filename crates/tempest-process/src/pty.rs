@@ -1,10 +1,14 @@
 //! Unix pseudoterminal sessions.
 
 use std::{
-    io, mem,
+    io::{self, Read, Write},
+    mem,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-        unix::process::{CommandExt, ExitStatusExt},
+        unix::{
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     process::Stdio,
     ptr,
@@ -63,6 +67,7 @@ struct Terminal {
     _wake: OwnedFd,
     input: SyncSender<Vec<u8>>,
     master: Arc<OwnedFd>,
+    foreground: UnixStream,
 }
 
 impl Session {
@@ -108,27 +113,25 @@ impl Session {
         {
             return;
         }
-        let terminal = control.terminal.take().unwrap();
+        let mut terminal = control.terminal.take().unwrap();
         let shell = self.pid;
         let fg = unsafe { libc::tcgetpgrp(terminal.master.as_raw_fd()) };
-        let foreground = (fg > 0 && fg != shell as libc::pid_t).then_some(fg);
+        let foreground = (fg > 0
+            && fg != shell as libc::pid_t
+            && terminal.foreground.write_all(&fg.to_ne_bytes()).is_ok())
+        .then_some(terminal.foreground);
         signal_group(shell, libc::SIGHUP);
-        if let Some(group) = foreground {
-            unsafe { libc::killpg(group, libc::SIGHUP) };
-        }
         // Wake both workers so they can release their ownership of the master.
-        drop(terminal);
+        drop((terminal._wake, terminal.input, terminal.master));
         control.escalation = Some(thread::spawn(move || {
             thread::sleep(KILL_GRACE);
+            if let Some(mut foreground) = foreground {
+                // The guard closes its socket after it signals its own group.
+                let _ = foreground.set_read_timeout(Some(KILL_GRACE));
+                let _ = foreground.read(&mut [0]);
+            }
             // The waiter reserves the shell's ID until this escalation finishes.
             signal_group(shell, libc::SIGKILL);
-            // The foreground group belongs to a job the shell spawned, and
-            // we cannot reserve its ID. Check that it is still in this session.
-            if let Some(group) =
-                foreground.filter(|&group| unsafe { libc::getsid(group) } == shell as libc::pid_t)
-            {
-                unsafe { libc::killpg(group, libc::SIGKILL) };
-            }
         }));
     }
 }
@@ -143,7 +146,9 @@ impl Drop for Session {
 pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     let (master, slave) = open(size).map_err(ProcessError::Io)?;
     let (wake, stop) = wake_pipe().map_err(ProcessError::Io)?;
-    let fd_limit = fd_sweep_limit().map_err(ProcessError::Io)?;
+    let (foreground, guard) = UnixStream::pair().map_err(ProcessError::Io)?;
+    let guard_fd = guard.as_raw_fd();
+    let fd_limit = fd_limit().map_err(ProcessError::Io)?;
     let mut command = spec.command();
     command
         .stdin(Stdio::from(slave.try_clone().map_err(ProcessError::Io)?))
@@ -155,13 +160,14 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
             reset_signals()?;
             check(libc::setsid())?;
             check(libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0))?;
-            close_inherited_fds(fd_limit);
-            Ok(())
+            close_inherited_fds(fd_limit.min(FD_SWEEP_LIMIT as RawFd));
+            start_foreground_guard(guard_fd, fd_limit)
         });
     }
     let mut child = command.spawn().map_err(ProcessError::Spawn)?;
     drop(command);
     drop(slave);
+    drop(guard);
 
     let (input, pending) = mpsc::sync_channel(INPUT_CAPACITY);
     let (sender, events) = mpsc::sync_channel(OUTPUT_CAPACITY);
@@ -172,6 +178,7 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
             _wake: wake,
             input,
             master: Arc::clone(&master),
+            foreground,
         }),
         escalation: None,
     }));
@@ -263,11 +270,91 @@ fn cloexec(fd: &OwnedFd) -> io::Result<()> {
     check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) })
 }
 
-fn fd_sweep_limit() -> io::Result<RawFd> {
+fn fd_limit() -> io::Result<RawFd> {
     let mut limit = mem::MaybeUninit::<libc::rlimit>::uninit();
     unsafe {
         check(libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()))?;
-        Ok(limit.assume_init().rlim_cur.min(FD_SWEEP_LIMIT) as RawFd)
+        Ok(limit.assume_init().rlim_cur.min(RawFd::MAX as _) as RawFd)
+    }
+}
+
+fn start_foreground_guard(socket: RawFd, fd_limit: RawFd) -> io::Result<()> {
+    // The guard must survive a hangup of the shell group before it joins the
+    // foreground group. Restore the original mask in the exec'ing shell.
+    let mut hup = mem::MaybeUninit::<libc::sigset_t>::uninit();
+    let mut previous = mem::MaybeUninit::<libc::sigset_t>::uninit();
+    unsafe {
+        check(libc::sigemptyset(hup.as_mut_ptr()))?;
+        check(libc::sigaddset(hup.as_mut_ptr(), libc::SIGHUP))?;
+        check(libc::sigprocmask(
+            libc::SIG_BLOCK,
+            hup.as_ptr(),
+            previous.as_mut_ptr(),
+        ))?;
+        let child = libc::fork();
+        check(child)?;
+        if child == 0 {
+            // Reap the intermediate child before exec so the shell owns no guard child.
+            match libc::fork() {
+                0 => guard_foreground(socket, fd_limit),
+                -1 => libc::_exit(1),
+                _ => libc::_exit(0),
+            }
+        }
+        check(libc::sigprocmask(
+            libc::SIG_SETMASK,
+            previous.as_ptr(),
+            ptr::null_mut(),
+        ))?;
+        let mut status = 0;
+        loop {
+            match libc::waitpid(child, &mut status, 0) {
+                -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => continue,
+                -1 => return Err(io::Error::last_os_error()),
+                _ if status == 0 => return Ok(()),
+                _ => return Err(io::Error::other("could not start PTY foreground guard")),
+            }
+        }
+    }
+}
+
+fn guard_foreground(socket: RawFd, fd_limit: RawFd) -> ! {
+    unsafe {
+        // This process does not exec. Release all inherited descriptors,
+        // including CLOEXEC descriptors and Command's exec-error pipe.
+        for fd in 0..fd_limit {
+            if fd != socket {
+                libc::close(fd);
+            }
+        }
+        let mut bytes = [0; mem::size_of::<libc::pid_t>()];
+        let mut unread = bytes.as_mut_slice();
+        while !unread.is_empty() {
+            match libc::read(socket, unread.as_mut_ptr().cast(), unread.len()) {
+                0 => libc::_exit(0),
+                -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => continue,
+                -1 => libc::_exit(1),
+                count => unread = &mut unread[count as usize..],
+            }
+        }
+        let group = libc::pid_t::from_ne_bytes(bytes);
+        if group > 0 && libc::setpgid(0, group) == 0 {
+            // setpgid can only join a group in this session. Membership pins
+            // that group until this process signals it, even without its leader.
+            libc::kill(0, libc::SIGHUP);
+            let mut grace = libc::timespec {
+                tv_sec: KILL_GRACE.as_secs() as _,
+                tv_nsec: 0,
+            };
+            let mut remaining = mem::MaybeUninit::<libc::timespec>::uninit();
+            while libc::nanosleep(&grace, remaining.as_mut_ptr()) == -1
+                && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+            {
+                grace = remaining.assume_init();
+            }
+            libc::kill(0, libc::SIGKILL);
+        }
+        libc::_exit(0)
     }
 }
 

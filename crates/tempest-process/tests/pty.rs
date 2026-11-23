@@ -265,7 +265,7 @@ fn reports_initial_size_and_updates_the_slave_on_resize() {
     );
 }
 
-fn foreground_job(dir: &Path, ignore_hup: bool) -> (Session, ProcessGuard, ProcessGuard) {
+fn interactive_shell(dir: &Path) -> Session {
     let mut spec = shell(dir, &["--noprofile", "--norc", "-i"]);
     spec.program = "/bin/bash".into();
     spec.env.extend([
@@ -278,6 +278,11 @@ fn foreground_job(dir: &Path, ignore_hup: bool) -> (Session, ProcessGuard, Proce
         .extend(["BASH_ENV", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS"].map(Into::into));
     let session = spawn(&spec, SIZE).unwrap();
     output_until(&session, b"pty-test> ");
+    session
+}
+
+fn foreground_job(dir: &Path, ignore_hup: bool) -> (Session, ProcessGuard, ProcessGuard) {
+    let session = interactive_shell(dir);
     let trap = if ignore_hup { "trap '' HUP\n" } else { "" };
     fs::write(
         dir.join("job.sh"),
@@ -324,6 +329,32 @@ fn kill_escalates_for_a_foreground_group_ignoring_hangup() {
     assert!(started.elapsed() >= Duration::from_secs(2));
     shell.assert_gone();
     foreground.assert_gone();
+}
+
+#[test]
+fn kills_a_foreground_pipeline_after_its_group_leader_is_reaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = interactive_shell(dir.path());
+    fs::write(
+        dir.path().join("first.sh"),
+        "echo $$ > leader.pid; : > leader-ready; while [ ! -f leave ]; do sleep 0.01; done",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("last.sh"),
+        "trap '' HUP; echo $$ > member.pid; while [ ! -f leader-ready ]; do sleep 0.01; done; printf 'pipeline-ready\n'; exec sleep 60",
+    )
+    .unwrap();
+    session.write(b"sh first.sh | sh last.sh\n").unwrap();
+    output_until(&session, b"\r\npipeline-ready\r\n");
+    let leader = ProcessGuard::read(&dir.path().join("leader.pid"));
+    let member = ProcessGuard::read(&dir.path().join("member.pid"));
+    assert_eq!(unsafe { libc::getpgid(member.pid()) }, leader.pid());
+    fs::write(dir.path().join("leave"), []).unwrap();
+    leader.assert_gone();
+    session.kill();
+    finish(&session, Duration::from_secs(5));
+    member.assert_gone();
 }
 
 #[test]
