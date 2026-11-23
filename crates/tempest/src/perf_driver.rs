@@ -1062,6 +1062,8 @@ fn language_keys(
         let stroke = match (phase, key.is_multiple_of(2)) {
             (LanguagePhaseKind::Signature, true) => "a",
             (LanguagePhaseKind::Signature, false) => "backspace",
+            (LanguagePhaseKind::Symbol, true) => "a",
+            (LanguagePhaseKind::Symbol, false) => "backspace",
             (_, true) => "right",
             (_, false) => "left",
         };
@@ -1244,6 +1246,7 @@ async fn run_language(
         measurement::record(|m| m.language_phase = None);
     })
     .ok();
+    run_language_symbol_pickers(&view, cx, deadline).await;
     let pointer_supported = cx
         .update(|window, cx| {
             view.update(cx, |v, cx| {
@@ -1318,8 +1321,147 @@ async fn run_language(
     measurement::record(|m| m.hover_sweep = false);
     cx.update(|_, cx| cx.quit()).ok();
 }
+fn structure_stroke(key: usize) -> &'static str {
+    if key.is_multiple_of(2) {
+        "h"
+    } else {
+        "backspace"
+    }
+}
+async fn run_language_symbol_pickers(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+) {
+    use tempest_ui::state::measurement::LanguagePhaseKind;
+    let started = measurement::now();
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_action(Box::new(tempest_ui::actions::FileStructure), cx);
+    })
+    .expect("file structure action");
+    language_wait(
+        view,
+        cx,
+        deadline,
+        |v| {
+            v.symbol_picker_results()
+                .is_some_and(|(count, query)| count > 0 && query.is_empty())
+        },
+        "NOT RUN: file structure did not return symbols within the scenario limit",
+    )
+    .await;
+    cx.update(|window, cx| {
+        let count = view.read(cx).symbol_picker_results().unwrap().0;
+        measurement::record(|m| {
+            m.structure_open_ms = Some(measurement::now() - started);
+            m.symbol_phases[0].symbol_count = count;
+        });
+        window.dispatch_keystroke(gpui::Keystroke::parse("c").unwrap(), cx);
+    })
+    .expect("structure query seed");
+    language_wait(
+        view,
+        cx,
+        deadline,
+        |v| {
+            v.symbol_picker_results()
+                .is_some_and(|(_, query)| query == "c")
+        },
+        "structure query seed results",
+    )
+    .await;
+    for key in 0..100 {
+        cx.update(|window, cx| {
+            require_foreground(window);
+            measurement::record(|m| m.language_phase = Some(LanguagePhaseKind::Structure));
+            window.dispatch_keystroke(gpui::Keystroke::parse(structure_stroke(key)).unwrap(), cx);
+        })
+        .expect("structure query key");
+        language_wait(
+            view,
+            cx,
+            deadline,
+            |_| {
+                measurement::record(|m| m.symbol_phases[0].result_samples.len() > key)
+                    .unwrap_or(false)
+            },
+            "100 structure result samples",
+        )
+        .await;
+    }
+    cx.update(|window, cx| {
+        measurement::record(|m| m.language_phase = None);
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+        window.on_next_frame(|window, _| {
+            window.on_next_frame(|window, cx| {
+                window.dispatch_action(Box::new(tempest_ui::actions::GoToSymbol), cx);
+            });
+        });
+    })
+    .expect("workspace symbol action");
+    language_wait(
+        view,
+        cx,
+        deadline,
+        Foundation::picker_ready,
+        "workspace symbol picker opens after structure closes",
+    )
+    .await;
+    cx.update(|window, cx| window.dispatch_keystroke(gpui::Keystroke::parse("s").unwrap(), cx))
+        .expect("workspace query seed");
+    language_wait(
+        view,
+        cx,
+        deadline,
+        |v| {
+            v.symbol_picker_results()
+                .is_some_and(|(_, query)| query == "s")
+        },
+        "NOT RUN: workspace symbol seed did not settle within the scenario limit",
+    )
+    .await;
+    cx.update(|window, _| language_keys(window, LanguagePhaseKind::Symbol, 0))
+        .expect("workspace symbol keys");
+    language_wait(
+        view,
+        cx,
+        deadline,
+        |v| {
+            v.symbol_picker_results()
+                .is_some_and(|(_, query)| query == "s")
+                && measurement::record(|m| {
+                    m.symbol_phases[1].samples.len() >= 100
+                        && !m.symbol_phases[1].result_samples.is_empty()
+                })
+                .unwrap_or(false)
+        },
+        "100 submitted symbol keys and workspace symbol results",
+    )
+    .await;
+    cx.update(|window, cx| {
+        measurement::record(|m| m.language_phase = None);
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+    })
+    .expect("close workspace symbols");
+}
 #[cfg(test)]
 mod language_tests {
+    #[test]
+    fn every_gated_structure_key_leaves_a_nonempty_changed_query() {
+        let mut query = String::from("c");
+        for key in 0..100 {
+            let previous = query.clone();
+            match super::structure_stroke(key) {
+                "backspace" => {
+                    query.pop();
+                }
+                text => query.push_str(text),
+            }
+            assert!(!query.is_empty());
+            assert_ne!(query, previous);
+        }
+    }
     #[test]
     fn the_usage_phase_waits_for_its_mark_paint_before_the_next_key() {
         let state = tempest_ui::measurement::LanguageState {

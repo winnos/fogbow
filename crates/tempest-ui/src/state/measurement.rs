@@ -22,6 +22,49 @@ pub fn distribution(samples: &[f64]) -> Distribution {
         max: *sorted.last().unwrap(),
     }
 }
+
+#[cfg(test)]
+mod symbol_phase_tests {
+    use super::*;
+    fn query(revision: u64) -> Target {
+        Target::LineInput {
+            session: 1,
+            revision,
+            generation: 0,
+        }
+    }
+    #[test]
+    fn structure_results_end_at_application_and_ignore_query_paint() {
+        let mut m = Measurement::default();
+        m.language_phase = Some(LanguagePhaseKind::Structure);
+        m.edited(1., Target::Document(1, 1, 0));
+        m.edited(1., query(1));
+        m.edit_painted(query(1), 2.);
+        m.submitted(1.5, 3., None, None);
+        assert!(m.symbol_phases[0].result_samples.is_empty());
+        m.results_applied(query(1), 7.);
+        assert_eq!(m.symbol_phases[0].result_samples, [6.]);
+        assert!(m.symbol_phases[0].samples.is_empty());
+        assert!(m.keystroke_samples.is_empty());
+    }
+    #[test]
+    fn symbol_keys_require_line_input_paint_and_keep_results_separate() {
+        let mut m = Measurement::default();
+        m.language_phase = Some(LanguagePhaseKind::Symbol);
+        m.edited(1., Target::Document(1, 1, 0));
+        m.edited(1., query(1));
+        m.edit_painted(Target::Document(1, 1, 0), 2.);
+        m.submitted(1.5, 3., None, None);
+        assert!(m.symbol_phases[1].samples.is_empty());
+        m.edit_painted(query(1), 4.);
+        m.submitted(3.5, 5., None, None);
+        assert_eq!(m.symbol_phases[1].samples, [4.]);
+        m.results_applied(query(1), 9.);
+        assert_eq!(m.symbol_phases[1].result_samples, [8.]);
+        assert!(m.quick_open_results_samples.is_empty());
+        assert!(m.keystroke_samples.is_empty());
+    }
+}
 #[derive(Debug, Serialize)]
 pub struct Listing {
     pub path: String,
@@ -216,6 +259,8 @@ pub enum LanguagePhaseKind {
     Signature,
     Usage,
     Kept,
+    Structure,
+    Symbol,
 }
 impl LanguagePhaseKind {
     fn index(self) -> usize {
@@ -223,12 +268,16 @@ impl LanguagePhaseKind {
             Self::Signature => 0,
             Self::Usage => 1,
             Self::Kept => 2,
+            Self::Structure => 3,
+            Self::Symbol => 4,
         }
     }
 }
 #[derive(Debug, Default, Serialize)]
 pub struct LanguagePhase {
     pub samples: Vec<f64>,
+    pub result_samples: Vec<f64>,
+    pub symbol_count: usize,
     pub popup_visible_frames: usize,
     pub range_counts: [usize; 2],
     pub request_count: u64,
@@ -281,6 +330,10 @@ pub struct Measurement {
     pub input_samples: Vec<f64>,
     pub keystroke_samples: Vec<f64>,
     pub language_phases: [LanguagePhase; 3],
+    pub symbol_phases: [LanguagePhase; 2],
+    pub structure_open_ms: Option<f64>,
+    #[serde(skip)]
+    pending_symbol_results: Vec<(Target, f64, LanguagePhaseKind)>,
     pub signature_show_ms: Vec<f64>,
     pub usage_apply_ms: Vec<f64>,
     pub usage_response_ms: Vec<f64>,
@@ -370,6 +423,25 @@ impl Measurement {
     }
     pub fn edited(&mut self, start: f64, target: impl Into<Target>) {
         let target = target.into();
+        if let Some(phase @ (LanguagePhaseKind::Structure | LanguagePhaseKind::Symbol)) =
+            self.language_phase
+        {
+            if !matches!(target, Target::LineInput { .. }) {
+                return;
+            }
+            if let Some(entry) = self
+                .pending_symbol_results
+                .iter_mut()
+                .find(|(_, at, _)| *at == start)
+            {
+                entry.0 = target;
+            } else {
+                self.pending_symbol_results.push((target, start, phase));
+            }
+            if phase == LanguagePhaseKind::Structure {
+                return;
+            }
+        }
         let phase = matches!(target, Target::LineInput { .. })
             .then_some(self.picker_phase)
             .flatten();
@@ -421,10 +493,12 @@ impl Measurement {
                     (Some(FindPhaseKind::Editor), Target::Document(..)) => Some(2),
                     _ => None,
                 },
-                language_phase: matches!(target, Target::Document(..))
-                    .then_some(self.language_phase)
-                    .flatten()
-                    .map(LanguagePhaseKind::index),
+                language_phase: (matches!(target, Target::Document(..))
+                    || (matches!(target, Target::LineInput { .. })
+                        && self.language_phase == Some(LanguagePhaseKind::Symbol)))
+                .then_some(self.language_phase)
+                .flatten()
+                .map(LanguagePhaseKind::index),
                 visible_paints: Vec::new(),
                 painted: Vec::new(),
             });
@@ -439,7 +513,7 @@ impl Measurement {
         }
     }
     pub fn has_pending_results(&self) -> bool {
-        !self.pending_results.is_empty()
+        !self.pending_results.is_empty() || !self.pending_symbol_results.is_empty()
     }
     pub fn find_results_applied(&mut self, target: Target, at: f64, matches: usize) {
         self.find_match_count = matches;
@@ -471,6 +545,15 @@ impl Measurement {
         });
     }
     pub fn results_applied(&mut self, target: Target, at: f64) {
+        self.pending_symbol_results
+            .retain(|(pending, start, phase)| {
+                if *pending == target {
+                    self.symbol_phases[phase.index() - 3]
+                        .result_samples
+                        .push(at - start);
+                }
+                !pending.painted_by(target)
+            });
         self.pending_results.retain(|(pending, start)| {
             if *pending == target {
                 let elapsed = at - start;
@@ -521,7 +604,11 @@ impl Measurement {
             {
                 let elapsed = submitted - key.start;
                 if let Some(phase) = key.language_phase {
-                    let record = &mut self.language_phases[phase];
+                    let record = if phase < 3 {
+                        &mut self.language_phases[phase]
+                    } else {
+                        &mut self.symbol_phases[phase - 3]
+                    };
                     record.samples.push(elapsed);
                     if phase == 0
                         && key

@@ -291,6 +291,50 @@ class ComparatorTests(unittest.TestCase):
         record['language_phases'][0]['samples'] = list(range(100, 0, -1))
         self.assertEqual(perf.readings(None, None, None, lsp=record)['signature_keystroke_p95'], 95)
 
+    def symbol_record(self):
+        record = self.language_record()
+        record['symbol_phases'] = [
+            {'samples': [9999] * 100, 'result_samples': [5] * 100, 'symbol_count': 2400},
+            {'samples': [6] * 100, 'result_samples': [8] * 20}]
+        record['structure_open_ms'] = 40
+        return record
+
+    def test_structure_results_p95_uses_its_result_samples(self):
+        record = self.symbol_record()
+        record['symbol_phases'][0]['result_samples'] = list(range(100, 0, -1))
+        self.assertEqual(perf.readings(None, None, None, lsp=record)['structure_results_p95'], 95)
+
+    def test_symbol_keystroke_p95_uses_the_line_input_samples(self):
+        record = self.symbol_record()
+        record['symbol_phases'][1]['samples'] = list(range(100, 0, -1))
+        self.assertEqual(perf.readings(None, None, None, lsp=record)['symbol_keystroke_p95'], 95)
+
+    def test_structure_phase_without_symbols_is_rejected(self):
+        record = self.symbol_record()
+        record['symbol_phases'][0]['symbol_count'] = 0
+        with self.assertRaisesRegex(RuntimeError, 'non-zero symbol count'):
+            perf.readings(None, None, None, lsp=record)
+
+    def test_symbol_picker_phase_with_incomplete_samples_is_rejected(self):
+        for phase, field, samples in [(0, 'result_samples', [1] * 99),
+                                       (1, 'samples', [1] * 99), (1, 'result_samples', [])]:
+            record = self.symbol_record()
+            record['symbol_phases'][phase][field] = samples
+            with self.assertRaises(RuntimeError):
+                perf.readings(None, None, None, lsp=record)
+
+    def test_symbol_limits_gate_and_server_time_is_informational(self):
+        record = self.symbol_record()
+        record['symbol_phases'][1]['samples'] = [11] * 100
+        record['symbol_phases'][1]['result_samples'] = [2000] * 10
+        record['structure_open_ms'] = 2000
+        values = perf.readings(None, None, None, lsp=record)
+        rows, missed = perf.compare({'symbol_keystroke_p95': (10, 'ms')}, values)
+        self.assertTrue(missed, rows)
+        record['symbol_phases'][1]['samples'] = [6] * 100
+        rows, missed = perf.compare({'symbol_keystroke_p95': (10, 'ms')}, perf.readings(None, None, None, lsp=record))
+        self.assertFalse(missed, rows)
+
     def test_usage_keystroke_p95_uses_its_phase_samples(self):
         record = self.language_record()
         record['language_phases'][1]['samples'] = list(range(101, 0, -1))

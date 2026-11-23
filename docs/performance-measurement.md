@@ -179,11 +179,22 @@ phase must send at least one request per sampled key. Every fresh answer must
 reach its mark paint before the next key. A third, informational phase sends
 100 Right/Left keys within a kept mark and verifies no requests were sent.
 
-The two gated key-to-submission p95 readings use their own phase samples and
-nearest-rank percentiles, each with a 10 ms limit. Each phase requires at least
-100 samples. `symbol_keystroke_p95` (10 ms) and `structure_results_p95` (150 ms)
-are declared but print `NOT MEASURED` until their later phases are implemented.
-They do not fail a comparison while unmeasured. `perf-lsp` joins the default set.
+The scenario then opens File Structure, records its non-zero symbol count and
+action-to-list `structure_open_ms`, and sends 100 keys alternating `h` and
+Backspace after a `c` seed. Every key leaves a non-empty changed query and waits
+for its filtered result to apply. Its gated `structure_results_p95` is key to
+result application, with a 150 ms limit. Query paint cannot close this sample.
+Go to Symbol follows with an `s` seed, then 100 alternating `a`/Backspace keys,
+one per frame. Its gated `symbol_keystroke_p95` is key to query submission, with
+a 10 ms limit. Document paint cannot close a query sample. The phase also waits
+for actual workspace results; their key-to-application p95 is informational.
+
+All four gated readings use separate phase samples and nearest-rank percentiles,
+with at least 100 samples each. A structure phase with no symbols is rejected.
+Older three-phase records retain `NOT MEASURED` for the two later rows.
+Raw records retain the three entries in `language_phases`; `symbol_phases`
+contains structure and workspace measurements, in that order.
+`perf-lsp` joins the default set.
 The early informational reading additionally reports whether either measured
 gated p95 exceeds the 8 ms development stop bar; target values remain unchanged.
 
@@ -196,7 +207,8 @@ markdown input through the same adoption path), and `hover_sweep_frame_max`
 report above 16 ms. The sweep excludes pre-phase draws and waits for the last
 point's submission. If a faithful 200-point path cannot be placed, these three
 hover values print `NOT RUN` with the recorded reason. The kept-usage p95 is
-informational. These values do not change comparator exit status.
+informational. `structure_open_ms` and `workspace_symbol_results_p95` report
+above 1,000 ms; server response time does not change comparator exit status.
 
 `perf-memory` records the large fixture with the reference directory expanded
 and ten real compiler source files open, then after all tabs close. On a sample

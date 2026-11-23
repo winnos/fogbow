@@ -118,6 +118,25 @@ def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, 
             raise RuntimeError('usage phase requires at least 1000 ranges for each of two identifiers')
         if phases[1].get('request_count', 0) < len(phases[1]['samples']):
             raise RuntimeError('usage phase has fewer requests than keys')
+        symbol_phases = lsp.get('symbol_phases')
+        if symbol_phases is not None:
+            if len(symbol_phases) != 2:
+                raise RuntimeError('missing workspace symbol phase')
+            if symbol_phases[0].get('symbol_count', 0) <= 0:
+                raise RuntimeError('structure phase requires a non-zero symbol count')
+            for phase, field, name in [(0, 'result_samples', 'structure_results_p95'),
+                                       (1, 'samples', 'symbol_keystroke_p95')]:
+                samples = sorted(symbol_phases[phase].get(field, []))
+                if len(samples) < 100:
+                    raise RuntimeError(name + ' requires at least 100 samples')
+                values[name] = samples[(len(samples) * 95 + 99) // 100 - 1]
+            samples = sorted(symbol_phases[1].get('result_samples', []))
+            if not samples:
+                raise RuntimeError('workspace symbol phase requires result samples')
+            values['workspace_symbol_results_p95'] = samples[(len(samples) * 95 + 99) // 100 - 1]
+            if lsp.get('structure_open_ms') is None:
+                raise RuntimeError('missing structure_open_ms')
+            values['structure_open_ms'] = lsp['structure_open_ms']
         for name in ['signature_show_ms', 'usage_apply_ms', 'usage_response_ms']:
             samples = lsp.get(name, [])
             if not samples:
@@ -262,7 +281,8 @@ def compare(limits, values):
         rows.append(f'{name} | {limit:g} {unit} | {value:.3f} {unit} | {"met" if met else "missed"}')
     for name, threshold in [('usage_kept_keystroke_p95', None), ('signature_show_ms', 16),
                             ('usage_apply_ms', 16), ('usage_response_ms', 500),
-                            ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16)]:
+                            ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),
+                            ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000)]:
         if name in values:
             note = 'informational'
             if threshold is not None:
