@@ -1,6 +1,12 @@
 use std::{
     io::{self, Read},
-    os::unix::process::{CommandExt, ExitStatusExt},
+    os::{
+        fd::AsRawFd,
+        unix::{
+            net::UnixStream,
+            process::{CommandExt, ExitStatusExt},
+        },
+    },
     process::Stdio,
     sync::{
         Arc, Mutex,
@@ -16,6 +22,7 @@ use crate::{
 
 const CHUNK_BYTES: usize = 8192;
 const CHANNEL_CAPACITY: usize = 64;
+const FINAL_DRAIN_CHUNKS: usize = 128;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExitStatus {
@@ -90,6 +97,7 @@ impl Killer {
 
 /// Start a child in its own process group with no stdin.
 pub fn spawn(spec: &Spec) -> Result<Running, ProcessError> {
+    let (wake, stop) = UnixStream::pair().map_err(ProcessError::Io)?;
     let mut child = spec
         .command()
         .process_group(0)
@@ -105,22 +113,25 @@ pub fn spawn(spec: &Spec) -> Result<Running, ProcessError> {
         state: Arc::new(Mutex::new(State::Running)),
     };
     let (sender, events) = mpsc::sync_channel(CHANNEL_CAPACITY);
+    let stop = Arc::new(stop);
     let stdout_sender = sender.clone();
-    let stdout = thread::spawn(move || drain(stdout, &stdout_sender, Event::Stdout));
+    let stdout_stop = Arc::clone(&stop);
+    let stdout = thread::spawn(move || drain(stdout, &stdout_stop, &stdout_sender, Event::Stdout));
     let stderr_sender = sender.clone();
-    let stderr = thread::spawn(move || drain(stderr, &stderr_sender, Event::Stderr));
+    let stderr = thread::spawn(move || drain(stderr, &stop, &stderr_sender, Event::Stderr));
     let waiter = killer.clone();
     thread::spawn(move || {
         let exited = observe_exit(waiter.pid, 0);
         let status = {
             let mut state = waiter.state.lock().unwrap();
             if matches!(exited, Ok(true)) {
-                // Close inherited pipes before reaping can let the group ID be reused.
+                // Signal the group before reaping can let its ID be reused.
                 signal_group(waiter.pid, libc::SIGKILL);
             }
             *state = State::Exited;
             child.wait()
         };
+        drop(wake);
         let _ = stdout.join();
         let _ = stderr.join();
         if let Ok(status) = status {
@@ -134,14 +145,53 @@ pub fn spawn(spec: &Spec) -> Result<Running, ProcessError> {
     Ok(Running { events, killer })
 }
 
-fn drain(mut pipe: impl Read, sender: &SyncSender<Event>, event: fn(Vec<u8>) -> Event) {
+fn drain(
+    mut pipe: impl Read + AsRawFd,
+    stop: &UnixStream,
+    sender: &SyncSender<Event>,
+    event: fn(Vec<u8>) -> Event,
+) {
+    let mut fds = [
+        libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: stop.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    let mut timeout = -1;
+    let mut remaining = FINAL_DRAIN_CHUNKS;
     let mut buffer = [0; CHUNK_BYTES];
     loop {
+        match unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } {
+            0 => break,
+            -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => continue,
+            -1 => break,
+            _ => {}
+        }
+        if fds[1].revents != 0 {
+            // An escaped descendant can keep either pipe open or keep writing.
+            fds[1].fd = -1;
+            timeout = 0;
+        }
+        if fds[0].revents == 0 {
+            break;
+        }
         match pipe.read(&mut buffer) {
             Ok(0) => break,
             Ok(size) => {
                 if sender.send(event(buffer[..size].to_vec())).is_err() {
                     break;
+                }
+                if timeout == 0 {
+                    remaining -= 1;
+                    if remaining == 0 {
+                        break;
+                    }
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,

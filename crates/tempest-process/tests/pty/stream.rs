@@ -130,6 +130,22 @@ fn cleans_up_a_descendant_holding_the_pipes_after_leader_exit() {
 }
 
 #[test]
+fn reports_exit_while_a_detached_child_holds_both_output_pipes() {
+    let dir = tempfile::tempdir().unwrap();
+    let running = spawn(&shell(
+        dir.path(),
+        r#"python3 -c 'import pathlib, subprocess; child = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True); pathlib.Path("child.pid").write_text(str(child.pid))'; printf out; printf err >&2; exit 7"#,
+    ))
+    .unwrap();
+    let child = Descendant::read(dir.path());
+    assert_eq!(
+        exit(&running),
+        (b"out".to_vec(), b"err".to_vec(), ExitStatus::Code(7))
+    );
+    assert_eq!(unsafe { libc::kill(child.0.unwrap(), 0) }, 0);
+}
+
+#[test]
 fn cloned_killer_signals_the_group_once_and_stops_signaling_after_exit() {
     let dir = tempfile::tempdir().unwrap();
     let running = spawn(&shell(dir.path(), "sleep 60 & echo $! > child.pid; wait")).unwrap();
