@@ -12,8 +12,12 @@ mod index;
 pub use index::{index_files, index_files_with_skipped};
 
 mod file;
+mod replace;
 mod search;
 
+pub use replace::{
+    FileReplaceResult, FileSelection, ReplaceOutcome, ReplaceRequest, replace_in_files,
+};
 pub use search::{
     FileFingerprint, FileMatches, SearchError, SearchMatch, SearchRequest, SearchSummary,
     search_project,

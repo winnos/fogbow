@@ -7,7 +7,10 @@ use std::{
 };
 
 use support::TestDirectory;
-use tempest_project::{FileMatches, SearchError, SearchRequest, search_project};
+use tempest_project::{
+    FileMatches, FileSelection, ReplaceOutcome, ReplaceRequest, SearchError, SearchRequest,
+    replace_in_files, search_project,
+};
 use tempest_text::SearchOptions;
 
 fn request(root: &Path, pattern: &str, replacement: Option<&str>, regex: bool) -> SearchRequest {
@@ -121,4 +124,218 @@ fn long_replacement_is_bounded_and_flagged() {
     assert!(replacement.capacity() <= 256);
     assert!(text.starts_with(replacement));
     assert!(m.replacement_truncated);
+}
+
+fn selection(file: &FileMatches, matches: &[usize]) -> FileSelection {
+    FileSelection {
+        path: file.path.clone(),
+        fingerprint: file.fingerprint,
+        ranges: matches
+            .iter()
+            .map(|&i| file.matches[i].range.clone())
+            .collect(),
+    }
+}
+
+fn application(query: &SearchRequest, files: Vec<FileSelection>) -> ReplaceRequest {
+    ReplaceRequest {
+        root: query.root.clone(),
+        pattern: query.pattern.clone(),
+        options: query.options,
+        replace_with: query.replace_with.clone().unwrap(),
+        files,
+    }
+}
+
+#[test]
+fn selected_matches_are_replaced_and_the_others_are_left() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("source.txt");
+    fs::write(&path, "needle needle needle").unwrap();
+    let query = request(&dir.0, "needle", Some("new"), false);
+    let events = preview(&query).unwrap();
+    let results =
+        replace_in_files(&application(&query, vec![selection(&events[0], &[0, 2])])).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "new needle new");
+    assert_eq!(results[0].outcome, ReplaceOutcome::Applied { count: 2 });
+}
+
+#[test]
+fn only_selected_files_are_written() {
+    let dir = TestDirectory::new();
+    let selected = dir.0.join("a.txt");
+    let other = dir.0.join("b.txt");
+    fs::write(&selected, "needle").unwrap();
+    fs::write(&other, "needle").unwrap();
+    let mtime = fs::metadata(&other).unwrap().modified().unwrap();
+    let query = request(&dir.0, "needle", Some("new"), false);
+    let events = preview(&query).unwrap();
+    let results =
+        replace_in_files(&application(&query, vec![selection(&events[0], &[0])])).unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(fs::read_to_string(&other).unwrap(), "needle");
+    assert_eq!(fs::metadata(&other).unwrap().modified().unwrap(), mtime);
+    assert_eq!(fs::read_to_string(selected).unwrap(), "new");
+}
+
+#[test]
+fn file_changed_since_the_search_is_refused_and_untouched() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("source.txt");
+    fs::write(&path, "needle A").unwrap();
+    let query = request(&dir.0, "needle", Some("new"), false);
+    let events = preview(&query).unwrap();
+    fs::write(&path, "needle B").unwrap();
+    let results =
+        replace_in_files(&application(&query, vec![selection(&events[0], &[0])])).unwrap();
+    assert_eq!(results[0].outcome, ReplaceOutcome::Stale);
+    assert_eq!(fs::read_to_string(path).unwrap(), "needle B");
+}
+
+#[test]
+fn deleted_file_is_reported_and_other_files_still_apply() {
+    let dir = TestDirectory::new();
+    let removed = dir.0.join("a.txt");
+    let remaining = dir.0.join("b.txt");
+    fs::write(&removed, "needle").unwrap();
+    fs::write(&remaining, "needle").unwrap();
+    let query = request(&dir.0, "needle", Some("new"), false);
+    let events = preview(&query).unwrap();
+    fs::remove_file(&removed).unwrap();
+    let files = events.iter().map(|file| selection(file, &[0])).collect();
+    let results = replace_in_files(&application(&query, files)).unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].path, Path::new("a.txt"));
+    assert!(matches!(results[0].outcome, ReplaceOutcome::Failed(_)));
+    assert!(!removed.exists());
+    assert_eq!(results[1].path, Path::new("b.txt"));
+    assert_eq!(results[1].outcome, ReplaceOutcome::Applied { count: 1 });
+    assert_eq!(fs::read_to_string(remaining).unwrap(), "new");
+}
+
+#[test]
+fn mixed_line_endings_outside_the_edits_are_byte_identical() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("mixed.txt");
+    fs::write(&path, b"first\r\nneedle\r\nmid\nonly\rlone\r\nneedle\n").unwrap();
+    let query = request(&dir.0, "needle", Some("new"), false);
+    let events = preview(&query).unwrap();
+    let results =
+        replace_in_files(&application(&query, vec![selection(&events[0], &[1])])).unwrap();
+    assert_eq!(results[0].outcome, ReplaceOutcome::Applied { count: 1 });
+    assert_eq!(
+        fs::read(path).unwrap(),
+        b"first\r\nneedle\r\nmid\nonly\rlone\r\nnew\n"
+    );
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/ts-sample")
+        .join(name)
+}
+
+#[test]
+fn replacement_newlines_use_the_file_style() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("crlf.ts");
+    fs::copy(fixture("crlf.ts"), &path).unwrap();
+    let query = request(
+        &dir.0,
+        "const first = 1;",
+        Some("const first = 2;\n// inserted"),
+        false,
+    );
+    let events = preview(&query).unwrap();
+    let results =
+        replace_in_files(&application(&query, vec![selection(&events[0], &[0])])).unwrap();
+    assert_eq!(results[0].outcome, ReplaceOutcome::Applied { count: 1 });
+    assert_eq!(
+        fs::read(path).unwrap(),
+        b"export const first = 2;\r\n// inserted\r\nexport const second = 2;\r\n"
+    );
+}
+
+#[test]
+fn regex_groups_are_expanded_from_the_fresh_text() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("source.txt");
+    fs::write(&path, "left-right").unwrap();
+    let query = request(&dir.0, r"(left)-(?P<name>right)", Some("$1"), true);
+    let events = preview(&query).unwrap();
+    assert_eq!(events[0].matches[0].replacement.as_deref(), Some("left"));
+    let mut apply = application(&query, vec![selection(&events[0], &[0])]);
+    apply.replace_with = "${name}:$1".into();
+    let results = replace_in_files(&apply).unwrap();
+    assert_eq!(results[0].outcome, ReplaceOutcome::Applied { count: 1 });
+    assert_eq!(fs::read_to_string(path).unwrap(), "right:left");
+}
+
+#[test]
+fn invalid_utf8_file_is_read_only() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("bad-utf8.ts");
+    let original = fs::read(fixture("bad-utf8.ts")).unwrap();
+    fs::write(&path, &original).unwrap();
+    let query = request(&dir.0, "const", Some("let"), false);
+    let events = preview(&query).unwrap();
+    assert!(events[0].read_only);
+    let results =
+        replace_in_files(&application(&query, vec![selection(&events[0], &[0])])).unwrap();
+    assert_eq!(results[0].outcome, ReplaceOutcome::ReadOnly);
+    assert_eq!(fs::read(path).unwrap(), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn permissions_and_symlink_target_survive_the_write() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = TestDirectory::new();
+    let outside = TestDirectory::new();
+    let internal = dir.0.join("internal.txt");
+    let external = outside.0.join("external.txt");
+    fs::write(&internal, "needle").unwrap();
+    fs::write(&external, "needle").unwrap();
+    fs::set_permissions(&internal, fs::Permissions::from_mode(0o640)).unwrap();
+    let query = request(&dir.0, "needle", Some("new"), false);
+    let events = preview(&query).unwrap();
+    let mut kept = selection(&events[0], &[0]);
+    kept.path = "inside-link.txt".into();
+    symlink(&internal, dir.0.join(&kept.path)).unwrap();
+    let mut refused = selection(&events[0], &[0]);
+    refused.path = "outside-link.txt".into();
+    symlink(&external, dir.0.join(&refused.path)).unwrap();
+    let results = replace_in_files(&application(&query, vec![kept, refused])).unwrap();
+    assert_eq!(results[0].outcome, ReplaceOutcome::Applied { count: 1 });
+    assert!(dir.0.join("inside-link.txt").is_symlink());
+    assert_eq!(fs::read_to_string(&internal).unwrap(), "new");
+    assert_eq!(
+        fs::metadata(internal).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert!(matches!(results[1].outcome, ReplaceOutcome::Failed(_)));
+    assert_eq!(fs::read_to_string(external).unwrap(), "needle");
+}
+
+#[test]
+fn path_escaping_the_root_is_refused() {
+    let dir = TestDirectory::new();
+    let root = dir.0.join("root");
+    let outside = dir.0.join("outside.txt");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("inside.txt"), "needle").unwrap();
+    fs::write(&outside, "needle").unwrap();
+    let query = request(&root, "needle", Some("new"), false);
+    let events = preview(&query).unwrap();
+    let mut relative = selection(&events[0], &[0]);
+    relative.path = "../outside.txt".into();
+    let mut absolute = selection(&events[0], &[0]);
+    absolute.path = outside.clone();
+    let results = replace_in_files(&application(&query, vec![relative, absolute])).unwrap();
+    assert!(
+        results
+            .iter()
+            .all(|result| matches!(result.outcome, ReplaceOutcome::Failed(_)))
+    );
+    assert_eq!(fs::read_to_string(outside).unwrap(), "needle");
 }
