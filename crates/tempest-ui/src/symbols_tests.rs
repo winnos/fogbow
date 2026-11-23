@@ -1163,6 +1163,20 @@ fn a_waiting_query_never_shows_an_empty_row(cx: &mut TestAppContext) {
     h.close();
 }
 #[gpui::test]
+fn a_query_typed_into_the_hint_waits_with_the_searching_row(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.mode("timeout");
+    assert_eq!(h.state_row(), "Type to search symbols");
+    for text in ["a", "b"] {
+        h.v.simulate_input(text);
+        h.v.run_until_parked();
+        assert_eq!(h.status(), Status::Waiting);
+        assert_eq!(h.state_row(), "Searching…", "query {:?}", h.query());
+    }
+    h.close();
+}
+#[gpui::test]
 fn restoring_a_cancelled_query_requests_it_again(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx);
     h.workspace();

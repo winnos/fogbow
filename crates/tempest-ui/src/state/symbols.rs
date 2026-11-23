@@ -150,10 +150,10 @@ impl SymbolSession {
 impl SymbolSession {
     /// The text of the state row that replaces an empty or loading list.
     pub fn state_row(&self) -> &'static str {
-        let status = if self.status == Status::Waiting {
-            self.waiting_from
-        } else {
-            self.status
+        let status = match (self.status, self.waiting_from) {
+            (Status::Waiting, Status::Hint) => Status::Searching,
+            (Status::Waiting, from) => from,
+            (status, _) => status,
         };
         match status {
             Status::Loading | Status::Searching | Status::Waiting => {
