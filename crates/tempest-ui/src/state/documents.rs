@@ -47,6 +47,7 @@ pub struct Document {
     pub syntax: super::syntax::DocumentSyntax,
     pub diagnostics: super::diagnostics::Diagnostics,
     pub find: super::find::Marks,
+    pub usages: super::usages::Usages,
     pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
     pub(crate) editorconfig: Option<EditorConfig>,
 }
@@ -127,6 +128,7 @@ impl Document {
             self.version += changes as u64;
             self.diagnostics.edited(&records);
             self.find.edited(&records);
+            self.usages.edited(&records, self.version);
             if let Some(key) = self.key() {
                 let mut pending = self.history_edits.borrow_mut();
                 for (index, record) in records
@@ -277,6 +279,7 @@ impl Documents {
             syntax: Default::default(),
             diagnostics: Default::default(),
             find: Default::default(),
+            usages: Default::default(),
             lsp_edits: None,
             editorconfig: None,
         });

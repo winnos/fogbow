@@ -34,6 +34,7 @@ use their defaults. For example:
 
 | Setting | Default | Allowed values |
 |---|---|---|
+| `editor.usageHighlight` | `true` | Boolean; highlight the usages of the symbol under the caret |
 | `editor.parameterHints.enabled` | `true` | Boolean; show signature help automatically while typing a call |
 | `editor.hover.enabled` | `true` | Boolean; show documentation when the pointer rests on a symbol |
 | `theme` | `"system"` | `"system"`, `"light"`, or `"dark"` |

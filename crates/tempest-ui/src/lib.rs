@@ -39,6 +39,9 @@ mod signature;
 mod signature_tests;
 mod syntax;
 mod trust;
+mod usages;
+#[cfg(test)]
+mod usages_tests;
 
 #[cfg(test)]
 mod quit_tests;

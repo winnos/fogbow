@@ -32,6 +32,64 @@ pub(crate) struct EditorElement {
     syntax: Arc<Vec<tempest_syntax::Span>>,
     diagnostics: Arc<Vec<crate::state::diagnostics::Diagnostic>>,
     find: Option<FindPaint>,
+    usages: UsagePaint,
+}
+struct UsagePaint {
+    marks: crate::state::usages::Usages,
+    preview: Option<tempest_text::AppliedTransaction>,
+}
+impl UsagePaint {
+    fn visible(
+        &self,
+        bytes: std::ops::Range<usize>,
+    ) -> Arc<Vec<(std::ops::Range<usize>, tempest_lsp::highlight::Kind)>> {
+        let mut marks = self.marks.clone();
+        if let Some(record) = &self.preview {
+            marks.edited(std::slice::from_ref(record), marks.version);
+        }
+        let last = marks
+            .ranges
+            .partition_point(|(range, _)| range.start < bytes.end);
+        Arc::new(
+            marks.ranges[..last]
+                .iter()
+                .filter(|(r, _)| r.end > bytes.start)
+                .cloned()
+                .collect(),
+        )
+    }
+}
+#[cfg(test)]
+thread_local! { pub(crate) static USAGE_ROW_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+fn usage_row_ranges<'a>(
+    ranges: &'a [(std::ops::Range<usize>, tempest_lsp::highlight::Kind)],
+    rows: &'a [Row],
+    buffer: &'a Buffer,
+) -> impl Iterator<
+    Item = (
+        &'a std::ops::Range<usize>,
+        tempest_lsp::highlight::Kind,
+        &'a Row,
+    ),
+> {
+    let mut first = 0;
+    ranges.iter().flat_map(move |(range, kind)| {
+        // Starts are ordered; ends may be nested. Advance rows by each start,
+        // then visit only the rows the range actually intersects.
+        while first < rows.len() && buffer.line_to_byte(rows[first].index + 1) <= range.start {
+            #[cfg(test)]
+            USAGE_ROW_LOOKUPS.with(|n| n.set(n.get() + 1));
+            first += 1;
+        }
+        rows[first..]
+            .iter()
+            .take_while(move |row| {
+                #[cfg(test)]
+                USAGE_ROW_LOOKUPS.with(|n| n.set(n.get() + 1));
+                row.start < range.end
+            })
+            .map(move |row| (range, *kind, row))
+    })
 }
 struct FindPaint {
     ranges: Arc<Vec<std::ops::Range<usize>>>,
@@ -282,6 +340,14 @@ impl Foundation {
                 .map(|c| c.range.start..c.range.start + c.text.len()),
             syntax,
             diagnostics,
+            usages: UsagePaint {
+                marks: if doc.usages.version == doc.version {
+                    doc.usages.clone()
+                } else {
+                    Default::default()
+                },
+                preview: find_preview.clone(),
+            },
             find: self.find_open().then(|| FindPaint {
                 ranges: doc.find.ranges.clone(),
                 current: doc.find.current.clone(),
@@ -949,29 +1015,60 @@ impl Element for EditorElement {
                         let visible = visible_selections(&self.selections, bytes.clone());
                         let find = self.find.as_ref().map(|find| find.visible(bytes.clone()));
                         if let Some(find) = &find {
-                            for (ranges, ink) in [
-                                (find.scope.as_slice(), c.editor_find_scope),
-                                (find.ranges.as_slice(), c.editor_find_match),
-                            ] {
-                                for (range, row) in
-                                    find_row_ranges(ranges, &layout.rows, &self.buffer)
-                                {
-                                    if ink == c.editor_find_match
-                                        && find.current.as_ref() == Some(range)
-                                    {
-                                        continue;
-                                    }
-                                    if let Some(rect) = find_bounds(
-                                        range,
-                                        row,
-                                        &self.buffer,
-                                        &v,
-                                        layout,
-                                        bounds,
-                                        text_left,
-                                    ) {
-                                        window.paint_quad(fill(rect, color(ink)));
-                                    }
+                            for (range, row) in
+                                find_row_ranges(&find.scope, &layout.rows, &self.buffer)
+                            {
+                                if let Some(rect) = find_bounds(
+                                    range,
+                                    row,
+                                    &self.buffer,
+                                    &v,
+                                    layout,
+                                    bounds,
+                                    text_left,
+                                ) {
+                                    window.paint_quad(fill(rect, color(c.editor_find_scope)));
+                                }
+                            }
+                        }
+                        let usages = self.usages.visible(bytes.clone());
+                        for (range, kind, row) in
+                            usage_row_ranges(&usages, &layout.rows, &self.buffer)
+                        {
+                            if let Some(rect) =
+                                find_bounds(range, row, &self.buffer, &v, layout, bounds, text_left)
+                            {
+                                let ink = match kind {
+                                    tempest_lsp::highlight::Kind::Write => c.editor_usage_write,
+                                    _ => c.editor_usage_read,
+                                };
+                                window.paint_quad(quad(
+                                    rect,
+                                    length(s.radius.xs),
+                                    color(ink),
+                                    length(s.space.step_0),
+                                    color(ink),
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                        }
+                        if let Some(find) = &find {
+                            for (range, row) in
+                                find_row_ranges(&find.ranges, &layout.rows, &self.buffer)
+                            {
+                                if find.current.as_ref() == Some(range) {
+                                    continue;
+                                }
+                                if let Some(rect) = find_bounds(
+                                    range,
+                                    row,
+                                    &self.buffer,
+                                    &v,
+                                    layout,
+                                    bounds,
+                                    text_left,
+                                ) {
+                                    window.paint_quad(fill(rect, color(c.editor_find_match)));
                                 }
                             }
                             if let Some(current) = &find.current {

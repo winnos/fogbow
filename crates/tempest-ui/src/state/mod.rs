@@ -43,6 +43,7 @@ pub mod settings;
 pub mod signature;
 pub mod syntax;
 pub mod trust;
+pub mod usages;
 
 pub mod occurrences;
 
