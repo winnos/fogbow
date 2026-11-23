@@ -8,7 +8,9 @@ use std::{
 use tempest_lsp::hover::{Markup, MarkupKind};
 use tempest_syntax::Token;
 
-pub const INPUT_LIMIT: usize = 100_000;
+// The largest input whose worst case of every known shape parses in at most
+// 0.25 s in a release build, measured; tables cost the most as input grows.
+pub const INPUT_LIMIT: usize = 16_384;
 pub const DEPTH_LIMIT: usize = 16;
 pub const PAINT_LIMIT: usize = 16_384;
 pub const MARKER_LIMIT: usize = 1_000;
@@ -1161,11 +1163,12 @@ mod tests {
             );
         }
     }
-    // Every recursive shape at both limits, its lines as long as the input cap
-    // allows, with lazy continuation lines under the deepest level.
-    fn worst_cases() -> Vec<(String, String)> {
+    // Every recursive shape at both limits, its lines as long as an input of
+    // `limit` bytes allows, with lazy continuation lines under the deepest level,
+    // plus the shapes whose cost grows with size alone: tables and backtick runs.
+    fn worst_cases(limit: usize) -> Vec<(String, String)> {
         let fill = |head: &str, short: bool, tail: &str| {
-            let room = INPUT_LIMIT - head.len() - tail.len() - LINE_LIMIT;
+            let room = limit - head.len() - tail.len() - LINE_LIMIT;
             let width = if short { 1 } else { room / (LINE_LIMIT - 1) };
             let line = format!("{}\n", &"a ".repeat(width.div_ceil(2))[..width]);
             format!("{head}\n{}{tail}", line.repeat(LINE_LIMIT - 2))
@@ -1218,7 +1221,7 @@ mod tests {
                 .map(|level| format!("{}- a\n", "  ".repeat(level)))
                 .scan(0, |length, line| {
                     *length += line.len();
-                    (*length <= INPUT_LIMIT).then_some(line)
+                    (*length <= limit).then_some(line)
                 })
                 .collect(),
         )];
@@ -1226,13 +1229,40 @@ mod tests {
             cases.push((format!("{name}, short lines"), fill(&head, true, &tail)));
             cases.push((format!("{name}, long lines"), fill(&head, false, &tail)));
         }
+        let row = |columns: usize| format!("{}\n", "|b".repeat(columns));
+        for columns in [2, 40, 500] {
+            let rows = (limit / row(columns).len() - 2).min(LINE_LIMIT - 2);
+            let table = format!("{}{}\n", row(columns), "|-".repeat(columns));
+            cases.push((
+                format!("table, {columns} columns"),
+                table + &row(columns).repeat(rows),
+            ));
+        }
+        for tables in [1, 5] {
+            let columns = (limit / tables - 1) / 6 - 1;
+            let table = format!("{}{}\n", row(columns), "|-".repeat(columns)) + &row(columns);
+            cases.push((
+                format!("{tables} wide tables"),
+                vec![table; tables].join("\n"),
+            ));
+        }
+        for separator in [" ", "\n"] {
+            let runs = (1..)
+                .map(|length| "`".repeat(length) + separator)
+                .scan(0, |length, run| {
+                    *length += run.len();
+                    (*length <= limit).then_some(run)
+                })
+                .collect();
+            cases.push((format!("backtick runs, {separator:?} apart"), runs));
+        }
         cases
     }
     #[test]
     fn the_worst_case_under_both_limits_parses_in_bounded_time() {
         let bound =
             std::time::Duration::from_millis(if cfg!(debug_assertions) { 5_000 } else { 500 });
-        for (name, source) in worst_cases() {
+        for (name, source) in worst_cases(INPUT_LIMIT) {
             assert!(
                 !over_marker_budget(&source),
                 "{name} is over the marker budget"
