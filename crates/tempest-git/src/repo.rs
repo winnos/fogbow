@@ -87,6 +87,14 @@ impl Repository {
         let relative = self.git.project_root.strip_prefix(&self.worktree).ok()?;
         (!relative.as_os_str().is_empty()).then_some(relative)
     }
+
+    pub(crate) fn pathspec(&self, path: &Path) -> OsString {
+        if self.git.cwd == self.worktree || path.as_os_str().is_empty() {
+            path.as_os_str().to_owned()
+        } else {
+            self.worktree.join(path).into_os_string()
+        }
+    }
 }
 
 fn canonicalize(path: &Path) -> Result<PathBuf, GitError> {
