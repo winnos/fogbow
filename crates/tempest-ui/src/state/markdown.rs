@@ -47,15 +47,18 @@ fn prefix(text: &str, limit: usize) -> &str {
     &text[..end]
 }
 
-// A conservative upper bound, before any parser/tree allocation or recursive drop.
-// Container markers and indentation bound blocks; possible inline openers bound
-// phrasing, including ambiguous delimiters that could open or close emphasis.
-// Only valid fences and matched code spans are opaque; unmatched backticks
-// remain literal markdown and cannot hide nested content from the bound.
+// A cheap early-out before the parser allocates a tree. Container markers and
+// indentation bound blocks; possible inline openers bound phrasing, including
+// ambiguous delimiters that could open or close emphasis. Fences and code spans
+// are opaque only where no raw HTML can start before them, and fences only at
+// column 0 with no untracked fence-like line before them. The exact bound is
+// `nesting`, measured on the parsed tree.
 fn too_deep(text: &str) -> bool {
     let mut containers_max = 0;
     let mut inline_max = 0;
     let mut open = Vec::new();
+    let html = text.find('<').unwrap_or(text.len());
+    let mut fences_trusted = true;
     let mut fence: Option<(u8, usize)> = None;
     let mut code_until = 0;
     let mut offset = 0;
@@ -73,7 +76,7 @@ fn too_deep(text: &str) -> bool {
             }
             continue;
         }
-        if line_offset >= code_until && indent <= 3 {
+        if line_offset >= code_until && indent == 0 && fences_trusted && line_offset <= html {
             let marker = trimmed.as_bytes().first().copied().unwrap_or_default();
             let run = trimmed.bytes().take_while(|b| *b == marker).count();
             if matches!(marker, b'`' | b'~')
@@ -85,6 +88,9 @@ fn too_deep(text: &str) -> bool {
                 continue;
             }
         }
+        // A fence the scan does not track may be open, so a later column-0
+        // marker could close it rather than open a new one.
+        fences_trusted &= !line.contains("```") && !line.contains("~~~");
         if line_offset < code_until {
             // A multiline code span has no container syntax on this line.
             if line_offset + line.len() <= code_until {
@@ -154,7 +160,12 @@ fn too_deep(text: &str) -> bool {
                 b'`' => {
                     let run = bytes[at..].iter().take_while(|b| **b == b'`').count();
                     let start = line_offset + at + run;
-                    let mut search = start;
+                    // An earlier `<` may open an autolink or raw HTML that owns this backtick.
+                    let mut search = if line_offset + at < html {
+                        start
+                    } else {
+                        text.len()
+                    };
                     while let Some(next) = text[search..].find('`') {
                         let next = search + next;
                         let length = text.as_bytes()[next..]
@@ -351,6 +362,47 @@ impl Builder {
     }
 }
 
+// The exact bound: nesting containers on the deepest path of the parsed tree,
+// walked without recursion. Every node with children counts except wrappers
+// that cannot contain themselves, so the tree height stays at most twice the
+// result plus a constant.
+fn nesting(root: &Node) -> usize {
+    let mut deepest = 0;
+    let mut pending = vec![(root, 0)];
+    while let Some((node, depth)) = pending.pop() {
+        let Some(children) = node.children() else {
+            continue;
+        };
+        let depth = depth
+            + usize::from(!matches!(
+                node,
+                Node::Root(_)
+                    | Node::ListItem(_)
+                    | Node::Paragraph(_)
+                    | Node::Heading(_)
+                    | Node::Table(_)
+                    | Node::TableRow(_)
+                    | Node::TableCell(_)
+            ));
+        deepest = deepest.max(depth);
+        if deepest > DEPTH_LIMIT {
+            break;
+        }
+        pending.extend(children.iter().map(|child| (child, depth)));
+    }
+    deepest
+}
+
+// Dropping a deep tree recursively would overflow the stack.
+fn dismantle(root: Node) {
+    let mut pending = vec![root];
+    while let Some(mut node) = pending.pop() {
+        if let Some(children) = node.children_mut() {
+            pending.append(children);
+        }
+    }
+}
+
 /// Build only display data; parsing and future code colouring share a background job.
 pub fn parse(markup: &[Markup]) -> Document {
     let mut builder = Builder {
@@ -376,6 +428,10 @@ pub fn parse(markup: &[Markup]) -> Document {
             }),
             MarkupKind::Markdown if too_deep(source) => blocks.extend(builder.plain(source)),
             MarkupKind::Markdown => match markdown::to_mdast(source, &ParseOptions::gfm()) {
+                Ok(root) if nesting(&root) > DEPTH_LIMIT => {
+                    dismantle(root);
+                    blocks.extend(builder.plain(source));
+                }
                 Ok(root) => {
                     let mut definitions = HashMap::new();
                     let mut pending = vec![&root];
@@ -659,6 +715,83 @@ mod tests {
     #[test]
     fn ten_thousand_nested_emphasis_markers_parse_without_overflow() {
         assert_plain(&format!("{}leaf{}", "*".repeat(10_000), "*".repeat(10_000)));
+    }
+    // Each shape hides nesting from a scan that guesses where code starts.
+    fn hidden_nesting(levels: usize) -> [(&'static str, String); 4] {
+        let quotes = "> ".repeat(levels);
+        let stars = "*".repeat(2 * levels);
+        [
+            ("fence in a list item", format!("- x\n  ```\n{quotes}leaf")),
+            (
+                "backtick in an autolink",
+                format!("<http://a`> {stars}leaf{stars} `"),
+            ),
+            (
+                "backtick in raw html",
+                format!("<span title=\"`\"> {stars}leaf{stars} `"),
+            ),
+            (
+                "fence in an html comment",
+                format!("<!--\n```\n-->\n\n{quotes}leaf"),
+            ),
+        ]
+    }
+    fn falls_back(source: &str) -> bool {
+        document(source)
+            == parse(&[Markup {
+                kind: MarkupKind::PlainText,
+                text: source.into(),
+            }])
+    }
+    #[test]
+    fn nesting_the_parser_reads_outside_code_falls_back_at_seventeen_levels() {
+        let parsed = hidden_nesting(17)
+            .iter()
+            .filter(|(_, source)| !too_deep(source))
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>();
+        assert!(parsed.is_empty(), "not rejected before parsing: {parsed:?}");
+        let mut shapes = hidden_nesting(17).to_vec();
+        shapes.push((
+            "bare carriage return",
+            format!("a\r{}leaf", "> ".repeat(17)),
+        ));
+        shapes.push((
+            "list markers at line ends",
+            (0..17)
+                .map(|level| format!("{}-\n", "  ".repeat(level)))
+                .collect(),
+        ));
+        let rendered = shapes
+            .iter()
+            .filter(|(_, source)| !falls_back(source))
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>();
+        assert!(rendered.is_empty(), "rendered as markdown: {rendered:?}");
+    }
+    #[test]
+    fn a_bare_carriage_return_survives_ten_thousand_levels() {
+        assert!(falls_back(&format!("a\r{}leaf", "> ".repeat(10_000))));
+    }
+    #[test]
+    fn a_fence_in_a_list_item_survives_ten_thousand_levels() {
+        let [(_, source), ..] = hidden_nesting(10_000);
+        assert!(falls_back(&source));
+    }
+    #[test]
+    fn a_backtick_in_an_autolink_survives_ten_thousand_levels() {
+        let [_, (_, source), ..] = hidden_nesting(10_000);
+        assert!(falls_back(&source));
+    }
+    #[test]
+    fn a_backtick_in_raw_html_survives_ten_thousand_levels() {
+        let [_, _, (_, source), _] = hidden_nesting(10_000);
+        assert!(falls_back(&source));
+    }
+    #[test]
+    fn a_fence_in_an_html_comment_survives_ten_thousand_levels() {
+        let [.., (_, source)] = hidden_nesting(10_000);
+        assert!(falls_back(&source));
     }
     #[test]
     fn sixteen_levels_parse_as_markdown_and_seventeen_as_plain_text() {
