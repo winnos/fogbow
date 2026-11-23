@@ -1,0 +1,64 @@
+# Process runner and PTY core
+
+The gpui-free `tempest-process` crate shares process execution across formatting,
+Git and project scripts. `Spec` carries the executable, arguments, working
+directory and changes to the inherited environment. `find_executable` resolves an
+executable from a supplied PATH. The formatter keeps its own tool discovery.
+[Public exports](../crates/tempest-process/src/lib.rs)
+
+## Blocking commands
+
+`collect` sends the supplied bytes to stdin and returns a `Collected` result
+with the exit code, stdout and stderr. The caller supplies the deadline and
+per-stream `Limits`. On Unix, `Termination::Immediate` sends SIGKILL to the
+process group on failure. `Termination::Graceful` sends SIGTERM, waits two
+seconds and then sends SIGKILL when the deadline or output limit stops a running
+command. On normal exit, the runner cleans up the process group before reaping
+the leader so descendants holding pipes cannot keep it waiting.
+[Blocking runner](../crates/tempest-process/src/collect.rs)
+
+## Streaming commands
+
+On Unix, `spawn` starts a process group with stdin closed and returns
+`Running`. Drain its bounded event queue regularly. `Event::Stdout` and
+`Event::Stderr` preserve byte order within each stream. `Event::Exited` comes
+after both streams drain, with an `ExitStatus` containing the exit code or
+signal number from the OS wait result. The runner cleans up the group when
+the leader exits.
+
+`Killer::kill` and dropping `Running` request group termination with SIGTERM
+and a two-second background grace period before SIGKILL if the group still
+needs cleanup. Repeated requests after termination starts or the child exits
+have no effect. [Streaming runner](../crates/tempest-process/src/stream.rs)
+
+## Terminal sessions
+
+`pty::spawn` is Unix-only. Supply a shell and working directory in `Spec`,
+set TERM and PATH for the child, and provide the initial row and column
+counts in `Size`. The child gets a controlling terminal with combined
+stdin, stdout and stderr. Before exec, it starts with an empty signal mask
+and default dispositions for SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM and
+SIGALRM. The child closes inherited non-close-on-exec descriptors from 3 up
+to the lower of the soft descriptor limit and 10,240, exclusive. Callers
+that hold descriptors at or above that bound must mark them close-on-exec.
+
+`Session::write` queues input without waiting for the child to read it.
+`Session::resize` sets the terminal size. Drain `Session::events` regularly
+to consume raw `Event::Output` bytes. VT parsing and rendering belong to the
+caller. The reader treats a zero-length read or EIO as terminal EOF.
+`Event::Exited` follows the final output drain and takes its status from
+the OS wait result, so a background job holding the slave does not delay
+natural exit notification.
+
+`Session::kill` and dropping `Session` send SIGHUP to the shell group and
+the current foreground group when it differs. Input and resize return a
+broken-pipe error once teardown starts. The I/O workers release the master
+when they stop. After two seconds the background escalation sends SIGKILL
+to the shell group and to the foreground group if its leader still belongs
+to the shell's session. The waiter can hold the exit notification through
+that grace period to reserve the shell's group ID. Calling kill after exit
+has no effect. [PTY implementation](../crates/tempest-process/src/pty.rs)
+
+The terminal core is trust-agnostic. Shell startup and prompt hooks can
+execute project configuration. Whether opening a terminal requires project
+trust is an open requirement for the UI wiring milestone.

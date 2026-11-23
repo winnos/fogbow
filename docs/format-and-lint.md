@@ -6,7 +6,7 @@
 
 `discover` returns a `ResolvedTool` for the requested `Tool`. The nearest ancestor with a `package.json` sets the working directory. A manifest between the file and the project root must list the tool under `dependencies` or `devDependencies`. Discovery walks from the owning package to the root for an executable in `node_modules/.bin`, so it can find hoisted installs. When a subpackage is opened as the root, discovery ends there and a bin hoisted above it is out of reach.
 
-Discovery reports `Unavailable` for an untrusted root, a file outside the project, an undeclared or missing tool, or Node missing from PATH. Supply the user's login-shell PATH as `path_env` when the GUI launch environment has a restricted PATH. The runner uses that PATH for the tool process.
+Discovery reports `Unavailable` for an untrusted root, a file outside the project, an undeclared or missing tool, or Node missing from PATH. Supply the user's login-shell PATH as `path_env` when the GUI launch environment has a restricted PATH. The [runner](process-and-pty.md) uses that PATH for the tool process.
 
 ## Format and lint a snapshot
 
