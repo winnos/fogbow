@@ -4,6 +4,7 @@ mod atomic;
 mod directory;
 pub mod editorconfig;
 pub mod jsonc;
+mod walk;
 pub mod watch;
 
 pub use directory::{DirectoryEntry, DirectoryProfile, list_dir, list_dir_profiled};
@@ -11,6 +12,16 @@ mod index;
 pub use index::{index_files, index_files_with_skipped};
 
 mod file;
+mod replace;
+mod search;
+
+pub use replace::{
+    FileReplaceResult, FileSelection, ReplaceOutcome, ReplaceRequest, replace_in_files,
+};
+pub use search::{
+    FileFingerprint, FileMatches, SearchError, SearchMatch, SearchRequest, SearchSummary,
+    search_project,
+};
 
 pub use file::{
     DocumentKey, FileState, OpenError, OpenedFile, SaveError, open_file, open_file_with_limit,

@@ -6324,6 +6324,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-format"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempest-text",
+ "tempfile",
+]
+
+[[package]]
 name = "tempest-lsp"
 version = "0.1.0"
 dependencies = [
