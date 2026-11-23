@@ -17,9 +17,7 @@ impl Harness {
     fn new(cx: &mut TestAppContext, text: &str, capability: bool) -> Self {
         cx.executor().allow_parking();
         let fixture = Fixture::new(false);
-        let script = fixture
-            .root
-            .join("node_modules/.bin/typescript-language-server");
+        let script = fixture.server.clone();
         let source = std::fs::read_to_string(&script)
             .unwrap()
             .replace(

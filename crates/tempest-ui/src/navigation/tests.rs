@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 fn setup(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, VisualTestContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new(false);
-    let command = fixture
-        .root
-        .join("node_modules/.bin/typescript-language-server");
+    let command = fixture.server.clone();
     let source = std::fs::read_to_string(&command).unwrap().replace(
         "import json, os, sys",
         "import json, os, sys, threading, time\nsend_lock = threading.Lock()",
@@ -539,9 +537,7 @@ fn definition_flushes_origin_command_before_request_and_activation(cx: &mut Test
 fn location_setup(cx: &mut TestAppContext) -> (Fixture, Entity<Foundation>, VisualTestContext) {
     cx.executor().allow_parking();
     let fixture = Fixture::new(false);
-    let command = fixture
-        .root
-        .join("node_modules/.bin/typescript-language-server");
+    let command = fixture.server.clone();
     let source = std::fs::read_to_string(&command).unwrap().replace(
         "import json, os, sys",
         "import json, os, sys, threading, time\nsend_lock = threading.Lock()",

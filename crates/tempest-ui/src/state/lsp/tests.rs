@@ -13,6 +13,34 @@ pub(crate) struct Fixture {
     pub root: PathBuf,
     pub environment: Environment,
     pub log: PathBuf,
+    /// The fake server's script, run by the interpreter; edit this, not the link.
+    pub server: PathBuf,
+}
+// macOS checks every newly written executable before its first run, one file at
+// a time across the system, about 0.4 s each. A fresh server executable per test
+// queued parallel tests behind each other until their readiness waits ran out.
+// Every fixture links this one launcher instead, so only its first run is
+// checked, and the launcher runs the fixture's script through the interpreter.
+fn launcher() -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    static LAUNCHER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    LAUNCHER
+        .get_or_init(|| {
+            const SOURCE: &str =
+                "#!/bin/sh\nexec /usr/bin/python3 \"${PATH%%:*}/fake-server.py\" \"$@\"\n";
+            let path = std::env::temp_dir().join("tempest-fake-server-launcher");
+            let current = std::fs::metadata(&path)
+                .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+                && std::fs::read_to_string(&path).is_ok_and(|text| text == SOURCE);
+            if !current {
+                let partial = path.with_extension(std::process::id().to_string());
+                std::fs::write(&partial, SOURCE).unwrap();
+                std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).unwrap();
+                std::fs::rename(&partial, &path).unwrap();
+            }
+            path
+        })
+        .clone()
 }
 impl Fixture {
     pub fn new(silent: bool) -> Self {
@@ -28,14 +56,12 @@ impl Fixture {
         let script = include_str!("fake-server.py")
             .replace("LOG_PATH", &serde_json::to_string(&log).unwrap())
             .replace("SILENT_MODE", if silent { "True" } else { "False" });
-        for (name, source) in [
-            ("typescript-language-server", script.as_str()),
-            ("node", "#!/bin/sh\nexit 0\n"),
-        ] {
-            let path = bin.join(name);
-            std::fs::write(&path, source).unwrap();
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        let server = bin.join("fake-server.py");
+        std::fs::write(&server, script).unwrap();
+        std::os::unix::fs::symlink(launcher(), bin.join("typescript-language-server")).unwrap();
+        let node = bin.join("node");
+        std::fs::write(&node, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(node, std::fs::Permissions::from_mode(0o755)).unwrap();
         let environment = Environment {
             path: bin.into_os_string(),
             log: Some(temp.path().join("trace.jsonl")),
@@ -47,6 +73,7 @@ impl Fixture {
             root,
             environment,
             log,
+            server,
         }
     }
     pub fn messages(&self) -> Vec<serde_json::Value> {
@@ -329,7 +356,7 @@ fn shutdown_is_bounded_when_a_ready_peer_stops_reading() {
     use std::time::Instant;
     runtime().block_on(async {
         let fixture = Fixture::new(false);
-        let command = fixture.root.join("node_modules/.bin/typescript-language-server");
+        let command = fixture.server.clone();
         let source = std::fs::read_to_string(&command).unwrap().replace(
             "send(dict(id=message['id'], result=dict(capabilities={})))",
             "send(dict(id=message['id'], result=dict(capabilities={})))\n        import time\n        time.sleep(30)"
@@ -364,7 +391,7 @@ fn shutdown_is_bounded_when_a_ready_peer_stops_reading() {
 fn stale_protocol_diagnostics_are_dropped_before_local_version_mapping() {
     runtime().block_on(async {
         let fixture=Fixture::new(false);
-        let command=fixture.root.join("node_modules/.bin/typescript-language-server");
+        let command=fixture.server.clone();
         let source=std::fs::read_to_string(&command).unwrap().replace(
             "send(dict(method='textDocument/publishDiagnostics', params=dict(uri=doc['uri'], version=doc['version'], diagnostics=[diagnostic])))",
             "old=dict(diagnostic, message='stale')\n        send(dict(method='textDocument/publishDiagnostics', params=dict(uri=doc['uri'], version=doc['version']-1, diagnostics=[old])))\n        send(dict(method='textDocument/publishDiagnostics', params=dict(uri=doc['uri'], version=doc['version'], diagnostics=[diagnostic])))"
@@ -387,9 +414,7 @@ fn stale_protocol_diagnostics_are_dropped_before_local_version_mapping() {
 fn request_fixture(capable: bool, response: Option<serde_json::Value>) -> Fixture {
     let mut fixture = Fixture::new(false);
     fixture.environment.log = None;
-    let command = fixture
-        .root
-        .join("node_modules/.bin/typescript-language-server");
+    let command = fixture.server.clone();
     let capabilities = if capable {
         serde_json::json!({"hoverProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]}})
     } else {

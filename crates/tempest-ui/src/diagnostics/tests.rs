@@ -43,9 +43,7 @@ fn framed_diagnostics_reach_the_ui_then_edit_shifts_and_clear_removes_them(
     use std::time::{Duration, Instant};
     cx.executor().allow_parking();
     let fixture = Fixture::new(false);
-    let command = fixture
-        .root
-        .join("node_modules/.bin/typescript-language-server");
+    let command = fixture.server.clone();
     let source = std::fs::read_to_string(&command).unwrap().replace(
         "diagnostics=[diagnostic]",
         "diagnostics=[] if method=='textDocument/didChange' else [diagnostic]",

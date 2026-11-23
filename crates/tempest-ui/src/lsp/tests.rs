@@ -408,9 +408,7 @@ fn quit_save_all_drains_saved_notifications_before_shutdown_and_exit(cx: &mut Te
 fn stopped_server_removes_its_diagnostics(cx: &mut TestAppContext) {
     use tempest_lsp::lifecycle::State;
     let fixture = Fixture::new(false);
-    let script = fixture
-        .root
-        .join("node_modules/.bin/typescript-language-server");
+    let script = fixture.server.clone();
     let source = std::fs::read_to_string(&script)
         .unwrap()
         .replace("if not os.path.exists(marker):", "if True:");
@@ -589,9 +587,7 @@ fn selection_notification_reaches_the_focused_window_once(cx: &mut TestAppContex
 
 fn restart_fixture() -> Fixture {
     let fixture = Fixture::new(false);
-    let command = fixture
-        .root
-        .join("node_modules/.bin/typescript-language-server");
+    let command = fixture.server.clone();
     let source=std::fs::read_to_string(&command).unwrap()
         .replace("import json, os, sys", "import json, os, sys, threading, time\nsend_lock=threading.Lock()")
         .replace("silent = False", "silent = False\nfirst_peer = not os.path.exists(log + '.first-peer')\nif first_peer: open(log + '.first-peer','w').close()")
@@ -764,9 +760,7 @@ fn status_reads_starting_right_after_restart_and_never_the_old_stopped(cx: &mut 
 fn restart_from_the_stopped_state_starts_a_new_server(cx: &mut TestAppContext) {
     let (fixture, owner, mut v) = restart_ready(cx);
     let old_pid = owner.read_with(&v, |view, _| view.language_server_process_id().unwrap());
-    let command = fixture
-        .root
-        .join("node_modules/.bin/typescript-language-server");
+    let command = fixture.server.clone();
     let source = std::fs::read_to_string(&command)
         .unwrap()
         .replace("if not os.path.exists(marker):", "if True:");
