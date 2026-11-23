@@ -366,3 +366,71 @@ fn real_pipeline_survives_a_syntax_error() {
     );
     assert!(result.edit.is_none());
 }
+
+#[test]
+fn failing_last_step_keeps_the_earlier_steps_edit() {
+    let (root, node) = stub_project();
+    stub_tool(root.path(), "eslint", ESLINT_APPEND);
+    stub_tool(root.path(), "prettier", "printf 'boom' >&2; exit 2");
+    let result = run(request(
+        root.path(),
+        Some(node.as_os_str()),
+        "file.js",
+        "seed",
+        &[StepKind::EslintFix, StepKind::Prettier],
+        STUB_TIMEOUT,
+    ));
+    assert_eq!(result.steps[0].outcome, StepOutcome::Changed);
+    assert!(
+        matches!(&result.steps[1].outcome, StepOutcome::Failed { reason } if reason.contains("boom"))
+    );
+    assert_eq!(applied("seed", &result), "seedE");
+}
+
+#[test]
+fn save_cancelled_before_it_starts_spawns_nothing() {
+    let (root, node) = stub_project();
+    stub_tool(root.path(), "eslint", ": > ran; printf '[]'");
+    stub_tool(root.path(), "prettier", ": > ran; /bin/cat");
+    let result = run_on_save(
+        request(
+            root.path(),
+            Some(node.as_os_str()),
+            "file.js",
+            "seed",
+            &[StepKind::EslintFix, StepKind::Prettier],
+            STUB_TIMEOUT,
+        ),
+        &AtomicBool::new(true),
+    );
+    assert!(result.steps.iter().all(|step| matches!(
+        &step.outcome,
+        StepOutcome::Skipped { reason } if reason == "Save was cancelled"
+    )));
+    assert!(!root.path().join("ran").exists());
+    assert!(result.edit.is_none());
+}
+
+#[test]
+fn real_pipeline_formats_when_eslint_has_no_config() {
+    let root = real_tool_project();
+    fs::remove_file(root.path().join("eslint.config.mjs")).unwrap();
+    let text = fs::read_to_string(root.path().join("unformatted.js")).unwrap();
+    let result = run(request(
+        root.path(),
+        None,
+        "unformatted.js",
+        &text,
+        &[StepKind::EslintFix, StepKind::Prettier],
+        REAL_TOOL_TIMEOUT,
+    ));
+    assert!(matches!(
+        &result.steps[0].outcome,
+        StepOutcome::Failed { .. }
+    ));
+    assert_eq!(result.steps[1].outcome, StepOutcome::Changed);
+    assert_eq!(
+        applied(&text, &result),
+        "const answer = { value: 42, items: [1, 2] };\n"
+    );
+}

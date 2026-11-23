@@ -244,3 +244,47 @@ fn pinned_fixture_tools_are_discovered() {
         );
     }
 }
+
+#[test]
+fn file_reached_through_a_symlinked_directory_outside_the_root_is_refused() {
+    let temp = project();
+    let root = temp.path().join("root");
+    let outside = temp.path().join("outside");
+    let node = node_on_path(&root);
+    manifest(&root, PRETTIER);
+    stub_tool(&root, "prettier", "exit 0");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("linked")).unwrap();
+    assert_eq!(
+        discover(
+            Tool::Prettier,
+            &root,
+            &root.join("linked/file.js"),
+            true,
+            Some(node.as_os_str())
+        )
+        .unwrap_err(),
+        Unavailable::OutsideProject
+    );
+}
+
+#[test]
+fn declaration_above_the_project_root_does_not_count() {
+    let temp = project();
+    let root = temp.path().join("root");
+    let node = node_on_path(&root);
+    manifest(temp.path(), PRETTIER);
+    manifest(&root, "{}");
+    stub_tool(&root, "prettier", "exit 0");
+    assert_eq!(
+        discover(
+            Tool::Prettier,
+            &root,
+            &root.join("file.js"),
+            true,
+            Some(node.as_os_str())
+        )
+        .unwrap_err(),
+        Unavailable::NotDeclared
+    );
+}

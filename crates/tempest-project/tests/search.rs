@@ -372,3 +372,131 @@ fn cancelling_from_the_sink_stops_before_all_files_are_reported() {
     assert_eq!(summary.matches, matches);
     assert!(summary.cancelled);
 }
+
+#[test]
+fn nested_gitignore_negation_reincludes_a_file_the_root_ignored() {
+    let dir = TestDirectory::new();
+    write(&dir.0, ".gitignore", "*.gen.ts\nbuild/\n/out.ts\n");
+    write(&dir.0, "src/.gitignore", "!keep.gen.ts\n");
+    for path in [
+        "src/keep.gen.ts",
+        "src/drop.gen.ts",
+        "drop.gen.ts",
+        "build/a.ts",
+        "src/build/b.ts",
+        "out.ts",
+        "src/out.ts",
+    ] {
+        write(&dir.0, path, "needle");
+    }
+    let (events, _) = run(&request(&dir.0, "needle"));
+    assert_eq!(
+        paths(&events),
+        ["src/keep.gen.ts", "src/out.ts"].map(Path::new)
+    );
+}
+
+#[test]
+fn include_naming_a_gitignored_file_does_not_unignore_it() {
+    let dir = TestDirectory::new();
+    write(&dir.0, ".gitignore", "secret.ts\n");
+    write(&dir.0, "secret.ts", "needle");
+    write(&dir.0, "public.ts", "needle");
+    let mut query = request(&dir.0, "needle");
+    query.include = vec!["secret.ts".into(), "public.ts".into()];
+    let (events, _) = run(&query);
+    assert_eq!(paths(&events), [Path::new("public.ts")]);
+}
+
+#[test]
+fn exclude_wins_over_an_include_naming_the_same_file() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "a.ts", "needle");
+    write(&dir.0, "b.ts", "needle");
+    let mut query = request(&dir.0, "needle");
+    query.include.push("*.ts".into());
+    query.exclude.push("a.ts".into());
+    let (events, _) = run(&query);
+    assert_eq!(paths(&events), [Path::new("b.ts")]);
+}
+
+#[test]
+fn whole_word_treats_vietnamese_letters_and_combining_marks_as_word_characters() {
+    let dir = TestDirectory::new();
+    // "ăcat" and "catđ" glue letters to the word; "cafe\u{301}" is "café" in NFD.
+    write(
+        &dir.0,
+        "source.ts",
+        "ăcat catđ (cat) cafe\u{301} cafe việt tiếngviệt\n",
+    );
+    let mut query = request(&dir.0, "cat");
+    query.options.whole_word = true;
+    let (events, _) = run(&query);
+    assert_eq!(
+        events[0]
+            .matches
+            .iter()
+            .map(|m| m.preview[..m.preview_match.start].chars().count())
+            .collect::<Vec<_>>(),
+        [11]
+    );
+    query.pattern = "cafe".into();
+    let (events, _) = run(&query);
+    let [m] = events[0].matches.as_slice() else {
+        panic!("wanted only the precomposed-free 'cafe'")
+    };
+    assert_eq!(&m.preview[m.preview_match.end..][..1], " ");
+    query.pattern = "việt".into();
+    let (events, _) = run(&query);
+    assert_eq!(events[0].matches.len(), 1);
+}
+
+#[test]
+fn cancelling_from_another_thread_returns_promptly() {
+    use std::{
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let dir = TestDirectory::new();
+    // One match per file keeps the total far below the match cap, so only
+    // cancellation can stop the walk early.
+    let text = "filler ".repeat(2000) + "needle\n";
+    for i in 0..1000 {
+        write(&dir.0, &format!("dir-{}/file-{i}.txt", i / 50), &text);
+    }
+    let cancelled = AtomicBool::new(false);
+    let delivered = AtomicUsize::new(0);
+    let (first, wait_first) = mpsc::channel();
+    let first = Mutex::new(Some(first));
+    let (summary, latency) = thread::scope(|scope| {
+        let job = scope.spawn(|| {
+            let summary = search_project(&request(&dir.0, "needle"), &cancelled, &|event| {
+                delivered.fetch_add(1, Ordering::Relaxed);
+                if let Some(first) = first.lock().unwrap().take() {
+                    first.send(()).unwrap();
+                }
+                drop(event);
+            })
+            .unwrap();
+            (summary, Instant::now())
+        });
+        wait_first.recv_timeout(Duration::from_secs(30)).unwrap();
+        let requested = Instant::now();
+        cancelled.store(true, Ordering::Relaxed);
+        let (summary, returned) = job.join().unwrap();
+        (summary, returned.duration_since(requested))
+    });
+    assert!(summary.cancelled);
+    let files = delivered.into_inner();
+    println!("cancel latency: {latency:?}, files reported: {files}/1000");
+    assert!(files < 1000, "all {files} files were reported after cancel");
+    assert!(
+        latency < Duration::from_millis(500),
+        "search took {latency:?} to stop after cancel"
+    );
+}

@@ -189,3 +189,21 @@ fn real_eslint_fix_on_an_ignored_file_has_no_edit_and_is_ignored() {
     assert!(fixed.remaining.diagnostics.is_empty());
     assert!(fixed.remaining.ignored);
 }
+
+#[test]
+fn real_eslint_without_a_config_file_is_a_failure_not_a_clean_report() {
+    let root = real_tool_project();
+    fs::remove_file(root.path().join("eslint.config.mjs")).unwrap();
+    let result = lint(
+        root.path(),
+        "lint.js",
+        "missing()\n",
+        true,
+        None,
+        REAL_TOOL_TIMEOUT,
+    );
+    assert!(
+        matches!(&result, Err(ToolError::Failed { code: Some(2), message }) if message.contains("config")),
+        "{result:?}"
+    );
+}

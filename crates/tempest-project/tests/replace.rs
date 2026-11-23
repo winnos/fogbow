@@ -339,3 +339,57 @@ fn path_escaping_the_root_is_refused() {
     );
     assert_eq!(fs::read_to_string(outside).unwrap(), "needle");
 }
+
+#[test]
+fn regex_capture_swap_across_a_crlf_line_break_keeps_crlf() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("crlf.txt");
+    fs::write(&path, b"head\r\nleft\r\nright\r\ntail\r\n").unwrap();
+    let query = request(&dir.0, r"(?P<a>left)\n(right)", Some("$2\n${a}"), true);
+    let events = preview(&query).unwrap();
+    assert_eq!(
+        events[0].matches[0].replacement.as_deref(),
+        Some("right\nleft")
+    );
+    let results =
+        replace_in_files(&application(&query, vec![selection(&events[0], &[0])])).unwrap();
+    assert_eq!(results[0].outcome, ReplaceOutcome::Applied { count: 1 });
+    assert_eq!(
+        fs::read(path).unwrap(),
+        b"head\r\nright\r\nleft\r\ntail\r\n"
+    );
+}
+
+#[test]
+fn selected_range_that_is_not_a_current_match_is_stale_and_untouched() {
+    let dir = TestDirectory::new();
+    let path = dir.0.join("source.txt");
+    fs::write(&path, "needle needle").unwrap();
+    let query = request(&dir.0, "needle", Some("new"), false);
+    let events = preview(&query).unwrap();
+    let mut shifted = selection(&events[0], &[0, 1]);
+    shifted.ranges[1] = 1..7;
+    let results = replace_in_files(&application(&query, vec![shifted])).unwrap();
+    assert_eq!(results[0].outcome, ReplaceOutcome::Stale);
+    assert_eq!(fs::read_to_string(path).unwrap(), "needle needle");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_directory_escaping_the_root_is_refused() {
+    let dir = TestDirectory::new();
+    let outside = TestDirectory::new();
+    fs::write(dir.0.join("inside.txt"), "needle").unwrap();
+    fs::write(outside.0.join("victim.txt"), "needle").unwrap();
+    let query = request(&dir.0, "needle", Some("new"), false);
+    let events = preview(&query).unwrap();
+    std::os::unix::fs::symlink(&outside.0, dir.0.join("linked")).unwrap();
+    let mut escaping = selection(&events[0], &[0]);
+    escaping.path = "linked/victim.txt".into();
+    let results = replace_in_files(&application(&query, vec![escaping])).unwrap();
+    assert!(matches!(results[0].outcome, ReplaceOutcome::Failed(_)));
+    assert_eq!(
+        fs::read_to_string(outside.0.join("victim.txt")).unwrap(),
+        "needle"
+    );
+}
