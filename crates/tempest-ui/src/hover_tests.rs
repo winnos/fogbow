@@ -1519,3 +1519,36 @@ fn a_server_exit_during_a_hover_request_shows_no_documentation_and_hover_returns
     assert!(h.requests() > crashed);
     h.shutdown();
 }
+#[gpui::test]
+fn a_long_documentation_never_squeezes_the_diagnostic_message(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    let message = "The signature '(backend: SessionBackend, id: string): Promise<Session | undefined>' of 'loadSession' is deprecated, so this message wraps over several lines of the card.";
+    let mut separator_offset = Vec::new();
+    for documentation in ["Documentation".to_owned(), "paragraph\n\n".repeat(100)] {
+        h.owner.update(&mut h.v, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            let mut entry = diagnostic_entry();
+            entry.message = message.into();
+            doc.diagnostics.entries = Arc::new(vec![entry]);
+            cx.notify();
+        });
+        h.v.run_until_parked();
+        let (key, ticket) = h.pending();
+        let model = parse(&documentation);
+        h.owner.update(&mut h.v, |view, cx| {
+            assert!(view.accept_hover_model(key, ticket, model, cx));
+        });
+        h.v.run_until_parked();
+        let card = h.v.debug_bounds("diagnostic-hover").unwrap();
+        let separator = h.v.debug_bounds("hover-section-separator").unwrap();
+        separator_offset.push(separator.top() - card.top());
+    }
+    assert_eq!(
+        separator_offset[0], separator_offset[1],
+        "a scrolling card keeps the full height of its message"
+    );
+    h.shutdown();
+}

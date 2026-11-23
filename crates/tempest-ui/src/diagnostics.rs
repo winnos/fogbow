@@ -246,6 +246,8 @@ impl Foundation {
                     .items_baseline()
                     .min_w(length(s.space.step_0))
                     .min_h(length(s.typography.ui_md.line))
+                    // A scrolling card must not squeeze a message row below its text.
+                    .flex_shrink_0()
                     .when(i > 0, |el| {
                         el.pl(length(s.space.step_3))
                             .text_color(color(a.theme.color.text_secondary))
