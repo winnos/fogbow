@@ -1110,7 +1110,9 @@ async fn run_language(
         &view,
         cx,
         deadline,
-        Foundation::language_server_settled,
+        // The server answers null while its project-load progress is open; the
+        // ready state precedes that progress, so settled alone is not enough.
+        |v| v.language_server_settled() && v.language_server_progress_seen(),
         "NOT RUN: language server did not settle within the scenario limit",
     )
     .await;
@@ -1126,6 +1128,28 @@ async fn run_language(
             v.focus_editor(window, cx);
             v.select_at(call, false, false, cx);
         });
+    })
+    .expect("signature caret");
+    // A window action reaches only the listeners of the last drawn frame.
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if cx
+            .update(|window, cx| {
+                require_foreground(window);
+                window.is_action_available(&tempest_ui::actions::SignatureHelp, cx)
+            })
+            .unwrap_or(false)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            fail("NOT RUN: signature help action was not available within the scenario limit");
+        }
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
         window.dispatch_action(Box::new(tempest_ui::actions::SignatureHelp), cx);
     })
     .expect("signature action");

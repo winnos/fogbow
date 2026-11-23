@@ -170,7 +170,9 @@ invalidate the segment index. Opening a line builds this metadata once; scrollin
 does not rescan its text.
 
 `perf-lsp` opens the pinned `src/compiler/checker.ts` and waits for the server
-settled state. It sends 100 alternating letter/Backspace keys inside a fixed
+settled state after its first work-done progress has ended; the pinned server
+answers signature help with null while that progress is open. Signature help is
+invoked once a drawn frame offers the action. It sends 100 alternating letter/Backspace keys inside a fixed
 `Debug.assert` call after invoking signature help, then 100 Up/Down keys between
 the adjacent `SyntaxKind` and `Diagnostics` identifiers. The first phase rejects
 fewer than 90% popup-visible sampled frames. Each identifier must return at
@@ -789,3 +791,9 @@ excuse. The root's `decisions-reconcile-pr5a.md` assigns diagnosis before CP-5C
 reconciles; its original attempt remains under
 `<plans>/reports/cook-b35-evidence/native-perf/`.
 No additional informational run or readiness fix was included in this record.
+The later diagnosis found two driver defects: the action was dispatched before
+a frame offered it, and the settled state was accepted before the server's
+project-load progress began. With both fixed, the signature phase completes
+natively; the usage phase then timed out under the shared 30 s scenario
+deadline while full answers kept arriving (informational, recorded in the PR-5
+test report).
