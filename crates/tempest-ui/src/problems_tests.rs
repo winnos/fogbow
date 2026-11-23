@@ -771,3 +771,14 @@ fn moving_a_newline_keeps_marks_fresh_with_unchanged_byte_ranges_and_line_count(
     });
     assert!(painted_marks(&mut v, Severity::Error)[0].bounds.origin.y > before);
 }
+#[gpui::test]
+fn f8_advances_after_a_landing_rounded_to_a_grapheme_start(cx: &mut TestAppContext) {
+    let (_t, owner, mut v) = setup(cx, "a👩‍💻z\nnext".as_bytes());
+    receive(&owner, &mut v, &[(0, 5, 0, 8, 1), (1, 0, 1, 1, 1)]);
+    v.simulate_keystrokes("f8");
+    assert_eq!(state(&owner, &v).1.head, 1);
+    v.simulate_keystrokes("f8");
+    assert_eq!(state(&owner, &v).1.head, "a👩‍💻z\n".len());
+    v.simulate_keystrokes("shift-f8");
+    assert_eq!(state(&owner, &v).1.head, 1);
+}

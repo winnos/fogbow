@@ -485,11 +485,7 @@ impl Foundation {
         self.flush_pending_syntax(cx);
         let doc = self.documents.get_mut(id).unwrap();
         let buffer = doc.buffer.as_ref().unwrap();
-        let byte = buffer.utf8_position_to_byte(buffer.byte_to_utf8_position(byte));
-        let mut byte = byte;
-        while !crate::state::input::grapheme_boundary(buffer, byte) {
-            byte -= 1;
-        }
+        let byte = crate::state::input::landing(buffer, byte);
         doc.selections = tempest_text::SelectionSet::caret(byte);
         doc.history.break_group();
         doc.viewport.borrow_mut().reveal_caret = true;

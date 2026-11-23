@@ -356,6 +356,14 @@ fn map_offset(byte: usize, targets: &[(usize, std::ops::Range<usize>)], inserted
     byte.checked_add_signed(delta)
         .expect("mapped selection offset")
 }
+/// The caret position a navigation jump to `byte` lands on: a character, then a grapheme start.
+pub(crate) fn landing(buffer: &tempest_text::Buffer, byte: usize) -> usize {
+    let mut byte = buffer.utf8_position_to_byte(buffer.byte_to_utf8_position(byte));
+    while !grapheme_boundary(buffer, byte) {
+        byte -= 1;
+    }
+    byte
+}
 pub(crate) fn grapheme_boundary(buffer: &tempest_text::Buffer, byte: usize) -> bool {
     use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
     if byte == 0 || byte == buffer.len_bytes() {

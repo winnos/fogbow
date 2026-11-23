@@ -95,28 +95,39 @@ impl Cache {
     }
 }
 
-pub fn step(entries: &[Diagnostic], caret: usize, previous: bool) -> Option<&Diagnostic> {
+/// Steps to the next or previous problem of the highest severity present. Stops are compared
+/// at their `landing` positions, so problems that land on one caret position are one stop.
+pub fn step(
+    entries: &[Diagnostic],
+    caret: usize,
+    previous: bool,
+    landing: impl Fn(usize) -> usize,
+) -> Option<&Diagnostic> {
     let severity = entries.iter().map(|d| d.severity).min()?;
-    let mut stops: Vec<_> = entries.iter().filter(|d| d.severity == severity).collect();
-    stops.sort_by_key(|d| d.range.start);
-    stops.dedup_by_key(|d| d.range.start);
+    let mut stops: Vec<_> = entries
+        .iter()
+        .filter(|d| d.severity == severity)
+        .map(|d| (landing(d.range.start), d))
+        .collect();
+    stops.sort_by_key(|(at, d)| (*at, d.range.start));
+    stops.dedup_by_key(|(at, _)| *at);
     if previous {
         let pivot = stops
             .iter()
-            .find(|d| d.range.contains(&caret))
-            .map_or(caret, |d| d.range.start);
+            .find(|(at, d)| *at == caret || d.range.contains(&caret))
+            .map_or(caret, |(at, _)| *at);
         stops
             .iter()
             .rev()
-            .find(|d| d.range.start < pivot)
+            .find(|(at, _)| *at < pivot)
             .or_else(|| stops.last())
-            .copied()
+            .map(|(_, d)| *d)
     } else {
         stops
             .iter()
-            .find(|d| d.range.start > caret)
+            .find(|(at, _)| *at > caret)
             .or_else(|| stops.first())
-            .copied()
+            .map(|(_, d)| *d)
     }
 }
 
@@ -130,6 +141,9 @@ mod tests {
     };
     use tempest_text::Buffer;
 
+    fn step_at(entries: &[Diagnostic], caret: usize, previous: bool) -> Option<&Diagnostic> {
+        step(entries, caret, previous, |byte| byte)
+    }
     fn entries(rows: &[(usize, usize, u32)]) -> Diagnostics {
         let mut store = Diagnostics::default();
         store.receive(
@@ -158,31 +172,34 @@ mod tests {
     fn next_visits_only_the_highest_severity_present() {
         let store = entries(&[(1, 2, 2), (3, 4, 1), (6, 7, 1), (9, 10, 3)]);
         for (from, to) in [(0, 3), (3, 6), (6, 3)] {
-            assert_eq!(step(&store.entries, from, false).unwrap().range.start, to);
+            assert_eq!(
+                step_at(&store.entries, from, false).unwrap().range.start,
+                to
+            );
         }
     }
     #[test]
     fn next_wraps_to_the_first_problem() {
         let store = entries(&[(2, 3, 1), (6, 7, 1)]);
-        assert_eq!(step(&store.entries, 20, false).unwrap().range.start, 2);
+        assert_eq!(step_at(&store.entries, 20, false).unwrap().range.start, 2);
     }
     #[test]
     fn previous_from_inside_a_problem_goes_to_the_one_before() {
         let store = entries(&[(1, 2, 1), (5, 10, 1), (15, 18, 1)]);
-        assert_eq!(step(&store.entries, 7, true).unwrap().range.start, 1);
-        assert_eq!(step(&store.entries, 1, true).unwrap().range.start, 15);
+        assert_eq!(step_at(&store.entries, 7, true).unwrap().range.start, 1);
+        assert_eq!(step_at(&store.entries, 1, true).unwrap().range.start, 15);
     }
     #[test]
     fn a_file_with_only_warnings_steps_through_warnings() {
         let store = entries(&[(1, 2, 2), (5, 6, 2), (9, 10, 3)]);
-        assert_eq!(step(&store.entries, 1, false).unwrap().range.start, 5);
-        assert_eq!(step(&store.entries, 5, false).unwrap().range.start, 1);
+        assert_eq!(step_at(&store.entries, 1, false).unwrap().range.start, 5);
+        assert_eq!(step_at(&store.entries, 5, false).unwrap().range.start, 1);
     }
     #[test]
     fn two_problems_at_one_start_are_one_stop() {
         let store = entries(&[(1, 2, 1), (1, 3, 1), (5, 6, 1)]);
-        assert_eq!(step(&store.entries, 1, false).unwrap().range.start, 5);
-        assert_eq!(step(&store.entries, 5, true).unwrap().range.start, 1);
+        assert_eq!(step_at(&store.entries, 1, false).unwrap().range.start, 5);
+        assert_eq!(step_at(&store.entries, 5, true).unwrap().range.start, 1);
     }
     #[test]
     fn the_order_is_the_derived_severity_order() {
@@ -194,7 +211,7 @@ mod tests {
                 .collect();
             let store = entries(&rows);
             assert_eq!(
-                step(&store.entries, 0, false).unwrap().severity,
+                step_at(&store.entries, 0, false).unwrap().severity,
                 values
                     .into_iter()
                     .map(|s| Severity::from_protocol(Some(s)))

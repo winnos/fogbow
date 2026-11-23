@@ -135,10 +135,14 @@ impl Foundation {
         }
         self.flush_pending_command(cx);
         let doc = self.documents.active().unwrap();
+        let Some(buffer) = doc.buffer.as_ref() else {
+            return false;
+        };
         let Some(diagnostic) = problems::step(
             &doc.diagnostics.entries,
             doc.selections.selections[0].head,
             previous,
+            |byte| crate::state::input::landing(buffer, byte),
         )
         .cloned() else {
             return false;
