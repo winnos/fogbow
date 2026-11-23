@@ -140,6 +140,7 @@ fn restricts_ancestor_worktree_status_to_the_opened_folder() {
     fs::write(project.join("inside"), "inside\n").unwrap();
     fs::write(fixture.root.join("outside"), "outside\n").unwrap();
 
+    fixture.trust(&fixture.root);
     let repo = fixture.open(&project);
     assert_eq!(repo.worktree(), fixture.root);
     assert_eq!(

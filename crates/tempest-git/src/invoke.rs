@@ -49,6 +49,7 @@ impl Mode {
 pub(crate) struct Git {
     pub program: PathBuf,
     pub cwd: PathBuf,
+    pub worktree: PathBuf,
     pub project_root: PathBuf,
     pub trust_directory: PathBuf,
     pub path_env: OsString,
@@ -85,8 +86,14 @@ impl Git {
     ) -> Result<Collected, GitError> {
         let spec = self.spec(args, mode);
         let (default_timeout, termination) = mode.policy();
-        if !TrustStore::load(&self.trust_directory).is_trusted(&self.project_root) {
+        let trust = TrustStore::load(&self.trust_directory);
+        if !trust.is_trusted(&self.project_root) {
             return Err(GitError::Untrusted);
+        }
+        for root in [&self.cwd, &self.worktree] {
+            if !trust.is_trusted(root) {
+                return Err(GitError::UntrustedWorktree(root.clone()));
+            }
         }
         let output = collect(
             &spec,

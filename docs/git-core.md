@@ -4,9 +4,9 @@
 
 ## Opening and trust
 
-Call `discover(path)` to find the nearest worktree marker without starting Git. `Repository::open` requires an approved project and validates the canonical worktree and Git directory against Git's own output. The worktree can equal or enclose the opened project. A repository nested below it is rejected. The future trust prompt must show the enclosing path from `worktree()` when it differs from the opened folder, because the enclosing repository's configuration and hooks apply. [Discovery](../crates/tempest-git/src/discover.rs) · [Repository validation](../crates/tempest-git/src/repo.rs)
+Call `discover(path)` to find the nearest worktree marker without starting Git. `Repository::open` requires an approved project and validates the canonical worktree and Git directory against Git's own output. The worktree can equal or enclose the opened project. A repository nested below it is rejected. The discovered worktree must be approved before the first Git spawn. The top level reported by Git must also be approved. `GitError::UntrustedWorktree` gives the path to show in the trust prompt. [Discovery](../crates/tempest-git/src/discover.rs) · [Repository validation](../crates/tempest-git/src/repo.rs)
 
-Every Git spawn reloads the persisted project trust approval. Git ownership failures surface as `GitError::UnsafeDirectory`. Tempest preserves Git's `safe.directory` checks. [Invocation](../crates/tempest-git/src/invoke.rs)
+Every Git spawn reloads the persisted project and worktree approvals. Git ownership failures surface as `GitError::UnsafeDirectory`. Tempest preserves Git's `safe.directory` checks. [Invocation](../crates/tempest-git/src/invoke.rs)
 
 - Git receives literal pathspecs, the supplied `PATH`, the C locale, disabled terminal prompts, and `cat` as its pager.
 - Inherited `GIT_*` variables are removed except `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM` and the `GIT_AUTHOR_*` and `GIT_COMMITTER_*` families.

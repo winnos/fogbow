@@ -31,6 +31,7 @@ use tempest_process::ProcessError;
 #[derive(Debug)]
 pub enum GitError {
     Untrusted,
+    UntrustedWorktree(PathBuf),
     GitNotFound,
     UnsafeDirectory,
     OutsideProject,
@@ -46,6 +47,9 @@ impl fmt::Display for GitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Untrusted => f.write_str("The project is not trusted"),
+            Self::UntrustedWorktree(root) => {
+                write!(f, "The worktree is not trusted: {}", root.display())
+            }
             Self::GitNotFound => f.write_str("Git was not found on PATH"),
             Self::UnsafeDirectory => f.write_str("Git rejected the repository's ownership"),
             Self::OutsideProject => f.write_str("The repository does not contain the project"),

@@ -56,12 +56,43 @@ fn opens_a_worktree_path_with_an_embedded_newline() {
 }
 
 #[test]
+fn rejects_an_untrusted_enclosing_worktree_before_starting_git() {
+    let fixture = Fixture::new();
+    let project = fixture.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let result = Repository::open(
+        discover(&project).unwrap(),
+        &project,
+        &fixture.trust(&project),
+        &fixture.path_env,
+    );
+    assert!(
+        !fixture.marker.exists(),
+        "started Git in an untrusted worktree"
+    );
+    assert!(matches!(result, Err(GitError::UntrustedWorktree(root)) if root == fixture.root));
+}
+
+#[test]
 fn uses_the_worktree_reported_by_git() {
     let fixture = Fixture::new();
     let enclosing = fixture.root.parent().unwrap();
     fixture.git(&["config", "core.worktree", "../.."]);
+    let result = Repository::open(
+        discover(&fixture.root).unwrap(),
+        &fixture.root,
+        &fixture.trust(&fixture.root),
+        &fixture.path_env,
+    );
+    assert!(matches!(result, Err(GitError::UntrustedWorktree(root)) if root == enclosing));
+    fixture.trust(enclosing);
     let repo = fixture.open(&fixture.root);
     assert_eq!(repo.worktree(), enclosing);
+    fs::remove_file(&fixture.marker).unwrap();
+    fs::write(fixture.settings.join("trust.json"), b"[]").unwrap();
+    fixture.trust(&fixture.root);
+    assert!(matches!(repo.status(), Err(GitError::UntrustedWorktree(root)) if root == enclosing));
+    assert!(!fixture.marker.exists());
 }
 
 #[test]
@@ -79,6 +110,7 @@ fn revoking_trust_stops_an_open_repository_from_spawning_git() {
 fn rejects_a_nested_repository_below_the_project_root() {
     let fixture = Fixture::new();
     let enclosing = fixture.root.parent().unwrap();
+    fixture.trust(&fixture.root);
     assert!(matches!(
         Repository::open(
             discover(&fixture.root).unwrap(),

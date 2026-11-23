@@ -58,6 +58,7 @@ fn explicit_filter_and_ancestor_scope_select_the_right_files() {
         fs::write(fixture.root.join(file), "working\n").unwrap();
     }
 
+    fixture.trust(&fixture.root);
     let repo = fixture.open(&project);
     for target in [WorktreeVsIndex, IndexVsHead, WorktreeVsHead] {
         let diffs = repo.diff(target, None).unwrap();

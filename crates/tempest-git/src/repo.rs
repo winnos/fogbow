@@ -51,9 +51,13 @@ impl Repository {
         if !project_root.starts_with(&cwd) && !cwd.starts_with(&project_root) {
             return Err(GitError::OutsideProject);
         }
+        if !trust.is_trusted(&cwd) {
+            return Err(GitError::UntrustedWorktree(cwd));
+        }
         let program = find_executable(OsStr::new("git"), path_env).ok_or(GitError::GitNotFound)?;
-        let git = Git {
+        let mut git = Git {
             program,
+            worktree: cwd.clone(),
             cwd,
             project_root,
             trust_directory: canonicalize(trust.directory())?,
@@ -71,6 +75,10 @@ impl Repository {
         if !git.project_root.starts_with(&worktree) {
             return Err(GitError::OutsideProject);
         }
+        if !TrustStore::load(trust.directory()).is_trusted(&worktree) {
+            return Err(GitError::UntrustedWorktree(worktree));
+        }
+        git.worktree = worktree.clone();
         Ok(Self { git, worktree })
     }
 
