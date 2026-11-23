@@ -6,7 +6,7 @@ use std::{
 
 /// Stage beside the destination so publication is a single filesystem rename.
 /// Resolve symlinks before replacing, preserving the link and updating its target.
-pub(crate) fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let destination = match path.canonicalize() {
         Ok(path) => path,
         Err(error) if error.kind() == io::ErrorKind::NotFound => path.to_owned(),

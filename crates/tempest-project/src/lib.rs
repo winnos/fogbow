@@ -1,6 +1,6 @@
 //! Filesystem services that can run on a background executor.
 
-mod atomic;
+pub mod atomic;
 mod directory;
 pub mod editorconfig;
 pub mod jsonc;
