@@ -112,8 +112,16 @@ mod tests {
     fn stub(root: &Path, script: &str) -> ResolvedTool {
         let cwd = root.canonicalize().unwrap();
         let bin = cwd.join("test-tool");
-        fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::write(
+            &bin,
+            format!("#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\n{script}\n"),
+        )
+        .unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        // A newly written executable can take seconds to start under load on
+        // macOS, so pay that cost here rather than inside a test deadline.
+        let warm = std::process::Command::new(&bin).arg("--warm").status();
+        assert!(warm.unwrap().success());
         ResolvedTool {
             bin,
             cwd,
