@@ -657,3 +657,135 @@ required 100 Hz main display is unavailable. Physical-key p95 and Gõ Nhanh /
 Telex behavior remain **pending-user**. The six input checks that gate PR-5
 and the remaining CP-4B visual/live checks are in
 [the PR-4 visual record](visual-review.md#pr-4-find-and-replace-review--2026-11-22).
+
+## PR-5 record — 2026-11-23, formal batches NOT RUN
+
+The required **DELL P2425H main at 100 Hz is unavailable**. Actual main display:
+**GIGABYTE G24F, 1920×1080 at 60 Hz**; the other attached display is DELL
+P2419H at 60 Hz. Native screenshot logs report scale 1×. The controlled
+protocol above cannot be met on this display, so **no formal native performance
+batch was launched**. All slots below are `NOT RUN` for that reason, as allowed
+by the accepted evidence plan. Manual performance remains deferred to the user's
+final M2 review under the standing autonomous-checkpoint directive.
+
+Release code source: `66f5a95`. Frozen `target/release/tempest` SHA-256, recorded
+before the first native capture and rechecked afterward and at each perf slot:
+`b2a33188ccea4735740744003e2e061f38bc9c9b02ea801d5404a43f212d00f3`.
+Documentation-only commits do not change this binary. No frozen binary under
+the reports directory was touched, and native scripts built no application.
+The large fixture is clean at the unchanged approved pin
+`c63de15a992d37f0d6cec03ac7631872838602cb`.
+
+| Formal batch | Required command | Preflight load1 | Status / reason |
+|---|---|---:|---|
+| pr5-a | `scripts/perf.sh pr5-a` | 33.58 | NOT RUN — required 100 Hz main display unavailable; not launched |
+| pr5-b | `scripts/perf.sh pr5-b` | 33.58 | NOT RUN — required 100 Hz main display unavailable; not launched |
+| pr5-c | `scripts/perf.sh pr5-c` | 33.58 | NOT RUN — required 100 Hz main display unavailable; not launched |
+
+These are three preflight snapshots, not attempted-batch measurements. UTC times,
+load1, HID idle (8370.23–8371.31 seconds), source HEAD, fixture pin/cleanliness
+and binary SHA-256 are retained in `formal-perf-preflight.json` under
+`<plans>/reports/cook-b37-evidence/`, with the display
+inventory and thermal snapshot. Idle eligibility does not supply the required
+display. No timing sample or comparator table exists for an unlaunched slot;
+no six-table failure or re-run decision can be inferred. The one complete
+three-batch re-run allowance remains unused.
+
+### PR-5 formal measurement slots
+
+Every `NOT RUN` cell has the display-unavailability reason above. These are the
+unchanged rows of `scripts/perf-targets.txt`; absence of a reading establishes
+neither a pass nor a regression.
+
+| Metric | Limit / role | pr5-a | pr5-b | pr5-c |
+|---|---|---|---|---|
+| folder_interactive | 400 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_over_sample | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_listings_before_interactive | 1 count | NOT RUN | NOT RUN | NOT RUN |
+| huge_directory_expand | 250 ms | NOT RUN | NOT RUN | NOT RUN |
+| input_frame_max | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_open | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| minified_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| huge_open | 800 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_coloured | 3000 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_coloured | 10000 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_max | 20 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_ticks_missed | 1 percent | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident | 300 MB | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident_over_sample | 30 MB | NOT RUN | NOT RUN | NOT RUN |
+| source_tabs_resident | 700 MB | NOT RUN | NOT RUN | NOT RUN |
+| performance_tabs_resident | 1200 MB | NOT RUN | NOT RUN | NOT RUN |
+| closed_tabs_resident_over_idle | 100 MB | NOT RUN | NOT RUN | NOT RUN |
+| tsserver_memory_default | 4096 MB | NOT RUN | NOT RUN | NOT RUN |
+| keystroke_submitted_p95 | 10 ms; physical-key evidence separate | NOT RUN | NOT RUN | NOT RUN |
+| palette_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_results_p95 | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| multi_caret_keystroke_p95 | 10 ms; 100 live carets | NOT RUN | NOT RUN | NOT RUN |
+| find_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| find_results_p95 | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| signature_keystroke_p95 | 10 ms; signature visible on at least 90% of sampled frames | NOT RUN | NOT RUN | NOT RUN |
+| usage_keystroke_p95 | 10 ms; alternating identifiers, at least 1000 ranges each, requests at least keys | NOT RUN | NOT RUN | NOT RUN |
+| symbol_keystroke_p95 | 10 ms; key to workspace-query submission | NOT RUN | NOT RUN | NOT RUN |
+| structure_results_p95 | 150 ms; key to filtered results, nonzero symbol count | NOT RUN | NOT RUN | NOT RUN |
+
+The four new language-feature rows must meet their limits in **3/3** completed
+batches on one frozen binary. Each phase needs at least 100 separate samples;
+structure queries stay nonempty and changed. Usage sampling alternates between
+two identifiers, never inside the other one's marks, waits for fresh mark paint
+and exercises the request path on every key. Signature's popup-visible count,
+usage range/request counts and structure's symbol count must be retained, so a
+silent feature cannot pass. The retained-mark phase is separate and informational.
+
+The three picker rows, 100-caret row and two find rows must still meet their
+approved limits. A previously met 3/3 row must not miss in at least two current
+batches. The existing M1 misses (`input_frame_max`, all three scroll rows and
+`closed_tabs_resident_over_idle`) remain reported without inventing a new
+no-regression failure. Scrollbar/widget operation-count tests do not replace
+the native scroll readings. None of these acceptance/no-regression decisions
+is evaluated here. Preserve every attempt; after the single allowed complete
+three-batch re-run, a remaining gated failure stops acceptance and all six
+comparator tables must be handed back. Targets and fixture pins do not change.
+
+### PR-5 informational measurement slots
+
+All contract AL readings are absent for the same display reason. The three
+hover readings require the faithful 200-point pointer path and its frames;
+there was no attempt to drive it here. Server response time is informational.
+
+| Metric | Report threshold / role | pr5-a | pr5-b | pr5-c |
+|---|---|---|---|---|
+| hover_show_ms | Report above 16 ms; answer received to card paint | NOT RUN | NOT RUN | NOT RUN |
+| hover_show_large_ms | Report above 16 ms; fixed 100000-byte markdown answer through arrange/adoption path | NOT RUN | NOT RUN | NOT RUN |
+| signature_show_ms | Report above 16 ms; answer received to panel paint | NOT RUN | NOT RUN | NOT RUN |
+| usage_apply_ms | Report above 16 ms; answer received to marks paint | NOT RUN | NOT RUN | NOT RUN |
+| usage_response_ms | Report above 500 ms; request to answer, never gated | NOT RUN | NOT RUN | NOT RUN |
+| structure_open_ms | Report above 1000 ms; action to list shown on checker.ts | NOT RUN | NOT RUN | NOT RUN |
+| workspace_symbol_results_p95 | Report above 1000 ms; key to results applied | NOT RUN | NOT RUN | NOT RUN |
+| hover_sweep_frame_max | Report above 16 ms; faithful sweep across 200 text points | NOT RUN | NOT RUN | NOT RUN |
+| usage_kept_keystroke_p95 | Informational; at least 100 Left/Right keys inside a kept mark, no requests | NOT RUN | NOT RUN | NOT RUN |
+
+Earlier informational caret/find/replace readings are also NOT RUN for these
+three unlaunched slots, including the existing 50 ms capped-caret, 10 ms
+find-open-editor, 500 ms huge-find and 250 ms synchronous-find/replace report
+thresholds. No apply/undo time, match/sample/range/request count or server CPU
+sample is inferred.
+
+### Report to the user
+
+The **16 ms, 500 ms and 1000 ms informational comparisons are NOT RUN**;
+there is no measured exceedance or pass. Formal acceptance of all four new
+rows, continued picker/multi-caret/find acceptance and no-regression remain
+unevaluated until the controlled three-batch set can run. Physical-key p95,
+Gõ Nhanh / Telex input and manual look approval remain **pending-user** in
+[the PR-5 visual record](visual-review.md#pr-5-language-features-review--2026-11-23).
+
+Separately, the earlier informational native `perf-lsp` attempt stopped in the
+signature phase with `signature server did not settle within the scenario limit`.
+That is an unresolved diagnostic finding, not a valid timing or a display-only
+excuse. The root's `decisions-reconcile-pr5a.md` assigns diagnosis before CP-5C
+reconciles; its original attempt remains under
+`<plans>/reports/cook-b35-evidence/native-perf/`.
+No additional informational run or readiness fix was included in this record.
