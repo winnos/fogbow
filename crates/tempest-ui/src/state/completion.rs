@@ -293,6 +293,15 @@ pub struct List {
     pub resolve: HashMap<u32, ResolveState>,
 }
 impl List {
+    pub fn ranking(&self) -> Ranking {
+        Ranking {
+            id: self.id,
+            query_revision: self.query_revision,
+            query: self.query.clone(),
+            payload: self.payload.clone(),
+            prepared: self.prepared.clone(),
+        }
+    }
     /// Run this preparation, and rank(), on the caller's background executor.
     pub fn prepare(id: u64, request: &Requesting, answer: CompletionAnswer) -> Self {
         #[cfg(test)]
@@ -340,6 +349,30 @@ impl List {
         true
     }
     pub fn rank(&self, cancelled: impl Fn() -> bool) -> Option<RankedView> {
+        self.ranking().run(cancelled)
+    }
+    pub fn apply_ranked(&mut self, ranked: RankedView) -> bool {
+        if ranked.list != self.id || ranked.revision != self.query_revision {
+            return false;
+        }
+        self.selected = ranked
+            .rows
+            .iter()
+            .position(|row| self.payload[row.item as usize].preselect)
+            .unwrap_or(0);
+        self.view = ranked.rows;
+        true
+    }
+}
+pub struct Ranking {
+    id: u64,
+    query_revision: u64,
+    query: String,
+    payload: Arc<[ItemPayload]>,
+    prepared: Arc<Vec<PreparedCandidate>>,
+}
+impl Ranking {
+    pub fn run(self, cancelled: impl Fn() -> bool) -> Option<RankedView> {
         let mut matches = fuzzy::rank_cancellable(&self.query, &self.prepared, &cancelled)?;
         matches.sort_by(|a, b| {
             b.matched
@@ -378,18 +411,6 @@ impl List {
             rows,
         })
     }
-    pub fn apply_ranked(&mut self, ranked: RankedView) -> bool {
-        if ranked.list != self.id || ranked.revision != self.query_revision {
-            return false;
-        }
-        self.selected = ranked
-            .rows
-            .iter()
-            .position(|row| self.payload[row.item as usize].preselect)
-            .unwrap_or(0);
-        self.view = ranked.rows;
-        true
-    }
 }
 #[derive(Default)]
 pub struct Completion {
@@ -405,6 +426,40 @@ pub struct Completion {
     pub next_accept: u64,
 }
 impl Completion {
+    pub fn note(
+        &mut self,
+        document: DocumentId,
+        selections: &tempest_text::SelectionSet,
+        buffer: Option<&Buffer>,
+    ) {
+        #[cfg(test)]
+        NOTE_CALLS.with(|count| count.set(count.get() + 1));
+        self.note = (|| {
+            let buffer = buffer?;
+            let caret = selections.selections[0].head;
+            let start =
+                move_selection(buffer, Selection::caret(caret), Movement::Left, false, None)
+                    .ok()?
+                    .selection
+                    .head;
+            let last = buffer
+                .slice(start..caret)
+                .ok()?
+                .to_string()
+                .chars()
+                .next()?;
+            Some(Note {
+                document,
+                version: self.log.version,
+                caret,
+                last,
+            })
+        })();
+    }
+    pub fn clear_note(&mut self) {
+        self.note = None;
+        self.armed = None;
+    }
     pub fn next_list_id(&mut self) -> u64 {
         self.next_list = self.next_list.wrapping_add(1);
         self.next_list
@@ -506,6 +561,10 @@ impl Completion {
             });
         }
     }
+}
+#[cfg(test)]
+thread_local! {
+    pub(crate) static NOTE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 impl super::documents::Document {
     pub fn hold_pending_accept(

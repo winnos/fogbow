@@ -58,6 +58,8 @@ macro_rules! settings_schema {
 }
 
 settings_schema! {
+    completion_auto: bool, "editor.completion.auto", Boolean, true, None, "Show completions automatically while typing an identifier or after a trigger character.";
+    completion_delay: u32, "editor.completion.delay", Integer, 50, Some((0.0, 1000.0)), "Milliseconds of idle typing before automatic completions are requested. Trigger characters ignore it.";
     usage_highlight: bool, "editor.usageHighlight", Boolean, true, None, "Highlight the usages of the symbol under the caret.";
     parameter_hints: bool, "editor.parameterHints.enabled", Boolean, true, None, "Show signature help automatically while typing a call.";
     hover_enabled: bool, "editor.hover.enabled", Boolean, true, None, "Show documentation when the pointer rests on a symbol.";
@@ -262,6 +264,8 @@ mod tests {
     #[test]
     fn every_key_has_a_default_and_a_description() {
         let expected = [
+            "editor.completion.auto",
+            "editor.completion.delay",
             "editor.usageHighlight",
             "editor.hover.enabled",
             "editor.parameterHints.enabled",

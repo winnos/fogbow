@@ -1,6 +1,9 @@
 pub mod actions;
 pub mod anchored;
 pub mod assets;
+mod completion;
+#[cfg(test)]
+mod completion_tests;
 pub mod foundation;
 mod language;
 pub mod specimen;

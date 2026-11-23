@@ -37,6 +37,8 @@ use their defaults. For example:
 
 | Setting | Default | Allowed values |
 |---|---|---|
+| `editor.completion.auto` | `true` | Boolean; show completions automatically while typing an identifier or after a trigger character |
+| `editor.completion.delay` | `50` | Integer from 0 through 1000; milliseconds of idle typing before automatic completions are requested; trigger characters ignore it |
 | `editor.usageHighlight` | `true` | Boolean; highlight the usages of the symbol under the caret |
 | `editor.parameterHints.enabled` | `true` | Boolean; show signature help automatically while typing a call |
 | `editor.hover.enabled` | `true` | Boolean; show documentation when the pointer rests on a symbol |

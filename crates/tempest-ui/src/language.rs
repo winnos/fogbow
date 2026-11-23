@@ -63,6 +63,7 @@ impl Foundation {
         self.diagnostic_hover.hide();
         self.stop_hover_documentation();
         self.close_signature();
+        self.close_completion();
         self.stop_usages();
         self.lsp_status = Default::default();
         self.lsp_attached.clear();
@@ -88,6 +89,7 @@ impl Foundation {
     pub(crate) fn sync_language_features(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_hover(window, cx);
         self.sync_signature(window, cx);
+        self.sync_completion(window, cx);
         self.sync_usages(cx);
         self.sync_symbols(window, cx);
     }

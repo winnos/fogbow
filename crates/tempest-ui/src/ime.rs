@@ -128,6 +128,7 @@ impl Foundation {
             {
                 let transaction = composition
                     .committed_transaction(doc.buffer.as_ref().expect("composition buffer"), false);
+                doc.completion.clear_note();
                 changed = doc
                     .apply(&transaction, EditKind::Isolated, now)
                     .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
@@ -370,6 +371,8 @@ impl EntityInputHandler for Foundation {
                 .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
             if changed {
                 self.signature.note(text, doc.selections.selections[0].head);
+                doc.completion
+                    .note(doc.id, &doc.selections, doc.buffer.as_ref());
             }
             doc.pairs.inserted(&doc.selections, added);
             doc.viewport.borrow_mut().reveal_caret = true;

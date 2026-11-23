@@ -1,0 +1,893 @@
+//! Completion tests use a framed session and the registered platform input path.
+use crate::{
+    foundation::Foundation,
+    state::{
+        completion::{self, List},
+        lsp::tests::{Fixture, runtime},
+        theme::Appearance,
+    },
+    theme_adapter::ThemeAdapter,
+};
+use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
+use std::time::Duration;
+
+struct Harness {
+    fixture: Fixture,
+    owner: Entity<Foundation>,
+    v: VisualTestContext,
+}
+impl Harness {
+    fn new(cx: &mut TestAppContext, text: &str, capability: bool) -> Self {
+        cx.executor().allow_parking();
+        let fixture = Fixture::new(false);
+        let source = std::fs::read_to_string(&fixture.server).unwrap()
+            .replace("import json, os, sys", "import json, os, sys, threading, time\nlock = threading.Lock()")
+            .replace("def send(value):", "def unlocked_send(value):")
+            .replacen("while True:", "def send(value):\n    with lock: unlocked_send(value)\n\ndef respond(message, result, mode):\n    if mode == 'hold':\n        open(log + '.held-' + str(message['id']), 'w').close()\n        while not os.path.exists(log + '.release'): time.sleep(0.002)\n    if mode == 'error': send(dict(id=message['id'],error=dict(code=-32603,message='failure')))\n    elif mode != 'timeout': send(dict(id=message['id'],result=result))\n\nwhile True:", 1)
+            .replace("capabilities={}", if capability { "capabilities={'completionProvider':dict(triggerCharacters=['.'], resolveProvider=True)}" } else { "capabilities={}" })
+            .replace("    if method == 'shutdown':", r#"    if method in ('textDocument/completion', 'completionItem/resolve'):
+        resolving = method == 'completionItem/resolve'
+        suffix = '.resolve' if resolving else '.answer'
+        modefile = log + ('.resolve-mode' if resolving else '.mode')
+        mode = open(modefile).read() if os.path.exists(modefile) else 'normal'
+        if resolving:
+            result = dict(message['params'], detail='resolved detail', documentation='resolved documentation')
+            if os.path.exists(log + suffix): result.update(json.load(open(log + suffix)))
+        else:
+            result = json.load(open(log + suffix))
+        threading.Thread(target=respond, args=(message, result, mode), daemon=True).start()
+    if method == 'shutdown':"#);
+        std::fs::write(&fixture.server, source).unwrap();
+        std::fs::write(
+            fixture.log.with_extension("jsonl.answer"),
+            serde_json::json!({"isIncomplete": false, "items": [
+                {"label":"alpha"}, {"label":"alpine"}, {"label":"beta"}, {"label":"$value"},
+                {"label":"tiếng"}, {"label":"ê"}, {"label":"ế"}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let path = fixture.root.join("a.ts");
+        std::fs::write(&path, text).unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+            app.bind_keys(crate::actions::key_bindings(app));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.lsp_environment = fixture.environment.clone();
+            view.open_project(fixture.root.clone(), cx);
+            view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
+            view.open_document(path, cx);
+            view.focus_editor(window, cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        let mut h = Self {
+            fixture,
+            owner,
+            v: VisualTestContext::from_window(window.into(), cx),
+        };
+        h.until(|v| v.trust_dialog_visible());
+        h.owner
+            .update(&mut h.v, |v, cx| v.answer_folder_trust(true, cx));
+        h.until(|v| {
+            v.language_server_ready()
+                && v.documents
+                    .active()
+                    .is_some_and(|d| !d.diagnostics.entries.is_empty())
+        });
+        h.v.update(|w, _| w.activate_window());
+        h.v.run_until_parked();
+        h
+    }
+    #[track_caller]
+    fn until(&mut self, ready: impl Fn(&Foundation) -> bool) {
+        // This polls external process readiness, never a latency acceptance bound.
+        for _ in 0..8000 {
+            self.v.run_until_parked();
+            if self.owner.read_with(&self.v, |v, _| ready(v)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!(
+            "completion session did not settle: {:?}",
+            self.owner
+                .read_with(&self.v, |v, _| v.documents.active().map(|d| (
+                    d.buffer.as_ref().map(|b| b.serialize()),
+                    d.version,
+                    d.selections.clone(),
+                    d.completion.armed.clone(),
+                    d.completion.requesting.clone(),
+                    d.completion
+                        .showing
+                        .as_ref()
+                        .map(|l| (l.id, l.query.clone(), l.view.clone()))
+                )))
+        );
+    }
+    fn frame(&mut self) {
+        self.v.update(|w, app| {
+            self.owner.update(app, |v, cx| {
+                v.sync_completion(w, cx);
+                cx.notify();
+            })
+        });
+        self.v.run_until_parked();
+    }
+    fn advance(&mut self, ms: u64) {
+        self.v.executor().advance_clock(Duration::from_millis(ms));
+        self.frame();
+    }
+    fn caret(&mut self, byte: usize) {
+        self.owner
+            .update(&mut self.v, |v, cx| v.select_at(byte, false, false, cx));
+        self.frame();
+    }
+    fn text(&self) -> String {
+        self.owner.read_with(&self.v, |v, _| {
+            v.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize()
+        })
+    }
+    fn count(&self, method: &str) -> usize {
+        self.fixture
+            .messages()
+            .iter()
+            .filter(|m| m["method"] == method)
+            .count()
+    }
+    fn requests(&self) -> usize {
+        self.count("textDocument/completion")
+    }
+    fn list(&self) -> Option<List> {
+        self.owner.read_with(&self.v, |v, _| {
+            v.documents.active().unwrap().completion.showing.clone()
+        })
+    }
+    fn shown(&self) -> bool {
+        self.list().is_some()
+    }
+    fn ready(&mut self) {
+        self.until(|v| {
+            v.documents
+                .active()
+                .unwrap()
+                .completion
+                .showing
+                .as_ref()
+                .is_some_and(|l| !l.view.is_empty())
+        });
+    }
+    fn open(&mut self) {
+        self.owner
+            .update(&mut self.v, |v, cx| assert!(v.trigger_completion(cx)));
+        self.ready();
+    }
+    fn mode(&self, mode: &str) {
+        std::fs::write(self.fixture.log.with_extension("jsonl.mode"), mode).unwrap();
+    }
+    fn answer(&self, incomplete: bool, labels: &[&str]) {
+        let items: Vec<_> = labels
+            .iter()
+            .map(|label| serde_json::json!({"label":label}))
+            .collect();
+        std::fs::write(
+            self.fixture.log.with_extension("jsonl.answer"),
+            serde_json::json!({"isIncomplete":incomplete,"items":items}).to_string(),
+        )
+        .unwrap();
+    }
+    fn compose(&mut self, text: &str) {
+        self.v.update(|w, app| {
+            self.owner.update(app, |v, cx| {
+                v.replace_and_mark_text_in_range(None, text, None, w, cx)
+            })
+        });
+        self.frame();
+    }
+    fn pending(&mut self) {
+        self.owner.update(&mut self.v, |v, _| {
+            v.documents
+                .get_mut(v.documents.active.unwrap())
+                .unwrap()
+                .syntax
+                .pending_command = Some(crate::state::syntax::PendingCommand {
+                id: crate::state::syntax::SyntaxCommand::MoveToMatchingBracket,
+                version: v.documents.active().unwrap().version,
+                deadline: Duration::from_secs(1000),
+            });
+        });
+    }
+    fn shutdown(&mut self) {
+        if let Some(session) = self
+            .owner
+            .update(&mut self.v, |v, _| v.take_language_server_for_shutdown())
+        {
+            runtime().block_on(session.shutdown());
+        }
+        self.v.run_until_parked();
+    }
+    fn no_request(&self) {
+        assert_eq!(self.requests(), 0);
+        self.owner.read_with(&self.v, |v, _| {
+            assert!(
+                v.documents
+                    .active()
+                    .unwrap()
+                    .completion
+                    .requesting
+                    .is_none()
+            )
+        });
+    }
+}
+
+#[gpui::test]
+fn typing_an_identifier_requests_after_the_delay(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("a");
+    assert_eq!(h.text(), "a");
+    h.advance(49);
+    h.no_request();
+    h.advance(1);
+    h.ready();
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn a_trigger_character_requests_at_once(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "obj", true);
+    h.caret(3);
+    h.v.simulate_input(".");
+    h.ready();
+    assert_eq!(h.requests(), 1);
+    let request = h
+        .fixture
+        .messages()
+        .into_iter()
+        .find(|m| m["method"] == "textDocument/completion")
+        .unwrap();
+    assert_eq!(request["params"]["context"]["triggerCharacter"], ".");
+    assert_eq!(h.list().unwrap().word_start, 4);
+    h.shutdown();
+}
+#[gpui::test]
+fn auto_off_stops_identifier_and_trigger_requests_but_not_the_action(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.owner
+        .update(&mut h.v, |v, _| v.settings.completion_auto = false);
+    h.v.simulate_input("a.");
+    h.advance(1000);
+    h.no_request();
+    h.open();
+    assert!(h.list().unwrap().manual);
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn an_idle_deadline_with_no_edit_requests_once(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("a");
+    let version = h
+        .owner
+        .read_with(&h.v, |v, _| v.documents.active().unwrap().version);
+    h.advance(50);
+    h.ready();
+    h.advance(1000);
+    h.frame();
+    assert_eq!(h.requests(), 1);
+    assert_eq!(
+        h.owner
+            .read_with(&h.v, |v, _| v.documents.active().unwrap().version),
+        version
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn focus_loss_and_a_delay_change_cancel_the_armed_request(cx: &mut TestAppContext) {
+    for focus in [true, false] {
+        let mut h = Harness::new(cx, "", true);
+        h.v.simulate_input("a");
+        h.v.update(|w, app| {
+            h.owner.update(app, |v, cx| {
+                if focus {
+                    v.open_find(w, cx);
+                } else {
+                    v.settings.completion_delay = 100;
+                }
+            })
+        });
+        h.advance(1000);
+        h.no_request();
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn delay_setting_is_read_live(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.owner
+        .update(&mut h.v, |v, _| v.settings.completion_delay = 125);
+    h.v.simulate_input("a");
+    h.advance(124);
+    h.no_request();
+    h.advance(1);
+    h.ready();
+    h.shutdown();
+}
+#[gpui::test]
+fn a_character_typed_in_the_find_field_requests_nothing(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "text", true);
+    h.v.simulate_keystrokes("cmd-f");
+    let notes = completion::NOTE_CALLS.with(|n| n.get());
+    h.v.simulate_input("a");
+    h.advance(1000);
+    h.no_request();
+    assert_eq!(h.text(), "text");
+    assert_eq!(completion::NOTE_CALLS.with(|n| n.get()), notes);
+    h.shutdown();
+}
+#[gpui::test]
+fn a_paste_requests_nothing(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.update(|_, app| app.write_to_clipboard(gpui::ClipboardItem::new_string("alpha".into())));
+    h.v.simulate_keystrokes("cmd-v");
+    assert_eq!(h.text(), "alpha");
+    h.advance(1000);
+    h.no_request();
+    h.shutdown();
+}
+#[gpui::test]
+fn no_request_while_a_syntax_command_is_pending_and_one_goes_out_after_it_ran(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("a");
+    h.pending();
+    h.advance(50);
+    h.no_request();
+    h.owner
+        .update(&mut h.v, |v, cx| v.flush_pending_command(cx));
+    h.frame();
+    h.ready();
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn no_request_without_a_server_untrusted_or_without_the_capability(cx: &mut TestAppContext) {
+    for cause in ["server", "trust", "capability"] {
+        let mut h = Harness::new(cx, "", cause != "capability");
+        let session = h.owner.update(&mut h.v, |v, _| match cause {
+            "server" => v.take_language_server_for_shutdown(),
+            "trust" => {
+                v.folder_trust = None;
+                None
+            }
+            _ => None,
+        });
+        h.v.simulate_input("a.");
+        h.advance(1000);
+        h.no_request();
+        if let Some(session) = session {
+            runtime().block_on(session.shutdown());
+        }
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn no_request_in_a_read_only_or_large_document(cx: &mut TestAppContext) {
+    for large in [false, true] {
+        let mut h = Harness::new(cx, "", true);
+        h.owner.update(&mut h.v, |v, _| {
+            let doc = v.documents.get_mut(v.documents.active.unwrap()).unwrap();
+            if large {
+                doc.mode = crate::state::file_policy::FileMode::Large {
+                    size_bytes: 21_000_000,
+                };
+            } else {
+                doc.read_only_reason = Some("test read only".into());
+            }
+        });
+        h.v.simulate_input("a.");
+        h.advance(1000);
+        h.no_request();
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn dollar_identifiers_trigger_and_filter(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("$");
+    h.advance(50);
+    h.ready();
+    h.v.simulate_input("va");
+    h.ready();
+    let list = h.list().unwrap();
+    assert_eq!(list.query, "$va");
+    assert_eq!(list.payload[list.view[0].item as usize].label, "$value");
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn marked_text_sends_no_request_and_does_not_filter(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("a");
+    assert_eq!(h.text(), "a");
+    h.compose("ế");
+    h.advance(1000);
+    h.no_request();
+    h.v.simulate_input("a");
+    h.advance(50);
+    h.ready();
+    let list = h.list().unwrap();
+    h.compose("beta");
+    h.advance(1000);
+    let after = h.list().unwrap();
+    assert_eq!(after.query, list.query);
+    assert_eq!(after.view, list.view);
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn committing_a_composition_by_insert_text_is_noted_once(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("a");
+    assert_eq!(h.text(), "a");
+    h.compose("ế");
+    let count = completion::NOTE_CALLS.with(|n| n.get());
+    h.v.simulate_input("ê");
+    assert_eq!(completion::NOTE_CALLS.with(|n| n.get()), count + 1);
+    h.advance(50);
+    h.ready();
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+fn commit_without_note(cx: &mut TestAppContext, cause: &str) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("a");
+    assert_eq!(h.text(), "a");
+    h.compose("ế");
+    if cause == "click" {
+        let area = h.owner.read_with(&h.v, |v, _| v.input.bounds.unwrap().1);
+        h.v.simulate_click(area.center(), Default::default());
+    } else {
+        h.v.update(|w, app| h.owner.update(app, |v, cx| v.unmark_text(w, cx)));
+    }
+    h.advance(1000);
+    h.no_request();
+    assert!(!h.shown());
+    assert_eq!(h.text(), "aế");
+    if cause == "click" {
+        // A queued plain commit and a click in the same frame also have distinct origins.
+        h.caret(0);
+        h.v.update(|w, app| w.dispatch_keystroke(gpui::Keystroke::parse("a").unwrap(), app));
+        let area = h.owner.read_with(&h.v, |v, _| v.input.bounds.unwrap().1);
+        h.v.simulate_click(area.center(), Default::default());
+        h.advance(1000);
+        h.no_request();
+    }
+    h.shutdown();
+}
+#[gpui::test]
+fn unmark_text_commit_never_opens_the_popup(cx: &mut TestAppContext) {
+    commit_without_note(cx, "unmark");
+}
+#[gpui::test]
+fn a_click_commit_never_opens_the_popup(cx: &mut TestAppContext) {
+    commit_without_note(cx, "click");
+}
+#[gpui::test]
+fn a_delay_armed_before_marking_never_fires_after_unmark(cx: &mut TestAppContext) {
+    commit_without_note(cx, "armed");
+}
+#[gpui::test]
+fn an_open_popup_keeps_rows_and_selection_during_a_composition(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("a");
+    h.open();
+    h.owner.update(&mut h.v, |v, _| {
+        v.documents
+            .get_mut(v.documents.active.unwrap())
+            .unwrap()
+            .completion
+            .showing
+            .as_mut()
+            .unwrap()
+            .selected = 1
+    });
+    let before = h.list().unwrap();
+    let anchor =
+        h.v.update(|w, app| {
+            h.owner
+                .read_with(app, |v, cx| v.caret_anchor_rect(before.word_start, w, cx))
+        })
+        .unwrap();
+    h.compose("ế");
+    h.advance(1000);
+    let after = h.list().unwrap();
+    assert_eq!(after.view, before.view);
+    assert_eq!(after.selected, 1);
+    assert_eq!(after.word_start, before.word_start);
+    assert_eq!(
+        h.v.update(|w, app| h.owner.read_with(app, |v, cx| v.caret_anchor_rect(
+            after.word_start,
+            w,
+            cx
+        )))
+        .unwrap(),
+        anchor
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn an_answer_arriving_during_a_composition_is_not_adopted(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.mode("hold");
+    h.v.simulate_input("a");
+    h.advance(50);
+    h.until(|v| {
+        v.documents
+            .active()
+            .unwrap()
+            .completion
+            .requesting
+            .is_some()
+    });
+    h.compose("ế");
+    std::fs::write(h.fixture.log.with_extension("jsonl.release"), "").unwrap();
+    h.until(|v| {
+        v.documents
+            .active()
+            .unwrap()
+            .completion
+            .requesting
+            .is_none()
+    });
+    assert!(!h.shown());
+    h.shutdown();
+}
+#[gpui::test]
+fn backspace_reconstruction_keeps_the_popup_and_filters_on_the_rebuilt_word(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("e");
+    h.open();
+    let id = h.list().unwrap().id;
+    h.v.update(|w, app| {
+        w.dispatch_keystroke(gpui::Keystroke::parse("backspace").unwrap(), app);
+        // Native insertText follows the reconstruction Backspace before the frame.
+        h.owner
+            .update(app, |v, cx| v.replace_text_in_range(None, "ê", w, cx));
+    });
+    h.ready();
+    assert_eq!(h.text(), "ê");
+    assert_eq!(h.list().unwrap().id, id);
+    assert_eq!(h.list().unwrap().query, "ê");
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn english_identifiers_with_the_input_method_on_reach_the_document_unchanged(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("a");
+    assert_eq!(h.text(), "a");
+    h.compose("l");
+    h.v.simulate_input("l");
+    h.v.simulate_input("pha");
+    assert_eq!(h.text(), "alpha");
+    h.advance(50);
+    h.ready();
+    assert_eq!(h.list().unwrap().query, "alpha");
+    h.shutdown();
+}
+#[gpui::test]
+fn decomposed_vietnamese_is_one_query_grapheme(cx: &mut TestAppContext) {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("e");
+    assert_eq!(h.text(), "e");
+    h.v.simulate_keystrokes("cmd-a");
+    h.compose("e\u{302}\u{301}");
+    h.v.simulate_input("e\u{302}\u{301}");
+    h.advance(50);
+    h.ready();
+    let query = h.list().unwrap().query;
+    assert_eq!(query, "e\u{302}\u{301}");
+    assert_eq!(query.graphemes(true).count(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn typing_more_filters_without_a_request(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("a");
+    h.open();
+    let before = h.list().unwrap();
+    h.v.simulate_input("lp");
+    h.until(|v| {
+        v.documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .as_ref()
+            .is_some_and(|l| l.query == "alp" && l.view.len() == 2)
+    });
+    assert_eq!(h.list().unwrap().id, before.id);
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn an_incomplete_list_re_requests_and_only_the_latest_applies(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.answer(true, &["alpha"]);
+    h.v.simulate_input("a");
+    h.open();
+    h.mode("hold");
+    h.v.simulate_input("l");
+    h.frame();
+    h.until(|v| {
+        v.documents
+            .active()
+            .unwrap()
+            .completion
+            .requesting
+            .is_some()
+    });
+    h.mode("normal");
+    h.answer(false, &["alpine"]);
+    h.v.simulate_input("p");
+    h.until(|v| {
+        v.documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .as_ref()
+            .is_some_and(|l| l.payload[0].label == "alpine")
+    });
+    std::fs::write(h.fixture.log.with_extension("jsonl.release"), "").unwrap();
+    h.frame();
+    assert_eq!(h.list().unwrap().payload[0].label, "alpine");
+    assert_eq!(h.requests(), 3);
+    h.shutdown();
+}
+fn edit_before_word(h: &mut Harness, text: &str) {
+    h.owner.update(&mut h.v, |v, _| {
+        let doc = v.documents.get_mut(v.documents.active.unwrap()).unwrap();
+        let before = doc.selections.clone();
+        let mut after = before.clone();
+        for s in &mut after.selections {
+            s.anchor += text.len();
+            s.head += text.len();
+        }
+        doc.apply(
+            &tempest_text::Transaction::new(
+                vec![tempest_text::Change::new(0..0, text)],
+                before,
+                after,
+            ),
+            tempest_text::EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+    });
+    h.frame();
+}
+#[gpui::test]
+fn a_displaced_list_is_re_requested(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "x ", true);
+    h.caret(2);
+    h.v.simulate_input("a");
+    h.open();
+    let id = h.list().unwrap().id;
+    edit_before_word(&mut h, "//\n");
+    h.until(|v| {
+        v.documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .as_ref()
+            .is_some_and(|l| l.id != id && !l.displaced)
+    });
+    assert_eq!(h.requests(), 2);
+    h.shutdown();
+}
+#[gpui::test]
+fn a_slow_answer_is_mapped_to_the_typed_ahead_word(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "", true);
+    h.mode("hold");
+    h.v.simulate_input("a");
+    h.advance(50);
+    h.until(|v| {
+        v.documents
+            .active()
+            .unwrap()
+            .completion
+            .requesting
+            .is_some()
+    });
+    h.v.simulate_input("lp");
+    std::fs::write(h.fixture.log.with_extension("jsonl.release"), "").unwrap();
+    h.ready();
+    assert_eq!(h.list().unwrap().query, "alp");
+    assert_eq!(h.list().unwrap().view.len(), 2);
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn a_new_trigger_character_with_a_complete_list_requests_a_fresh_list(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "obj", true);
+    h.caret(3);
+    h.v.simulate_input(".");
+    h.ready();
+    let id = h.list().unwrap().id;
+    h.v.simulate_input("member.");
+    h.until(|v| {
+        v.documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .as_ref()
+            .is_some_and(|l| l.id != id)
+    });
+    assert_eq!(h.text(), "obj.member.");
+    assert_eq!(h.requests(), 2);
+    h.shutdown();
+}
+fn close_cause(cx: &mut TestAppContext, cause: &str) {
+    let mut h = Harness::new(cx, "x ", true);
+    h.caret(2);
+    h.v.simulate_input("a");
+    h.open();
+    match cause {
+        "word" => h.caret(0),
+        "other" => h.v.simulate_input(" "),
+        "delete" => h.v.simulate_keystrokes("backspace"),
+        "focus" => h.v.simulate_keystrokes("cmd-f"),
+        "picker" => h.v.simulate_keystrokes("cmd-shift-p"),
+        "server" => h.owner.update(&mut h.v, |v, cx| {
+            let epoch = v.lsp_epoch;
+            v.receive_language_event(
+                epoch,
+                crate::state::lsp::Event::State {
+                    server: tempest_lsp::lifecycle::ServerId(1),
+                    state: tempest_lsp::lifecycle::State::Starting,
+                    connection: None,
+                },
+                cx,
+            );
+        }),
+        "restart" => h.owner.update(&mut h.v, |v, cx| {
+            assert!(v.restart_language_server(cx));
+        }),
+        _ => unreachable!(),
+    }
+    h.frame();
+    assert!(!h.shown(), "{cause}");
+    h.shutdown();
+}
+#[gpui::test]
+fn leaving_the_word_closes(cx: &mut TestAppContext) {
+    close_cause(cx, "word");
+}
+#[gpui::test]
+fn a_non_identifier_character_closes(cx: &mut TestAppContext) {
+    close_cause(cx, "other");
+}
+#[gpui::test]
+fn deleting_the_query_closes(cx: &mut TestAppContext) {
+    close_cause(cx, "delete");
+}
+#[gpui::test]
+fn focus_loss_closes(cx: &mut TestAppContext) {
+    close_cause(cx, "focus");
+}
+#[gpui::test]
+fn opening_a_picker_closes(cx: &mut TestAppContext) {
+    close_cause(cx, "picker");
+}
+#[gpui::test]
+fn server_stop_closes(cx: &mut TestAppContext) {
+    close_cause(cx, "server");
+}
+#[gpui::test]
+fn restart_closes(cx: &mut TestAppContext) {
+    close_cause(cx, "restart");
+}
+#[gpui::test]
+fn auto_off_closes_only_an_automatic_popup(cx: &mut TestAppContext) {
+    for manual in [false, true] {
+        let mut h = Harness::new(cx, "", true);
+        h.v.simulate_input("a");
+        if manual {
+            h.open();
+        } else {
+            h.advance(50);
+            h.ready();
+        }
+        h.owner
+            .update(&mut h.v, |v, _| v.settings.completion_auto = false);
+        h.frame();
+        assert_eq!(h.shown(), manual);
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn leaving_the_document_closes(cx: &mut TestAppContext) {
+    for cause in ["tab", "switcher", "quick-open", "close", "jump"] {
+        let mut h = Harness::new(cx, "a", true);
+        let first = h.owner.read_with(&h.v, |v, _| v.documents.active.unwrap());
+        let other = h.fixture.root.join("b.ts");
+        std::fs::write(&other, "other").unwrap();
+        h.owner
+            .update(&mut h.v, |v, cx| v.open_document(other.clone(), cx));
+        h.until(|v| {
+            v.documents
+                .active()
+                .is_some_and(|d| d.name() == "b.ts" && d.buffer.is_some())
+        });
+        let second = h.owner.read_with(&h.v, |v, _| v.documents.active.unwrap());
+        h.v.update(|w, app| h.owner.update(app, |v, cx| v.switch_document(first, w, cx)));
+        h.caret(1);
+        h.open();
+        match cause {
+            "tab" => {
+                let selector: &'static str =
+                    Box::leak(format!("document-tab-{second}").into_boxed_str());
+                let tab = h.v.debug_bounds(selector).unwrap();
+                h.v.simulate_click(tab.center(), Default::default());
+            }
+            "switcher" => h.v.simulate_keystrokes("ctrl-tab enter"),
+            "quick-open" => h
+                .owner
+                .update(&mut h.v, |v, cx| v.open_document(other.clone(), cx)),
+            "close" => h.owner.update(&mut h.v, |v, cx| v.close_tab_action(cx)),
+            "jump" => {
+                let key = tempest_project::DocumentKey::new(&other).unwrap();
+                h.owner.update(&mut h.v, |v, cx| {
+                    let id = v.documents.activate_navigation(&key, None).unwrap();
+                    v.place_navigation(id, 0, cx);
+                });
+            }
+            _ => unreachable!(),
+        }
+        h.frame();
+        assert!(!h.shown(), "{cause}");
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn several_carets_keep_the_popup_at_the_primary(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "a\na\na", true);
+    h.owner.update(&mut h.v, |v, _| {
+        v.documents
+            .get_mut(v.documents.active.unwrap())
+            .unwrap()
+            .selections = tempest_text::SelectionSet {
+            selections: vec![
+                tempest_text::Selection::caret(3),
+                tempest_text::Selection::caret(1),
+                tempest_text::Selection::caret(5),
+            ],
+        }
+    });
+    h.open();
+    let list = h.list().unwrap();
+    assert_eq!(list.word_start, 2);
+    assert_eq!(list.origin_caret, 3);
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
