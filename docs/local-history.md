@@ -42,16 +42,21 @@ The default limits are 7 days and 256 MiB of distinct referenced blobs. Setting
 either `Retention` limit to `0` disables that limit. Pruning first drops aged
 revisions, then drops the oldest remaining revisions across files to meet the
 size limit. It updates the indexes before deleting unreferenced blobs. The
-newest revision of each path survives, including paths that were deleted or
-renamed, so the store can exceed the size limit. Corruption can also postpone
+size limit is a soft cap because the newest revision of every path survives,
+including paths that were deleted or renamed. Corruption can also postpone
 reclaiming disk space. The automatic check runs on `open` and is throttled to
 once every 10 minutes per handle on `record`. Call `prune` to run it immediately.
 
 ## Restoring and comparing revisions
 
-`restore` saves the current disk bytes as an undo revision when the file exists
-and fits within 8 MiB, then atomically writes the selected revision. Restoring a
-deleted file recreates it if its parent directory still exists. `diff` compares
+`restore` saves the current disk bytes as an undo revision when the file exists,
+then atomically writes the selected revision. It returns `HistoryError::TooLarge`
+if the current file exceeds 8 MiB. Restoring a deleted file recreates it if its
+parent directory still exists. Callers must serialize ordinary saves and restores
+of the same file. The history lock protects store operations and ordinary saves
+write the project file outside that lock.
+
+`diff` compares
 any two `Side::Revision` or `Side::Content` values and returns line hunks. A NUL
 byte on either side produces `HistoryError::Binary`.
 [Diff model](../crates/tempest-diff/src/lib.rs)

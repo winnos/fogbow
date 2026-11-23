@@ -22,14 +22,16 @@ the leader so descendants holding pipes cannot keep it waiting.
 On Unix, `spawn` starts a process group with stdin closed and returns
 `Running`. Drain its bounded event queue regularly. `Event::Stdout` and
 `Event::Stderr` preserve byte order within each stream. `Event::Exited` comes
-after both streams drain, with an `ExitStatus` containing the exit code or
-signal number from the OS wait result. The runner cleans up the group when
-the leader exits.
+after a bounded final drain of both streams, with an `ExitStatus` containing
+the exit code or signal number from the OS wait result. A detached
+descendant holding a pipe open cannot hold up the exit notification. The
+runner cleans up the group when the leader exits.
 
 `Killer::kill` and dropping `Running` request group termination with SIGTERM
-and a two-second background grace period before SIGKILL if the group still
-needs cleanup. Repeated requests after termination starts or the child exits
-have no effect. [Streaming runner](../crates/tempest-process/src/stream.rs)
+and a background grace period of up to two seconds before SIGKILL. The grace
+ends as soon as the leader exits, when the runner sends SIGKILL to the group
+even if a descendant is still handling SIGTERM. Repeated requests after
+termination starts or the child exits have no effect. [Streaming runner](../crates/tempest-process/src/stream.rs)
 
 ## Terminal sessions
 
@@ -41,6 +43,9 @@ and default dispositions for SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM and
 SIGALRM. The child closes inherited non-close-on-exec descriptors from 3 up
 to the lower of the soft descriptor limit and 10,240, exclusive. Callers
 that hold descriptors at or above that bound must mark them close-on-exec.
+PTY setup sets `FD_CLOEXEC` immediately after `openpty` and `pipe`. A
+concurrent spawn on another thread can inherit one of those descriptors
+between creation and the flag being set.
 
 `Session::write` queues up to 64 KiB per call without waiting for the child to
 read it. It returns `WouldBlock` while the input queue is full.
