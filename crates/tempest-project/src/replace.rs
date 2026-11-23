@@ -94,10 +94,7 @@ fn apply_file(
     if metadata.len() > LIMITS.max_file_bytes {
         return Ok(ReplaceOutcome::Stale);
     }
-    let mtime = metadata.modified()?;
-    let mut bytes = Vec::new();
-    file.take(LIMITS.max_file_bytes + 1)
-        .read_to_end(&mut bytes)?;
+    let bytes = read_replace_source(file)?;
     if FileFingerprint::of(&bytes) != selection.fingerprint {
         return Ok(ReplaceOutcome::Stale);
     }
@@ -139,13 +136,32 @@ fn apply_file(
     }
     output.extend_from_slice(&bytes[previous_end..]);
 
-    if path.canonicalize()? != destination || destination.metadata()?.modified()? != mtime {
+    if !destination_is_current(&path, &destination, selection.fingerprint)? {
         return Ok(ReplaceOutcome::Stale);
     }
     atomic::write(&destination, &output)?;
     Ok(ReplaceOutcome::Applied {
         count: selected.len(),
     })
+}
+
+fn destination_is_current(
+    path: &Path,
+    destination: &Path,
+    fingerprint: FileFingerprint,
+) -> io::Result<bool> {
+    if path.canonicalize()? != destination {
+        return Ok(false);
+    }
+    let bytes = read_replace_source(fs::File::open(destination)?)?;
+    Ok(FileFingerprint::of(&bytes) == fingerprint)
+}
+
+fn read_replace_source(file: fs::File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.take(LIMITS.max_file_bytes + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn selected_path(root: &Path, path: &Path) -> io::Result<PathBuf> {
@@ -185,6 +201,29 @@ impl RawOffsets<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_publish_recheck_rejects_same_mtime_content_change() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file.txt");
+        fs::write(&path, "old").unwrap();
+        let destination = path.canonicalize().unwrap();
+        let mtime = destination.metadata().unwrap().modified().unwrap();
+        let fingerprint = FileFingerprint::of(&fs::read(&path).unwrap());
+
+        fs::write(&path, "new").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_eq!(destination.metadata().unwrap().modified().unwrap(), mtime);
+        assert!(
+            !destination_is_current(&path, &destination, fingerprint).unwrap(),
+            "same-mtime edit must be treated as stale"
+        );
+    }
 
     #[test]
     fn raw_range_mapping_counts_only_crlf_pairs() {
