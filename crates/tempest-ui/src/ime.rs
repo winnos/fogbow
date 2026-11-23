@@ -131,6 +131,9 @@ impl Foundation {
                 changed = doc
                     .apply(&transaction, EditKind::Isolated, now)
                     .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
+                if changed {
+                    self.signature.note(&composition.text);
+                }
                 doc.viewport.borrow_mut().reveal_caret = true;
             }
         }
@@ -364,7 +367,9 @@ impl EntityInputHandler for Foundation {
             changed = doc
                 .apply(&transaction, kind, now)
                 .is_ok_and(|records| records.iter().any(|r| !r.edits.is_empty()));
-            self.signature.note(text);
+            if changed {
+                self.signature.note(text);
+            }
             doc.pairs.inserted(&doc.selections, added);
             doc.viewport.borrow_mut().reveal_caret = true;
         }

@@ -325,6 +325,51 @@ fn the_automatic_request_waits_while_a_syntax_command_is_pending(cx: &mut TestAp
     h.shutdown();
 }
 #[gpui::test]
+fn unmarking_document_triggers_requests_once_and_line_inputs_are_never_noted(
+    cx: &mut TestAppContext,
+) {
+    for open in [false, true] {
+        let mut h = Harness::new(cx, "f", true);
+        h.caret(1);
+        if open {
+            h.open();
+        }
+        let requests = h.requests();
+        let notes = crate::state::signature::NOTE_CALLS.with(|n| n.get());
+        let trigger = if open { "," } else { "(" };
+        h.compose(trigger);
+        h.compose(trigger);
+        assert_eq!(h.requests(), requests);
+        assert_eq!(crate::state::signature::NOTE_CALLS.with(|n| n.get()), notes);
+        h.v.update(|window, app| h.owner.update(app, |v, cx| v.unmark_text(window, cx)));
+        assert_eq!(
+            crate::state::signature::NOTE_CALLS.with(|n| n.get()),
+            notes + 1
+        );
+        h.frame();
+        h.until(|v| v.signature_request.is_none() && v.signature.showing.is_some());
+        assert_eq!(h.text(), format!("f{trigger}"));
+        assert_eq!(h.requests(), requests + 1);
+        assert_eq!(h.last_context()["triggerCharacter"], trigger);
+        assert_eq!(h.last_context()["isRetrigger"], open);
+        h.frame();
+        assert_eq!(h.requests(), requests + 1);
+        h.shutdown();
+    }
+    for keys in ["cmd-f", "cmd-p"] {
+        let mut h = Harness::new(cx, "f", true);
+        h.v.simulate_keystrokes(keys);
+        let notes = crate::state::signature::NOTE_CALLS.with(|n| n.get());
+        h.compose("(");
+        h.v.update(|window, app| h.owner.update(app, |v, cx| v.unmark_text(window, cx)));
+        h.frame();
+        assert_eq!(h.requests(), 0);
+        assert_eq!(crate::state::signature::NOTE_CALLS.with(|n| n.get()), notes);
+        assert_eq!(h.text(), "f");
+        h.shutdown();
+    }
+}
+#[gpui::test]
 fn marked_text_sends_no_signature_request(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "", true);
     h.v.simulate_input("f");
