@@ -3,6 +3,7 @@ use std::{
     fmt, io,
     io::{Read, Write},
     process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -51,11 +52,32 @@ pub(crate) struct Output {
     pub stderr: Vec<u8>,
 }
 
+#[derive(Clone, Copy)]
+struct OutputLimits {
+    stdout: u64,
+    stderr: u64,
+}
+
+const OUTPUT_LIMITS: OutputLimits = OutputLimits {
+    stdout: 64 * 1024 * 1024,
+    stderr: 1024 * 1024,
+};
+
 pub(crate) fn run(
     tool: &ResolvedTool,
     args: &[&OsStr],
     stdin: &[u8],
     timeout: Duration,
+) -> Result<Output, ToolError> {
+    run_with_limits(tool, args, stdin, timeout, OUTPUT_LIMITS)
+}
+
+fn run_with_limits(
+    tool: &ResolvedTool,
+    args: &[&OsStr],
+    stdin: &[u8],
+    timeout: Duration,
+    limits: OutputLimits,
 ) -> Result<Output, ToolError> {
     let started = Instant::now();
     let mut command = Command::new(&tool.bin);
@@ -80,23 +102,29 @@ pub(crate) fn run(
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result,
     });
-    let stdout = thread::spawn(move || drain(stdout_pipe));
-    let stderr = thread::spawn(move || drain(stderr_pipe));
+    let (overflow_tx, overflow_rx) = mpsc::channel();
+    let stdout_overflow = overflow_tx.clone();
+    let stdout =
+        thread::spawn(move || drain(stdout_pipe, limits.stdout, "stdout", stdout_overflow));
+    let stderr = thread::spawn(move || drain(stderr_pipe, limits.stderr, "stderr", overflow_tx));
 
-    let status = wait_for_exit(&mut child, started, timeout);
+    let status = wait_for_exit(&mut child, started, timeout, &overflow_rx);
     stop_process_group(&mut child, status.is_err());
     // The same deadline applies if a descendant has inherited one of the pipes.
     let status = status?;
     while !(writer.is_finished() && stdout.is_finished() && stderr.is_finished()) {
+        check_overflow(&overflow_rx)?;
         if !pause(started, timeout) {
             return Err(ToolError::TimedOut);
         }
     }
+    let stdout = join(stdout)?;
+    let stderr = join(stderr)?;
     join(writer)?;
     Ok(Output {
         code: status.code(),
-        stdout: join(stdout)?,
-        stderr: join(stderr)?,
+        stdout,
+        stderr,
     })
 }
 
@@ -104,8 +132,10 @@ fn wait_for_exit(
     child: &mut Child,
     started: Instant,
     timeout: Duration,
+    overflow: &Receiver<&'static str>,
 ) -> Result<ExitStatus, ToolError> {
     loop {
+        check_overflow(overflow)?;
         if let Some(status) = child.try_wait().map_err(io_failure)? {
             return Ok(status);
         }
@@ -136,10 +166,35 @@ fn pause(started: Instant, timeout: Duration) -> bool {
     true
 }
 
-fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+fn drain(
+    mut pipe: impl Read,
+    limit: u64,
+    stream: &'static str,
+    overflow: Sender<&'static str>,
+) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes)?;
+    if pipe.by_ref().take(limit).read_to_end(&mut bytes)? == limit as usize {
+        match pipe.read_exact(&mut [0]) {
+            Ok(()) => {
+                let _ = overflow.send(stream);
+                return Err(output_limit_error(stream));
+            }
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {}
+            Err(error) => return Err(error),
+        }
+    }
     Ok(bytes)
+}
+
+fn check_overflow(overflow: &Receiver<&'static str>) -> Result<(), ToolError> {
+    if let Ok(stream) = overflow.try_recv() {
+        return Err(io_failure(output_limit_error(stream)));
+    }
+    Ok(())
+}
+
+fn output_limit_error(stream: &str) -> io::Error {
+    io::Error::other(format!("Tool {stream} exceeded its output limit"))
 }
 
 fn join<T>(handle: JoinHandle<io::Result<T>>) -> Result<T, ToolError> {
@@ -182,13 +237,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tool = stub(
             dir.path(),
-            "/usr/bin/head -c 4194304 /dev/zero >&2\n/bin/cat",
+            "/usr/bin/head -c 1048576 /dev/zero >&2\n/bin/cat",
         );
         let input = vec![b'a'; 4 * 1024 * 1024];
         let output = run(&tool, &[], &input, Duration::from_secs(3)).unwrap();
         assert_eq!(output.code, Some(0));
         assert_eq!(output.stdout, input);
-        assert_eq!(output.stderr, vec![0; input.len()]);
+        assert_eq!(output.stderr, vec![0; OUTPUT_LIMITS.stderr as usize]);
     }
 
     fn child_pid(root: &Path) -> libc::pid_t {
@@ -224,6 +279,40 @@ mod tests {
         // Clean up the fixture process even when an assertion is about to fail.
         unsafe { libc::kill(pid, libc::SIGKILL) };
         false
+    }
+
+    fn assert_oversized_output_fails(script: &str, stream: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = stub(
+            dir.path(),
+            &format!("/bin/sleep 60 &\nprintf '%s' \"$!\" > child.pid\n{script}\nwait"),
+        );
+        let limits = OutputLimits {
+            stdout: 32,
+            stderr: 64,
+        };
+        let result = run_with_limits(&tool, &[], &[], Duration::from_secs(3), limits);
+        assert!(
+            descendant_is_gone(child_pid(dir.path())),
+            "process group descendant survived"
+        );
+        let Err(error) = result else {
+            panic!("accepted oversized {stream}");
+        };
+        assert!(
+            matches!(&error, ToolError::Failed { code: None, message } if message.contains(stream)),
+            "expected a failure for excessive {stream}, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_stdout_kills_the_process_group() {
+        assert_oversized_output_fails("/usr/bin/head -c 33 /dev/zero", "stdout");
+    }
+
+    #[test]
+    fn oversized_stderr_kills_the_process_group() {
+        assert_oversized_output_fails("/usr/bin/head -c 65 /dev/zero >&2", "stderr");
     }
 
     #[test]

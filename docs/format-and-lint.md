@@ -10,7 +10,7 @@ Discovery reports `Unavailable` for an untrusted root, a file outside the projec
 
 ## Format and lint a snapshot
 
-Supply the document's on-disk line-ending form in `Document.text`. Call `prettier_format`, `eslint_lint`, and `eslint_fix` from a background executor. Each runs the tool with the given timeout and an absolute filename. The fixture pins and verifies Prettier **3.9.10** and flat-config ESLint **10.14.0**. [Fixture manifest](../fixtures/ts-sample/package.json)
+Supply the document's on-disk line-ending form in `Document.text`. Call `prettier_format`, `eslint_lint`, and `eslint_fix` from a background executor. Each runs the tool with the given timeout and an absolute filename. The runner fails the command if stdout exceeds 64 MiB or stderr exceeds 1 MiB. The fixture pins and verifies Prettier **3.9.10** and flat-config ESLint **10.14.0**. [Fixture manifest](../fixtures/ts-sample/package.json)
 
 Prettier runs with `--stdin-filepath` and reads the source on stdin. It looks for `.prettierignore` from the owning package's working directory. An ignored file comes back unchanged. Exit 0 supplies formatted text. A nonzero exit produces a `ToolError` with the exit status and leading stderr lines.
 
