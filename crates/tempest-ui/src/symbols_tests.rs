@@ -435,6 +435,9 @@ fn the_structure_list_stops_at_the_limit(cx: &mut TestAppContext) {
         assert_eq!(p.items.last().unwrap().text, "First 50000 symbols");
         assert!(!p.items.last().unwrap().enabled);
     });
+    // Selecting the last symbol scrolls the list to its end, where the cap row is painted.
+    h.v.simulate_keystrokes("up");
+    assert_eq!(h.state_row(), "First 50000 symbols");
     h.close();
 }
 #[gpui::test]

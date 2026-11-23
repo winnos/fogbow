@@ -745,7 +745,7 @@ impl Foundation {
                 } else if popup.symbols.is_some() {
                     div()
                         .text_color(color(c.text_muted))
-                        .child(item.text.clone())
+                        .child(state_text(item.text.clone()))
                         .into_any_element()
                 } else if let Some(path) = path {
                     file_label(
