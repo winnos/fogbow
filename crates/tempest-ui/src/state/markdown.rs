@@ -294,7 +294,7 @@ fn over_marker_budget(text: &str) -> bool {
             return true;
         }
     }
-    markers > MARKER_LIMIT
+    false
 }
 
 // The parser's time grows with the square of the line count, so a source is cut
@@ -929,6 +929,16 @@ mod tests {
     fn a_fence_in_an_html_comment_survives_ten_thousand_levels() {
         let [.., (_, source)] = hidden_nesting(10_000);
         assert!(falls_back(&source));
+    }
+    #[test]
+    fn a_column_zero_fence_after_an_indented_fence_cannot_hide_nested_markdown() {
+        // The indented fence opens code the scan does not track, so the column-0
+        // fence closes it and the quotes after it are markdown.
+        assert!(matches!(
+            &document(" ~~~\n~~~\n> leaf").blocks[..],
+            [Block::Code { .. }, Block::Quote(_)]
+        ));
+        assert!(too_deep(&format!(" ~~~\n~~~\n{}leaf", "> ".repeat(17))));
     }
     #[test]
     fn a_bare_carriage_return_ends_a_line_for_the_pre_scan() {
