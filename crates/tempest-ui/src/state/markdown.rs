@@ -50,18 +50,52 @@ fn prefix(text: &str, limit: usize) -> &str {
 // A conservative upper bound, before any parser/tree allocation or recursive drop.
 // Container markers and indentation bound blocks; possible inline openers bound
 // phrasing, including ambiguous delimiters that could open or close emphasis.
-// Code-looking text is scanned too: an unmatched fence/backtick is literal
-// markdown and must not allow deeper content to bypass this bound.
+// Only valid fences and matched code spans are opaque; unmatched backticks
+// remain literal markdown and cannot hide nested content from the bound.
 fn too_deep(text: &str) -> bool {
     let mut containers_max = 0;
     let mut inline_max = 0;
     let mut open = Vec::new();
-    for line in text.lines() {
+    let mut fence: Option<(u8, usize)> = None;
+    let mut code_until = 0;
+    let mut offset = 0;
+    for full_line in text.split_inclusive('\n') {
+        let line = full_line.strip_suffix('\n').unwrap_or(full_line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let line_offset = offset;
+        offset += full_line.len();
+        let trimmed = line.trim_start_matches(' ');
+        let indent = line.len() - trimmed.len();
+        if let Some((marker, length)) = fence {
+            let run = trimmed.bytes().take_while(|b| *b == marker).count();
+            if indent <= 3 && run >= length && trimmed[run..].trim().is_empty() {
+                fence = None;
+            }
+            continue;
+        }
+        if line_offset >= code_until && indent <= 3 {
+            let marker = trimmed.as_bytes().first().copied().unwrap_or_default();
+            let run = trimmed.bytes().take_while(|b| *b == marker).count();
+            if matches!(marker, b'`' | b'~')
+                && run >= 3
+                && (marker != b'`' || !trimmed[run..].contains('`'))
+            {
+                fence = Some((marker, run));
+                open.clear();
+                continue;
+            }
+        }
+        if line_offset < code_until {
+            // A multiline code span has no container syntax on this line.
+            if line_offset + line.len() <= code_until {
+                continue;
+            }
+        }
         if line.trim().is_empty() {
             open.clear();
         }
         let bytes = line.as_bytes();
-        let mut at = 0;
+        let mut at = code_until.saturating_sub(line_offset).min(bytes.len());
         let mut containers = 0;
         loop {
             let start = at;
@@ -107,12 +141,47 @@ fn too_deep(text: &str) -> bool {
             return true;
         }
         while at < bytes.len() {
+            if line_offset + at < code_until {
+                at = (code_until - line_offset).min(bytes.len());
+                continue;
+            }
             let marker = bytes[at];
             if marker == b'\\' {
                 at += 2;
                 continue;
             }
             match marker {
+                b'`' => {
+                    let run = bytes[at..].iter().take_while(|b| **b == b'`').count();
+                    let start = line_offset + at + run;
+                    let mut search = start;
+                    while let Some(next) = text[search..].find('`') {
+                        let next = search + next;
+                        let length = text.as_bytes()[next..]
+                            .iter()
+                            .take_while(|b| **b == b'`')
+                            .count();
+                        if length == run {
+                            // Code spans cannot cross a paragraph or container
+                            // boundary. Be conservative about block starters so
+                            // a later backtick cannot conceal recursive blocks.
+                            let same_paragraph = text[start..next].lines().skip(1).all(|line| {
+                                let trimmed = line.trim_start();
+                                !trimmed.is_empty()
+                                    && line.len() - trimmed.len() < 4
+                                    && !trimmed.starts_with(['>', '-', '+', '*', '#', '`', '~'])
+                                    && !trimmed.as_bytes()[0].is_ascii_digit()
+                            });
+                            if same_paragraph {
+                                code_until = next + length;
+                            }
+                            break;
+                        }
+                        search = next + length;
+                    }
+                    at += run;
+                    continue;
+                }
                 b'[' | b'(' => open.push(marker),
                 b']' | b')' => {
                     let opener = if marker == b']' { b'[' } else { b'(' };
@@ -441,6 +510,49 @@ mod tests {
             ]
         );
         assert!(!result.truncated);
+    }
+    #[test]
+    fn code_fences_and_spans_do_not_count_as_documentation_nesting() {
+        for fence in ["```typescript", "~~~~typescript"] {
+            let closing = if fence.starts_with('`') {
+                "```"
+            } else {
+                "~~~~"
+            };
+            let source = format!(
+                "{fence}\n{}{}\n{closing}\n\nSome *doc*.",
+                " ".repeat(36),
+                "([*_~".repeat(40)
+            );
+            let result = document(&source);
+            assert!(
+                matches!(&result.blocks[0], Block::Code { .. }),
+                "{:?}",
+                result.blocks
+            );
+            assert!(
+                matches!(&result.blocks[1], Block::Paragraph(v) if matches!(&v[1], Inline::Emphasis(_)))
+            );
+        }
+        for delimiter in ["`", "``"] {
+            let source = format!("Some {delimiter}{}{delimiter} *doc*.", "([*_~".repeat(40));
+            assert!(
+                matches!(&document(&source).blocks[0], Block::Paragraph(v) if matches!(&v[1], Inline::Code(_)))
+            );
+        }
+        let source = format!("`code\n{}\nend` *doc*.", "([*_~".repeat(40));
+        assert!(
+            matches!(&document(&source).blocks[0], Block::Paragraph(v) if matches!(&v[0], Inline::Code(_)))
+        );
+        assert!(too_deep(&format!("`\n{}leaf", "> ".repeat(17))));
+        assert!(too_deep(&format!("`code\n{}leaf\n`", "> ".repeat(10_000))));
+        assert!(too_deep(&format!(
+            "`code\n\n{}leaf\n`",
+            "> ".repeat(10_000)
+        )));
+        assert!(!too_deep(
+            "```ts\r\n                                    x\r\n```\r\n"
+        ));
     }
     #[test]
     fn fenced_code_keeps_its_language_and_text() {
