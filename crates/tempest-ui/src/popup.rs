@@ -94,7 +94,7 @@ impl Foundation {
         });
         cx.notify();
     }
-    fn symbol_target_current(&self) -> crate::state::requests::Current {
+    pub(crate) fn symbol_target_current(&self) -> crate::state::requests::Current {
         let doc = self.documents.active();
         crate::state::requests::Current {
             session: self.lsp_epoch,
@@ -105,6 +105,35 @@ impl Foundation {
                 crate::state::requests::Anchor::Selections(d.selections.clone())
             }),
         }
+    }
+    pub(crate) fn begin_symbol_popup(
+        &mut self,
+        kind: crate::state::symbols::SymbolList,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+        self.begin_popup(true, window, cx);
+        self.close_signature();
+        let generation = self.lsp_status.connection.as_ref().unwrap().generation;
+        let symbols = crate::state::symbols::SymbolSession::new(
+            kind,
+            self.navigation.checkpoint(&self.documents, generation),
+        );
+        let max = cx.global::<ThemeAdapter>().scales.metric.picker_max_rows as usize;
+        self.popup = Some(Session {
+            state: Popup::indexing(max),
+            actions: Vec::new(),
+            files: None,
+            tabs: None,
+            symbols: Some(symbols),
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+            query_dragging: false,
+        });
+        cx.notify();
     }
     pub(crate) fn query_pointer(
         &mut self,
@@ -450,6 +479,7 @@ impl Foundation {
         cx.notify();
     }
     pub(crate) fn sync_popup(&mut self, cx: &mut Context<Self>) {
+        self.sync_symbol_query(cx);
         let (Some(popup), Some(input)) = (&mut self.popup, &self.line_input) else {
             return;
         };
@@ -483,7 +513,11 @@ impl Foundation {
                 })
                 .detach();
             }
-        } else {
+        } else if popup
+            .symbols
+            .as_ref()
+            .is_none_or(|s| s.kind == crate::state::symbols::SymbolList::Targets)
+        {
             popup.state.filter(&query);
         }
         if let Some(row) = popup.state.selected {
@@ -604,6 +638,10 @@ impl Foundation {
             Effect::Accept(index) => {
                 let popup = self.popup.as_ref().unwrap();
                 if let Some(symbols) = &popup.symbols {
+                    if symbols.kind != crate::state::symbols::SymbolList::Targets {
+                        self.accept_symbol(index, window, cx);
+                        return;
+                    }
                     if symbols.ticket.as_ref().is_none_or(|ticket| {
                         !symbols.slot.accepts(ticket, &self.symbol_target_current())
                     }) {
@@ -688,7 +726,17 @@ impl Foundation {
                     .as_ref()
                     .and_then(|symbols| symbols.rows.get(matched.index))
                 {
-                    symbol_label(symbol, &matched.matched.positions, a)
+                    symbol_label(
+                        symbol,
+                        &matched.matched.positions,
+                        popup.state.query().is_empty(),
+                        a,
+                    )
+                } else if popup.symbols.is_some() {
+                    div()
+                        .text_color(color(c.text_muted))
+                        .child(item.text.clone())
+                        .into_any_element()
                 } else if let Some(path) = path {
                     file_label(
                         &item.text,
@@ -896,7 +944,7 @@ impl Foundation {
                                                     },
                                                 ),
                                         )
-                                        .child("Indexing files…"),
+                                        .child(if popup.symbols.is_some() { "Loading symbols…" } else { "Indexing files…" }),
                                 )
                             })
                             .when(
@@ -922,6 +970,8 @@ impl Foundation {
                                                         )
                                                     },
                                                 )
+                                            } else if let Some(symbols) = &popup.symbols {
+                                                match symbols.status { crate::state::symbols::Status::Unavailable => "Symbols unavailable", crate::state::symbols::Status::Hint => "Type to search symbols", crate::state::symbols::Status::Searching => "Searching…", _ if symbols.kind == crate::state::symbols::SymbolList::Structure => "No symbols in this file", _ => "No matching symbols" }.to_owned()
                                             } else if popup.files.is_some() {
                                                 "No matching files".to_owned()
                                             } else {
@@ -976,6 +1026,7 @@ impl Foundation {
 fn symbol_label(
     row: &crate::state::symbols::Row,
     positions: &[std::ops::Range<usize>],
+    unfiltered: bool,
     a: &ThemeAdapter,
 ) -> AnyElement {
     use crate::state::symbols::{Ink, glyph};
@@ -1000,7 +1051,11 @@ fn symbol_label(
         .min_w(length(s.space.step_0))
         .flex()
         .items_center()
-        .pl(length(row.depth as f32 * s.metric.tree_indent))
+        .pl(length(if unfiltered {
+            row.depth as f32 * s.metric.tree_indent
+        } else {
+            s.space.step_0
+        }))
         .gap(length(s.space.step_1_5))
         .child(
             div()
@@ -1033,7 +1088,11 @@ fn symbol_label(
                 .when(row.kind.is_none(), |el| {
                     el.font_family(a.scales.font.code.family.clone())
                 })
-                .child(row.secondary.clone()),
+                .child(if unfiltered && row.byte.is_some() {
+                    String::new()
+                } else {
+                    row.secondary.clone()
+                }),
         )
         .into_any_element()
 }

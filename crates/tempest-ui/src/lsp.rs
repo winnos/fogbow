@@ -141,6 +141,7 @@ impl Foundation {
                 self.stop_hover_documentation();
                 self.close_signature();
                 self.stop_usages();
+                self.stop_symbols(cx);
             }
             Event::Error(error) => eprintln!("tempest-lsp-failed: {error}"),
             Event::Progress(progress) if !progress.done => {

@@ -40,6 +40,9 @@ mod problems_tests;
 mod signature;
 #[cfg(test)]
 mod signature_tests;
+mod symbols;
+#[cfg(test)]
+mod symbols_tests;
 mod syntax;
 mod trust;
 mod usages;

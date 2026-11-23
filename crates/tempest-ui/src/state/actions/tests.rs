@@ -324,6 +324,7 @@ fn enabled_rule_table() {
         GoToFile,
         RecentFiles,
         GoToLine,
+        FileStructure,
         NextRecentTab,
         PreviousRecentTab,
         Back,
@@ -489,6 +490,7 @@ fn enabled_rule_table() {
                     GoToTypeDefinition,
                     GoToImplementation,
                     GoToLine,
+                    FileStructure,
                     ZoomIn,
                     ZoomOut,
                     ActualSize,
@@ -506,9 +508,14 @@ fn enabled_rule_table() {
                 ..ready()
             },
             live.difference(
-                &[GoToDefinition, GoToTypeDefinition, GoToImplementation]
-                    .into_iter()
-                    .collect(),
+                &[
+                    GoToDefinition,
+                    GoToTypeDefinition,
+                    GoToImplementation,
+                    FileStructure,
+                ]
+                .into_iter()
+                .collect(),
             )
             .copied()
             .collect(),
@@ -562,9 +569,14 @@ fn enabled_rule_table() {
                 ..ready()
             },
             live.difference(
-                &[GoToDefinition, GoToTypeDefinition, GoToImplementation]
-                    .into_iter()
-                    .collect(),
+                &[
+                    GoToDefinition,
+                    GoToTypeDefinition,
+                    GoToImplementation,
+                    FileStructure,
+                ]
+                .into_iter()
+                .collect(),
             )
             .copied()
             .collect(),
@@ -788,6 +800,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         SignatureHelp,
         GoToFile,
         GoToLine,
+        FileStructure,
         RecentFiles,
         NextRecentTab,
         PreviousRecentTab,

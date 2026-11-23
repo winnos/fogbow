@@ -8,7 +8,7 @@ use gpui::*;
 
 macro_rules! language_actions {
     ($($id:ident => $handler:ident,)*) => {
-        pub(crate) fn register(mut element: Stateful<Div>, context: &ActionContext, cx: &Context<Foundation>) -> Stateful<Div> {
+        fn register_language_actions(mut element: Stateful<Div>, context: &ActionContext, cx: &Context<Foundation>) -> Stateful<Div> {
             $(if ActionId::$id.spec().enabled(context, true) {
                 element = element.on_action(cx.listener(|this, _: &actions::$id, _, cx| { this.$handler(cx); }));
             })*
@@ -24,6 +24,19 @@ language_actions! {
     GoToImplementation => go_to_implementation,
     NextProblem => next_problem,
     PreviousProblem => previous_problem,
+}
+pub(crate) fn register(
+    element: Stateful<Div>,
+    context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    let mut element = register_language_actions(element, context, cx);
+    if ActionId::FileStructure.spec().enabled(context, true) {
+        element = element.on_action(cx.listener(|this, _: &actions::FileStructure, window, cx| {
+            this.open_file_structure(window, cx);
+        }));
+    }
+    element
 }
 
 #[cfg(test)]
@@ -71,6 +84,7 @@ impl Foundation {
         self.sync_hover(window, cx);
         self.sync_signature(window, cx);
         self.sync_usages(cx);
+        self.sync_symbols(window, cx);
     }
 
     pub fn notify_selection_changed(&self, cx: &mut Context<Self>) {

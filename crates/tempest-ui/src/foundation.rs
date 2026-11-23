@@ -761,6 +761,12 @@ impl Foundation {
                     };
                     let placeholder = if popup.state.mode == crate::state::popup::Mode::InputOnly {
                         "Line or line:column"
+                    } else if let Some(symbols) = &popup.symbols {
+                        match symbols.kind {
+                            crate::state::symbols::SymbolList::Structure => "Filter symbols",
+                            crate::state::symbols::SymbolList::Workspace => "Type a symbol name",
+                            crate::state::symbols::SymbolList::Targets => "Filter targets",
+                        }
                     } else if popup.files.as_ref().is_some_and(|files| files.recent) {
                         "Filter recent files"
                     } else if popup.files.is_some() {

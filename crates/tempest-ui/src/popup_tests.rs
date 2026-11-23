@@ -81,23 +81,17 @@ fn a_symbol_row_paints_its_kind_glyph_name_and_secondary_text(cx: &mut TestAppCo
                     },
                     encoding: tempest_lsp::lifecycle::Encoding::Utf16,
                 };
-                view.open_target_list(
-                    SymbolSession {
-                        kind: SymbolList::Targets,
-                        origin,
-                        slot: Default::default(),
-                        ticket: None,
-                        rows: vec![Row {
-                            name: "Widget".into(),
-                            secondary: "module · src/widget.ts:1".into(),
-                            kind: Some(5),
-                            depth: 0,
-                            target,
-                        }],
-                    },
-                    window,
-                    cx,
-                );
+                let mut symbols = SymbolSession::new(SymbolList::Targets, origin);
+                symbols.rows = vec![Row {
+                    name: "Widget".into(),
+                    secondary: "module · src/widget.ts:1".into(),
+                    kind: Some(5),
+                    depth: 0,
+                    target,
+                    byte: None,
+                }]
+                .into();
+                view.open_target_list(symbols, window, cx);
             });
         });
         v.run_until_parked();

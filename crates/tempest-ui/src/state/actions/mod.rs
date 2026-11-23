@@ -249,6 +249,9 @@ fn definition(c: &ActionContext) -> bool {
 fn type_definition(c: &ActionContext) -> bool {
     definition(c) && c.can_type_definition
 }
+fn structure(c: &ActionContext) -> bool {
+    active(c) && c.server_ready && !c.large_file && c.can_document_symbols
+}
 fn implementation(c: &ActionContext) -> bool {
     definition(c) && c.can_implementation
 }

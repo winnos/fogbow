@@ -101,6 +101,7 @@ macro_rules! action_table {
             RestartLanguageServer, "RestartLanguageServer", "Restart Language Server", None, None, 2, Some(restart_server), true;
             GoToFile, "GoToFile", "Go to File…", None, key("p", CMD), 2, Some(always), true;
             GoToLine, "GoToLine", "Go to Line…", None, key("g", CTRL), 2, Some(active), true;
+            FileStructure, "FileStructure", "File Structure…", None, key("o", SHIFT | CMD), 2, Some(structure), true;
             RecentFiles, "RecentFiles", "Recent Files", None, key("r", CTRL), 2, Some(always), true;
             NextRecentTab, "NextRecentTab", "Next Recent Tab", None, key("tab", CTRL), 2, Some(tabs), true;
             PreviousRecentTab, "PreviousRecentTab", "Previous Recent Tab", None, key("tab", CTRL | SHIFT), 2, Some(tabs), true;

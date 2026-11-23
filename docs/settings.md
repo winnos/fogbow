@@ -276,6 +276,7 @@ closed with Escape or a selection.
 | `RestartLanguageServer` | Restart Language Server | `Unbound` | Built |
 | `GoToFile` | Go to File… | `cmd-p` | Built |
 | `GoToLine` | Go to Line… | `ctrl-g` | Built |
+| `FileStructure` | File Structure… | `shift-cmd-o` | Built |
 | `RecentFiles` | Recent Files | `ctrl-r` | Built |
 | `NextRecentTab` | Next Recent Tab | `ctrl-tab` | Built |
 | `PreviousRecentTab` | Previous Recent Tab | `ctrl-shift-tab` | Built |
