@@ -7,6 +7,11 @@ members = [
     "crates/tempest-lsp",
     "crates/tempest-project",
     "crates/tempest-format",
+    "crates/tempest-process",
+    "crates/tempest-diff",
+    "crates/tempest-git",
+    "crates/tempest-history",
+    "crates/tempest-run",
 ]
 resolver = "3"
 
@@ -33,3 +38,5 @@ regex = "=1.13.1"
 tokio = { version = "=1.54.1", features = ["io-util", "rt", "sync", "time", "process"] }
 libc = "=0.2.191"
 tempfile = "=3.27.0"
+similar = { version = "=2.7.0", default-features = false }
+sha2 = "=0.10.9"

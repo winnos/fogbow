@@ -1,0 +1,21 @@
+#[path = "git/branch.rs"]
+mod branch;
+#[path = "git/commit.rs"]
+mod commit;
+#[path = "git/conflict.rs"]
+mod conflict;
+#[path = "git/conflict_stages.rs"]
+mod conflict_stages;
+#[path = "git/diff.rs"]
+mod diff;
+#[path = "git/discover.rs"]
+mod discover;
+#[path = "git/open.rs"]
+mod open;
+#[path = "git/stage_file.rs"]
+mod stage_file;
+#[path = "git/stage_hunk.rs"]
+mod stage_hunk;
+#[path = "git/status.rs"]
+mod status;
+mod support;

@@ -156,10 +156,19 @@ terminal, debugger, plugins or packaging/updater.
 
 ## Workspace and licences
 
-Six crates separate the application, UI, text, syntax, language-server and
-project layers. UI state remains toolkit-free. Only `tempest` and `tempest-ui`
-depend on GPUI; `tempest-lsp` depends on neither UI nor syntax. The commands in
-[AGENTS.md](AGENTS.md) check build/tests, formatting, licences, layering and tokens.
+Twelve crates separate the application, UI, text, syntax, language-server,
+project, formatting and backend service layers. UI state remains toolkit-free.
+Only `tempest` and `tempest-ui` depend on GPUI. `tempest-lsp` depends on neither
+UI nor syntax. The commands in [AGENTS.md](AGENTS.md) check build/tests,
+formatting, licences, layering and tokens.
+
+Five gpui-free crates provide the M4 backend services.
+
+- `tempest-process` runs commands and hosts Unix terminal sessions. [Process runner and PTY core](docs/process-and-pty.md)
+- `tempest-diff` computes, parses and emits line hunks.
+- `tempest-git` provides trusted local Git operations. [Git core](docs/git-core.md)
+- `tempest-history` stores, compares and restores file revisions. [Local history core](docs/local-history.md)
+- `tempest-run` discovers and runs project scripts. [Project script core](docs/run-scripts.md)
 
 Major dependencies include GPUI/gpui-component (Apache-2.0), Ropey (MIT),
 tree-sitter and its JS/TS/JSON grammars (MIT), and Tokio (MIT).

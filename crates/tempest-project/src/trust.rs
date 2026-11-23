@@ -26,6 +26,11 @@ impl TrustStore {
         Self { directory, folders }
     }
 
+    /// Location of the persisted approvals, for callers that need to reload them.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn is_trusted(&self, folder: impl AsRef<Path>) -> bool {
         // Compare the current canonical path with the spelling approved earlier.
         // A stored path becoming a symlink must not transfer its approval.

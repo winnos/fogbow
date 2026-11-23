@@ -1,0 +1,15 @@
+[package]
+name = "tempest-git"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tempest-process = { path = "../tempest-process" }
+tempest-diff = { path = "../tempest-diff" }
+tempest-project = { path = "../tempest-project" }
+tempfile.workspace = true
+
+[dev-dependencies]
+libc.workspace = true
