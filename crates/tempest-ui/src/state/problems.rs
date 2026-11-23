@@ -26,6 +26,8 @@ pub struct Cache {
     pub counts_computations: usize,
     #[cfg(test)]
     pub marks_computations: usize,
+    #[cfg(test)]
+    pub mark_steps: usize,
 }
 impl Cache {
     pub fn marks(
@@ -53,12 +55,25 @@ impl Cache {
                 {
                     let start = buffer.byte_to_line(d.range.start);
                     let end = buffer.byte_to_line(d.range.end.saturating_sub(1).max(d.range.start));
-                    for line in start..=end {
-                        let row =
-                            ((line as f32 / lines as f32 * height).floor() as usize).min(last_row);
+                    let row = |line: usize| {
+                        ((line as f32 / lines as f32 * height).floor() as usize).min(last_row)
+                    };
+                    let mut mark = |row: usize| {
+                        #[cfg(test)]
+                        {
+                            self.mark_steps += 1;
+                        }
                         rows.entry(row)
                             .and_modify(|severity| *severity = (*severity).min(d.severity))
                             .or_insert(d.severity);
+                    };
+                    // With at least one line per pixel row, consecutive lines never skip a
+                    // row, so the covered rows are visited directly and the work is bounded
+                    // by the lane height instead of the problem's line span.
+                    if lines as f32 >= height {
+                        (row(start)..=row(end)).for_each(&mut mark);
+                    } else {
+                        (start..=end).map(row).for_each(&mut mark);
                     }
                 }
             }
@@ -319,5 +334,31 @@ mod tests {
         assert!(marks.windows(2).all(|pair| pair[0].y < pair[1].y));
         assert_eq!(marks.first().unwrap().y, 0.);
         assert_eq!(marks.last().unwrap().y, 697.);
+    }
+    #[test]
+    fn mark_work_is_bounded_by_the_lane_height_not_the_problem_span() {
+        let buffer = Buffer::new(&"a\n".repeat(200_000));
+        let mut store = Diagnostics::default();
+        store.receive(
+            Batch {
+                server: ServerId(1),
+                uri: "file:///a.ts".into(),
+                version: None,
+                diagnostics: vec![
+                    serde_json::from_value(serde_json::json!({
+                "range":{"start":{"line":0,"character":0},"end":{"line":199_999,"character":1}},
+                "severity":1,"message":"problem"}))
+                    .unwrap(),
+                ],
+            },
+            0,
+            0,
+            &buffer,
+            Encoding::Utf8,
+        );
+        let mut cache = Cache::default();
+        let marks = cache.marks(1, &store, &buffer, 700., 3.).len();
+        assert_eq!(marks, 698);
+        assert!(cache.mark_steps <= 698, "{} steps", cache.mark_steps);
     }
 }
