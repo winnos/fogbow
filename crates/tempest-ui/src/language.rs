@@ -31,6 +31,11 @@ pub(crate) fn register(
     cx: &Context<Foundation>,
 ) -> Stateful<Div> {
     let mut element = register_language_actions(element, context, cx);
+    if ActionId::GoToSymbol.spec().enabled(context, true) {
+        element = element.on_action(cx.listener(|this, _: &actions::GoToSymbol, window, cx| {
+            this.open_workspace_symbols(window, cx);
+        }));
+    }
     if ActionId::FileStructure.spec().enabled(context, true) {
         element = element.on_action(cx.listener(|this, _: &actions::FileStructure, window, cx| {
             this.open_file_structure(window, cx);

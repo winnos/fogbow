@@ -277,6 +277,7 @@ closed with Escape or a selection.
 | `GoToFile` | Go to File… | `cmd-p` | Built |
 | `GoToLine` | Go to Line… | `ctrl-g` | Built |
 | `FileStructure` | File Structure… | `shift-cmd-o` | Built |
+| `GoToSymbol` | Go to Symbol… | `cmd-t` | Built |
 | `RecentFiles` | Recent Files | `ctrl-r` | Built |
 | `NextRecentTab` | Next Recent Tab | `ctrl-tab` | Built |
 | `PreviousRecentTab` | Previous Recent Tab | `ctrl-shift-tab` | Built |

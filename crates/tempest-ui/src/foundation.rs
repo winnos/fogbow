@@ -1029,6 +1029,7 @@ impl Foundation {
                 && self.documents.active().is_some_and(|doc| {
                     self.lsp_attached.contains_key(&doc.id) && doc.server_snapshot().is_some()
                 }),
+            server_connected: self.language_server_ready(),
             large_file: self
                 .documents
                 .active()

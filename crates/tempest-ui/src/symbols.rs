@@ -33,11 +33,36 @@ impl Foundation {
         self.sync_symbols(window, cx);
         true
     }
+    pub fn open_workspace_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !ActionId::GoToSymbol
+            .spec()
+            .enabled(&self.action_context(), true)
+        {
+            return false;
+        }
+        self.flush_pending_command(cx);
+        self.begin_symbol_popup(SymbolList::Workspace, window, cx);
+        self.sync_workspace_query(cx);
+        true
+    }
     pub(crate) fn symbol_current(&self, kind: SymbolList) -> Current {
         if kind == SymbolList::Targets {
             return self.symbol_target_current();
         }
         let doc = self.documents.active();
+        if kind == SymbolList::Workspace {
+            return Current {
+                session: self.lsp_epoch,
+                generation: self.lsp_status.connection.as_ref().map(|c| c.generation),
+                document: None,
+                version: 0,
+                anchor: Anchor::Query(
+                    self.line_input
+                        .as_ref()
+                        .map_or_else(String::new, |input| input.text()),
+                ),
+            };
+        }
         Current {
             session: self.lsp_epoch,
             generation: self.lsp_status.connection.as_ref().map(|c| c.generation),
@@ -51,6 +76,10 @@ impl Foundation {
             return;
         };
         let kind = symbols.kind;
+        if kind == SymbolList::Workspace {
+            self.sync_workspace_query(cx);
+            return;
+        }
         let current = self.symbol_current(kind);
         if let Some(ticket) = &symbols.ticket {
             if ticket.document != current.document {
@@ -185,6 +214,15 @@ impl Foundation {
         .detach();
     }
     pub(crate) fn sync_symbol_query(&mut self, cx: &mut Context<Self>) {
+        if self
+            .popup
+            .as_ref()
+            .and_then(|p| p.symbols.as_ref())
+            .is_some_and(|s| s.kind == SymbolList::Workspace)
+        {
+            self.sync_workspace_query(cx);
+            return;
+        }
         let Some(query) = self.line_input.as_ref().map(|input| input.text()) else {
             return;
         };
@@ -298,6 +336,13 @@ impl Foundation {
         let Some(row) = symbols.rows.get(index).cloned() else {
             return;
         };
+        if symbols.kind == SymbolList::Workspace {
+            let generation = current.generation.unwrap();
+            self.close_popup(window, cx);
+            let request = self.navigation.checkpoint(&self.documents, generation);
+            self.navigate_symbol_target(request, row.target, cx);
+            return;
+        }
         let id = current.document.unwrap();
         let Some(byte) = row.byte else {
             return;
@@ -339,8 +384,208 @@ impl Foundation {
             cx.notify();
         }
     }
+    fn sync_workspace_query(&mut self, cx: &mut Context<Self>) {
+        let current = self.symbol_current(SymbolList::Workspace);
+        let Anchor::Query(query) = current.anchor.clone() else {
+            return;
+        };
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
+        let Some(symbols) = &mut popup.symbols else {
+            return;
+        };
+        if current.generation.is_none() {
+            self.stop_symbols(cx);
+            return;
+        }
+        if symbols
+            .ticket
+            .as_ref()
+            .is_some_and(|ticket| symbols.slot.accepts(ticket, &current))
+        {
+            return;
+        }
+        if symbols.request_running {
+            symbols.request_cancel.take();
+            return;
+        }
+        let ticket = symbols.slot.begin(&current);
+        symbols.ticket = Some(ticket.clone());
+        symbols.rows = Arc::new(Vec::new());
+        let max = cx
+            .global::<crate::theme_adapter::ThemeAdapter>()
+            .scales
+            .metric
+            .picker_max_rows as usize;
+        popup.state = crate::state::popup::Popup::new(Vec::new(), max);
+        popup.state.set_ranked(&query, Vec::new());
+        if query.is_empty() {
+            symbols.status = Status::Hint;
+            cx.notify();
+            return;
+        }
+        symbols.status = Status::Waiting;
+        symbols.request_running = true;
+        let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
+        symbols.request_cancel = Some(cancel);
+        let session = self.popup_generation;
+        let delay = cx
+            .global::<crate::theme_adapter::ThemeAdapter>()
+            .scales
+            .motion
+            .find_searching_delay_ms;
+        let timer_ticket = ticket.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(delay as u64))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.popup_generation != session {
+                    return;
+                }
+                let current = this.symbol_current(SymbolList::Workspace);
+                if let Some(popup) = &mut this.popup
+                    && let Some(symbols) = &mut popup.symbols
+                    && symbols.status == Status::Waiting
+                    && symbols.slot.accepts(&timer_ticket, &current)
+                {
+                    symbols.status = Status::Searching;
+                    popup.state = crate::state::popup::Popup::indexing(max);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        self.sync_language_server(cx);
+        let (reply, incoming) = tokio::sync::oneshot::channel();
+        let root = self.project_root.clone().unwrap_or_default();
+        let Some(lsp) = &self.lsp_session else {
+            self.stop_symbols(cx);
+            return;
+        };
+        lsp.send(Command::Request {
+            key: None,
+            version: 0,
+            generation: ticket.generation,
+            query: Query::WorkspaceSymbols {
+                text: query.clone(),
+            },
+            reply,
+        });
+        #[cfg(test)]
+        let gate = WORKSPACE_GATE.with(|gate| gate.borrow_mut().take());
+        cx.spawn(async move |this, cx| {
+            let result =
+                match futures::future::select(Box::pin(incoming), Box::pin(cancelled)).await {
+                    futures::future::Either::Left((
+                        Ok(Ok(Answer::WorkspaceSymbols { rows, .. })),
+                        _,
+                    )) => Some(rows),
+                    _ => None,
+                };
+            let rows = if let Some(rows) = result {
+                let query = query.clone();
+                Some(
+                    cx.background_executor()
+                        .spawn(async move {
+                            let rows = crate::state::symbols::workspace_rows(rows, &root);
+                            let mut state = crate::state::popup::Popup::new(
+                                rows.iter()
+                                    .map(|row| crate::state::popup::Item {
+                                        text: row.name.clone(),
+                                        enabled: true,
+                                    })
+                                    .collect(),
+                                max,
+                            );
+                            let ranked =
+                                rows.iter()
+                                    .enumerate()
+                                    .map(|(index, row)| crate::state::fuzzy::RankedMatch {
+                                        index,
+                                        matched: crate::state::fuzzy::match_candidate(
+                                            &query, &row.name,
+                                        )
+                                        .unwrap_or(crate::state::fuzzy::Match {
+                                            score: 0,
+                                            positions: Vec::new(),
+                                        }),
+                                    })
+                                    .collect();
+                            state.set_ranked(&query, ranked);
+                            (rows, state)
+                        })
+                        .await,
+                )
+            } else {
+                None
+            };
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                WORKSPACE_ARRIVED.with(|n| n.set(true));
+                let _ = gate.await;
+            }
+            let _ = this.update(cx, |this, cx| {
+                if this.popup_generation != session {
+                    return;
+                }
+                let current = this.symbol_current(SymbolList::Workspace);
+                let Some(popup) = &mut this.popup else {
+                    return;
+                };
+                let Some(symbols) = &mut popup.symbols else {
+                    return;
+                };
+                symbols.request_running = false;
+                symbols.request_cancel = None;
+                if !symbols.slot.accepts(&ticket, &current) {
+                    cx.notify();
+                    return;
+                }
+                match rows {
+                    Some((rows, state)) => {
+                        #[cfg(test)]
+                        WORKSPACE_APPLIED.with(|applied| applied.borrow_mut().push(query.clone()));
+                        symbols.status = if rows.is_empty() {
+                            Status::Empty
+                        } else {
+                            Status::Ready
+                        };
+                        popup.state = state;
+                        symbols.rows = rows;
+                        if let Some(input) = &this.line_input {
+                            crate::measurement::record(|m| {
+                                m.results_applied(
+                                    crate::state::measurement::Target::LineInput {
+                                        session,
+                                        revision: input.revision,
+                                        generation: this.input.composition_generation,
+                                    },
+                                    crate::measurement::now(),
+                                )
+                            });
+                        }
+                    }
+                    None => {
+                        symbols.status = Status::Unavailable;
+                        popup.state = crate::state::popup::Popup::new(Vec::new(), max);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
 }
 #[cfg(test)]
 thread_local! {pub(crate) static FILTER_GATE: std::cell::RefCell<Option<tokio::sync::oneshot::Receiver<()>>> = const {std::cell::RefCell::new(None)};}
 #[cfg(test)]
 pub(crate) static FILTER_JOBS: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+thread_local! {
+    pub(crate) static WORKSPACE_GATE:std::cell::RefCell<Option<tokio::sync::oneshot::Receiver<()>>>=const {std::cell::RefCell::new(None)};
+    pub(crate) static WORKSPACE_ARRIVED:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
+    pub(crate) static WORKSPACE_APPLIED:std::cell::RefCell<Vec<String>>=const {std::cell::RefCell::new(Vec::new())};
+}

@@ -93,6 +93,7 @@ pub struct ActionContext {
     pub can_go_to_edit: bool,
     pub can_go_forward: bool,
     pub server_ready: bool,
+    pub server_connected: bool,
     pub can_hover: bool,
     pub can_signature: bool,
     pub can_type_definition: bool,
@@ -251,6 +252,9 @@ fn type_definition(c: &ActionContext) -> bool {
 }
 fn structure(c: &ActionContext) -> bool {
     active(c) && c.server_ready && !c.large_file && c.can_document_symbols
+}
+fn workspace_symbols(c: &ActionContext) -> bool {
+    c.server_connected && c.can_workspace_symbols
 }
 fn implementation(c: &ActionContext) -> bool {
     definition(c) && c.can_implementation

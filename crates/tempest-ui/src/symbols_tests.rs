@@ -614,3 +614,435 @@ fn an_answer_for_an_older_version_is_requested_again_and_enter_waits(cx: &mut Te
     });
     h.close();
 }
+
+fn workspace_row(h: &Harness, name: &str, path: &str, line: usize) -> Value {
+    json!({"name":name,"kind":12,"containerName":"Container","location":{"uri":tempest_lsp::sync::path_to_uri(&h.fixture.root.join(path)).unwrap(),"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":1}}}})
+}
+impl Harness {
+    fn workspace(&mut self) {
+        self.answer(json!([
+            workspace_row(self, "alpha", "a.ts", 1),
+            workspace_row(self, "zebra", "a.ts", 0)
+        ]));
+        self.v.simulate_keystrokes("cmd-t");
+        self.until(|v| {
+            v.popup
+                .as_ref()
+                .and_then(|p| p.symbols.as_ref())
+                .is_some_and(|s| s.kind == crate::state::symbols::SymbolList::Workspace)
+        });
+    }
+    fn searched(&mut self, text: &str) {
+        self.v.simulate_input(text);
+        self.until(|v| {
+            v.popup.as_ref().is_some_and(|p| {
+                p.state.query() == text
+                    && p.symbols.as_ref().is_some_and(|s| {
+                        matches!(s.status, Status::Ready | Status::Empty) && !s.request_running
+                    })
+            })
+        });
+    }
+    fn workspace_requests(&self) -> Vec<Value> {
+        self.fixture
+            .messages()
+            .into_iter()
+            .filter(|m| m["method"] == "workspace/symbol")
+            .collect()
+    }
+    fn wait_requests(&mut self, count: usize) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            self.v.run_until_parked();
+            if self.workspace_requests().len() >= count {
+                return;
+            }
+            assert!(Instant::now() < deadline, "workspace request missing");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+#[gpui::test]
+fn typing_sends_the_visible_query_and_lists_the_servers_results(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let before = h.owner.read_with(&h.v, |v, _| {
+        v.documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .to_string()
+    });
+    h.workspace();
+    h.searched("alp");
+    assert_eq!(
+        h.workspace_requests().last().unwrap()["params"]["query"],
+        "alp"
+    );
+    assert_eq!(h.names(), ["alpha", "zebra"]);
+    h.owner.read_with(&h.v, |v, _| {
+        assert_eq!(
+            v.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            before
+        )
+    });
+    h.close();
+}
+#[gpui::test]
+fn an_empty_query_sends_nothing_and_shows_the_hint(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.v.run_until_parked();
+    assert!(h.workspace_requests().is_empty());
+    h.owner.read_with(&h.v, |v, _| {
+        assert_eq!(
+            v.popup.as_ref().unwrap().symbols.as_ref().unwrap().status,
+            Status::Hint
+        )
+    });
+    h.close();
+}
+#[gpui::test]
+fn one_request_is_in_flight_and_a_superseded_one_is_cancelled(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.mode("timeout");
+    h.v.simulate_input("a");
+    h.wait_requests(1);
+    h.v.simulate_input("b");
+    h.wait_requests(2);
+    assert!(
+        h.fixture
+            .messages()
+            .iter()
+            .any(|m| m["method"] == "$/cancelRequest")
+    );
+    assert_eq!(
+        h.workspace_requests()
+            .iter()
+            .map(|m| m["params"]["query"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>(),
+        ["a", "ab"]
+    );
+    h.close();
+}
+#[gpui::test]
+fn results_of_a_superseded_query_are_never_shown(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    crate::symbols::WORKSPACE_GATE.with(|g| *g.borrow_mut() = Some(gate));
+    crate::symbols::WORKSPACE_ARRIVED.with(|a| a.set(false));
+    crate::symbols::WORKSPACE_APPLIED.with(|a| a.borrow_mut().clear());
+    h.v.simulate_input("a");
+    h.until(|_| crate::symbols::WORKSPACE_ARRIVED.with(|a| a.get()));
+    h.mode("timeout");
+    h.v.simulate_input("b");
+    release.send(()).unwrap();
+    h.wait_requests(2);
+    assert!(
+        crate::symbols::WORKSPACE_APPLIED.with(|a| a.borrow().is_empty()),
+        "superseded results must never enter the visible row model"
+    );
+    assert!(h.names().is_empty());
+    h.close();
+}
+#[gpui::test]
+fn searching_shows_only_after_the_delay(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.mode("timeout");
+    h.v.simulate_input("a");
+    h.wait_requests(1);
+    let status = |v: &Foundation| v.popup.as_ref().unwrap().symbols.as_ref().unwrap().status;
+    assert_eq!(h.owner.read_with(&h.v, |v, _| status(v)), Status::Waiting);
+    h.v.executor().advance_clock(Duration::from_millis(199));
+    h.v.run_until_parked();
+    assert_eq!(h.owner.read_with(&h.v, |v, _| status(v)), Status::Waiting);
+    h.v.executor().advance_clock(Duration::from_millis(1));
+    h.v.run_until_parked();
+    assert_eq!(h.owner.read_with(&h.v, |v, _| status(v)), Status::Searching);
+    h.close();
+}
+#[gpui::test]
+fn no_results_says_so(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.answer(json!([]));
+    h.searched("none");
+    assert!(h.names().is_empty());
+    h.owner.read_with(&h.v, |v, _| {
+        assert_eq!(
+            v.popup.as_ref().unwrap().symbols.as_ref().unwrap().status,
+            Status::Empty
+        )
+    });
+    h.close();
+}
+#[gpui::test]
+fn results_keep_the_servers_order_and_are_cut_to_the_row_limit(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.answer(Value::Array(
+        (0..601)
+            .rev()
+            .map(|i| workspace_row(&h, &format!("symbol{i}"), "a.ts", 0))
+            .collect(),
+    ));
+    h.searched("s");
+    let names = h.names();
+    assert_eq!(names.len(), 500);
+    assert_eq!(names[0], "symbol600");
+    assert_eq!(names[499], "symbol101");
+    h.close();
+}
+#[gpui::test]
+fn a_row_shows_container_and_relative_path_with_line(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.searched("a");
+    h.owner.read_with(&h.v, |v, _| {
+        assert_eq!(
+            v.popup.as_ref().unwrap().symbols.as_ref().unwrap().rows[0].secondary,
+            "Container · a.ts:2"
+        )
+    });
+    h.close();
+}
+#[gpui::test]
+fn building_a_row_calls_no_file_system_function(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let path = h.fixture.root.join("absent.ts");
+    std::fs::write(&path, "x").unwrap();
+    let key = tempest_project::DocumentKey::new(&path).unwrap();
+    let root = key.path().parent().unwrap().to_owned();
+    std::fs::remove_file(path).unwrap();
+    let rows = crate::state::symbols::workspace_rows(
+        vec![crate::state::lsp::SymbolTarget {
+            name: "absent".into(),
+            kind: 12,
+            container: None,
+            target: crate::state::lsp::DefinitionTarget {
+                key,
+                position: tempest_lsp::sync::Position {
+                    line: 4,
+                    character: 0,
+                },
+                encoding: tempest_lsp::lifecycle::Encoding::Utf16,
+            },
+        }],
+        &root,
+    );
+    assert_eq!(rows[0].secondary, "absent.ts:5");
+    h.close();
+}
+#[gpui::test]
+fn enter_opens_the_symbols_file_off_the_ui_thread_and_records_a_back_entry(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx);
+    let path = h.fixture.root.join("b.ts");
+    std::fs::write(&path, "const target = 1;").unwrap();
+    let canonical = std::fs::canonicalize(&path).unwrap();
+    h.workspace();
+    h.answer(json!([workspace_row(&h, "target", "b.ts", 0)]));
+    h.searched("target");
+    h.v.simulate_keystrokes("enter");
+    h.until(|v| !v.definition_pending() && v.documents.active().unwrap().name() == "b.ts");
+    assert!(
+        h.owner
+            .read_with(&h.v, |v, _| v.action_context().can_go_back)
+    );
+    assert!(
+        crate::navigation::LOCATION_READS
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(path, main)| path == &canonical && !*main)
+    );
+    h.close();
+}
+#[gpui::test]
+fn enter_on_a_symbol_in_node_modules_opens_it_read_only(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    std::fs::create_dir_all(h.fixture.root.join("node_modules/pkg")).unwrap();
+    std::fs::write(
+        h.fixture.root.join("node_modules/pkg/index.ts"),
+        "export const target=1;",
+    )
+    .unwrap();
+    h.workspace();
+    h.answer(json!([workspace_row(
+        &h,
+        "target",
+        "node_modules/pkg/index.ts",
+        0
+    )]));
+    h.searched("target");
+    h.v.simulate_keystrokes("enter");
+    h.until(|v| !v.definition_pending() && v.documents.active().unwrap().name() == "index.ts");
+    assert!(h.owner.read_with(&h.v, |v, _| {
+        v.documents.active().unwrap().read_only_reason.is_some()
+    }));
+    h.close();
+}
+#[gpui::test]
+fn marked_text_is_sent_as_part_of_the_query(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.searched("ti");
+    assert_eq!(h.query(), "ti");
+    h.v.update(|window, app| {
+        h.owner.update(app, |v, cx| {
+            v.replace_and_mark_text_in_range(None, "ếng", None, window, cx)
+        })
+    });
+    h.until(|v| {
+        v.popup.as_ref().is_some_and(|p| {
+            p.state.query() == "tiếng" && p.symbols.as_ref().unwrap().status == Status::Ready
+        })
+    });
+    assert_eq!(
+        h.workspace_requests().last().unwrap()["params"]["query"],
+        "tiếng"
+    );
+    h.close();
+}
+#[gpui::test]
+fn backspace_reconstruction_yields_tiếng_in_the_symbol_query(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.v.simulate_keystrokes("t i e e n g backspace backspace backspace backspace");
+    h.v.simulate_input("ếng");
+    assert_eq!(h.query(), "tiếng");
+    h.until(|v| {
+        v.popup.as_ref().is_some_and(|p| {
+            p.state.query() == "tiếng" && p.symbols.as_ref().unwrap().status == Status::Ready
+        })
+    });
+    assert_eq!(
+        h.workspace_requests().last().unwrap()["params"]["query"],
+        "tiếng"
+    );
+    h.close();
+}
+#[gpui::test]
+fn the_action_is_disabled_without_a_connection_or_the_capability(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    let ready = h.owner.read_with(&h.v, |v, _| v.action_context());
+    for context in [
+        crate::state::actions::ActionContext {
+            server_connected: false,
+            ..ready
+        },
+        crate::state::actions::ActionContext {
+            can_workspace_symbols: false,
+            ..ready
+        },
+    ] {
+        assert!(
+            !crate::state::actions::ActionId::GoToSymbol
+                .spec()
+                .enabled(&context, true)
+        );
+    }
+    h.close();
+}
+#[gpui::test]
+fn workspace_symbols_work_with_a_connection_and_no_active_document(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.owner.update(&mut h.v, |v, cx| {
+        let ids = v.open_document_ids();
+        for id in ids {
+            v.close_document(id, cx);
+        }
+    });
+    h.v.run_until_parked();
+    h.owner.read_with(&h.v, |v, _| {
+        assert!(v.documents.active().is_none());
+        assert!(!v.action_context().server_ready);
+        assert!(v.action_context().server_connected);
+    });
+    h.workspace();
+    h.searched("a");
+    assert_eq!(h.names(), ["alpha", "zebra"]);
+    h.close();
+}
+#[gpui::test]
+fn a_failed_symbol_request_shows_unavailable(cx: &mut TestAppContext) {
+    for mode in ["timeout", "error"] {
+        let mut h = Harness::new(cx);
+        h.workspace();
+        h.mode(mode);
+        h.v.simulate_input("a");
+        h.until(|v| {
+            v.popup
+                .as_ref()
+                .is_some_and(|p| p.symbols.as_ref().unwrap().status == Status::Unavailable)
+        });
+        assert!(h.names().is_empty());
+        h.close();
+    }
+}
+#[gpui::test]
+fn server_stop_while_open_shows_unavailable_and_keeps_the_picker_open(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.searched("a");
+    h.mode("closed");
+    h.v.simulate_input("b");
+    h.until(|v| {
+        v.popup
+            .as_ref()
+            .is_some_and(|p| p.symbols.as_ref().unwrap().status == Status::Unavailable)
+    });
+    assert!(h.owner.read_with(&h.v, |v, _| v.popup.is_some()));
+    h.close();
+}
+#[gpui::test]
+fn typing_after_a_failure_sends_the_next_query(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.mode("error");
+    h.v.simulate_input("a");
+    h.until(|v| v.popup.as_ref().unwrap().symbols.as_ref().unwrap().status == Status::Unavailable);
+    h.mode("normal");
+    h.v.simulate_input("b");
+    h.until(|v| {
+        v.popup.as_ref().is_some_and(|p| {
+            p.state.query() == "ab" && p.symbols.as_ref().unwrap().status == Status::Ready
+        })
+    });
+    assert_eq!(h.query(), "ab");
+    h.close();
+}
+#[gpui::test]
+fn quick_open_over_the_symbol_picker_replaces_it(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx);
+    h.workspace();
+    h.searched("a");
+    h.v.simulate_keystrokes("cmd-p");
+    h.until(|v| v.popup.as_ref().is_some_and(|p| p.files.is_some()));
+    h.owner.read_with(&h.v, |v, _| {
+        assert!(v.popup.as_ref().unwrap().symbols.is_none())
+    });
+    h.close();
+}
+#[test]
+fn cmd_t_is_bound_to_go_to_symbol() {
+    assert_eq!(
+        crate::state::actions::ActionId::GoToSymbol
+            .spec()
+            .shortcut
+            .unwrap()
+            .keystroke(),
+        "cmd-t"
+    );
+}

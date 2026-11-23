@@ -102,6 +102,7 @@ macro_rules! action_table {
             GoToFile, "GoToFile", "Go to File…", None, key("p", CMD), 2, Some(always), true;
             GoToLine, "GoToLine", "Go to Line…", None, key("g", CTRL), 2, Some(active), true;
             FileStructure, "FileStructure", "File Structure…", None, key("o", SHIFT | CMD), 2, Some(structure), true;
+            GoToSymbol, "GoToSymbol", "Go to Symbol…", None, key("t", CMD), 2, Some(workspace_symbols), true;
             RecentFiles, "RecentFiles", "Recent Files", None, key("r", CTRL), 2, Some(always), true;
             NextRecentTab, "NextRecentTab", "Next Recent Tab", None, key("tab", CTRL), 2, Some(tabs), true;
             PreviousRecentTab, "PreviousRecentTab", "Previous Recent Tab", None, key("tab", CTRL | SHIFT), 2, Some(tabs), true;

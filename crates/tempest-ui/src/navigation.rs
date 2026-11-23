@@ -443,9 +443,17 @@ impl Foundation {
         self.definition_pending += 1;
         cx.spawn(async move |this, cx| {
             let path = target.key.path().to_owned();
-            let opened = cx
-                .background_executor()
-                .spawn(async move { crate::document_view::read_document(path, root) })
+            let executor = cx.background_executor().clone();
+            let opened = executor
+                .clone()
+                .spawn(async move {
+                    #[cfg(test)]
+                    LOCATION_READS
+                        .lock()
+                        .unwrap()
+                        .push((path.clone(), executor.is_main_thread()));
+                    crate::document_view::read_document(path, root)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.definition_current(&request) {
@@ -505,7 +513,7 @@ fn location_failed() {
 }
 
 #[cfg(test)]
-static LOCATION_READS: std::sync::Mutex<Vec<(std::path::PathBuf, bool)>> =
+pub(crate) static LOCATION_READS: std::sync::Mutex<Vec<(std::path::PathBuf, bool)>> =
     std::sync::Mutex::new(Vec::new());
 
 #[cfg(test)]

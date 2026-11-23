@@ -944,7 +944,9 @@ impl Foundation {
                                                     },
                                                 ),
                                         )
-                                        .child(if popup.symbols.is_some() { "Loading symbols…" } else { "Indexing files…" }),
+                                        .child(if let Some(symbols)=&popup.symbols {
+                                            if symbols.kind==crate::state::symbols::SymbolList::Workspace { "Searching…" } else { "Loading symbols…" }
+                                        } else { "Indexing files…" }),
                                 )
                             })
                             .when(
@@ -971,7 +973,7 @@ impl Foundation {
                                                     },
                                                 )
                                             } else if let Some(symbols) = &popup.symbols {
-                                                match symbols.status { crate::state::symbols::Status::Unavailable => "Symbols unavailable", crate::state::symbols::Status::Hint => "Type to search symbols", crate::state::symbols::Status::Searching => "Searching…", _ if symbols.kind == crate::state::symbols::SymbolList::Structure => "No symbols in this file", _ => "No matching symbols" }.to_owned()
+                                                match symbols.status { crate::state::symbols::Status::Unavailable => "Symbols unavailable", crate::state::symbols::Status::Hint => "Type to search symbols", crate::state::symbols::Status::Searching => "Searching…", crate::state::symbols::Status::Waiting => "", _ if symbols.kind == crate::state::symbols::SymbolList::Structure => "No symbols in this file", _ => "No matching symbols" }.to_owned()
                                             } else if popup.files.is_some() {
                                                 "No matching files".to_owned()
                                             } else {

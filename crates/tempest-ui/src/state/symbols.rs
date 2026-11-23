@@ -33,6 +33,7 @@ pub enum Status {
     Unavailable,
     Hint,
     Searching,
+    Waiting,
 }
 pub struct SymbolSession {
     pub kind: SymbolList,
@@ -59,6 +60,26 @@ pub fn relative_line(target: &DefinitionTarget, root: &Path) -> String {
             .unwrap_or(target.key.path())
             .display(),
         target.position.line as usize + 1
+    )
+}
+pub fn workspace_rows(rows: Vec<super::lsp::SymbolTarget>, root: &Path) -> Arc<Vec<Row>> {
+    Arc::new(
+        rows.into_iter()
+            .map(|row| {
+                let path = relative_line(&row.target, root);
+                Row {
+                    name: row.name,
+                    secondary: row
+                        .container
+                        .filter(|name| !name.is_empty())
+                        .map_or(path.clone(), |container| format!("{container} · {path}")),
+                    kind: Some(row.kind),
+                    depth: 0,
+                    target: row.target,
+                    byte: None,
+                }
+            })
+            .collect(),
     )
 }
 impl SymbolSession {
