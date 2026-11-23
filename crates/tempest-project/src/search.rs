@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     fmt, fs, io,
+    io::Read,
     ops::Range,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -23,6 +24,8 @@ pub(crate) const LIMITS: Limits = Limits {
     max_file_bytes: 16 * 1024 * 1024,
     preview_bytes: 256,
 };
+
+const BINARY_SAMPLE_BYTES: usize = 8 * 1024;
 
 struct MatchBudget(AtomicUsize);
 
@@ -70,6 +73,7 @@ pub struct SearchMatch {
     pub preview: String,
     pub preview_match: Range<usize>,
     pub matched: String,
+    pub truncated: bool,
     pub replacement: Option<String>,
 }
 
@@ -153,6 +157,8 @@ pub(crate) fn search_with_limits(
     let budget = MatchBudget(AtomicUsize::new(limits.max_matches));
     let stopped = || cancelled.load(Ordering::Relaxed) || budget.remaining() == 0;
     let skipped_unreadable = AtomicUsize::new(0);
+    let skipped_binary = AtomicUsize::new(0);
+    let skipped_too_large = AtomicUsize::new(0);
     walker.build_parallel().run(|| {
         Box::new(|entry| {
             if stopped() {
@@ -173,13 +179,23 @@ pub(crate) fn search_with_limits(
             if !includes.is_empty() && !includes.matched(path, false).is_whitelist() {
                 return WalkState::Continue;
             }
-            let Ok(bytes) = fs::read(entry.path()) else {
-                skipped_unreadable.fetch_add(1, Ordering::Relaxed);
-                return WalkState::Continue;
+            let bytes = match read_source(entry.path(), limits.max_file_bytes) {
+                Ok(bytes) => bytes,
+                Err(skip) => {
+                    match skip {
+                        FileSkip::Unreadable => &skipped_unreadable,
+                        FileSkip::Binary => &skipped_binary,
+                        FileSkip::TooLarge => &skipped_too_large,
+                    }
+                    .fetch_add(1, Ordering::Relaxed);
+                    return WalkState::Continue;
+                }
             };
             let text = String::from_utf8_lossy(&bytes);
             let read_only = matches!(text, Cow::Owned(_));
             let buffer = Buffer::new(&text);
+            drop(text);
+            drop(bytes);
             files_searched.fetch_add(1, Ordering::Relaxed);
 
             let Some(found) = budget.scan(&query, &buffer, &stopped) else {
@@ -197,7 +213,7 @@ pub(crate) fn search_with_limits(
                         .ranges
                         .into_iter()
                         .take(granted)
-                        .map(|range| describe_match(&buffer, range))
+                        .map(|range| describe_match(&buffer, range, limits.preview_bytes))
                         .collect(),
                 });
             }
@@ -213,10 +229,47 @@ pub(crate) fn search_with_limits(
         files_searched: files_searched.into_inner(),
         matches: limits.max_matches - remaining,
         skipped_unreadable: skipped_unreadable.into_inner(),
+        skipped_binary: skipped_binary.into_inner(),
+        skipped_too_large: skipped_too_large.into_inner(),
         capped: remaining == 0,
         cancelled: cancelled.load(Ordering::Relaxed),
-        ..SearchSummary::default()
     })
+}
+
+#[derive(Debug)]
+enum FileSkip {
+    Unreadable,
+    Binary,
+    TooLarge,
+}
+
+impl From<io::Error> for FileSkip {
+    fn from(_: io::Error) -> Self {
+        Self::Unreadable
+    }
+}
+
+fn read_source(path: &Path, limit: u64) -> Result<Vec<u8>, FileSkip> {
+    let file = fs::File::open(path)?;
+    if file.metadata()?.len() > limit {
+        return Err(FileSkip::TooLarge);
+    }
+    let bytes = read_bounded(file, limit)?;
+    if bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)].contains(&0) {
+        return Err(FileSkip::Binary);
+    }
+    Ok(bytes)
+}
+
+fn read_bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>, FileSkip> {
+    let mut bytes = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(FileSkip::TooLarge);
+    }
+    Ok(bytes)
 }
 
 fn globs(root: &Path, patterns: &[String], prefix: &str) -> Result<Override, SearchError> {
@@ -235,23 +288,48 @@ fn globs(root: &Path, patterns: &[String], prefix: &str) -> Result<Override, Sea
     })
 }
 
-fn describe_match(buffer: &Buffer, range: Range<usize>) -> SearchMatch {
+fn describe_match(buffer: &Buffer, range: Range<usize>, limit: usize) -> SearchMatch {
     let line = buffer.byte_to_line(range.start);
     let line_start = buffer.line_to_byte(line);
     let column = range.start - line_start;
-    let line_text = buffer.line(line).unwrap().to_string();
-    let preview = line_text.trim_end_matches('\n').to_owned();
-    let preview_end = (range.end - line_start).min(preview.len());
-    let matched = buffer.slice(range.clone()).unwrap().to_string();
+    let line_end = buffer.line_to_byte(line + 1) - usize::from(line + 1 < buffer.line_count());
+    let match_end_on_line = range.end.min(line_end);
+    let leading = limit.saturating_sub(match_end_on_line - range.start) / 2;
+    let mut preview_start = range
+        .start
+        .saturating_sub(leading)
+        .min(line_end.saturating_sub(limit))
+        .max(line_start);
+    while !buffer.is_char_boundary(preview_start) {
+        preview_start += 1;
+    }
+    let preview_end = floor_boundary(buffer, (preview_start + limit).min(line_end));
+    let matched_end = floor_boundary(buffer, (range.start + limit).min(range.end));
+    let preview_match =
+        range.start - preview_start..match_end_on_line.min(preview_end) - preview_start;
+    let preview = buffer
+        .slice(preview_start..preview_end)
+        .unwrap()
+        .to_string();
+    let matched = buffer.slice(range.start..matched_end).unwrap().to_string();
+    let truncated = matched_end < range.end;
     SearchMatch {
         range,
         line,
         column,
         preview,
-        preview_match: column..preview_end,
+        preview_match,
         matched,
+        truncated,
         replacement: None,
     }
+}
+
+fn floor_boundary(buffer: &Buffer, mut byte: usize) -> usize {
+    while !buffer.is_char_boundary(byte) {
+        byte -= 1;
+    }
+    byte
 }
 
 #[cfg(test)]
@@ -325,5 +403,69 @@ mod tests {
         let found = budget.scan(&query, &buffer, &|| false).unwrap();
         assert_eq!(found.ranges.len(), 6);
         assert!(found.capped);
+    }
+
+    #[test]
+    fn file_over_the_size_limit_is_skipped_and_counted() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("small.txt"), "needle").unwrap();
+        fs::write(root.path().join("big.txt"), "needle needle").unwrap();
+        let request = SearchRequest {
+            root: root.path().to_owned(),
+            pattern: "needle".into(),
+            options: SearchOptions::default(),
+            include: vec![],
+            exclude: vec![],
+            include_node_modules: false,
+            replace_with: None,
+        };
+        let limits = Limits {
+            max_file_bytes: 6,
+            ..LIMITS
+        };
+        let summary = search_with_limits(&request, &limits, &AtomicBool::new(false), &|event| {
+            assert_eq!(event.path, Path::new("small.txt"));
+        })
+        .unwrap();
+        assert_eq!(summary.skipped_too_large, 1);
+        assert_eq!(summary.files_searched, 1);
+    }
+
+    #[test]
+    fn file_growing_past_the_limit_during_the_read_is_skipped() {
+        struct GrowingFile {
+            file: fs::File,
+            path: PathBuf,
+            read: usize,
+        }
+        impl Read for GrowingFile {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                if self.read == 0 {
+                    use std::io::Write;
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(&self.path)?
+                        .write_all(&[b'x'; 32])?;
+                }
+                let count = self.file.read(out)?;
+                self.read += count;
+                Ok(count)
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("growing.txt");
+        fs::write(&path, "x").unwrap();
+        let file = fs::File::open(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), 1);
+        let mut growing = GrowingFile {
+            file,
+            path,
+            read: 0,
+        };
+        assert!(matches!(
+            read_bounded(&mut growing, 4),
+            Err(FileSkip::TooLarge)
+        ));
+        assert_eq!(growing.read, 5);
     }
 }
