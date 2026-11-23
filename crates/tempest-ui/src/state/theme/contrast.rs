@@ -337,6 +337,79 @@ impl Theme {
                 minimum,
             );
         }
+        let placeholder = "editor.snippet-placeholder";
+        add(
+            "text.primary",
+            color("text.primary"),
+            placeholder,
+            color(placeholder),
+            4.5,
+        );
+        for (name, foreground) in self.syntax.entries() {
+            add(name, foreground, placeholder, color(placeholder), 4.5);
+        }
+        for foreground in [
+            "editor.caret",
+            "editor.caret-secondary",
+            "diag.error",
+            "diag.warning",
+            "diag.info",
+            "diag.hint",
+        ] {
+            add(
+                foreground,
+                color(foreground),
+                placeholder,
+                color(placeholder),
+                3.,
+            );
+        }
+        for background in [
+            placeholder,
+            "editor.selection",
+            "editor.selection-secondary",
+            "surface.editor",
+            "editor.current-line",
+        ] {
+            add(
+                "editor.snippet-placeholder-active",
+                color("editor.snippet-placeholder-active"),
+                background,
+                color(background),
+                3.,
+            );
+        }
+        for background in ["surface.raised", "fill.selected"] {
+            add(
+                "string",
+                self.syntax.string.color,
+                background,
+                color(background),
+                3.,
+            );
+            for foreground in ["text.secondary", "file.default", "folder"] {
+                add(
+                    foreground,
+                    color(foreground),
+                    background,
+                    color(background),
+                    3.,
+                );
+            }
+        }
+        for (background, minimum) in [
+            ("surface.editor", 1.10),
+            ("editor.current-line", 1.05),
+            ("editor.selection", 1.05),
+        ] {
+            add(
+                placeholder,
+                color(placeholder),
+                background,
+                color(background),
+                minimum,
+            );
+        }
         pairs
     }
 }

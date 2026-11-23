@@ -2,6 +2,107 @@ use super::*;
 use serde_json::Value;
 
 #[test]
+fn completion_tokens_match_the_approved_delta() {
+    for (appearance, fill, outline) in [
+        (Appearance::Dark, "#2C2440", "#B79AF2"),
+        (Appearance::Light, "#F0EAF9", "#6A40C4"),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        assert_eq!(
+            theme.color.editor_snippet_placeholder,
+            Color::parse(fill).unwrap()
+        );
+        assert_eq!(
+            theme.color.editor_snippet_placeholder_active,
+            Color::parse(outline).unwrap()
+        );
+    }
+    let scales = Scales::load().unwrap();
+    assert_eq!(scales.metric.completion_width_min, 280.);
+    assert_eq!(scales.metric.completion_width_max, 480.);
+    assert_eq!(scales.metric.completion_row_height, 22.);
+    assert_eq!(scales.metric.completion_max_rows, 10.);
+    assert_eq!(scales.metric.completion_kind_icon, 14.);
+    assert_eq!(scales.metric.completion_detail_gap, 24.);
+    assert_eq!(scales.metric.completion_doc_width, 360.);
+    assert_eq!(scales.motion.completion_accept_wait_ms, 300.);
+}
+
+#[test]
+fn completion_pairs_are_listed() {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let theme = Theme::load(appearance).unwrap();
+        let pairs = theme.contrast_pairs();
+        let has = |fg, bg, minimum| {
+            let pair = pairs
+                .iter()
+                .find(|p| p.foreground == fg && p.background == bg && p.minimum == minimum)
+                .unwrap_or_else(|| panic!("{fg} on {bg} at {minimum}"));
+            assert!(
+                pair.ratio >= minimum,
+                "{appearance:?}: {fg} on {bg}: {} < {minimum}",
+                pair.ratio
+            );
+            pair.ratio
+        };
+        let placeholder = "editor.snippet-placeholder";
+        let lowest = std::iter::once("text.primary")
+            .chain(theme.syntax.entries().map(|(name, _)| name))
+            .map(|fg| has(fg, placeholder, 4.5))
+            .min_by(f64::total_cmp)
+            .unwrap();
+        eprintln!("{appearance:?}: lowest snippet text ratio {lowest:.6} >= 4.5");
+        for foreground in [
+            "editor.caret",
+            "editor.caret-secondary",
+            "diag.error",
+            "diag.warning",
+            "diag.info",
+            "diag.hint",
+        ] {
+            has(foreground, placeholder, 3.);
+        }
+        for background in [
+            placeholder,
+            "editor.selection",
+            "editor.selection-secondary",
+            "surface.editor",
+            "editor.current-line",
+        ] {
+            has("editor.snippet-placeholder-active", background, 3.);
+        }
+        for background in ["surface.raised", "fill.selected"] {
+            has("picker.match", background, 4.5);
+            has("text.primary", background, 4.5);
+            for foreground in [
+                "string",
+                "text.secondary",
+                "file.default",
+                "folder",
+                "type",
+                "keyword",
+                "function",
+                "property",
+                "constant",
+                "variable",
+            ] {
+                has(foreground, background, 3.);
+            }
+        }
+        has("text.muted", "surface.raised", 4.5);
+        has("text.secondary", "fill.selected", 4.5);
+        for (background, minimum) in [
+            ("surface.editor", 1.10),
+            ("editor.current-line", 1.05),
+            ("editor.selection", 1.05),
+        ] {
+            let ratio = has(placeholder, background, minimum);
+            eprintln!("{appearance:?}: {placeholder} vs {background}: {ratio:.6} >= {minimum}");
+        }
+    }
+}
+
+#[test]
 fn language_feature_pairs_are_listed() {
     for appearance in [Appearance::Dark, Appearance::Light] {
         let theme = Theme::load(appearance).unwrap();

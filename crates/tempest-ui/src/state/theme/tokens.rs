@@ -10,6 +10,8 @@ macro_rules! tokens {
 }
 
 tokens!(Colors {
+    editor_snippet_placeholder: Color => "editor.snippet-placeholder",
+    editor_snippet_placeholder_active: Color => "editor.snippet-placeholder-active",
     editor_usage_read: Color => "editor.usage-read",
     editor_usage_write: Color => "editor.usage-write",
     hover_code_background: Color => "hover.code-background",
@@ -156,6 +158,7 @@ tokens!(Border {
 });
 
 tokens!(Motion {
+    completion_accept_wait_ms: f32 => "completion.accept.wait.ms",
     usage_delay_ms: f32 => "usage.delay.ms",
 
     find_searching_delay_ms: f32 => "find.searching.delay.ms",
@@ -179,6 +182,13 @@ tokens!(Motion {
 });
 
 tokens!(Metric {
+    completion_width_min: f32 => "completion.width.min",
+    completion_width_max: f32 => "completion.width.max",
+    completion_row_height: f32 => "completion.row.height",
+    completion_max_rows: f32 => "completion.max-rows",
+    completion_kind_icon: f32 => "completion.kind-icon",
+    completion_detail_gap: f32 => "completion.detail.gap",
+    completion_doc_width: f32 => "completion.doc.width",
     anchored_gap: f32 => "anchored.gap",
     signature_max_width: f32 => "signature.max-width",
     hovercard_max_height: f32 => "hovercard.max-height",
@@ -330,8 +340,16 @@ impl Syntax {
 }
 
 impl Colors {
-    pub fn entries(&self) -> [(&'static str, Color); 58] {
+    pub fn entries(&self) -> [(&'static str, Color); 60] {
         [
+            (
+                "editor.snippet-placeholder",
+                self.editor_snippet_placeholder,
+            ),
+            (
+                "editor.snippet-placeholder-active",
+                self.editor_snippet_placeholder_active,
+            ),
             ("editor.usage-read", self.editor_usage_read),
             ("editor.usage-write", self.editor_usage_write),
             ("hover.code-background", self.hover_code_background),

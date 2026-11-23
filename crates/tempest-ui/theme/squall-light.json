@@ -1,6 +1,8 @@
 {
   "appearance": "light",
   "color": {
+    "editor.snippet-placeholder": "#F0EAF9",
+    "editor.snippet-placeholder-active": "#6A40C4",
     "editor.usage-read": "#E2F0EE",
     "editor.usage-write": "#D2EAE6",
     "hover.code-background": "#EFF2F6",
