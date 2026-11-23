@@ -101,8 +101,40 @@ def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
         return value
 
 
-def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, carets=None, find=None):
+def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, carets=None, find=None, lsp=None):
     values = {}
+    if lsp is not None:
+        phases = lsp.get('language_phases', [])
+        for index, name in enumerate(['signature_keystroke_p95', 'usage_keystroke_p95', 'usage_kept_keystroke_p95']):
+            samples = sorted(phases[index].get('samples', [])) if index < len(phases) else []
+            if len(samples) < 100:
+                raise RuntimeError('language phase ' + name + ' requires at least 100 samples')
+            values[name] = samples[(len(samples) * 95 + 99) // 100 - 1]
+        visible = phases[0].get('popup_visible_frames', 0)
+        if visible < .9 * len(phases[0]['samples']) or visible > len(phases[0]['samples']):
+            raise RuntimeError('signature phase requires a visible popup on at least 90 percent of sampled frames')
+        counts = phases[1].get('range_counts', [])
+        if len(counts) != 2 or min(counts) < 1000:
+            raise RuntimeError('usage phase requires at least 1000 ranges for each of two identifiers')
+        if phases[1].get('request_count', 0) < len(phases[1]['samples']):
+            raise RuntimeError('usage phase has fewer requests than keys')
+        for name in ['signature_show_ms', 'usage_apply_ms', 'usage_response_ms']:
+            samples = lsp.get(name, [])
+            if not samples:
+                raise RuntimeError('missing language informational reading: ' + name)
+            values[name] = max(samples)
+        reason = lsp.get('hover_not_run_reason')
+        if reason:
+            values['hover_not_run_reason'] = reason
+        else:
+            for name in ['hover_show_ms', 'hover_show_large_ms']:
+                if lsp.get(name) is None:
+                    raise RuntimeError('missing language informational reading: ' + name)
+                values[name] = lsp[name]
+            frames = lsp.get('hover_sweep_frames', [])
+            if len(frames) < 200 or lsp.get('hover_sweep_points', 0) < 200:
+                raise RuntimeError('hover sweep requires 200 actual pointer inputs and submitted frames')
+            values['hover_sweep_frame_max'] = max(frames)
     if carets is not None:
         phases = carets.get('caret_phases', [])
         if not phases or len(phases[0].get('samples', [])) < 100:
@@ -222,12 +254,22 @@ def compare(limits, values):
     for name, (limit, unit) in limits.items():
         value = values.get(name)
         if value is None:
-            status = 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
+            status = 'NOT MEASURED' if name in {'signature_keystroke_p95', 'usage_keystroke_p95', 'symbol_keystroke_p95', 'structure_results_p95'} else 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
             rows.append(f'{name} | {limit:g} {unit} | n/a | {status}')
             continue
         met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit
         missed |= not met
         rows.append(f'{name} | {limit:g} {unit} | {value:.3f} {unit} | {"met" if met else "missed"}')
+    for name, threshold in [('usage_kept_keystroke_p95', None), ('signature_show_ms', 16),
+                            ('usage_apply_ms', 16), ('usage_response_ms', 500),
+                            ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16)]:
+        if name in values:
+            note = 'informational'
+            if threshold is not None:
+                note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} ms'
+            rows.append(f'{name} | informational | {values[name]:.3f} ms | {note}')
+        elif name in {'hover_show_ms', 'hover_show_large_ms', 'hover_sweep_frame_max'} and values.get('hover_not_run_reason'):
+            rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
             note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'
@@ -254,9 +296,9 @@ def compare(limits, values):
 
 def main():
     if len(sys.argv) < 2:
-        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find]')
-    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find']
-    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find'}:
+        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp]')
+    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp']
+    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp'}:
         raise SystemExit('invalid label or scenario')
     destination = ROOT / 'target/perf' / label
     destination.mkdir(parents=True, exist_ok=True)
@@ -272,7 +314,7 @@ def main():
         raise SystemExit('large fixture is modified')
     limits = {name: (float(value), unit) for name, value, unit in
               (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
-    large = sample = tree = busy = palette = carets = find = None
+    large = sample = tree = busy = palette = carets = find = lsp = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -300,10 +342,11 @@ def main():
                 elif scenario == 'perf-palette': palette = result
                 elif scenario == 'perf-carets': carets = result
                 elif scenario == 'perf-find': find = result
+                elif scenario == 'perf-lsp': lsp = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise SystemExit('large fixture changed during scenario')
-    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets, find=find))
+    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets, find=find, lsp=lsp))
     table = f'{display_name} main {hz:g} Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
     (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
     print(table, end='')

@@ -276,6 +276,88 @@ class ComparatorTests(unittest.TestCase):
                 perf.readings(None, None, None, find=record)
             record[name]['match_count'] = count
 
+    def language_record(self):
+        return {'language_phases': [
+                    {'samples': [2] * 100, 'popup_visible_frames': 100},
+                    {'samples': [3] * 100, 'range_counts': [1200, 1400], 'request_count': 100},
+                    {'samples': [4] * 100}],
+                'keystroke_samples': [999] * 100,
+                'signature_show_ms': [5], 'usage_apply_ms': [6] * 101, 'usage_response_ms': [7] * 101,
+                'hover_show_ms': 8, 'hover_show_large_ms': 9,
+                'hover_sweep_frames': [10] * 200, 'hover_sweep_points': 200}
+
+    def test_signature_keystroke_p95_uses_its_phase_samples(self):
+        record = self.language_record()
+        record['language_phases'][0]['samples'] = list(range(100, 0, -1))
+        self.assertEqual(perf.readings(None, None, None, lsp=record)['signature_keystroke_p95'], 95)
+
+    def test_usage_keystroke_p95_uses_its_phase_samples(self):
+        record = self.language_record()
+        record['language_phases'][1]['samples'] = list(range(101, 0, -1))
+        record['language_phases'][1]['request_count'] = 101
+        self.assertEqual(perf.readings(None, None, None, lsp=record)['usage_keystroke_p95'], 96)
+
+    def test_signature_phase_without_a_visible_popup_is_rejected(self):
+        for count in [0, 89]:
+            record = self.language_record()
+            record['language_phases'][0]['popup_visible_frames'] = count
+            with self.assertRaisesRegex(RuntimeError, 'visible popup'):
+                perf.readings(None, None, None, lsp=record)
+        record['language_phases'][0]['popup_visible_frames'] = 90
+        perf.readings(None, None, None, lsp=record)
+
+    def test_usage_phase_with_too_few_ranges_is_rejected(self):
+        for counts in [[], [999, 1200], [1200, 999]]:
+            record = self.language_record()
+            record['language_phases'][1]['range_counts'] = counts
+            with self.assertRaisesRegex(RuntimeError, '1000 ranges'):
+                perf.readings(None, None, None, lsp=record)
+
+    def test_usage_phase_with_fewer_requests_than_keys_is_rejected(self):
+        record = self.language_record()
+        record['language_phases'][1]['request_count'] = 99
+        with self.assertRaisesRegex(RuntimeError, 'fewer requests than keys'):
+            perf.readings(None, None, None, lsp=record)
+
+    def test_language_phase_with_fewer_than_100_samples_is_rejected(self):
+        for phase in range(3):
+            for count in [0, 99]:
+                record = self.language_record()
+                record['language_phases'][phase]['samples'] = [1] * count
+                with self.assertRaisesRegex(RuntimeError, 'at least 100 samples'):
+                    perf.readings(None, None, None, lsp=record)
+
+    def test_language_miss_fails_the_comparison(self):
+        limits = {'signature_keystroke_p95': (10, 'ms'), 'usage_keystroke_p95': (10, 'ms'),
+                  'symbol_keystroke_p95': (10, 'ms'), 'structure_results_p95': (150, 'ms')}
+        for index in [0, 1]:
+            record = self.language_record()
+            record['language_phases'][index]['samples'] = [11] * 100
+            rows, missed = perf.compare(limits, perf.readings(None, None, None, lsp=record))
+            self.assertTrue(missed, rows)
+            self.assertTrue(any('NOT MEASURED' in row and row.startswith('symbol_keystroke_p95') for row in rows))
+            self.assertTrue(any('NOT MEASURED' in row and row.startswith('structure_results_p95') for row in rows))
+
+    def test_informational_language_values_do_not_gate(self):
+        record = self.language_record()
+        record['language_phases'][2]['samples'] = [9999] * 100
+        for name in ['signature_show_ms', 'usage_apply_ms', 'usage_response_ms', 'hover_sweep_frames']:
+            record[name] = [9999] * len(record[name])
+        record['hover_show_ms'] = record['hover_show_large_ms'] = 9999
+        rows, missed = perf.compare({'signature_keystroke_p95': (10, 'ms'), 'usage_keystroke_p95': (10, 'ms')}, perf.readings(None, None, None, lsp=record))
+        self.assertFalse(missed, rows)
+        self.assertEqual(sum('above report threshold' in row for row in rows), 6)
+        self.assertTrue(any(row.startswith('usage_kept_keystroke_p95 | informational | 9999.000 ms') for row in rows))
+
+    def test_hover_not_run_is_printed_with_its_reason(self):
+        record = self.language_record()
+        record['hover_not_run_reason'] = 'Pointer geometry unavailable'
+        record['hover_show_ms'] = record['hover_show_large_ms'] = None
+        record['hover_sweep_frames'] = []
+        rows, missed = perf.compare({}, perf.readings(None, None, None, lsp=record))
+        self.assertFalse(missed, rows)
+        self.assertEqual(sum('NOT RUN | Pointer geometry unavailable' in row for row in rows), 3)
+
 
 if __name__ == '__main__':
     unittest.main()

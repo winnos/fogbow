@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -168,6 +168,35 @@ origins without shaping offscreen segments. Local advances use the shaper's f32
 arithmetic and segment origins accumulate in f64. Document version changes
 invalidate the segment index. Opening a line builds this metadata once; scrolling
 does not rescan its text.
+
+`perf-lsp` opens the pinned `src/compiler/checker.ts` and waits for the server
+settled state. It sends 100 alternating letter/Backspace keys inside a fixed
+`Debug.assert` call after invoking signature help, then 100 Up/Down keys between
+the adjacent `SyntaxKind` and `Diagnostics` identifiers. The first phase rejects
+fewer than 90% popup-visible sampled frames. Each identifier must return at
+least 1,000 ranges, neither caret may lie on the other's marks, and the second
+phase must send at least one request per sampled key. Every fresh answer must
+reach its mark paint before the next key. A third, informational phase sends
+100 Right/Left keys within a kept mark and verifies no requests were sent.
+
+The two gated key-to-submission p95 readings use their own phase samples and
+nearest-rank percentiles, each with a 10 ms limit. Each phase requires at least
+100 samples. `symbol_keystroke_p95` (10 ms) and `structure_results_p95` (150 ms)
+are declared but print `NOT MEASURED` until their later phases are implemented.
+They do not fail a comparison while unmeasured. `perf-lsp` joins the default set.
+The early informational reading additionally reports whether either measured
+gated p95 exceeds the 8 ms development stop bar; target values remain unchanged.
+
+Informational answer-to-paint readings retain all raw samples and print their
+maximum: `signature_show_ms` and `usage_apply_ms` report above 16 ms, while
+request-to-answer `usage_response_ms` reports above 500 ms. Server response time
+is never gated. `hover_show_ms`, `hover_show_large_ms` (a fixed 100,000-byte
+markdown input through the same adoption path), and `hover_sweep_frame_max`
+(200 framework mouse moves over visible text, with their submitted frames)
+report above 16 ms. The sweep excludes pre-phase draws and waits for the last
+point's submission. If a faithful 200-point path cannot be placed, these three
+hover values print `NOT RUN` with the recorded reason. The kept-usage p95 is
+informational. These values do not change comparator exit status.
 
 `perf-memory` records the large fixture with the reference directory expanded
 and ten real compiler source files open, then after all tabs close. On a sample
