@@ -34,6 +34,9 @@ mod hover_tests;
 mod ime;
 mod lsp;
 mod navigation;
+mod signature;
+#[cfg(test)]
+mod signature_tests;
 mod syntax;
 mod trust;
 

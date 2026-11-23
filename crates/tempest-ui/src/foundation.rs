@@ -86,6 +86,10 @@ pub struct Foundation {
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
     pub(crate) hover_documentation: crate::state::hover::Hover,
     pub(crate) hover_request: Option<Task<()>>,
+    pub(crate) signature: crate::state::signature::Signature,
+    pub(crate) signature_request: Option<Task<()>>,
+    pub(crate) signature_cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    pub(crate) signature_scroll: ScrollHandle,
     pub(crate) hover_scroll: ScrollHandle,
     pub(crate) hover_window_active: bool,
     _hover_activation: Subscription,
@@ -188,6 +192,10 @@ impl Foundation {
             diagnostic_hover: Default::default(),
             hover_documentation: Default::default(),
             hover_request: None,
+            signature: Default::default(),
+            signature_request: None,
+            signature_cancel: None,
+            signature_scroll: ScrollHandle::new(),
             hover_scroll: ScrollHandle::new(),
             hover_window_active: window.is_window_active(),
             _hover_activation: cx.observe_window_activation(window, |_, _, cx| cx.notify()),
@@ -1469,7 +1477,8 @@ impl Render for Foundation {
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let hover_was_shown = this.diagnostic_hover.shown();
+                let hover_was_shown =
+                    this.diagnostic_hover.shown() || this.signature.showing.is_some();
                 this.tooltips.hide_on_input();
                 this.diagnostic_hover.hide();
                 cx.notify();
@@ -1494,6 +1503,7 @@ impl Render for Foundation {
                     && this.composition().is_none()
                     && hover_was_shown
                 {
+                    this.close_signature();
                     cx.stop_propagation();
                     return;
                 }
@@ -1647,6 +1657,7 @@ impl Render for Foundation {
             .when(self.line_input.is_some() && self.popup.is_none(), |el| {
                 el.child(self.line_input_element(cx))
             })
+            .children(self.render_signature(a, window, cx))
             .children(self.render_diagnostic_hover(a, window, cx))
             .children(self.render_popup(a, window, cx))
             .children(self.render_menu(a, cx))

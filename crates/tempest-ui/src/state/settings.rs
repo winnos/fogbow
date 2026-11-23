@@ -58,6 +58,7 @@ macro_rules! settings_schema {
 }
 
 settings_schema! {
+    parameter_hints: bool, "editor.parameterHints.enabled", Boolean, true, None, "Show signature help automatically while typing a call.";
     hover_enabled: bool, "editor.hover.enabled", Boolean, true, None, "Show documentation when the pointer rests on a symbol.";
     theme: Theme, "theme", Theme, Theme::System, None, "Follow the system appearance, or use light or dark.";
     font_family: String, "editor.fontFamily", String, super::theme::Scales::load().expect("embedded scales").font.code.family, None, "Editor font family; unavailable fonts fall back to the bundled family.";
@@ -261,6 +262,7 @@ mod tests {
     fn every_key_has_a_default_and_a_description() {
         let expected = [
             "editor.hover.enabled",
+            "editor.parameterHints.enabled",
             "theme",
             "editor.fontFamily",
             "editor.fontSize",

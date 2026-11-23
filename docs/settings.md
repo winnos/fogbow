@@ -34,6 +34,7 @@ use their defaults. For example:
 
 | Setting | Default | Allowed values |
 |---|---|---|
+| `editor.parameterHints.enabled` | `true` | Boolean; show signature help automatically while typing a call |
 | `editor.hover.enabled` | `true` | Boolean; show documentation when the pointer rests on a symbol |
 | `theme` | `"system"` | `"system"`, `"light"`, or `"dark"` |
 | `editor.fontFamily` | `"IBM Plex Mono"` | Font family string; unavailable fonts fall back to bundled IBM Plex Mono |
@@ -267,6 +268,7 @@ closed with Escape or a selection.
 | `Back` | Back | `cmd-[` | Built |
 | `Forward` | Forward | `cmd-]` | Built |
 | `GoToDefinition` | Go to Definition | `f12` | Built |
+| `SignatureHelp` | Signature Help | `shift-cmd-space` | Built |
 | `ShowHover` | Show Hover | `f1` | Built |
 | `RestartLanguageServer` | Restart Language Server | `Unbound` | Built |
 | `GoToFile` | Go to File… | `cmd-p` | Built |

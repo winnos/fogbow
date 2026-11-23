@@ -140,6 +140,7 @@ impl Foundation {
                 }
                 self.validate_diagnostic_hover();
                 self.stop_hover_documentation();
+                self.close_signature();
             }
             Event::Error(error) => eprintln!("tempest-lsp-failed: {error}"),
             Event::Progress(progress) if !progress.done => {

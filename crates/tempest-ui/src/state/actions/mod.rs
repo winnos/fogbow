@@ -39,6 +39,7 @@ impl<Key: AsRef<str>> Shortcut<Key> {
             "backspace" => "⌫".into(),
             "delete" => "⌦".into(),
             "escape" => "⎋".into(),
+            "space" => "Space".into(),
             "home" => "↖".into(),
             "end" => "↘".into(),
             key => key.to_uppercase(),
@@ -244,6 +245,9 @@ fn forward(c: &ActionContext) -> bool {
 }
 fn definition(c: &ActionContext) -> bool {
     active(c) && c.server_ready && !c.large_file
+}
+fn signature_command(c: &ActionContext) -> bool {
+    caret_plain(c) && c.server_ready && c.can_signature && c.selection_count == 1
 }
 fn hover_command(c: &ActionContext) -> bool {
     caret_plain(c) && c.server_ready && c.can_hover && c.selection_count == 1

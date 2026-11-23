@@ -19,6 +19,7 @@ macro_rules! language_actions {
 language_actions! {
     RestartLanguageServer => restart_language_server,
     ShowHover => show_hover,
+    SignatureHelp => signature_help,
 }
 
 #[cfg(test)]
@@ -39,6 +40,7 @@ impl Foundation {
         self.navigation.invalidate();
         self.diagnostic_hover.hide();
         self.stop_hover_documentation();
+        self.close_signature();
         self.lsp_status = Default::default();
         self.lsp_attached.clear();
         self.lsp_versions.clear();
@@ -62,6 +64,7 @@ impl Foundation {
 
     pub(crate) fn sync_language_features(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_hover(window, cx);
+        self.sync_signature(window, cx);
     }
 
     pub fn notify_selection_changed(&self, cx: &mut Context<Self>) {

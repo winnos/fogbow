@@ -40,6 +40,7 @@ pub mod popup;
 pub mod recent;
 pub mod requests;
 pub mod settings;
+pub mod signature;
 pub mod syntax;
 pub mod trust;
 
