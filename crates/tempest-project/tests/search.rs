@@ -1,0 +1,243 @@
+mod support;
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{Mutex, atomic::AtomicBool},
+};
+
+use support::TestDirectory;
+use tempest_project::{
+    FileMatches, SearchError, SearchRequest, SearchSummary, open_file, search_project,
+};
+use tempest_text::{Buffer, SearchOptions, SearchQuery};
+
+fn request(root: &Path, pattern: &str) -> SearchRequest {
+    SearchRequest {
+        root: root.to_owned(),
+        pattern: pattern.to_owned(),
+        options: SearchOptions::default(),
+        include: Vec::new(),
+        exclude: Vec::new(),
+        include_node_modules: false,
+        replace_with: None,
+    }
+}
+
+fn write(root: &Path, path: &str, text: impl AsRef<[u8]>) {
+    let path = root.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+fn run(request: &SearchRequest) -> (Vec<FileMatches>, SearchSummary) {
+    let events = Mutex::new(Vec::new());
+    let summary = search_project(request, &AtomicBool::new(false), &|event| {
+        events.lock().unwrap().push(event);
+    })
+    .unwrap();
+    let mut events = events.into_inner().unwrap();
+    events.sort_by(|a, b| a.path.cmp(&b.path));
+    (events, summary)
+}
+
+fn paths(events: &[FileMatches]) -> Vec<&Path> {
+    events.iter().map(|event| event.path.as_path()).collect()
+}
+
+#[test]
+fn literal_search_reports_path_line_column_and_line_text() {
+    let dir = TestDirectory::new();
+    let prefix = "Tiếng Việt ";
+    write(
+        &dir.0,
+        "src/some file.ts",
+        format!("first\n{prefix}needle!\nlast\n"),
+    );
+    let (events, _) = run(&request(&dir.0, "needle"));
+    assert_eq!(paths(&events), [Path::new("src/some file.ts")]);
+    let [m] = events[0].matches.as_slice() else {
+        panic!("wanted exactly one match")
+    };
+    let start = "first\n".len() + prefix.len();
+    assert_eq!(m.range, start..start + 6);
+    assert_eq!((m.line, m.column), (1, prefix.len()));
+    assert_eq!(m.preview, format!("{prefix}needle!"));
+    assert_eq!(m.preview_match, prefix.len()..prefix.len() + 6);
+    assert_eq!(m.matched, "needle");
+}
+
+#[test]
+fn match_case_toggle_changes_the_result_set() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "source.ts", "Foo foo");
+    let mut query = request(&dir.0, "foo");
+    let (events, _) = run(&query);
+    assert_eq!(
+        events[0]
+            .matches
+            .iter()
+            .map(|m| m.matched.as_str())
+            .collect::<Vec<_>>(),
+        ["Foo", "foo"]
+    );
+    query.options.case_sensitive = true;
+    let (events, _) = run(&query);
+    assert_eq!(
+        events[0]
+            .matches
+            .iter()
+            .map(|m| m.matched.as_str())
+            .collect::<Vec<_>>(),
+        ["foo"]
+    );
+}
+
+#[test]
+fn whole_word_toggle_matches_in_editor_find() {
+    let dir = TestDirectory::new();
+    let text = "concat cat catfish\n";
+    write(&dir.0, "source.ts", text);
+    let mut query = request(&dir.0, "cat");
+    for (whole_word, count) in [(false, 3), (true, 1)] {
+        query.options.whole_word = whole_word;
+        let expected = SearchQuery::new(&query.pattern, query.options)
+            .unwrap()
+            .unwrap()
+            .find(&Buffer::new(text), &[], usize::MAX, &|| false)
+            .unwrap();
+        let (events, _) = run(&query);
+        let found: Vec<_> = events[0].matches.iter().map(|m| m.range.clone()).collect();
+        assert_eq!(found, expected.ranges);
+        assert_eq!(found.len(), count);
+    }
+}
+
+#[test]
+fn regex_search_matches_across_lines_and_rejects_a_bad_pattern() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "source.ts", "cat\ndog");
+    let mut query = request(&dir.0, r"c.t\nd.g");
+    query.options.regex = true;
+    let (events, _) = run(&query);
+    assert_eq!(events.len(), 1);
+    let m = &events[0].matches[0];
+    assert_eq!(m.range, 0..7);
+    assert_eq!(m.matched, "cat\ndog");
+    assert_eq!(m.preview, "cat");
+    assert_eq!(m.preview_match, 0..3);
+
+    query.pattern = "(".into();
+    assert!(matches!(
+        search_project(&query, &AtomicBool::new(false), &|_| {}),
+        Err(SearchError::Pattern(_))
+    ));
+}
+
+#[test]
+fn gitignored_and_node_modules_files_are_skipped() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "src/.gitignore", "generated.ts\n");
+    for path in [
+        "src/generated.ts",
+        "src/.git/internal.ts",
+        "node_modules/pkg/index.ts",
+        ".hidden",
+    ] {
+        write(&dir.0, path, "needle");
+    }
+    let (events, _) = run(&request(&dir.0, "needle"));
+    assert_eq!(paths(&events), [Path::new(".hidden")]);
+}
+
+#[test]
+fn each_file_is_reported_once_and_the_summary_counts_agree() {
+    let dir = TestDirectory::new();
+    let expected: Vec<_> = (0..200)
+        .map(|i| PathBuf::from(format!("dir-{:02}/file-{i:03}.txt", i / 10)))
+        .collect();
+    for path in &expected {
+        write(&dir.0, path.to_str().unwrap(), "needle needle\n");
+    }
+    let (events, summary) = run(&request(&dir.0, "needle"));
+    assert_eq!(
+        paths(&events),
+        expected.iter().map(PathBuf::as_path).collect::<Vec<_>>()
+    );
+    assert!(events.iter().all(|event| event.matches.len() == 2));
+    assert_eq!(summary.files_searched, 200);
+    assert_eq!(
+        summary.matches,
+        events
+            .iter()
+            .map(|event| event.matches.len())
+            .sum::<usize>()
+    );
+    assert_eq!(summary.matches, 400);
+}
+
+#[test]
+fn invalid_utf8_file_is_searched_and_flagged_read_only() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "bad.txt", b"\xff needle");
+    let (events, _) = run(&request(&dir.0, "needle"));
+    assert_eq!(paths(&events), [Path::new("bad.txt")]);
+    assert!(events[0].read_only);
+    assert_eq!(events[0].matches[0].preview, "� needle");
+}
+
+#[test]
+fn crlf_file_reports_normalized_offsets() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "crlf.txt", b"first\r\nneedle\r\n");
+    let query = request(&dir.0, "needle");
+    let (events, _) = run(&query);
+    let buffer = open_file(dir.0.join("crlf.txt")).unwrap().buffer;
+    let opened = SearchQuery::new(&query.pattern, query.options)
+        .unwrap()
+        .unwrap()
+        .find(&buffer, &[], 1, &|| false)
+        .unwrap();
+    assert_eq!(events[0].matches[0].range, opened.ranges[0]);
+    assert_eq!(events[0].matches[0].range, 6..12);
+}
+
+#[test]
+fn empty_pattern_returns_an_empty_summary() {
+    let dir = TestDirectory::new();
+    write(&dir.0, "source.ts", "needle");
+    let (events, summary) = run(&request(&dir.0, ""));
+    assert!(events.is_empty());
+    assert_eq!(summary, SearchSummary::default());
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_or_symlink_root_is_an_error() {
+    let dir = TestDirectory::new();
+    let missing = dir.0.join("missing");
+    let symlink = dir.0.join("symlink");
+    std::os::unix::fs::symlink(&dir.0, &symlink).unwrap();
+    for path in [missing, symlink] {
+        assert!(
+            matches!(
+                search_project(&request(&path, "needle"), &AtomicBool::new(false), &|_| {}),
+                Err(SearchError::Root(_))
+            ),
+            "{path:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_files_and_directories_are_not_followed() {
+    let dir = TestDirectory::new();
+    let outside = TestDirectory::new();
+    write(&dir.0, "kept.txt", "needle");
+    write(&outside.0, "outside.txt", "needle");
+    std::os::unix::fs::symlink(&outside.0, dir.0.join("link-dir")).unwrap();
+    std::os::unix::fs::symlink(outside.0.join("outside.txt"), dir.0.join("link-file.txt")).unwrap();
+    let (events, _) = run(&request(&dir.0, "needle"));
+    assert_eq!(paths(&events), [Path::new("kept.txt")]);
+}

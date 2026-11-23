@@ -12,6 +12,11 @@ mod index;
 pub use index::{index_files, index_files_with_skipped};
 
 mod file;
+mod search;
+
+pub use search::{
+    FileMatches, SearchError, SearchMatch, SearchRequest, SearchSummary, search_project,
+};
 
 pub use file::{
     DocumentKey, FileState, OpenError, OpenedFile, SaveError, open_file, open_file_with_limit,
