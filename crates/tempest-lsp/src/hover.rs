@@ -54,7 +54,13 @@ pub(crate) fn markup(value: Value) -> Result<Markup, Error> {
 pub(crate) fn documentation(value: Option<Value>) -> Result<Option<Markup>, Error> {
     value
         .filter(|value| !value.is_null())
-        .map(markup)
+        .map(|value| match value {
+            Value::String(text) => Ok(Markup {
+                kind: MarkupKind::PlainText,
+                text,
+            }),
+            value => markup(value),
+        })
         .transpose()
 }
 fn normalize(value: Value) -> Result<Option<Hover>, Error> {
@@ -109,6 +115,22 @@ mod tests {
         lifecycle::Encoding,
         locations::tests::{answer, params, position, range, run},
     };
+    #[test]
+    fn bare_documentation_strings_are_plain_and_hover_strings_remain_markdown() {
+        let text = "*literal* `code`";
+        assert_eq!(
+            documentation(Some(json!(text))).unwrap().unwrap().kind,
+            MarkupKind::PlainText
+        );
+        assert_eq!(
+            normalize(json!({"contents":text}))
+                .unwrap()
+                .unwrap()
+                .contents[0]
+                .kind,
+            MarkupKind::Markdown
+        );
+    }
     #[test]
     fn hover_accepts_markup_content_marked_string_and_marked_string_array() {
         run(async {

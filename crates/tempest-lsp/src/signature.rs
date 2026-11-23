@@ -198,6 +198,25 @@ mod tests {
         .unwrap()
     }
     #[test]
+    fn signature_and_parameter_string_documentation_preserve_literal_markup() {
+        let help = normalize(json!({"signatures":[{"label":"f(x)","documentation":"*signature*", "parameters":[{"label":"x","documentation":"`parameter`"}]}]}), Encoding::Utf16).unwrap().unwrap();
+        let signature = &help.signatures[0];
+        assert_eq!(
+            signature.documentation.as_ref().unwrap(),
+            &Markup {
+                kind: hover::MarkupKind::PlainText,
+                text: "*signature*".into()
+            }
+        );
+        assert_eq!(
+            signature.parameters[0].documentation.as_ref().unwrap(),
+            &Markup {
+                kind: hover::MarkupKind::PlainText,
+                text: "`parameter`".into()
+            }
+        );
+    }
+    #[test]
     fn signature_parameter_labels_become_byte_ranges_from_substrings_and_offsets() {
         run(async {
             for label in [json!("ế"), json!([2, 3])] {
