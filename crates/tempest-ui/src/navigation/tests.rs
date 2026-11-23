@@ -1094,3 +1094,35 @@ fn building_the_list_reads_no_file(cx: &mut TestAppContext) {
     });
     shutdown(&owner, &mut v);
 }
+#[gpui::test]
+fn a_location_jump_from_three_carets_lands_one_caret_at_the_target(cx: &mut TestAppContext) {
+    for implementation in [false, true] {
+        let (fixture, owner, mut v) = location_setup(cx);
+        owner.update(&mut v, |view, cx| {
+            let id = view.documents.active.unwrap();
+            view.documents.get_mut(id).unwrap().selections = tempest_text::SelectionSet {
+                selections: vec![
+                    tempest_text::Selection::caret(4),
+                    tempest_text::Selection::caret(20),
+                    tempest_text::Selection::caret(40),
+                ],
+            };
+            assert!(if implementation {
+                view.go_to_implementation(cx)
+            } else {
+                view.go_to_type_definition(cx)
+            })
+        });
+        location_requested(&fixture, &mut v);
+        response(&fixture, location_value(&fixture, "a.ts", 1, 2));
+        wait(&owner, &mut v, |view| !view.definition_pending());
+        owner.read_with(&v, |view, _| {
+            assert_eq!(view.documents.active().unwrap().name(), "a.ts");
+            assert_eq!(
+                view.documents.active().unwrap().selections,
+                tempest_text::SelectionSet::caret(21)
+            );
+        });
+        shutdown(&owner, &mut v);
+    }
+}
