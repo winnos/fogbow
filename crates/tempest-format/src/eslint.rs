@@ -1,7 +1,6 @@
 use std::{ffi::OsStr, ops::Range, time::Duration};
 
 use serde::Deserialize;
-use tempest_text::{Buffer, Utf16Point};
 
 use crate::{Document, Formatted, Tool, ToolError, process, trimmed_edit};
 
@@ -137,7 +136,7 @@ pub(crate) fn parse_results(
             None,
         ));
     };
-    let buffer = Buffer::new(result.output.as_deref().unwrap_or(text));
+    let lines = eslint_lines(result.output.as_deref().unwrap_or(text));
     let diagnostics = result
         .messages
         .into_iter()
@@ -152,7 +151,7 @@ pub(crate) fn parse_results(
                 }
             };
             let start = position(
-                &buffer,
+                &lines,
                 message.line.unwrap_or(1),
                 message.column.unwrap_or(1),
             );
@@ -160,7 +159,7 @@ pub(crate) fn parse_results(
                 .end_line
                 .zip(message.end_column)
                 .map_or(start, |(line, column)| {
-                    position(&buffer, line, column).max(start)
+                    position(&lines, line, column).max(start)
                 });
             Ok(Diagnostic {
                 range: start..end,
@@ -184,11 +183,40 @@ pub(crate) fn parse_results(
     ))
 }
 
-fn position(buffer: &Buffer, line: usize, column: usize) -> usize {
-    buffer.utf16_position_to_byte(Utf16Point {
-        row: line.saturating_sub(1),
-        column: column.saturating_sub(1),
-    })
+// Each line pairs its normalized byte start with the source ESLint indexes.
+fn eslint_lines(source: &str) -> Vec<(usize, &str)> {
+    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
+    let mut normalized_start = source.len() - text.len();
+    let mut start = 0;
+    let mut lines = Vec::new();
+    for (end, separator) in text.match_indices(['\r', '\n', '\u{2028}', '\u{2029}']) {
+        if end < start {
+            continue; // The LF of a CRLF pair was already consumed.
+        }
+        lines.push((normalized_start, &text[start..end]));
+        normalized_start += end - start + separator.len();
+        start = end + separator.len();
+        if separator == "\r" && text.as_bytes().get(start) == Some(&b'\n') {
+            start += 1;
+        }
+    }
+    lines.push((normalized_start, &text[start..]));
+    lines
+}
+
+fn position(lines: &[(usize, &str)], line: usize, column: usize) -> usize {
+    let Some(&(start, text)) = lines.get(line.saturating_sub(1)) else {
+        let &(start, text) = lines.last().expect("source has at least one line");
+        return start + text.len();
+    };
+    let mut remaining = column.saturating_sub(1);
+    for (byte, ch) in text.char_indices() {
+        if remaining < ch.len_utf16() {
+            return start + byte;
+        }
+        remaining -= ch.len_utf16();
+    }
+    start + text.len()
 }
 
 #[cfg(all(test, unix))]
@@ -268,6 +296,27 @@ mod tests {
         let raw = b"[{\"messages\":[{\"severity\":2,\"message\":\"'missing' is not defined.\",\"ruleId\":\"no-undef\",\"line\":2,\"column\":1,\"endLine\":2,\"endColumn\":8}]}]";
         let (report, _) = parse_results(raw, "// comment\r\nmissing();\r\n").unwrap();
         assert_eq!(report.diagnostics[0].range, 11..18);
+    }
+
+    #[test]
+    fn eslint_position_skips_the_leading_bom() {
+        let raw = br#"[{"messages":[{"severity":2,"message":"x","line":1,"column":5,"endLine":1,"endColumn":6}]}]"#;
+        let (report, _) = parse_results(raw, "\u{feff}\"🚀\"x").unwrap();
+        assert_eq!(report.diagnostics[0].range, 9..10);
+    }
+
+    #[test]
+    fn eslint_position_counts_lone_cr_as_a_line_break() {
+        let raw = br#"[{"messages":[{"severity":2,"message":"x","line":3,"column":1,"endLine":3,"endColumn":2}]}]"#;
+        let (report, _) = parse_results(raw, "a\r\nb\rx").unwrap();
+        assert_eq!(report.diagnostics[0].range, 4..5);
+    }
+
+    #[test]
+    fn eslint_position_counts_unicode_line_breaks_in_fixed_output() {
+        let raw = br#"[{"output":"a\u2028x\u2029z","messages":[{"severity":2,"message":"x","line":2,"column":1,"endLine":3,"endColumn":2}]}]"#;
+        let fixed = fixed_result(raw, "original").unwrap();
+        assert_eq!(fixed.remaining.diagnostics[0].range, 4..9);
     }
 
     #[test]
