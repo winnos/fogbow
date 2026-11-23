@@ -1043,6 +1043,31 @@ mod tests {
         }])
     }
     #[test]
+    fn a_reply_parses_in_order_on_the_named_markdown_thread() {
+        use std::{future::Future, task::Context};
+        let (release, gate) = mpsc::channel::<()>();
+        let holding = on_parse_thread(move || {
+            let _ = gate.recv_timeout(std::time::Duration::from_secs(5));
+            std::thread::current().name().map(str::to_owned)
+        });
+        let mut parsed = Box::pin(parse_together([vec![Markup {
+            kind: MarkupKind::Markdown,
+            text: "*doc*".into(),
+        }]]));
+        let waiting = parsed
+            .as_mut()
+            .poll(&mut Context::from_waker(futures::task::noop_waker_ref()))
+            .is_pending();
+        let _ = release.send(());
+        assert!(waiting, "the reply parsed off the markdown thread");
+        assert_eq!(
+            futures::executor::block_on(holding).flatten().as_deref(),
+            Some("markdown")
+        );
+        let [document] = futures::executor::block_on(parsed);
+        assert_eq!(text(&document.blocks), "doc");
+    }
+    #[test]
     fn deep_quotes_parse_on_the_markdown_thread_without_the_pre_scan() {
         let source = deep(QUOTE_LEVELS, "", "> ", "", "");
         assert_eq!(without_the_pre_scan(&source), plain(&source));
