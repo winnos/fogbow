@@ -1,7 +1,7 @@
 //! Delayed highlight requests; answers replace only document-owned marks.
 use crate::{foundation::Foundation, state::requests::Ticket};
 use gpui::*;
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 impl Foundation {
     pub(crate) fn stop_usages(&mut self) {
@@ -25,7 +25,7 @@ impl Foundation {
             return false;
         }
         let doc = self.documents.get_mut(ticket.document.unwrap()).unwrap();
-        doc.usages.ranges = Arc::new(ranges);
+        doc.usages.replace(ranges);
         doc.usages.version = ticket.version;
         doc.usages.answered = ticket.version;
         true

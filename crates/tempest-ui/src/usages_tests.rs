@@ -7,10 +7,7 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 struct Harness {
     fixture: Fixture,
     owner: Entity<Foundation>,
@@ -626,7 +623,7 @@ fn only_visible_rows_are_visited_for_paint(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, &text, true);
     h.owner.update(&mut h.v, |v, _| {
         let d = v.documents.get_mut(v.documents.active.unwrap()).unwrap();
-        d.usages.ranges = Arc::new(
+        d.usages.replace(
             (0..20_000)
                 .map(|i| (i * 4..i * 4 + 3, Kind::Read))
                 .collect(),

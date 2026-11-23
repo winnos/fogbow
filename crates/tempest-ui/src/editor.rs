@@ -43,17 +43,41 @@ impl UsagePaint {
         &self,
         bytes: std::ops::Range<usize>,
     ) -> Arc<Vec<(std::ops::Range<usize>, tempest_lsp::highlight::Kind)>> {
-        let mut marks = self.marks.clone();
+        let mut source = bytes.clone();
+        if let Some(record) = &self.preview {
+            for edit in record.edits.iter().rev() {
+                let inverse = |byte: usize, end: bool| {
+                    if byte < edit.new_range.start {
+                        byte
+                    } else if byte <= edit.new_range.end {
+                        if end {
+                            edit.old_range.end
+                        } else {
+                            edit.old_range.start
+                        }
+                    } else {
+                        byte - edit.new_range.len() + edit.old_range.len()
+                    }
+                };
+                source = inverse(source.start, false)..inverse(source.end, true);
+            }
+        }
+        let mut marks = crate::state::usages::Usages {
+            ranges: Arc::new(self.marks.intersecting(source)),
+            ..Default::default()
+        };
         if let Some(record) = &self.preview {
             marks.edited(std::slice::from_ref(record), marks.version);
         }
-        let last = marks
-            .ranges
-            .partition_point(|(range, _)| range.start < bytes.end);
         Arc::new(
-            marks.ranges[..last]
+            marks
+                .ranges
                 .iter()
-                .filter(|(r, _)| r.end > bytes.start)
+                .filter(|(r, _)| {
+                    #[cfg(test)]
+                    crate::state::usages::MARK_VISITS.with(|n| n.set(n.get() + 1));
+                    r.start < bytes.end && r.end > bytes.start
+                })
                 .cloned()
                 .collect(),
         )
@@ -1499,6 +1523,63 @@ mod tests {
     use crate::{foundation::Foundation, state::theme::Appearance, theme_adapter::ThemeAdapter};
     use gpui::{TestAppContext, VisualTestContext};
     use tempest_text::SelectionSet;
+    #[test]
+    fn usage_viewport_maps_only_nearby_marks_with_and_without_composition() {
+        use tempest_lsp::highlight::Kind;
+        use tempest_text::{Buffer, Change, Transaction};
+        let mut marks = crate::state::usages::Usages::default();
+        marks.replace(
+            (0..20_000)
+                .map(|i| (i * 4..i * 4 + 3, Kind::Read))
+                .collect(),
+        );
+        for composing in [true, false] {
+            let mut buffer = Buffer::new(&"foo ".repeat(20_000));
+            let mut selections = SelectionSet::caret(0);
+            let preview = composing.then(|| {
+                Transaction::new(
+                    vec![Change::new(0..0, "ế")],
+                    selections.clone(),
+                    selections.clone(),
+                )
+                .apply(&mut buffer, &mut selections)
+                .unwrap()
+            });
+            let paint = super::UsagePaint {
+                marks: marks.clone(),
+                preview,
+            };
+            crate::state::usages::MARK_VISITS.with(|n| n.set(0));
+            let visible = paint.visible(79_960..79_980);
+            assert_eq!(visible.len(), if composing { 6 } else { 5 });
+            let visits = crate::state::usages::MARK_VISITS.with(|n| n.get());
+            assert!(
+                visits > 0 && visits <= 12,
+                "{visits} usage mark visits, composing={composing}"
+            );
+        }
+        marks.replace(vec![
+            (0..100, Kind::Read),
+            (10..15, Kind::Write),
+            (20..25, Kind::Text),
+        ]);
+        let paint = super::UsagePaint {
+            marks,
+            preview: None,
+        };
+        assert_eq!(*paint.visible(80..90), vec![(0..100, Kind::Read)]);
+        let mut marks = crate::state::usages::Usages::default();
+        let mut ranges = vec![(0..100_000, Kind::Read)];
+        ranges.extend((1..20_000).map(|i| (i * 4..i * 4 + 3, Kind::Write)));
+        marks.replace(ranges);
+        crate::state::usages::MARK_VISITS.with(|n| n.set(0));
+        let paint = super::UsagePaint {
+            marks,
+            preview: None,
+        };
+        assert_eq!(paint.visible(90_000..90_010).len(), 1);
+        assert_eq!(crate::state::usages::MARK_VISITS.with(|n| n.get()), 1);
+    }
     #[test]
     fn every_token_kind_has_a_theme_colour() {
         for appearance in [Appearance::Dark, Appearance::Light] {
