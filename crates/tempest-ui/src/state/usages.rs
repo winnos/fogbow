@@ -40,12 +40,12 @@ impl Usages {
         let size = self.ends.len() / 2;
         let mut pending = vec![(1, 0, size)];
         while let Some((node, first, end)) = pending.pop() {
+            #[cfg(test)]
+            TREE_VISITS.with(|n| n.set(n.get() + 1));
             if first >= last || self.ends[node] <= bytes.start {
                 continue;
             }
             if end - first == 1 {
-                #[cfg(test)]
-                TREE_VISITS.with(|n| n.set(n.get() + 1));
                 visible.push(self.ranges[first].clone());
             } else {
                 let middle = (first + end) / 2;

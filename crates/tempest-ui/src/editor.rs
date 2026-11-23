@@ -1558,9 +1558,12 @@ mod tests {
                 visits > 0 && visits <= 12,
                 "{visits} usage mark visits, composing={composing}"
             );
+            // Every node popped from the index counts, leaves and inner nodes
+            // alike: two root-to-leaf boundaries of the 32 768-leaf tree, with
+            // their siblings, stay within 64, while a linear walk pops 20 000.
             let examined = crate::state::usages::TREE_VISITS.with(|n| n.get());
             assert!(
-                examined <= 12,
+                examined <= 64,
                 "{examined} marks examined by the index, composing={composing}"
             );
         }
