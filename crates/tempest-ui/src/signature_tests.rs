@@ -27,8 +27,10 @@ impl Harness {
         mode = open(log + '.mode').read() if os.path.exists(log + '.mode') else 'normal'
         if mode == 'error': send(dict(id=message['id'], error=dict(code=-32603,message=mode)))
         elif mode == 'null': send(dict(id=message['id'], result=None))
+        elif mode == 'long': send(dict(id=message['id'], result=dict(signatures=[dict(label='f(x: number)', parameters=[dict(label=[2,11], documentation='p' * INPUT_LIMIT)], documentation='signature docs')], activeSignature=0, activeParameter=0)))
         elif mode != 'hold': send(dict(id=message['id'], result=dict(signatures=[dict(label='f(x: number)', parameters=[dict(label=[2,11], documentation='parameter docs')], documentation='signature docs')], activeSignature=0, activeParameter=0)))
-    if method == 'shutdown':"#);
+    if method == 'shutdown':"#)
+            .replace("INPUT_LIMIT", &crate::state::markdown::INPUT_LIMIT.to_string());
         std::fs::write(script, source).unwrap();
         let path = fixture.root.join("a.ts");
         std::fs::write(&path, text).unwrap();
@@ -891,6 +893,19 @@ fn parameter_documentation_comes_before_signature_documentation(cx: &mut TestApp
             .bottom()
             <= h.v.debug_bounds("signature-docs").unwrap().top()
     );
+    h.shutdown();
+}
+#[gpui::test]
+fn both_documentations_of_one_reply_share_one_input_cap(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "f()", true);
+    h.mode("long");
+    h.open();
+    h.owner.read_with(&h.v, |v, _| {
+        let showing = v.signature.showing.as_ref().unwrap();
+        assert!(!showing.parameter.blocks.is_empty());
+        assert!(showing.documentation.blocks.is_empty());
+        assert!(showing.documentation.truncated);
+    });
     h.shutdown();
 }
 #[gpui::test]

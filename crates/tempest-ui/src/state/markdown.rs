@@ -529,8 +529,30 @@ fn on_thread<T: Send + 'static>(
 
 /// Build only display data on the markdown thread; the result arrives asynchronously.
 pub fn parse(markup: Vec<Markup>) -> impl Future<Output = Document> + Send + 'static {
-    let parsed = on_parse_thread(move || parse_here(&markup));
-    async move { parsed.await.unwrap_or_default() }
+    let parsed = parse_together([markup]);
+    async move {
+        let [document] = parsed.await;
+        document
+    }
+}
+
+/// Parse the documents of one reply under one set of input and line caps, so
+/// the reply costs at most one worst case on the markdown thread.
+pub fn parse_together<const N: usize>(
+    documents: [Vec<Markup>; N],
+) -> impl Future<Output = [Document; N]> + Send + 'static {
+    let parsed = on_parse_thread(move || {
+        let mut caps = Caps {
+            input_left: INPUT_LIMIT,
+            lines_left: LINE_LIMIT,
+        };
+        documents.map(|markup| parse_here(&markup, &mut caps))
+    });
+    async move {
+        parsed
+            .await
+            .unwrap_or_else(|| std::array::from_fn(|_| Document::default()))
+    }
 }
 
 fn markdown_blocks(builder: &mut Builder, source: &str) -> Vec<Block> {
@@ -559,26 +581,33 @@ fn markdown_blocks(builder: &mut Builder, source: &str) -> Vec<Block> {
     }
 }
 
-fn parse_here(markup: &[Markup]) -> Document {
+struct Caps {
+    input_left: usize,
+    lines_left: usize,
+}
+
+fn parse_here(markup: &[Markup], caps: &mut Caps) -> Document {
     let mut builder = Builder {
         remaining: PAINT_LIMIT,
         truncated: false,
     };
-    let mut input_left = INPUT_LIMIT;
-    let mut lines_left = LINE_LIMIT;
+    let Caps {
+        input_left,
+        lines_left,
+    } = caps;
     let mut blocks = Vec::new();
     for markup in markup {
         if builder.remaining == 0 {
             builder.truncated = true;
             break;
         }
-        let mut source = prefix(&markup.text, input_left);
+        let mut source = prefix(&markup.text, *input_left);
         if matches!(markup.kind, MarkupKind::Markdown) {
             let lines;
-            (source, lines) = first_lines(source, lines_left);
-            lines_left -= lines;
+            (source, lines) = first_lines(source, *lines_left);
+            *lines_left -= lines;
         }
-        input_left -= source.len();
+        *input_left -= source.len();
         builder.truncated |= source.len() < markup.text.len();
         match &markup.kind {
             MarkupKind::PlainText => blocks.extend(builder.plain(source)),
