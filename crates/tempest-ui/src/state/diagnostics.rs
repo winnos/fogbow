@@ -157,7 +157,8 @@ impl Diagnostics {
                             edit.old_range.start
                         };
                     }
-                    changed |= d.range != before;
+                    changed |=
+                        d.range != before || edit.old_end_position.row != edit.new_end_position.row;
                 }
                 let before = entries.len();
                 entries.retain(|d| {

@@ -3,6 +3,13 @@ use super::{
     diagnostics::{Diagnostic, Diagnostics, Severity},
     documents::DocumentId,
 };
+use tempest_text::Buffer;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub y: f32,
+    pub severity: Severity,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -13,10 +20,60 @@ pub struct Counts {
 pub struct Cache {
     counts_key: Option<(DocumentId, u64)>,
     counts: Counts,
+    marks_key: Option<(DocumentId, u64, usize, u32)>,
+    marks: Vec<Mark>,
     #[cfg(test)]
     pub counts_computations: usize,
+    #[cfg(test)]
+    pub marks_computations: usize,
 }
 impl Cache {
+    pub fn marks(
+        &mut self,
+        document: DocumentId,
+        diagnostics: &Diagnostics,
+        buffer: &Buffer,
+        height: f32,
+        mark_height: f32,
+    ) -> &[Mark] {
+        let lines = buffer.line_count();
+        let key = (document, diagnostics.revision, lines, height.to_bits());
+        if self.marks_key != Some(key) {
+            #[cfg(test)]
+            {
+                self.marks_computations += 1;
+            }
+            let mut rows = std::collections::BTreeMap::<usize, Severity>::new();
+            if height >= mark_height && height > 0. {
+                let last_row = (height - mark_height).floor() as usize;
+                for d in diagnostics
+                    .entries
+                    .iter()
+                    .filter(|d| d.severity != Severity::Hint)
+                {
+                    let start = buffer.byte_to_line(d.range.start);
+                    let end = buffer.byte_to_line(d.range.end.saturating_sub(1).max(d.range.start));
+                    for line in start..=end {
+                        let row =
+                            ((line as f32 / lines as f32 * height).floor() as usize).min(last_row);
+                        rows.entry(row)
+                            .and_modify(|severity| *severity = (*severity).min(d.severity))
+                            .or_insert(d.severity);
+                    }
+                }
+            }
+            self.marks = rows
+                .into_iter()
+                .map(|(row, severity)| Mark {
+                    y: row as f32,
+                    severity,
+                })
+                .collect();
+            self.marks_key = Some(key);
+        }
+        &self.marks
+    }
+
     pub fn counts(&mut self, document: DocumentId, diagnostics: &Diagnostics) -> Counts {
         let key = (document, diagnostics.revision);
         if self.counts_key != Some(key) {
@@ -145,5 +202,105 @@ mod tests {
                     .unwrap()
             );
         }
+    }
+
+    fn line_entries(buffer: &Buffer, rows: &[(usize, u32)]) -> Diagnostics {
+        let mut store = Diagnostics::default();
+        store.receive(
+            Batch {
+                server: ServerId(1),
+                uri: "file:///a.ts".into(),
+                version: None,
+                diagnostics: rows
+                    .iter()
+                    .map(|(line, severity)| {
+                        serde_json::from_value(serde_json::json!({
+                "range":{"start":{"line":line,"character":0},"end":{"line":line,"character":1}},
+                "severity":severity,"message":"problem"}))
+                        .unwrap()
+                    })
+                    .collect(),
+            },
+            0,
+            0,
+            buffer,
+            Encoding::Utf8,
+        );
+        store
+    }
+    #[test]
+    fn one_mark_per_problem_line_at_its_proportional_height() {
+        let buffer = Buffer::new("a\nb\nc\nd");
+        let store = line_entries(&buffer, &[(0, 1), (1, 2), (1, 2), (3, 3)]);
+        assert_eq!(
+            Cache::default().marks(1, &store, &buffer, 100., 3.),
+            [
+                Mark {
+                    y: 0.,
+                    severity: Severity::Error
+                },
+                Mark {
+                    y: 25.,
+                    severity: Severity::Warning
+                },
+                Mark {
+                    y: 75.,
+                    severity: Severity::Info
+                }
+            ]
+        );
+    }
+    #[test]
+    fn the_highest_severity_wins_a_shared_pixel_row() {
+        let buffer = Buffer::new(&"a\n".repeat(100));
+        let store = line_entries(&buffer, &[(1, 2), (2, 1), (3, 3)]);
+        assert_eq!(
+            Cache::default().marks(1, &store, &buffer, 10., 3.),
+            [Mark {
+                y: 0.,
+                severity: Severity::Error
+            }]
+        );
+    }
+    #[test]
+    fn hints_are_not_marked() {
+        let buffer = Buffer::new("a\nb");
+        let store = line_entries(&buffer, &[(1, 4)]);
+        assert!(
+            Cache::default()
+                .marks(1, &store, &buffer, 100., 3.)
+                .is_empty()
+        );
+    }
+    #[test]
+    fn marks_are_reused_until_revision_line_count_or_height_change() {
+        let buffer = Buffer::new("a\nb\nc\nd");
+        let mut store = line_entries(&buffer, &[(1, 1)]);
+        let mut cache = Cache::default();
+        for _ in 0..100 {
+            cache.marks(1, &store, &buffer, 100., 3.);
+        }
+        assert_eq!(cache.marks_computations, 1);
+        store.clear();
+        cache.marks(1, &store, &buffer, 100., 3.);
+        assert_eq!(cache.marks_computations, 2);
+        cache.marks(1, &store, &Buffer::new("a\nb"), 100., 3.);
+        assert_eq!(cache.marks_computations, 3);
+        cache.marks(1, &store, &Buffer::new("a\nb"), 101., 3.);
+        assert_eq!(cache.marks_computations, 4);
+        cache.marks(2, &store, &Buffer::new("a\nb"), 101., 3.);
+        assert_eq!(cache.marks_computations, 5);
+    }
+    #[test]
+    fn five_thousand_problems_produce_at_most_one_mark_per_pixel_row() {
+        let buffer = Buffer::new(&"a\n".repeat(5_000));
+        let rows: Vec<_> = (0..5_000).map(|line| (line, 1)).collect();
+        let store = line_entries(&buffer, &rows);
+        let mut cache = Cache::default();
+        let marks = cache.marks(1, &store, &buffer, 700., 3.);
+        assert!(marks.len() <= 700);
+        assert!(marks.windows(2).all(|pair| pair[0].y < pair[1].y));
+        assert_eq!(marks.first().unwrap().y, 0.);
+        assert_eq!(marks.last().unwrap().y, 697.);
     }
 }

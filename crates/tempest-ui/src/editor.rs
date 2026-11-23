@@ -1377,6 +1377,38 @@ impl Element for EditorElement {
                         )
                         .expect("gutter paint");
                 }
+                if let Some(doc) = self.owner.read(cx).documents.get(self.document)
+                    && let Some(buffer) = &doc.buffer
+                {
+                    let owner = self.owner.read(cx);
+                    let mut cache = owner.problems.borrow_mut();
+                    for mark in cache.marks(
+                        doc.id,
+                        &doc.diagnostics,
+                        buffer,
+                        (v.height - s.metric.scrollbar_inset * 2.).max(0.),
+                        s.metric.scrollbar_mark_height,
+                    ) {
+                        window.paint_quad(fill(
+                            Bounds::new(
+                                origin
+                                    + point(
+                                        length(
+                                            f32::from(bounds.size.width)
+                                                - s.metric.scrollbar_inset
+                                                - s.metric.scrollbar_mark_width,
+                                        ),
+                                        length(layout.top + s.metric.scrollbar_inset + mark.y),
+                                    ),
+                                size(
+                                    length(s.metric.scrollbar_mark_width),
+                                    length(s.metric.scrollbar_mark_height),
+                                ),
+                            ),
+                            color(mark.severity.color(c)),
+                        ));
+                    }
+                }
                 if v.hovered || v.scrolling {
                     let inset = s.metric.scrollbar_inset;
                     let thickness = s.metric.scrollbar_width - inset;

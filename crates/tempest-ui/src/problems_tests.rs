@@ -488,3 +488,286 @@ fn server_stop_hides_the_widget(cx: &mut TestAppContext) {
     v.run_until_parked();
     assert!(v.debug_bounds("problems-widget").is_none());
 }
+
+fn painted_marks(
+    v: &mut VisualTestContext,
+    severity: crate::state::diagnostics::Severity,
+) -> Vec<gpui::Quad> {
+    v.update(|window, cx| {
+        let a = cx.global::<ThemeAdapter>();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|q| {
+                q.background == color(severity.color(&a.theme.color)).into()
+                    && q.bounds.size.width
+                        == (a.scales.metric.scrollbar_mark_width * window.scale_factor()).into()
+                    && q.bounds.size.height
+                        == (a.scales.metric.scrollbar_mark_height * window.scale_factor()).into()
+            })
+            .collect()
+    })
+}
+#[gpui::test]
+fn marks_move_after_an_edit_shifts_a_problem_to_another_line(cx: &mut TestAppContext) {
+    use crate::state::diagnostics::Severity;
+    let (_t, o, mut v) = setup(cx, "abc\n".repeat(10).as_bytes());
+    receive(&o, &mut v, &[(3, 0, 3, 1, 1)]);
+    let before = painted_marks(&mut v, Severity::Error)[0].bounds.origin.y;
+    v.simulate_keystrokes("enter");
+    v.run_until_parked();
+    let after = painted_marks(&mut v, Severity::Error)[0].bounds.origin.y;
+    assert!(
+        after > before,
+        "the next frame must paint the problem one line lower"
+    );
+    let pointer = o.read_with(&v, |view, _| {
+        std::sync::Arc::as_ptr(&view.documents.active().unwrap().diagnostics.entries)
+    });
+    let lines = o.read_with(&v, |view, _| {
+        view.documents
+            .active()
+            .unwrap()
+            .buffer
+            .as_ref()
+            .unwrap()
+            .line_count()
+    });
+    // A second line break above the problem replaces the last line break, so
+    // the line count stays fixed and only the diagnostics revision invalidates.
+    v.update(|w, app| {
+        o.update(app, |view, cx| {
+            let last = view
+                .documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .len_bytes()
+                - 1;
+            view.replace_text_in_range(Some(last..last + 1), "", w, cx);
+            view.replace_text_in_range(Some(0..0), "\n", w, cx);
+        })
+    });
+    v.run_until_parked();
+    o.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(
+            std::sync::Arc::as_ptr(&doc.diagnostics.entries),
+            pointer,
+            "exercise an in-place diagnostics edit"
+        );
+        assert_eq!(doc.buffer.as_ref().unwrap().line_count(), lines);
+        assert_eq!(
+            doc.buffer
+                .as_ref()
+                .unwrap()
+                .byte_to_line(doc.diagnostics.entries[0].range.start),
+            5
+        );
+    });
+    assert!(painted_marks(&mut v, Severity::Error)[0].bounds.origin.y > after);
+}
+#[gpui::test]
+fn marks_are_painted_while_the_thumb_is_hidden(cx: &mut TestAppContext) {
+    use crate::state::diagnostics::Severity;
+    let (_t, o, mut v) = setup(cx, "abc\n".repeat(100).as_bytes());
+    receive(&o, &mut v, &[(50, 0, 50, 1, 1)]);
+    o.update(&mut v, |view, cx| {
+        let mut viewport = view.documents.active().unwrap().viewport.borrow_mut();
+        viewport.hovered = false;
+        viewport.scrolling = false;
+        cx.notify();
+    });
+    v.run_until_parked();
+    assert_eq!(painted_marks(&mut v, Severity::Error).len(), 1);
+    v.update(|window, cx| {
+        let a = cx.global::<ThemeAdapter>();
+        assert!(!window.painted_quads().iter().any(|q| q.background
+            == color(a.theme.color.scrollbar_thumb).into()
+            || q.background == color(a.theme.color.scrollbar_thumb_hover).into()));
+    });
+}
+#[gpui::test]
+fn marks_use_their_severity_tokens(cx: &mut TestAppContext) {
+    use crate::state::diagnostics::Severity;
+    let (_t, o, mut v) = setup(cx, b"abc\ndef\nghi\njkl");
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        v.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+        receive(
+            &o,
+            &mut v,
+            &[
+                (0, 0, 0, 1, 1),
+                (1, 0, 1, 1, 2),
+                (2, 0, 2, 1, 3),
+                (3, 0, 3, 1, 4),
+            ],
+        );
+        for severity in [Severity::Error, Severity::Warning, Severity::Info] {
+            let marks = painted_marks(&mut v, severity);
+            assert_eq!(marks.len(), 1);
+            let area = o.read_with(&v, |view, _| view.input.bounds.unwrap().1);
+            v.update(|window, cx| {
+                let a = cx.global::<ThemeAdapter>();
+                let expected = (f32::from(area.right()) - a.scales.metric.scrollbar_inset)
+                    * window.scale_factor();
+                assert_eq!(marks[0].bounds.right(), expected.into());
+            });
+        }
+        assert!(painted_marks(&mut v, Severity::Hint).is_empty());
+    }
+}
+#[gpui::test]
+fn the_thumb_is_painted_above_the_marks(cx: &mut TestAppContext) {
+    use crate::state::diagnostics::Severity;
+    let (_t, o, mut v) = setup(cx, "abc\n".repeat(200).as_bytes());
+    receive(&o, &mut v, &[(0, 0, 0, 1, 1)]);
+    o.update(&mut v, |view, cx| {
+        view.documents
+            .active()
+            .unwrap()
+            .viewport
+            .borrow_mut()
+            .hovered = true;
+        cx.notify();
+    });
+    v.run_until_parked();
+    let mark = painted_marks(&mut v, Severity::Error).remove(0);
+    v.update(|window, cx| {
+        let a = cx.global::<ThemeAdapter>();
+        let thumb = window
+            .painted_quads()
+            .into_iter()
+            .find(|q| {
+                q.background == color(a.theme.color.scrollbar_thumb_hover).into()
+                    && q.bounds.intersect(&mark.bounds).size.width > 0.0.into()
+            })
+            .expect("thumb overlaps the first problem mark");
+        assert!(
+            thumb.order > mark.order,
+            "the thumb must paint above an overlapping mark"
+        );
+    });
+}
+#[gpui::test]
+fn marks_disappear_when_the_diagnostics_clear(cx: &mut TestAppContext) {
+    use crate::state::diagnostics::Severity;
+    let (_t, o, mut v) = setup(cx, b"abc\ndef");
+    receive(&o, &mut v, &[(1, 0, 1, 1, 1)]);
+    assert_eq!(painted_marks(&mut v, Severity::Error).len(), 1);
+    o.update(&mut v, |view, cx| {
+        view.documents.get_mut(1).unwrap().diagnostics.clear();
+        cx.notify();
+    });
+    v.run_until_parked();
+    assert!(painted_marks(&mut v, Severity::Error).is_empty());
+}
+#[gpui::test]
+fn marks_disappear_after_a_restart(cx: &mut TestAppContext) {
+    use crate::state::{
+        diagnostics::Severity,
+        lsp::tests::{Fixture, runtime},
+    };
+    cx.executor().allow_parking();
+    let fixture = Fixture::new(false);
+    let script = std::fs::read_to_string(&fixture.server)
+        .unwrap()
+        .replace("diagnostics=[diagnostic]", "diagnostics=[]");
+    std::fs::write(&fixture.server, script).unwrap();
+    let (_t, o, mut v) = setup(cx, b"abc\ndef");
+    o.update(&mut v, |view, cx| {
+        view.lsp_environment = fixture.environment.clone();
+        view.open_project(fixture.root.clone(), cx);
+        view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
+    });
+    v.run_until_parked();
+    assert!(o.read_with(&v, |view, _| view.trust_dialog_visible()));
+    o.update(&mut v, |view, cx| view.answer_folder_trust(true, cx));
+    v.run_until_parked();
+    assert!(o.read_with(&v, |view, _| view.lsp_session.is_some()));
+    receive(&o, &mut v, &[(1, 0, 1, 1, 1)]);
+    assert_eq!(painted_marks(&mut v, Severity::Error).len(), 1);
+    o.update(&mut v, |view, cx| assert!(view.restart_language_server(cx)));
+    v.run_until_parked();
+    assert!(painted_marks(&mut v, Severity::Error).is_empty());
+    let session = o
+        .update(&mut v, |view, _| view.take_language_server_for_shutdown())
+        .unwrap();
+    runtime().block_on(session.shutdown());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while o.read_with(&v, |view, _| view.lsp_restart_running) {
+        v.run_until_parked();
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+#[gpui::test]
+fn marks_ignore_a_composition_preview(cx: &mut TestAppContext) {
+    use crate::state::diagnostics::Severity;
+    let (_t, o, mut v) = setup(cx, b"abc\ndef\nghi");
+    v.simulate_input("Q");
+    assert_eq!(state(&o, &v).0, "Qabc\ndef\nghi");
+    receive(&o, &mut v, &[(1, 0, 1, 1, 1)]);
+    let before = painted_marks(&mut v, Severity::Error)[0].bounds;
+    v.update(|w, app| {
+        o.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "\n", None, w, cx)
+        })
+    });
+    v.run_until_parked();
+    assert_eq!(painted_marks(&mut v, Severity::Error)[0].bounds, before);
+    assert_eq!(state(&o, &v).0, "Qabc\ndef\nghi");
+    o.read_with(&v, |view, _| assert!(view.composition().is_some()));
+}
+#[gpui::test]
+fn marks_are_reused_over_one_hundred_painted_frames(cx: &mut TestAppContext) {
+    let (_t, o, mut v) = setup(cx, b"abc\ndef");
+    receive(&o, &mut v, &[(1, 0, 1, 1, 1)]);
+    o.update(&mut v, |view, _| {
+        *view.problems.borrow_mut() = Cache::default()
+    });
+    for _ in 0..100 {
+        o.update(&mut v, |_, cx| cx.notify());
+        v.run_until_parked();
+    }
+    assert_eq!(
+        o.read_with(&v, |view, _| view.problems.borrow().marks_computations),
+        1
+    );
+}
+
+#[gpui::test]
+fn moving_a_newline_keeps_marks_fresh_with_unchanged_byte_ranges_and_line_count(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::diagnostics::Severity;
+    let (_t, o, mut v) = setup(cx, b"abc\ndef\nghi\n");
+    receive(&o, &mut v, &[(1, 0, 1, 1, 1)]);
+    let before = painted_marks(&mut v, Severity::Error)[0].bounds.origin.y;
+    let (revision, range, lines) = o.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        (
+            doc.diagnostics.revision,
+            doc.diagnostics.entries[0].range.clone(),
+            doc.buffer.as_ref().unwrap().line_count(),
+        )
+    });
+    v.update(|w, app| {
+        o.update(app, |view, cx| {
+            // Both replacements preserve byte length; the newline moves from after
+            // the problem to before it, with the total line count unchanged.
+            view.replace_text_in_range(Some(11..12), "x", w, cx);
+            view.replace_text_in_range(Some(0..1), "\n", w, cx);
+        })
+    });
+    v.run_until_parked();
+    o.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().line_count(), lines);
+        assert_eq!(doc.diagnostics.entries[0].range, range);
+        assert_ne!(doc.diagnostics.revision, revision);
+    });
+    assert!(painted_marks(&mut v, Severity::Error)[0].bounds.origin.y > before);
+}
