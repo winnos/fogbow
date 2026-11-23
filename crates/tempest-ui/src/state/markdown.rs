@@ -687,6 +687,27 @@ pub fn color_code_blocks(document: &mut Document) {
     blocks(&mut document.blocks);
 }
 
+/// Splits running text into words that keep their trailing whitespace, so each word can be
+/// one item of a wrapping row and the row breaks between words. A line break inside the
+/// text is a soft break and becomes a space.
+pub fn flow_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut spacing = false;
+    for c in text.chars() {
+        let space = c.is_whitespace();
+        if spacing && !space {
+            words.push(std::mem::take(&mut word));
+        }
+        spacing = space;
+        word.push(if c == '\n' || c == '\r' { ' ' } else { c });
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1405,5 +1426,14 @@ mod tests {
             text(&result.blocks),
             format!("{}b", "a".repeat(LINE_LIMIT - 1))
         );
+    }
+    #[test]
+    fn running_text_flows_as_words_with_their_spaces() {
+        assert_eq!(
+            flow_words("Persistent share.\nCall "),
+            ["Persistent ", "share. ", "Call "]
+        );
+        assert_eq!(flow_words(" to it"), [" ", "to ", "it"]);
+        assert!(flow_words("").is_empty());
     }
 }

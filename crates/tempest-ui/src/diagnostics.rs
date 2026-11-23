@@ -250,17 +250,24 @@ impl Foundation {
                         el.pl(length(s.space.step_3))
                             .text_color(color(a.theme.color.text_secondary))
                     });
-                for piece in message_pieces(if i > 0 { line.trim_start() } else { line }) {
+                let words = message_pieces(if i > 0 { line.trim_start() } else { line })
+                    .into_iter()
+                    .flat_map(|piece| {
+                        crate::state::markdown::flow_words(&piece.text)
+                            .into_iter()
+                            .map(move |word| (piece.code, word))
+                    });
+                for (code, word) in words {
                     row = row.child(
                         div()
                             .min_w(length(s.space.step_0))
                             .max_w_full()
-                            .when(piece.code, |el| {
+                            .when(code, |el| {
                                 el.font_family(a.code_family())
                                     .text_size(length(s.typography.code_sm.size))
                                     .line_height(length(s.typography.code_sm.line))
                             })
-                            .child(piece.text),
+                            .child(word),
                     );
                 }
                 panel = panel.child(row);

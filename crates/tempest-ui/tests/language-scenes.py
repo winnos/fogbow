@@ -74,6 +74,42 @@ class LanguageScenes(unittest.TestCase):
                 with self.subTest(appearance=appearance, glyph=name):
                     self.assertGreaterEqual(count, 3, f"{name}: no text.secondary chevron ink")
 
+    def test_card_text_flows_without_wide_gaps_and_clears_the_separator(self):
+        for appearance in ("dark", "light"):
+            colours = json.loads((THEMES / f"squall-{appearance}.json").read_text())["color"]
+            bg, rule = rgb(colours, "surface.raised"), rgb(colours, "border.default")
+            code = rgb(colours, "hover.code-background")
+            for scene, (left, right, top, bottom) in CARDS.items():
+                image = load(scene, appearance)
+                pixels = image.load()
+                first, last = card_rows(pixels, left, right, top, bottom, bg)
+                separator = None
+                bands, band = [], None
+                for y in range(first, last + 2):
+                    row = [pixels[x, y] for x in range(left, right)] if y <= last else []
+                    ink = set()
+                    if row and sum(distance(p, rule) <= 6 for p in row) >= 0.9 * len(row):
+                        separator = y
+                    elif row and sum(distance(p, code) <= 1 for p in row) < len(row) / 4:
+                        ink = {x for x, p in zip(range(left, right), row) if distance(p, bg) > 40}
+                    if ink:
+                        band = (band[0], y, band[2] | ink) if band else (y, y, ink)
+                    elif band:
+                        bands.append(band)
+                        band = None
+                # A text line is one band of inked rows; its words sit close together.
+                for start, end, ink in bands:
+                    columns = sorted(ink)
+                    gap = max((b - a for a, b in zip(columns, columns[1:])), default=0)
+                    with self.subTest(appearance=appearance, scene=scene, line=(start, end)):
+                        self.assertLess(gap, 40, f"{scene}-{appearance} rows {start}-{end}: a {gap} px gap inside a text line")
+                if scene == "deprecated":
+                    with self.subTest(appearance=appearance, scene=scene):
+                        self.assertIsNotNone(separator, "the diagnostic card has a separator")
+                        for y in [*range(separator - 6, separator), *range(separator + 1, separator + 7)]:
+                            ink = sum(distance(pixels[x, y], bg) > 40 for x in range(left, right))
+                            self.assertEqual(ink, 0, f"row {y} beside the separator at {separator} has text ink")
+
 
 if __name__ == "__main__":
     unittest.main()
