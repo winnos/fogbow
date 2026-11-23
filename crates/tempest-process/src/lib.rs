@@ -3,6 +3,8 @@
 mod collect;
 mod path;
 #[cfg(unix)]
+pub mod pty;
+#[cfg(unix)]
 mod stream;
 #[cfg(unix)]
 mod unix;
