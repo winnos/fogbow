@@ -1595,7 +1595,6 @@ pub(crate) fn two_line_text(
             let run = |len, font: &gpui::Font| gpui::TextRun {
                 len,
                 font: font.clone(),
-                color: gpui::black(),
                 ..Default::default()
             };
             let shaped = window.text_system().shape_line(
