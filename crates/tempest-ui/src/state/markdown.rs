@@ -593,6 +593,8 @@ struct Caps {
 }
 
 fn parse_here(markup: &[Markup], caps: &mut Caps) -> Document {
+    #[cfg(test)]
+    tests::observe_parse(markup);
     let mut builder = Builder {
         remaining: PAINT_LIMIT,
         truncated: false,
@@ -1048,30 +1050,41 @@ mod tests {
             text: source.into(),
         }])
     }
+    static PARSE_OBSERVER: std::sync::Mutex<Option<(String, mpsc::Sender<std::thread::ThreadId>)>> =
+        std::sync::Mutex::new(None);
+
+    pub(super) fn observe_parse(markup: &[Markup]) {
+        let observer = PARSE_OBSERVER.lock().unwrap();
+        if let Some((source, observed)) = observer.as_ref()
+            && markup.iter().any(|markup| &markup.text == source)
+        {
+            observed.send(std::thread::current().id()).unwrap();
+        }
+    }
+
     #[test]
     fn a_reply_parses_in_order_on_the_named_markdown_thread() {
-        use std::{future::Future, task::Context};
-        let (release, gate) = mpsc::channel::<()>();
-        let holding = on_parse_thread(move || {
-            let _ = gate.recv_timeout(std::time::Duration::from_secs(5));
-            std::thread::current().name().map(str::to_owned)
-        });
-        let mut parsed = Box::pin(parse_together([vec![Markup {
+        let dedicated = futures::executor::block_on(on_parse_thread(|| {
+            assert_eq!(std::thread::current().name(), Some("markdown"));
+            std::thread::current().id()
+        }))
+        .unwrap();
+        let source = "*observe the reply parse thread*".to_owned();
+        let (observed, parsed_on) = mpsc::channel();
+        *PARSE_OBSERVER.lock().unwrap() = Some((source.clone(), observed));
+        let [document] = futures::executor::block_on(parse_together([vec![Markup {
             kind: MarkupKind::Markdown,
-            text: "*doc*".into(),
+            text: source,
         }]]));
-        let waiting = parsed
-            .as_mut()
-            .poll(&mut Context::from_waker(futures::task::noop_waker_ref()))
-            .is_pending();
-        let _ = release.send(());
-        assert!(waiting, "the reply parsed off the markdown thread");
+        *PARSE_OBSERVER.lock().unwrap() = None;
         assert_eq!(
-            futures::executor::block_on(holding).flatten().as_deref(),
-            Some("markdown")
+            parsed_on
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            dedicated,
+            "the reply must actually parse on the dedicated markdown thread"
         );
-        let [document] = futures::executor::block_on(parsed);
-        assert_eq!(text(&document.blocks), "doc");
+        assert_eq!(text(&document.blocks), "observe the reply parse thread");
     }
     #[test]
     fn deep_quotes_parse_on_the_markdown_thread_without_the_pre_scan() {
