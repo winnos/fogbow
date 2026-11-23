@@ -44,6 +44,8 @@ impl Usages {
                 continue;
             }
             if end - first == 1 {
+                #[cfg(test)]
+                TREE_VISITS.with(|n| n.set(n.get() + 1));
                 visible.push(self.ranges[first].clone());
             } else {
                 let middle = (first + end) / 2;
@@ -109,6 +111,8 @@ impl Usages {
 }
 #[cfg(test)]
 thread_local! { pub(crate) static MARK_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(crate) static TREE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 #[derive(Default)]
 pub struct Controller {
     pub slot: Slot,

@@ -1550,12 +1550,18 @@ mod tests {
                 preview,
             };
             crate::state::usages::MARK_VISITS.with(|n| n.set(0));
+            crate::state::usages::TREE_VISITS.with(|n| n.set(0));
             let visible = paint.visible(79_960..79_980);
             assert_eq!(visible.len(), if composing { 6 } else { 5 });
             let visits = crate::state::usages::MARK_VISITS.with(|n| n.get());
             assert!(
                 visits > 0 && visits <= 12,
                 "{visits} usage mark visits, composing={composing}"
+            );
+            let examined = crate::state::usages::TREE_VISITS.with(|n| n.get());
+            assert!(
+                examined <= 12,
+                "{examined} marks examined by the index, composing={composing}"
             );
         }
         marks.replace(vec![
