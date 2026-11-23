@@ -782,3 +782,28 @@ fn f8_advances_after_a_landing_rounded_to_a_grapheme_start(cx: &mut TestAppConte
     v.simulate_keystrokes("shift-f8");
     assert_eq!(state(&owner, &v).1.head, 1);
 }
+#[gpui::test]
+fn an_error_mark_paints_over_an_overlapping_lower_severity_mark(cx: &mut TestAppContext) {
+    use crate::state::diagnostics::Severity;
+    let (_t, o, mut v) = setup(cx, "a\n".repeat(3000).as_bytes());
+    let mut rows = vec![(1000, 0, 1000, 1, 1)];
+    rows.extend((1001..1040).map(|line| (line, 0, line, 1, 3)));
+    receive(&o, &mut v, &rows);
+    let errors = painted_marks(&mut v, Severity::Error);
+    let infos = painted_marks(&mut v, Severity::Info);
+    assert_eq!(errors.len(), 1);
+    let overlapping: Vec<_> = infos
+        .iter()
+        .filter(|info| info.bounds.intersect(&errors[0].bounds).size.height > 0.0.into())
+        .collect();
+    assert!(
+        !overlapping.is_empty(),
+        "an information mark shares pixels with the error"
+    );
+    for info in overlapping {
+        assert!(
+            info.order < errors[0].order,
+            "the error must keep the shared pixels"
+        );
+    }
+}

@@ -1382,13 +1382,24 @@ impl Element for EditorElement {
                 {
                     let owner = self.owner.read(cx);
                     let mut cache = owner.problems.borrow_mut();
-                    for mark in cache.marks(
+                    let marks = cache.marks(
                         doc.id,
                         &doc.diagnostics,
                         buffer,
                         (v.height - s.metric.scrollbar_inset * 2.).max(0.),
                         s.metric.scrollbar_mark_height,
-                    ) {
+                    );
+                    // Higher severities paint last, so they keep the pixels that marks share.
+                    use crate::state::diagnostics::Severity;
+                    for mark in [
+                        Severity::Hint,
+                        Severity::Info,
+                        Severity::Warning,
+                        Severity::Error,
+                    ]
+                    .into_iter()
+                    .flat_map(|severity| marks.iter().filter(move |m| m.severity == severity))
+                    {
                         window.paint_quad(fill(
                             Bounds::new(
                                 origin
