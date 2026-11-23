@@ -216,17 +216,45 @@ fn io_failure(error: io::Error) -> ToolError {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        sync::OnceLock,
+    };
 
     use super::*;
 
+    // macOS checks every newly written executable before its first run, one file at
+    // a time across the system, 0.15 s idle and seconds under load. A fresh tool
+    // executable per test spent the tests' deadlines in that queue. Every stub runs
+    // this one launcher instead, which hands the test's script in its working
+    // directory to /bin/sh, so only the launcher's own first run is checked.
+    fn launcher() -> PathBuf {
+        static LAUNCHER: OnceLock<PathBuf> = OnceLock::new();
+        LAUNCHER
+            .get_or_init(|| {
+                const SOURCE: &str = "#!/bin/sh\nexec /bin/sh ./test-tool \"$@\"\n";
+                let path = std::env::temp_dir().join("tempest-format-tool-launcher");
+                let current = fs::metadata(&path)
+                    .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+                    && fs::read_to_string(&path).is_ok_and(|text| text == SOURCE);
+                if !current {
+                    let partial = path.with_extension(std::process::id().to_string());
+                    fs::write(&partial, SOURCE).unwrap();
+                    fs::set_permissions(&partial, fs::Permissions::from_mode(0o755)).unwrap();
+                    fs::rename(&partial, &path).unwrap();
+                }
+                path
+            })
+            .clone()
+    }
+
     fn stub(root: &Path, script: &str) -> ResolvedTool {
         let cwd = root.canonicalize().unwrap();
-        let bin = cwd.join("test-tool");
-        fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(cwd.join("test-tool"), format!("{script}\n")).unwrap();
         ResolvedTool {
-            bin,
+            bin: launcher(),
             cwd,
             path_env: "/usr/bin:/bin".into(),
         }
