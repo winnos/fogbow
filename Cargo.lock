@@ -6338,6 +6338,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempest-process",
  "tempest-text",
  "tempfile",
 ]
