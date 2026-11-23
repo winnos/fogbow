@@ -11,19 +11,12 @@ pub enum Severity {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EslintFix {
-    pub utf16_range: Range<usize>,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
     pub range: Range<usize>,
     pub severity: Severity,
     pub message: String,
     pub rule: Option<String>,
     pub fatal: bool,
-    pub fix: Option<EslintFix>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -112,13 +105,6 @@ struct Message {
     column: Option<usize>,
     end_line: Option<usize>,
     end_column: Option<usize>,
-    fix: Option<Fix>,
-}
-
-#[derive(Deserialize)]
-struct Fix {
-    range: [usize; 2],
-    text: String,
 }
 
 pub(crate) fn parse_results(
@@ -167,10 +153,6 @@ pub(crate) fn parse_results(
                 message: message.message,
                 rule: message.rule_id,
                 fatal: message.fatal,
-                fix: message.fix.map(|fix| EslintFix {
-                    utf16_range: fix.range[0]..fix.range[1],
-                    text: fix.text,
-                }),
             })
         })
         .collect::<Result<_, _>>()?;
@@ -279,9 +261,6 @@ mod tests {
                 (Some("semi"), Severity::Error),
             ]
         );
-        let fix = report.diagnostics[2].fix.as_ref().unwrap();
-        assert_eq!(fix.utf16_range, 41..41);
-        assert_eq!(fix.text, ";");
     }
 
     #[test]

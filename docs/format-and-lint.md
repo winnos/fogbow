@@ -16,7 +16,7 @@ Prettier runs with `--stdin-filepath` and reads the source on stdin. It looks fo
 
 ESLint runs with `--stdin --stdin-filename <path> --format json --no-warn-ignored`. ESLint 10 resolves flat configuration starting at the linted file's directory. Exits 0 and 1 supply a `LintReport`. An empty JSON array signals an ignored file. Exit 2 with `Invalid option` maps to an unsupported version. Other nonzero exits of 2 or higher report tool failures. Invalid JSON reports an output error.
 
-A `Diagnostic` has an LF-normalized byte range converted from ESLint's UTF-16 columns. The report carries the rule, severity, and fatal flag. A parse error without an end position has an empty range. `EslintFix` carries ESLint's raw UTF-16 fix range for callers that need it.
+A `Diagnostic` has an LF-normalized byte range converted from ESLint's UTF-16 columns. The report carries the rule, severity, and fatal flag. A parse error without an end position has an empty range.
 
 Fixing adds `--fix-dry-run`. `Fixed` contains the ESLint output as `Formatted`, with remaining diagnostics relative to the fixed source. A missing output field leaves the source unchanged. A `Formatted` value carries the full result and a single `TextEdit` against the original normalized text. The optional line-ending change is separate from the text edit. `trimmed_edit` computes the same representation for two snapshots.
 
