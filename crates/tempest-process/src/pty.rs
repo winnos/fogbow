@@ -12,10 +12,13 @@ use std::{
         Arc, Mutex,
         mpsc::{self, Receiver, Sender},
     },
-    thread,
+    thread::{self, JoinHandle},
 };
 
-use crate::{ExitStatus, ProcessError, Spec};
+use crate::{
+    ExitStatus, ProcessError, Spec,
+    unix::{KILL_GRACE, observe_exit, signal_group},
+};
 
 const FD_SWEEP_LIMIT: libc::rlim_t = 10240;
 
@@ -44,12 +47,19 @@ pub enum Event {
 
 pub struct Session {
     events: Receiver<Event>,
-    terminal: Arc<Mutex<Option<Terminal>>>,
+    pid: u32,
+    control: Arc<Mutex<Control>>,
+}
+
+struct Control {
+    terminal: Option<Terminal>,
+    escalation: Option<JoinHandle<()>>,
 }
 
 struct Terminal {
     _wake: OwnedFd,
     input: Sender<Vec<u8>>,
+    master: Arc<OwnedFd>,
 }
 
 impl Session {
@@ -60,19 +70,64 @@ impl Session {
 
     /// Queue input for delivery without waiting for the child to read it.
     pub fn write(&self, bytes: &[u8]) -> io::Result<()> {
-        let terminal = self.terminal.lock().unwrap();
-        terminal
+        let control = self.control.lock().unwrap();
+        control
+            .terminal
             .as_ref()
             .ok_or(io::ErrorKind::BrokenPipe)?
             .input
             .send(bytes.to_vec())
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
+
+    /// Set the terminal window size.
+    pub fn resize(&self, size: Size) -> io::Result<()> {
+        let control = self.control.lock().unwrap();
+        let terminal = control.terminal.as_ref().ok_or(io::ErrorKind::BrokenPipe)?;
+        check(unsafe {
+            libc::ioctl(
+                terminal.master.as_raw_fd(),
+                libc::TIOCSWINSZ as _,
+                &size.winsize(),
+            )
+        })
+    }
+
+    /// Hang up the shell and its foreground job, then escalate in the background.
+    pub fn kill(&self) {
+        let mut control = self.control.lock().unwrap();
+        if control.terminal.is_none() || !matches!(observe_exit(self.pid, libc::WNOHANG), Ok(false))
+        {
+            return;
+        }
+        let terminal = control.terminal.take().unwrap();
+        let shell = self.pid;
+        let fg = unsafe { libc::tcgetpgrp(terminal.master.as_raw_fd()) };
+        let foreground = (fg > 0 && fg != shell as libc::pid_t).then_some(fg);
+        signal_group(shell, libc::SIGHUP);
+        if let Some(group) = foreground {
+            unsafe { libc::killpg(group, libc::SIGHUP) };
+        }
+        // Wake both workers so they can release their ownership of the master.
+        drop(terminal);
+        control.escalation = Some(thread::spawn(move || {
+            thread::sleep(KILL_GRACE);
+            // The waiter reserves the shell's ID until this escalation finishes.
+            signal_group(shell, libc::SIGKILL);
+            // The foreground group belongs to a job the shell spawned, and
+            // we cannot reserve its ID. Check that it is still in this session.
+            if let Some(group) =
+                foreground.filter(|&group| unsafe { libc::getsid(group) } == shell as libc::pid_t)
+            {
+                unsafe { libc::killpg(group, libc::SIGKILL) };
+            }
+        }));
+    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.terminal.lock().unwrap().take();
+        self.kill();
     }
 }
 
@@ -103,8 +158,15 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     let (input, pending) = mpsc::channel();
     let (sender, events) = mpsc::channel();
     let (status, exit) = mpsc::channel();
-    let terminal = Arc::new(Mutex::new(Some(Terminal { _wake: wake, input })));
     let master = Arc::new(master);
+    let control = Arc::new(Mutex::new(Control {
+        terminal: Some(Terminal {
+            _wake: wake,
+            input,
+            master: Arc::clone(&master),
+        }),
+        escalation: None,
+    }));
     let stop = Arc::new(stop);
     let read_master = Arc::clone(&master);
     let read_stop = Arc::clone(&stop);
@@ -116,11 +178,20 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
         }
     });
     thread::spawn(move || write_input(&master, &stop, pending));
-    let control = Arc::clone(&terminal);
+    let waiter = Arc::clone(&control);
+    let pid = child.id();
     thread::spawn(move || {
-        let result = child.wait();
-        control.lock().unwrap().take();
-        if let Ok(result) = result {
+        // Observe exit without releasing the group ID while teardown can signal it.
+        let _ = observe_exit(pid, 0);
+        let escalation = {
+            let mut control = waiter.lock().unwrap();
+            control.terminal.take();
+            control.escalation.take()
+        };
+        if let Some(escalation) = escalation {
+            let _ = escalation.join();
+        }
+        if let Ok(result) = child.wait() {
             let exit = match result.code() {
                 Some(code) => ExitStatus::Code(code),
                 None => ExitStatus::Signal(result.signal().expect("Unix signal status")),
@@ -128,7 +199,11 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
             let _ = status.send(exit);
         }
     });
-    Ok(Session { events, terminal })
+    Ok(Session {
+        events,
+        pid,
+        control,
+    })
 }
 
 fn open(size: Size) -> io::Result<(OwnedFd, OwnedFd)> {
@@ -323,6 +398,8 @@ fn write_input(master: &OwnedFd, stop: &OwnedFd, pending: Receiver<Vec<u8>>) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[test]
@@ -340,5 +417,41 @@ mod tests {
                 libc::FD_CLOEXEC
             );
         }
+    }
+
+    #[test]
+    fn kill_releases_the_master_during_the_grace() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = spawn(
+            &Spec {
+                program: "/bin/sh".into(),
+                args: ["-c", "trap '' HUP; printf x; exec /bin/sleep 30"]
+                    .map(Into::into)
+                    .into(),
+                cwd: dir.path().to_owned(),
+                env: vec![],
+                env_remove: vec!["ENV".into()],
+            },
+            Size { rows: 24, cols: 80 },
+        )
+        .unwrap();
+        let master = {
+            let control = session.control.lock().unwrap();
+            Arc::downgrade(&control.terminal.as_ref().unwrap().master)
+        };
+        assert!(matches!(
+            session.events().recv_timeout(Duration::from_secs(5)),
+            Ok(Event::Output(bytes)) if bytes == b"x"
+        ));
+        session.kill();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while master.strong_count() != 0 {
+            assert!(Instant::now() < deadline, "the PTY master stayed open");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(matches!(
+            session.events().recv_timeout(Duration::from_secs(5)),
+            Ok(Event::Exited(ExitStatus::Signal(libc::SIGKILL)))
+        ));
     }
 }

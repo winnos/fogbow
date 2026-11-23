@@ -7,6 +7,7 @@ use std::{
     fs, io,
     path::Path,
     sync::mpsc::RecvTimeoutError,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -67,11 +68,40 @@ fn output_until(session: &Session, needle: &[u8]) -> Vec<u8> {
     output
 }
 
-struct ProcessGuard(libc::pid_t);
+struct ProcessGuard(Option<libc::pid_t>);
+
+impl ProcessGuard {
+    fn read(path: &Path) -> Self {
+        let pid = fs::read_to_string(path).unwrap().trim().parse().unwrap();
+        assert!(pid > 0);
+        Self(Some(pid))
+    }
+
+    fn pid(&self) -> libc::pid_t {
+        self.0.unwrap()
+    }
+
+    fn assert_gone(mut self) {
+        let pid = self.pid();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if unsafe { libc::kill(pid, 0) } == -1
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                self.0 = None;
+                return;
+            }
+            assert!(Instant::now() < deadline, "process {pid} survived teardown");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
 
 impl Drop for ProcessGuard {
     fn drop(&mut self) {
-        unsafe { libc::kill(self.0, libc::SIGKILL) };
+        if let Some(pid) = self.0 {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
     }
 }
 
@@ -134,20 +164,14 @@ fn reports_exit_while_a_hup_ignoring_background_job_remains_alive() {
          printf '%s\n' \"$!\" > pid; printf ready; read -r line",
     );
     output_until(&session, b"ready");
-    let background = ProcessGuard(
-        fs::read_to_string(dir.path().join("pid"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap(),
-    );
+    let background = ProcessGuard::read(&dir.path().join("pid"));
     session.write(b"exit\n").unwrap();
     assert_eq!(
         finish(&session, Duration::from_secs(2)).1,
         ExitStatus::Code(0)
     );
     assert_eq!(
-        unsafe { libc::kill(background.0, 0) },
+        unsafe { libc::kill(background.pid(), 0) },
         0,
         "{}",
         io::Error::last_os_error()
@@ -171,4 +195,101 @@ fn queues_a_large_write_while_the_child_is_not_reading() {
         ExitStatus::Code(0)
     );
     assert_eq!(fs::read(dir.path().join("out")).unwrap(), bytes);
+}
+
+#[test]
+fn reports_initial_size_and_updates_the_slave_on_resize() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = run(dir.path(), "stty size; read -r line; stty size");
+    output_until(&session, b"24 80\r\n");
+    let resized = Size {
+        rows: 40,
+        cols: 100,
+    };
+    session.resize(resized).unwrap();
+    session.write(b"go\n").unwrap();
+    let (output, status) = finish(&session, Duration::from_secs(5));
+    assert!(output.ends_with(b"40 100\r\n"), "{output:?}");
+    assert_eq!(status, ExitStatus::Code(0));
+    session.kill();
+    assert_eq!(
+        session.resize(resized).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+}
+
+fn foreground_job(dir: &Path, ignore_hup: bool) -> (Session, ProcessGuard, ProcessGuard) {
+    let mut spec = shell(dir, &["--noprofile", "--norc", "-i"]);
+    spec.program = "/bin/bash".into();
+    spec.env.extend([
+        ("HOME".into(), dir.as_os_str().into()),
+        ("TERM".into(), "dumb".into()),
+        ("PS1".into(), "pty-test> ".into()),
+        ("INPUTRC".into(), "/dev/null".into()),
+    ]);
+    spec.env_remove
+        .extend(["BASH_ENV", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS"].map(Into::into));
+    let session = spawn(&spec, SIZE).unwrap();
+    output_until(&session, b"pty-test> ");
+    let trap = if ignore_hup { "trap '' HUP\n" } else { "" };
+    fs::write(
+        dir.join("job.sh"),
+        format!("{trap}printf '%s\\n' \"$$\" > fg.pid\nprintf 'job-ready\\n'\nexec sleep 300\n"),
+    )
+    .unwrap();
+    session
+        .write(b"printf '%s\\n' \"$$\" > shell.pid; sh job.sh\n")
+        .unwrap();
+    output_until(&session, b"\r\njob-ready\r\n");
+    let shell = ProcessGuard::read(&dir.join("shell.pid"));
+    let foreground = ProcessGuard::read(&dir.join("fg.pid"));
+    assert_eq!(unsafe { libc::getpgid(foreground.pid()) }, foreground.pid());
+    assert_ne!(foreground.pid(), shell.pid());
+    (session, shell, foreground)
+}
+
+#[test]
+fn kill_hangs_up_a_foreground_job_in_its_own_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, shell, foreground) = foreground_job(dir.path(), false);
+    session.kill();
+    assert_eq!(
+        session.write(b"exit\n").unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert_eq!(
+        session.resize(SIZE).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    finish(&session, Duration::from_secs(5));
+    shell.assert_gone();
+    foreground.assert_gone();
+}
+
+#[test]
+fn kill_escalates_for_a_foreground_group_ignoring_hangup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, shell, foreground) = foreground_job(dir.path(), true);
+    let started = Instant::now();
+    session.kill();
+    assert_eq!(unsafe { libc::kill(foreground.pid(), 0) }, 0);
+    finish(&session, Duration::from_secs(5));
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    shell.assert_gone();
+    foreground.assert_gone();
+}
+
+#[test]
+fn drop_returns_promptly_and_removes_the_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = run(
+        dir.path(),
+        "trap '' HUP; printf '%s\\n' \"$$\" > shell.pid; printf ready; exec sleep 300",
+    );
+    output_until(&session, b"ready");
+    let shell = ProcessGuard::read(&dir.path().join("shell.pid"));
+    let started = Instant::now();
+    drop(session);
+    assert!(started.elapsed() < Duration::from_millis(100));
+    shell.assert_gone();
 }
