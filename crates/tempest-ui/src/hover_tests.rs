@@ -213,6 +213,7 @@ fn diagnostic_entry() -> Diagnostic {
         range: 0..4,
         severity: Severity::Error,
         unnecessary: false,
+        deprecated: false,
         source: Some("typescript".into()),
         code: Some("2322".into()),
         message: "Type mismatch".into(),

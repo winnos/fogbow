@@ -48,7 +48,7 @@ impl Foundation {
         self.lsp_attached.clear();
         self.lsp_versions.clear();
         for doc in &mut self.documents.tabs {
-            doc.diagnostics.entries = Default::default();
+            doc.diagnostics.clear();
             doc.lsp_edits = None;
         }
         self.lsp_restart_running = true;

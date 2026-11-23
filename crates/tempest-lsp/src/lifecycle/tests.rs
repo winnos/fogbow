@@ -72,7 +72,7 @@ fn initialize_advertises_exactly_the_supported_capabilities() {
             "general":{"positionEncodings":["utf-8","utf-16"]},
             "textDocument":{
                 "synchronization":{"didSave":true},
-                "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1]}},
+                "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1,2]}},
                 "definition":{"linkSupport":true},
                 "hover":{"contentFormat":["markdown","plaintext"]},
                 "signatureHelp":{

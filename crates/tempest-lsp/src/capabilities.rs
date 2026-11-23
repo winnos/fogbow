@@ -62,7 +62,7 @@ pub fn client() -> Value {
         "general":{"positionEncodings":["utf-8","utf-16"]},
         "textDocument":{
             "synchronization":{"didSave":true},
-            "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1]}},
+            "publishDiagnostics":{"versionSupport":true,"tagSupport":{"valueSet":[1,2]}},
             "definition":{"linkSupport":true},
             "hover":{"contentFormat":["markdown","plaintext"]},
             "signatureHelp":{
@@ -86,6 +86,14 @@ pub fn client() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_advertises_both_diagnostic_tags() {
+        assert_eq!(
+            client()["textDocument"]["publishDiagnostics"]["tagSupport"]["valueSet"],
+            json!([1, 2])
+        );
+    }
 
     fn providers(value: Value) -> Value {
         [

@@ -314,6 +314,7 @@ fn moved_key_hides_the_tooltip_and_the_diagnostic_hover(cx: &mut TestAppContext)
                     range: 0..1,
                     severity: crate::state::diagnostics::Severity::Error,
                     unnecessary: false,
+                    deprecated: false,
                     source: None,
                     code: None,
                     message: "test error".into(),

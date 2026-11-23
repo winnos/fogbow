@@ -340,6 +340,7 @@ impl Foundation {
                 find_preview = Some(record.clone());
                 let mut preview = crate::state::diagnostics::Diagnostics {
                     entries: diagnostics,
+                    ..Default::default()
                 };
                 preview.edited(&[record]);
                 diagnostics = preview.entries;
@@ -554,6 +555,66 @@ fn diagnostic_code_runs(
     result
 }
 
+fn deprecated_code_runs(
+    text: &str,
+    source: std::ops::Range<usize>,
+    tabs: &[(usize, usize)],
+    entries: &[crate::state::diagnostics::Diagnostic],
+    runs: Vec<TextRun>,
+    a: &ThemeAdapter,
+) -> Vec<TextRun> {
+    let mut ranges = Vec::new();
+    for d in entries.iter().filter(|d| d.deprecated) {
+        let start = d.range.start.max(source.start);
+        let end = d.range.end.min(source.end);
+        if start >= end {
+            continue;
+        }
+        let start = display_byte(start - source.start, tabs);
+        let end = display_byte(end - source.start, tabs);
+        let start = text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .take_while(|i| *i <= start)
+            .last()
+            .unwrap_or(0);
+        let end = text
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .find(|i| *i >= end)
+            .unwrap_or(text.len());
+        ranges.push(start..end);
+    }
+    let mut boundaries: Vec<_> = ranges.iter().flat_map(|r| [r.start, r.end]).collect();
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut result = Vec::new();
+    let mut offset = 0;
+    for run in runs {
+        let end = offset + run.len;
+        let mut cursor = offset;
+        for boundary in boundaries
+            [boundaries.partition_point(|b| *b <= offset)..boundaries.partition_point(|b| *b < end)]
+            .iter()
+            .copied()
+            .chain(std::iter::once(end))
+        {
+            let mut part = run.clone();
+            part.len = boundary - cursor;
+            if ranges.iter().any(|r| r.contains(&cursor)) {
+                part.strikethrough = Some(StrikethroughStyle {
+                    thickness: length(a.scales.metric.squiggle_thickness),
+                    color: Some(part.color),
+                });
+            }
+            result.push(part);
+            cursor = boundary;
+        }
+        offset = end;
+    }
+    result
+}
+
 fn shape_code(
     text: String,
     source: std::ops::Range<usize>,
@@ -565,10 +626,12 @@ fn shape_code(
 ) -> ShapedLine {
     #[cfg(test)]
     SHAPED_TEXT.with(|calls| calls.borrow_mut().push(text.len()));
+    let runs = diagnostic_code_runs(source.clone(), tabs, spans, diagnostics, a);
+    let runs = deprecated_code_runs(&text, source, tabs, diagnostics, runs, a);
     window.text_system().shape_line(
         text.into(),
         length(a.scales.typography.code_md.size),
-        &diagnostic_code_runs(source, tabs, spans, diagnostics, a),
+        &runs,
         None,
     )
 }
@@ -2199,6 +2262,121 @@ mod unnecessary_tests {
             store.entries[0].severity,
             crate::state::diagnostics::Severity::Error
         );
+    }
+}
+
+#[cfg(test)]
+mod deprecated_tests {
+    use super::{
+        Buffer, ThemeAdapter, code_runs, color, deprecated_code_runs, diagnostic_code_runs, length,
+    };
+    use crate::state::{diagnostics::Diagnostics, theme::Appearance};
+    use gpui::TestAppContext;
+
+    fn store(text: &str, start: usize, end: usize, tags: &[u32]) -> Diagnostics {
+        let mut store = Diagnostics::default();
+        let raw = serde_json::json!({"range":{"start":{"line":0,"character":start},"end":{"line":0,"character":end}},"severity":1,"tags":tags,"message":"deprecated"});
+        store.receive(
+            tempest_lsp::diagnostics::Batch {
+                server: tempest_lsp::lifecycle::ServerId(1),
+                uri: "file:///a.ts".into(),
+                version: None,
+                diagnostics: vec![serde_json::from_value(raw).unwrap()],
+            },
+            0,
+            0,
+            &Buffer::new(text),
+            tempest_lsp::lifecycle::Encoding::Utf8,
+        );
+        store
+    }
+
+    #[gpui::test]
+    fn deprecated_tag_strikes_through_only_its_range_and_keeps_its_severity_underline(
+        cx: &mut TestAppContext,
+    ) {
+        let (_t, owner, mut v) = crate::input::tests::setup(cx, b"abcd");
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            v.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+            owner.update(&mut v, |view, cx| {
+                view.documents.get_mut(1).unwrap().diagnostics = store("abcd", 1, 3, &[2]);
+                cx.notify();
+            });
+            v.run_until_parked();
+            v.update(|window, cx| {
+                let a = cx.global::<ThemeAdapter>();
+                owner.read_with(cx, |view, cx| {
+                    let entries = &view.documents.active().unwrap().diagnostics.entries;
+                    let runs = deprecated_code_runs(
+                        "abcd",
+                        0..4,
+                        &[],
+                        entries,
+                        diagnostic_code_runs(0..4, &[], &[], entries, a),
+                        a,
+                    );
+                    assert_eq!(
+                        runs.iter()
+                            .map(|r| (r.len, r.strikethrough.is_some()))
+                            .collect::<Vec<_>>(),
+                        [(1, false), (2, true), (1, false)]
+                    );
+                    assert_eq!(runs[1].strikethrough.unwrap().color, Some(runs[1].color));
+                    assert_eq!(
+                        runs[1].strikethrough.unwrap().thickness,
+                        length(a.scales.metric.squiggle_thickness)
+                    );
+                    assert!(window.painted_underlines().iter().any(|u| u.color
+                        == color(a.theme.color.diag_error)
+                        && u.wavy == true.into()));
+                    let area = view.input.bounds.unwrap().1;
+                    let glyph = view.input_range_bounds(1..3, area, window, cx).unwrap();
+                    let expected = window.pixel_snap_bounds(glyph).scale(window.scale_factor());
+                    let strikes: Vec<_> = window
+                        .painted_underlines()
+                        .into_iter()
+                        .filter(|u| {
+                            u.color == runs[1].color
+                                && u.wavy == false.into()
+                                && u.bounds.origin.x == expected.origin.x
+                                && u.bounds.size.width == expected.size.width
+                        })
+                        .collect();
+                    assert_eq!(
+                        strikes.len(),
+                        1,
+                        "the deprecated glyphs must actually paint their line-through"
+                    );
+                    assert!(strikes[0].bounds.origin.y > expected.origin.y);
+                    assert!(strikes[0].bounds.bottom() < expected.bottom());
+                });
+            });
+        }
+    }
+    #[test]
+    fn a_strikethrough_edge_never_splits_a_grapheme() {
+        let text = "a👩‍💻e\u{301}z";
+        let a = ThemeAdapter::new(Appearance::Dark);
+        for (start, end, expected) in [(5, 8, 1..12), (13, 15, 12..15)] {
+            let store = store(text, start, end, &[1, 2]);
+            let runs = deprecated_code_runs(
+                text,
+                0..text.len(),
+                &[],
+                &store.entries,
+                code_runs(0..text.len(), &[], &[], &a),
+                &a,
+            );
+            let mut offset = 0;
+            let mut struck = Vec::new();
+            for run in runs {
+                if run.strikethrough.is_some() {
+                    struck.push(offset..offset + run.len);
+                }
+                offset += run.len;
+            }
+            assert_eq!(struck, [expected]);
+        }
     }
 }
 

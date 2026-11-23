@@ -71,6 +71,7 @@ pub struct Diagnostic {
     pub range: Range<usize>,
     pub severity: Severity,
     pub unnecessary: bool,
+    pub deprecated: bool,
     pub source: Option<String>,
     pub code: Option<String>,
     pub message: String,
@@ -87,6 +88,7 @@ impl Diagnostic {
 #[derive(Default)]
 pub struct Diagnostics {
     pub entries: Arc<Vec<Diagnostic>>,
+    pub revision: u64,
 }
 impl Diagnostics {
     /// The owning document supplies its canonical key and local version before this boundary.
@@ -115,6 +117,7 @@ impl Diagnostics {
                 range: start..end,
                 severity: Severity::from_protocol(d.severity),
                 unnecessary: d.tags.contains(&1),
+                deprecated: d.tags.contains(&2),
                 source: d.source,
                 code: d.code.map(|code| match code {
                     serde_json::Value::String(text) => text,
@@ -125,6 +128,7 @@ impl Diagnostics {
         }));
         entries.sort_by_key(|d| (d.range.start, d.severity, d.server.0));
         self.entries = Arc::new(entries);
+        self.revision = self.revision.wrapping_add(1);
         true
     }
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
@@ -132,6 +136,7 @@ impl Diagnostics {
             return;
         }
         let entries = Arc::make_mut(&mut self.entries);
+        let mut changed = false;
         for record in records {
             for edit in &record.edits {
                 for d in entries.iter_mut() {
@@ -139,6 +144,7 @@ impl Diagnostics {
                     if d.range.end <= edit.old_range.start {
                         continue;
                     }
+                    let before = d.range.clone();
                     if d.range.start >= edit.old_range.end {
                         d.range = shift(d.range.start)..shift(d.range.end);
                     } else {
@@ -151,13 +157,27 @@ impl Diagnostics {
                             edit.old_range.start
                         };
                     }
+                    changed |= d.range != before;
                 }
+                let before = entries.len();
                 entries.retain(|d| {
                     d.range.start <= d.range.end
                         && (!d.range.is_empty() || edit.old_range.is_empty())
                 });
+                changed |= entries.len() != before;
             }
         }
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+    pub fn remove_server(&mut self, server: ServerId) {
+        Arc::make_mut(&mut self.entries).retain(|d| d.server != server);
+        self.revision = self.revision.wrapping_add(1);
+    }
+    pub fn clear(&mut self) {
+        self.entries = Arc::default();
+        self.revision = self.revision.wrapping_add(1);
     }
 }
 pub fn gutter_marker(entries: &[Diagnostic], buffer: &Buffer, line: usize) -> Option<Severity> {

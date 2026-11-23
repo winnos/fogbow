@@ -135,8 +135,7 @@ impl Foundation {
                 if !matches!(state, tempest_lsp::lifecycle::State::Ready { .. }) =>
             {
                 for doc in &mut self.documents.tabs {
-                    std::sync::Arc::make_mut(&mut doc.diagnostics.entries)
-                        .retain(|d| d.server != server);
+                    doc.diagnostics.remove_server(server);
                 }
                 self.validate_diagnostic_hover();
                 self.stop_hover_documentation();
