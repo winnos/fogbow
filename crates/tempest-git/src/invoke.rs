@@ -34,7 +34,6 @@ const LIMITS: Limits = Limits {
 #[derive(Clone, Copy)]
 pub(crate) enum Mode {
     Read,
-    #[allow(dead_code, reason = "the first write caller lands with file staging")]
     Write,
 }
 

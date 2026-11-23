@@ -4,6 +4,7 @@ mod diff;
 mod discover;
 mod invoke;
 mod repo;
+mod stage;
 mod status;
 
 #[cfg(test)]
