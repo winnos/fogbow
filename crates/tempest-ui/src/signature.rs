@@ -619,14 +619,20 @@ impl Foundation {
                         ..Default::default()
                     };
 
-                    row = row.child(
-                        div()
-                            .min_w(length(0.))
-                            .max_w_full()
-                            .text_size(length(style.size))
-                            .line_height(length(style.line))
-                            .child(StyledText::new(text.clone()).with_runs(vec![run])),
-                    );
+                    for word in crate::state::markdown::flow_words(text) {
+                        let run = TextRun {
+                            len: word.len(),
+                            ..run.clone()
+                        };
+                        row = row.child(
+                            div()
+                                .min_w(length(0.))
+                                .max_w_full()
+                                .text_size(length(style.size))
+                                .line_height(length(style.line))
+                                .child(StyledText::new(word).with_runs(vec![run])),
+                        );
+                    }
                 }
             }
         }

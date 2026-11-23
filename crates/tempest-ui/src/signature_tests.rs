@@ -1076,3 +1076,28 @@ fn closing_the_tab_with_a_request_in_flight_keeps_signature_help_working(cx: &mu
     assert_eq!(h.requests(), held + 1);
     h.shutdown();
 }
+#[gpui::test]
+fn text_after_inline_code_flows_on_with_the_link_that_follows_it(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "f()", true);
+    h.open();
+    let documentation = futures::executor::block_on(crate::state::markdown::parse(vec![
+        tempest_lsp::hover::Markup {
+            kind: tempest_lsp::hover::MarkupKind::Markdown,
+            text: format!("`load` {} [ref](https://example.test)", "word ".repeat(40)),
+        },
+    ]));
+    h.owner.update(&mut h.v, |view, cx| {
+        let showing = view.signature.showing.as_mut().unwrap();
+        showing.parameter = Default::default();
+        showing.documentation = documentation;
+        cx.notify();
+    });
+    h.frame();
+    let docs = h.v.debug_bounds("signature-docs").unwrap();
+    let link = h.v.debug_bounds("signature-link-2").unwrap();
+    assert!(
+        link.left() > docs.left(),
+        "the link follows the last word instead of starting its own line: {link:?} in {docs:?}"
+    );
+    h.shutdown();
+}
