@@ -1,11 +1,11 @@
 use crate::support::Sandbox;
 use std::{
-    fs,
+    fs, io,
     os::unix::fs::{PermissionsExt, symlink},
     sync::Barrier,
     thread,
 };
-use tempest_history::{HistoryError, Retention};
+use tempest_history::{HistoryError, HistoryStore, Retention};
 
 #[test]
 fn records_and_reads_revisions_after_reopen_and_file_deletion() {
@@ -159,4 +159,40 @@ fn record_quarantines_an_unreadable_index_and_does_not_reuse_revision_ids() {
         store.content(&path, old.id),
         Err(HistoryError::NoSuchRevision)
     ));
+}
+
+#[test]
+fn opening_requires_sync_access_to_new_store_directory_parents() {
+    let sandbox = Sandbox::new();
+    let parent = sandbox.app_support.parent().unwrap();
+    let permissions = fs::metadata(parent).unwrap().permissions();
+    fs::set_permissions(parent, fs::Permissions::from_mode(0o300)).unwrap();
+    let privileged = fs::File::open(parent).is_ok();
+    let result = HistoryStore::open(&sandbox.app_support.join("nested"), Retention::default());
+    fs::set_permissions(parent, permissions).unwrap();
+    if !privileged {
+        assert!(
+            matches!(result, Err(HistoryError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
+        );
+    }
+}
+
+#[test]
+fn recording_requires_sync_access_to_the_new_shards_parent() {
+    let sandbox = Sandbox::new();
+    let store = sandbox.open(Retention::default());
+    let path = sandbox.project.join("file.txt");
+    let objects = sandbox.app_support.join("local-history/v1/objects");
+    let permissions = fs::metadata(&objects).unwrap().permissions();
+    fs::set_permissions(&objects, fs::Permissions::from_mode(0o300)).unwrap();
+    let privileged = fs::File::open(&objects).is_ok();
+    let result = store.record(&path, b"first");
+    fs::set_permissions(&objects, permissions).unwrap();
+    if !privileged {
+        assert!(
+            matches!(result, Err(HistoryError::Io(error)) if error.kind() == io::ErrorKind::PermissionDenied)
+        );
+        assert!(store.revisions(&path).unwrap().is_empty());
+        assert!(store.record(&path, b"first").unwrap().is_some());
+    }
 }

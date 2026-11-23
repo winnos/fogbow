@@ -32,15 +32,13 @@ pub(crate) struct Entry {
 
 impl HistoryStore {
     pub fn open(app_support: &Path, retention: Retention) -> Result<Self, HistoryError> {
-        fs::create_dir_all(app_support)?;
+        create_durable_dir(app_support, 0o777)?;
         let history = app_support.join("local-history");
-        fs::DirBuilder::new()
-            .mode(0o700)
-            .recursive(true)
-            .create(&history)?;
+        create_durable_dir(&history, 0o700)?;
         let root = history.join("v1");
-        fs::create_dir_all(root.join("files"))?;
-        fs::create_dir_all(root.join("objects"))?;
+        create_durable_dir(&root, 0o777)?;
+        create_durable_dir(&root.join("files"), 0o777)?;
+        create_durable_dir(&root.join("objects"), 0o777)?;
         let store = Self {
             root: root.canonicalize()?,
             retention,
@@ -80,7 +78,7 @@ impl HistoryStore {
             Ok(_) => {}
             Err(HistoryError::Corrupt(_)) => {
                 let shard = self.root.join("objects").join(&object[..2]);
-                fs::create_dir_all(&shard)?;
+                create_durable_dir(&shard, 0o777)?;
                 atomic::write(&shard.join(&object[2..]), bytes)?;
             }
             Err(error) => return Err(error),
@@ -260,6 +258,28 @@ impl HistoryStore {
         atomic::write(&counter, id.to_string().as_bytes())?;
         Ok(id)
     }
+}
+
+// Publish a directory entry durably before using it to publish children.
+fn create_durable_dir(path: &Path, mode: u32) -> io::Result<()> {
+    let Some(parent) = path.parent() else {
+        return fs::create_dir_all(path);
+    };
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    if !parent.is_dir() {
+        create_durable_dir(parent, mode)?;
+    }
+    let parent = File::open(parent)?;
+    match fs::DirBuilder::new().mode(mode).create(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+        Err(error) => return Err(error),
+    }
+    parent.sync_all()
 }
 
 fn diff_contents(old: &[u8], new: &[u8]) -> Result<Vec<Hunk>, HistoryError> {
