@@ -69,7 +69,7 @@ pub(crate) fn with_manifest<T>(
     read(&manifest)
 }
 
-fn read_package(dir: &Path, manifest: &Value<'_>) -> Option<Package> {
+pub(crate) fn read_package(dir: &Path, manifest: &Value<'_>) -> Option<Package> {
     let object = manifest.as_object()?;
     let scripts = object
         .get_object("scripts")

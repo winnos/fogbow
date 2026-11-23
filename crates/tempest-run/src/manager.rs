@@ -18,7 +18,7 @@ pub fn detect_package_manager(package_dir: &Path, project_root: &Path) -> Packag
     }
 }
 
-fn detect_within_project(package_dir: &Path, project_root: &Path) -> PackageManager {
+pub(crate) fn detect_within_project(package_dir: &Path, project_root: &Path) -> PackageManager {
     package_dir
         .ancestors()
         .take_while(|dir| dir.starts_with(project_root))
