@@ -10,6 +10,7 @@ use crate::LanguageConfig;
 pub struct SyntaxState {
     parser: Parser,
     tree: Tree,
+    implicit_comment_invalidation: bool,
 }
 
 /// An immutable published tree. Its parser remains owned by the background job.
@@ -24,7 +25,13 @@ impl SyntaxState {
         let mut parser = Parser::new();
         parser.set_language(&language.grammar)?;
         let tree = parse_buffer(&mut parser, buffer, None);
-        Ok(Self { parser, tree })
+        Ok(Self {
+            parser,
+            tree,
+            // The JavaScript grammar's external ASI scanner can change the
+            // ownership of a trailing comment after reusing an initializer.
+            implicit_comment_invalidation: language.id == "javascript",
+        })
     }
 
     pub fn tree(&self) -> &Tree {
@@ -58,13 +65,73 @@ impl SyntaxState {
         // Error recovery can choose a different structure when reusing subtrees.
         // Keep the canonical fresh-parse result while code is syntactically broken.
         let old_tree = (!self.tree.root_node().has_error()).then_some(&self.tree);
-        let tree = parse_buffer(&mut self.parser, buffer, old_tree);
-        self.tree = if old_tree.is_some() && tree.root_node().has_error() {
+        let reusable = old_tree.is_some();
+        let mut tree = parse_buffer(&mut self.parser, buffer, old_tree);
+        if self.implicit_comment_invalidation && reusable && !tree.root_node().has_error() {
+            let invalidations = implicit_comment_invalidations(&self.tree, &tree);
+            if !invalidations.is_empty() {
+                for edit in invalidations {
+                    self.tree.edit(&edit);
+                }
+                tree = parse_buffer(&mut self.parser, buffer, Some(&self.tree));
+            }
+        }
+        self.tree = if reusable && tree.root_node().has_error() {
             parse_buffer(&mut self.parser, buffer, None)
         } else {
             tree
         };
     }
+}
+
+fn implicit_comment_invalidations(old: &Tree, new: &Tree) -> Vec<InputEdit> {
+    let mut invalidations = Vec::new();
+    for changed in old.changed_ranges(new) {
+        let Some(scope) = old
+            .root_node()
+            .named_descendant_for_byte_range(changed.start_byte, changed.end_byte)
+        else {
+            continue;
+        };
+        let mut pending = vec![(scope, true)];
+        let mut ancestor = scope.parent();
+        while let Some(node) = ancestor {
+            pending.push((node, false));
+            ancestor = node.parent();
+        }
+        // Only descend inside the changed scope, not its unaffected ancestors.
+        while let Some((node, descend)) = pending.pop() {
+            if node.end_byte() < changed.start_byte || node.start_byte() > changed.end_byte {
+                continue;
+            }
+            if matches!(node.kind(), "lexical_declaration" | "variable_declaration")
+                && let Some(comment) = node.child(node.child_count().saturating_sub(1))
+                && comment.kind() == "comment"
+                && comment.is_extra()
+                && comment.start_byte() < changed.end_byte
+                && changed.start_byte < comment.end_byte()
+            {
+                // Reused initializers can shift an implicit semicolon before its
+                // comment. An identity edit invalidates that declaration alone,
+                // preserving its bytes and every unrelated reusable subtree.
+                invalidations.push(InputEdit {
+                    start_byte: node.start_byte(),
+                    old_end_byte: node.end_byte(),
+                    new_end_byte: node.end_byte(),
+                    start_position: node.start_position(),
+                    old_end_position: node.end_position(),
+                    new_end_position: node.end_position(),
+                });
+            }
+            if descend {
+                let mut cursor = node.walk();
+                pending.extend(node.named_children(&mut cursor).map(|child| (child, true)));
+            }
+        }
+    }
+    invalidations.sort_unstable_by_key(|edit| (edit.start_byte, edit.old_end_byte));
+    invalidations.dedup_by_key(|edit| (edit.start_byte, edit.old_end_byte));
+    invalidations
 }
 
 fn parse_buffer(parser: &mut Parser, buffer: &Buffer, old_tree: Option<&Tree>) -> Tree {

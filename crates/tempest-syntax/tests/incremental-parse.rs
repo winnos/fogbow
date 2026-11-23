@@ -136,3 +136,40 @@ fn closing_a_comment_in_malformed_code_matches_a_fresh_parse() {
         }
     }
 }
+
+#[test]
+fn an_implicit_semicolon_keeps_its_trailing_comment_after_edit_undo_and_redo() {
+    use tempest_syntax::structure::ancestor_ranges;
+    let language = language_for_path("a.jsx").unwrap();
+    let mut buffer = Buffer::new("c\nconst g=<v/>//\n{}//");
+    let mut state = SyntaxState::new(language, &buffer).unwrap();
+    let mut selections = SelectionSet::caret(0);
+    let mut record = Transaction::new(
+        vec![Change::new(19..19, "''")],
+        selections.clone(),
+        selections.clone(),
+    )
+    .apply(&mut buffer, &mut selections)
+    .unwrap();
+    for phase in ["edit", "undo", "redo"] {
+        if phase != "edit" {
+            record = record.invert().apply(&mut buffer, &mut selections).unwrap();
+        }
+        state.apply(&record);
+        state.reparse(&buffer);
+        let full = SyntaxState::new(language, &buffer).unwrap();
+        assert!(!state.tree().root_node().has_error(), "{phase}");
+        assert!(!full.tree().root_node().has_error(), "{phase}");
+        assert_eq!(
+            ancestor_ranges(&state.snapshot(), 8..9),
+            vec![8..9, 8..14, 2..16, 0..buffer.len_bytes()],
+            "{phase} must keep the comment inside the declaration"
+        );
+        assert_eq!(
+            ancestor_ranges(&state.snapshot(), 8..9),
+            ancestor_ranges(&full.snapshot(), 8..9),
+            "{phase}"
+        );
+        assert_same_tree(state.tree().root_node(), full.tree().root_node());
+    }
+}
