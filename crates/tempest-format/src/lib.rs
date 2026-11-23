@@ -13,7 +13,7 @@ use std::{
 
 pub use discovery::{ResolvedTool, Tool, Unavailable, discover};
 pub use edit::{Formatted, TextEdit, trimmed_edit};
-pub use eslint::{Diagnostic, EslintFix, LintReport, Severity, eslint_lint};
+pub use eslint::{Diagnostic, EslintFix, Fixed, LintReport, Severity, eslint_fix, eslint_lint};
 pub use prettier::prettier_format;
 pub use process::ToolError;
 

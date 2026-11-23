@@ -3,7 +3,7 @@ use std::{ffi::OsStr, ops::Range, time::Duration};
 use serde::Deserialize;
 use tempest_text::{Buffer, Utf16Point};
 
-use crate::{Document, Tool, ToolError, process};
+use crate::{Document, Formatted, Tool, ToolError, process, trimmed_edit};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Severity {
@@ -33,15 +33,40 @@ pub struct LintReport {
     pub ignored: bool,
 }
 
+#[derive(Debug)]
+pub struct Fixed {
+    pub formatted: Formatted,
+    pub remaining: LintReport,
+}
+
 /// Lint on the calling thread. Run on a background executor.
 pub fn eslint_lint(document: &Document<'_>, timeout: Duration) -> Result<LintReport, ToolError> {
-    let output = run_eslint(document, timeout)?;
+    let output = run_eslint(document, timeout, false)?;
     parse_results(&output.stdout, document.text).map(|(report, _)| report)
 }
 
-fn run_eslint(document: &Document<'_>, timeout: Duration) -> Result<process::Output, ToolError> {
+/// Let ESLint fix the supplied snapshot and return one edit and remaining diagnostics.
+pub fn eslint_fix(document: &Document<'_>, timeout: Duration) -> Result<Fixed, ToolError> {
+    let output = run_eslint(document, timeout, true)?;
+    fixed_result(&output.stdout, document.text)
+}
+
+fn fixed_result(json: &[u8], original: &str) -> Result<Fixed, ToolError> {
+    let (remaining, output) = parse_results(json, original)?;
+    let formatted = trimmed_edit(original, output.as_deref().unwrap_or(original));
+    Ok(Fixed {
+        formatted,
+        remaining,
+    })
+}
+
+fn run_eslint(
+    document: &Document<'_>,
+    timeout: Duration,
+    fix: bool,
+) -> Result<process::Output, ToolError> {
     let (tool, path) = document.resolve(Tool::Eslint)?;
-    let args = [
+    let mut args = vec![
         OsStr::new("--stdin"),
         OsStr::new("--stdin-filename"),
         path.as_os_str(),
@@ -49,6 +74,9 @@ fn run_eslint(document: &Document<'_>, timeout: Duration) -> Result<process::Out
         OsStr::new("json"),
         OsStr::new("--no-warn-ignored"),
     ];
+    if fix {
+        args.push(OsStr::new("--fix-dry-run"));
+    }
     check_output(process::run(
         &tool,
         &args,
@@ -109,7 +137,7 @@ pub(crate) fn parse_results(
             None,
         ));
     };
-    let buffer = Buffer::new(text);
+    let buffer = Buffer::new(result.output.as_deref().unwrap_or(text));
     let diagnostics = result
         .messages
         .into_iter()
@@ -173,6 +201,37 @@ mod tests {
 
     const LINT: &[u8] = include_bytes!("../tests/fixtures/eslint-lint-output.json");
     const TEXT: &str = include_str!("../tests/fixtures/lint.js");
+    const FIX: &[u8] = include_bytes!("../tests/fixtures/eslint-fix-output.json");
+    const FIX_INPUT: &str = include_str!("../tests/fixtures/fixable.js");
+
+    #[test]
+    fn output_field_becomes_the_edit() {
+        let fixed = fixed_result(FIX, FIX_INPUT).unwrap();
+        let edit = fixed.formatted.edit.unwrap();
+        let mut applied = FIX_INPUT.to_owned();
+        applied.replace_range(edit.range, &edit.text);
+        assert_eq!(applied, "const a = 1;\nconst b = a;\n");
+        assert_eq!(applied, fixed.formatted.text);
+    }
+
+    #[test]
+    fn missing_output_means_no_edit() {
+        let fixed = fixed_result(LINT, TEXT).unwrap();
+        assert_eq!(fixed.formatted.text, TEXT);
+        assert_eq!(fixed.formatted.edit, None);
+        assert_eq!(fixed.remaining.diagnostics.len(), 3);
+    }
+
+    #[test]
+    fn remaining_diagnostics_are_positioned_in_the_fixed_text() {
+        let fixed = fixed_result(FIX, FIX_INPUT).unwrap();
+        let [warning] = fixed.remaining.diagnostics.as_slice() else {
+            panic!("expected one diagnostic")
+        };
+        assert_eq!(warning.rule.as_deref(), Some("no-unused-vars"));
+        assert_eq!(warning.severity, Severity::Warning);
+        assert_eq!(&fixed.formatted.text[warning.range.clone()], "b");
+    }
 
     #[test]
     fn messages_become_diagnostics_with_rule_and_severity() {
@@ -257,7 +316,7 @@ mod tests {
             trusted: true,
             path_env: None,
         };
-        let output = run_eslint(&document, support::REAL_TOOL_TIMEOUT).unwrap();
+        let output = run_eslint(&document, support::REAL_TOOL_TIMEOUT, false).unwrap();
         assert_eq!(output.code, Some(1));
         let report = eslint_lint(&document, support::REAL_TOOL_TIMEOUT).unwrap();
         let start = text.find("missing").unwrap();

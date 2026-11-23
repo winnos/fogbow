@@ -5,7 +5,9 @@ mod support;
 use std::{ffi::OsStr, fs, path::Path, time::Duration};
 
 use support::{REAL_TOOL_TIMEOUT, real_tool_project, stub_project, stub_tool};
-use tempest_format::{Document, LintReport, ToolError, Unavailable, eslint_lint};
+use tempest_format::{
+    Document, Fixed, LintReport, Severity, ToolError, Unavailable, eslint_fix, eslint_lint,
+};
 
 fn lint(
     root: &Path,
@@ -132,4 +134,58 @@ fn real_eslint_config_error_is_a_failure() {
     assert!(
         matches!(result, Err(ToolError::Failed { code: Some(2), message }) if message.contains("unknown-tempest-rule"))
     );
+}
+
+fn fix(root: &Path, file: &str, text: &str) -> Fixed {
+    eslint_fix(
+        &Document {
+            project_root: root,
+            path: &root.join(file),
+            text,
+            trusted: true,
+            path_env: None,
+        },
+        REAL_TOOL_TIMEOUT,
+    )
+    .unwrap()
+}
+
+#[test]
+fn real_eslint_fix_rewrites_fixable_problems_and_keeps_the_rest() {
+    let root = real_tool_project();
+    let text = fs::read_to_string(root.path().join("fixable.js")).unwrap();
+    let fixed = fix(root.path(), "fixable.js", &text);
+    assert_eq!(fixed.formatted.text, "const a = 1;\nconst b = a;\n");
+    let edit = fixed.formatted.edit.unwrap();
+    let mut applied = text;
+    applied.replace_range(edit.range, &edit.text);
+    assert_eq!(applied, fixed.formatted.text);
+    let [warning] = fixed.remaining.diagnostics.as_slice() else {
+        panic!("expected one warning")
+    };
+    assert_eq!(warning.rule.as_deref(), Some("no-unused-vars"));
+    assert_eq!(warning.severity, Severity::Warning);
+    assert_eq!(&applied[warning.range.clone()], "b");
+}
+
+#[test]
+fn real_eslint_fix_on_clean_source_has_no_edit() {
+    let root = real_tool_project();
+    let text = "export const a = 1;\n";
+    let fixed = fix(root.path(), "lint.js", text);
+    assert_eq!(fixed.formatted.text, text);
+    assert!(fixed.formatted.edit.is_none());
+    assert!(fixed.remaining.diagnostics.is_empty());
+    assert!(!fixed.remaining.ignored);
+}
+
+#[test]
+fn real_eslint_fix_on_an_ignored_file_has_no_edit_and_is_ignored() {
+    let root = real_tool_project();
+    let text = fs::read_to_string(root.path().join("skipped.js")).unwrap();
+    let fixed = fix(root.path(), "skipped.js", &text);
+    assert_eq!(fixed.formatted.text, text);
+    assert!(fixed.formatted.edit.is_none());
+    assert!(fixed.remaining.diagnostics.is_empty());
+    assert!(fixed.remaining.ignored);
 }
