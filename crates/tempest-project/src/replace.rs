@@ -106,13 +106,12 @@ fn apply_file(
         return Ok(ReplaceOutcome::Applied { count: 0 });
     }
     let buffer = Buffer::new(text);
-    let replacements: Vec<_> = query
-        .replacements(&buffer, &[], template, usize::MAX)
-        .edits
-        .into_iter()
-        .filter(|(range, _)| selected.contains(range))
-        .collect();
-    if replacements.len() != selected.len() {
+    let mut matches = query
+        .find(&buffer, &[], usize::MAX, &|| false)
+        .expect("replace scan is not cancellable")
+        .ranges;
+    matches.retain(|range| selected.contains(range));
+    if matches.len() != selected.len() {
         return Ok(ReplaceOutcome::Stale);
     }
 
@@ -123,7 +122,11 @@ fn apply_file(
         normalized: 0,
     };
     let mut previous_end = 0;
-    for (range, replacement) in replacements {
+    for range in matches {
+        let Some(replacement) = query.replacement_for_match(&buffer, range.clone(), template)
+        else {
+            return Ok(ReplaceOutcome::Stale);
+        };
         let raw = offsets.range(range);
         output.extend_from_slice(&bytes[previous_end..raw.start]);
         let normalized = replacement.replace("\r\n", "\n");
