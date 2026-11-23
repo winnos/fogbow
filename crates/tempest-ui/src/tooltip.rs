@@ -65,7 +65,9 @@ impl TooltipHost {
             .size_full(),
         )
     }
-    /// Anchors byte ranges of one laid-out text; a range's target is its first line.
+    /// Anchors byte ranges of one laid-out text, one target for each line a range occupies.
+    /// A range's first line is registered under its id, so the pointer finds the
+    /// range wherever it wraps and the tooltip sits on the line under the pointer.
     pub fn anchor_text(
         &self,
         layout: TextLayout,
@@ -76,6 +78,7 @@ impl TooltipHost {
         canvas(
             move |_, _, _| {
                 let line = f32::from(layout.line_height());
+                let left = f32::from(layout.bounds().left());
                 let right = f32::from(layout.bounds().right());
                 for (id, range, content) in ranges {
                     let (Some(start), Some(end)) = (
@@ -84,26 +87,36 @@ impl TooltipHost {
                     ) else {
                         continue;
                     };
-                    let x = f32::from(start.x);
-                    let y = f32::from(start.y);
-                    let end = if end.y > start.y {
-                        right
-                    } else {
-                        f32::from(end.x)
-                    };
-                    anchors.borrow_mut().insert(
-                        id.clone(),
-                        Target {
-                            id,
-                            content,
-                            bounds: Rect {
-                                x,
-                                y,
-                                width: end - x,
-                                height: line,
-                            },
-                        },
+                    let (start, end) = (
+                        [f32::from(start.x), f32::from(start.y)],
+                        [f32::from(end.x), f32::from(end.y)],
                     );
+                    let lines = ((end[1] - start[1]) / line).round() as usize;
+                    for n in 0..=lines {
+                        let x = if n == 0 { start[0] } else { left };
+                        let stop = if n == lines { end[0] } else { right };
+                        if n > 0 && stop <= x {
+                            continue;
+                        }
+                        let key = if n == 0 {
+                            id.clone()
+                        } else {
+                            format!("{id}-line-{n}")
+                        };
+                        anchors.borrow_mut().insert(
+                            key,
+                            Target {
+                                id: id.clone(),
+                                content: content.clone(),
+                                bounds: Rect {
+                                    x,
+                                    y: start[1] + line * n as f32,
+                                    width: stop - x,
+                                    height: line,
+                                },
+                            },
+                        );
+                    }
                 }
             },
             |_, _, _, _| {},
@@ -121,12 +134,13 @@ impl TooltipHost {
     pub(crate) fn content_for(&self, id: &str) -> Option<Content> {
         self.anchors.borrow().get(id).map(|t| t.content.clone())
     }
+    /// The key of the anchor under a point; `hover` with it places the tooltip on that anchor.
     pub fn target_at(&self, x: f32, y: f32) -> Option<String> {
         self.anchors
             .borrow()
-            .values()
-            .find(|t| t.bounds.contains(x, y))
-            .map(|t| t.id.clone())
+            .iter()
+            .find(|(_, t)| t.bounds.contains(x, y))
+            .map(|(key, _)| key.clone())
     }
     pub fn has_target(&self, id: &str) -> bool {
         self.anchors.borrow().contains_key(id)

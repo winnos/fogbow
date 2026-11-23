@@ -1763,3 +1763,50 @@ fn a_right_click_on_a_link_does_not_open_it(cx: &mut TestAppContext) {
     OPENED_LINKS.with(|links| assert_eq!(*links.borrow(), ["https://example.test"]));
     h.shutdown();
 }
+#[gpui::test]
+fn resting_on_the_second_line_of_a_wrapped_link_shows_its_url(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "word other", true);
+    h.model(
+        &format!(
+            "[{}](https://example.test/wrapped)",
+            "wrapped label ".repeat(18)
+        ),
+        false,
+    );
+    let first = h
+        .owner
+        .read_with(&h.v, |view, _| view.tooltips.bounds_for("hover-link-0"))
+        .unwrap();
+    let docs = h.v.debug_bounds("hover-documentation").unwrap();
+    assert!(docs.size.height > length(first.height * 2.));
+    let second = point(
+        docs.left() + length(first.height / 2.),
+        length(first.y + first.height * 1.5),
+    );
+    let key = h
+        .owner
+        .read_with(&h.v, |view, _| {
+            view.tooltips.target_at(second.x.into(), second.y.into())
+        })
+        .expect("the second line is a link target");
+    assert_eq!(
+        h.owner
+            .read_with(&h.v, |view, _| view.tooltips.content_for(&key)),
+        Some(crate::state::tooltip::Content::Text(
+            "https://example.test/wrapped".into()
+        ))
+    );
+    h.v.simulate_mouse_move(second, None, Modifiers::default());
+    h.v.run_until_parked();
+    std::thread::sleep(Duration::from_millis(650));
+    h.owner.update(&mut h.v, |view, cx| {
+        view.tooltips.tick();
+        cx.notify();
+    });
+    h.v.run_until_parked();
+    assert!(h.owner.read_with(&h.v, |view, _| view.tooltips.visible()));
+    OPENED_LINKS.with(|links| links.borrow_mut().clear());
+    h.v.simulate_click(second, Modifiers::default());
+    OPENED_LINKS.with(|links| assert_eq!(*links.borrow(), ["https://example.test/wrapped"]));
+    h.shutdown();
+}
