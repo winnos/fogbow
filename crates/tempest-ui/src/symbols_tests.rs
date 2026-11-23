@@ -1052,16 +1052,14 @@ impl Harness {
             v.popup.as_ref().unwrap().symbols.as_ref().unwrap().status
         })
     }
-    fn state_row(&self) -> &'static str {
-        self.owner.read_with(&self.v, |v, _| {
-            v.popup
-                .as_ref()
-                .unwrap()
-                .symbols
-                .as_ref()
-                .unwrap()
-                .state_row()
-        })
+    // The text the popup's state row laid out on a fresh frame.
+    fn state_row(&mut self) -> String {
+        crate::popup::STATE_ROW.with(|row| row.borrow_mut().take());
+        self.v.update(|window, _| window.refresh());
+        self.v.run_until_parked();
+        crate::popup::STATE_ROW
+            .with(|row| row.borrow().as_ref().map(|layout| layout.text()))
+            .expect("the popup paints a state row")
     }
 }
 #[gpui::test]

@@ -20,6 +20,16 @@ use std::{
     },
 };
 
+#[cfg(test)]
+thread_local! { pub(crate) static STATE_ROW: std::cell::RefCell<Option<TextLayout>> = const { std::cell::RefCell::new(None) }; }
+// The state row is one text element; tests read back the text it laid out.
+fn state_text(text: impl Into<SharedString>) -> StyledText {
+    let text = StyledText::new(text);
+    #[cfg(test)]
+    STATE_ROW.with(|row| *row.borrow_mut() = Some(text.layout().clone()));
+    text
+}
+
 // Walks outlive picker sessions. Key by owner and root so closing a picker or
 // switching projects cannot start a duplicate refresh of the same root.
 #[derive(Default)]
@@ -944,11 +954,11 @@ impl Foundation {
                                                     },
                                                 ),
                                         )
-                                        .child(if let Some(symbols) = &popup.symbols {
+                                        .child(state_text(if let Some(symbols) = &popup.symbols {
                                             symbols.state_row()
                                         } else {
                                             "Indexing files…"
-                                        }),
+                                        })),
                                 )
                             })
                             .when(
@@ -961,7 +971,7 @@ impl Foundation {
                                             .flex()
                                             .items_center()
                                             .text_color(color(c.text_muted))
-                                            .child(if input_only {
+                                            .child(state_text(if input_only {
                                                 self.line_target().map_or_else(
                                                     || {
                                                         "Type a line number, or line:column"
@@ -980,7 +990,7 @@ impl Foundation {
                                                 "No matching files".to_owned()
                                             } else {
                                                 "No matching commands".to_owned()
-                                            }),
+                                            })),
                                     )
                                 },
                             ),
