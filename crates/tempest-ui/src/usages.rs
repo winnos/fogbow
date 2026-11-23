@@ -182,3 +182,45 @@ impl Foundation {
         }));
     }
 }
+
+impl Foundation {
+    pub fn arrange_usages_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use gpui::EntityInputHandler;
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.name() == "store.ts")
+        else {
+            return false;
+        };
+        let Some(buffer) = doc.buffer.as_ref() else {
+            return false;
+        };
+        let Some(byte) = buffer.to_string().find("${id}.json") else {
+            return false;
+        };
+        let start = buffer.byte_to_utf16_offset(byte + 2);
+        self.open_find(window, cx);
+        self.replace_text_in_range(None, "#cache", window, cx);
+        self.focus_editor(window, cx);
+        self.set_selected_text_range(start..start + "id".len(), window, cx);
+        true
+    }
+
+    pub fn arrange_usages_scene_ready(&self) -> bool {
+        self.documents.active().is_some_and(|doc| {
+            doc.usages.answered == doc.version
+                && doc.usages.version == doc.version
+                && !doc.usages.ranges.is_empty()
+                && doc.usages.contains(doc.selections.selections[0].head)
+                && self.find.as_ref().is_some_and(|bar| {
+                    bar.last_applied
+                        .as_ref()
+                        .is_some_and(|key| key.document == doc.id && key.version == doc.version)
+                        && bar.requests.running.is_none()
+                        && bar.requests.queued.is_none()
+                        && !doc.find.ranges.is_empty()
+                })
+        })
+    }
+}

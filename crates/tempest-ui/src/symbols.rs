@@ -589,3 +589,80 @@ thread_local! {
     pub(crate) static WORKSPACE_ARRIVED:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
     pub(crate) static WORKSPACE_APPLIED:std::cell::RefCell<Vec<String>>=const {std::cell::RefCell::new(Vec::new())};
 }
+
+impl Foundation {
+    pub fn arrange_symbols_scene(
+        &mut self,
+        step: crate::state::scenes::Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::scenes::Step;
+        use gpui::EntityInputHandler;
+        match step {
+            Step::Targets => {
+                let Some(doc) = self
+                    .documents
+                    .active()
+                    .filter(|doc| doc.name() == "backends.ts")
+                else {
+                    return false;
+                };
+                let Some(byte) = doc
+                    .buffer
+                    .as_ref()
+                    .and_then(|buffer| buffer.to_string().find("interface SessionBackend"))
+                else {
+                    return false;
+                };
+                self.select_at(byte + "interface ".len(), false, false, cx);
+                self.go_to_implementation(cx)
+            }
+            Step::WorkspaceSymbols => {
+                if !self.open_workspace_symbols(window, cx) {
+                    return false;
+                }
+                self.replace_text_in_range(None, "sess", window, cx);
+                true
+            }
+            Step::FileStructure | Step::FileStructureQuery => {
+                if !self.open_file_structure(window, cx) {
+                    return false;
+                }
+                if step == Step::FileStructureQuery {
+                    self.replace_text_in_range(None, "ret", window, cx);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn arrange_symbols_scene_ready(&self, step: crate::state::scenes::Step) -> bool {
+        use crate::state::scenes::Step;
+        let Some(popup) = &self.popup else {
+            return false;
+        };
+        let Some(symbols) = &popup.symbols else {
+            return false;
+        };
+        let (kind, query) = match step {
+            Step::Targets => (SymbolList::Targets, ""),
+            Step::WorkspaceSymbols => (SymbolList::Workspace, "sess"),
+            Step::FileStructure => (SymbolList::Structure, ""),
+            Step::FileStructureQuery => (SymbolList::Structure, "ret"),
+            _ => return false,
+        };
+        symbols.kind == kind
+            && symbols.status == Status::Ready
+            && !symbols.request_running
+            && !symbols.filter_running
+            && !symbols.rows.is_empty()
+            && popup.state.query() == query
+            && symbols
+                .ticket
+                .as_ref()
+                .is_some_and(|ticket| symbols.slot.accepts(ticket, &self.symbol_current(kind)))
+            && (kind != SymbolList::Structure || symbols.filter_query.as_deref() == Some(query))
+    }
+}

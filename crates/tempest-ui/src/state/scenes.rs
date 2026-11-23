@@ -1,6 +1,15 @@
 //! Only scenes whose real application entry points exist are registered here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
+    HoverDoc,
+    Signature,
+    Usages,
+    FileStructure,
+    FileStructureQuery,
+    WorkspaceSymbols,
+    Targets,
+    Problems,
+    Deprecated,
     ShowSpecimen,
     ShowShell,
     SettingsError,
@@ -43,6 +52,114 @@ pub struct Scene {
     pub steps: &'static [Step],
 }
 pub const SCENES: &[Scene] = &[
+    Scene {
+        name: "hover-doc",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::HoverDoc,
+        ],
+    },
+    Scene {
+        name: "signature",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Signature,
+        ],
+    },
+    Scene {
+        name: "usages",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Usages,
+        ],
+    },
+    Scene {
+        name: "file-structure",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::FileStructure,
+        ],
+    },
+    Scene {
+        name: "file-structure-query",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::FileStructureQuery,
+        ],
+    },
+    Scene {
+        name: "workspace-symbols",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::WorkspaceSymbols,
+        ],
+    },
+    Scene {
+        name: "targets",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Targets,
+        ],
+    },
+    Scene {
+        name: "problems",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Problems,
+        ],
+    },
+    Scene {
+        name: "deprecated",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::MainDocuments,
+            Step::FocusEditor,
+            Step::Deprecated,
+        ],
+    },
     Scene {
         name: "find-bar",
         tree_required: true,

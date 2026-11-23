@@ -27,6 +27,8 @@ pub fn start(
         let mut diagnostic_hover_arranged = false;
         let mut definition_arranged = false;
         let mut overlays_arranged = false;
+        let mut language_document_opened = false;
+        let mut language_arranged = false;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -73,13 +75,31 @@ pub fn start(
             if features_main(scene) && definition_arranged && !overlays_arranged {
                 overlays_arranged = cx.update(|window,cx|view.update(cx,|view,cx| {arrange(scene,true,view,window,cx);(scene.name != "menu-context-editor" || view.editor_menu_visible()) && (scene.name != "menu-context-tab" || view.tab_menu_visible()) && (!features_picker(scene) || view.picker_ready())})).unwrap_or(false);
             }
+            if let Some(step) = language_step(scene)
+                && overlays_arranged && !language_arranged {
+                language_arranged = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if matches!(step, tempest_ui::state::scenes::Step::HoverDoc | tempest_ui::state::scenes::Step::Signature | tempest_ui::state::scenes::Step::Deprecated | tempest_ui::state::scenes::Step::Targets) {
+                        if !language_document_opened {
+                            let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
+                            view.open_document(root.join("src/session/backends.ts"), cx);
+                            language_document_opened = true;
+                            return false;
+                        }
+                        if !view.documents_ready() || !view.active_syntax_ready() || !view.language_server_settled() {
+                            return false;
+                        }
+                    }
+                    arrange_language_scene(step, view, window, cx)
+                })).unwrap_or(false);
+            }
             if scene.name == "main" && definition_arranged && !diagnostic_hover_arranged {
                 diagnostic_hover_arranged = cx.update(|_,cx|view.update(cx,|view,cx|view.arrange_diagnostic_hover(cx))).unwrap_or(false);
             }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
             let find_ready = find_step(scene).is_none_or(|step| overlays_arranged && cx.update(|window, cx| view.update(cx, |view, cx| view.arrange_find_ready(step, window, cx))).unwrap_or(false));
-            let arranged = steps_arranged && find_ready && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && view.read(cx).active_diagnostic_codes() == ["6133", "2322"])) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let language_ready = language_step(scene).is_none_or(|step| language_arranged && cx.update(|_, cx| language_scene_ready(step, view.read(cx))).unwrap_or(false));
+            let arranged = steps_arranged && find_ready && language_ready && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
@@ -88,7 +108,7 @@ pub fn start(
             if started.elapsed() >= Duration::from_secs(30) {
                 let state = cx.update(|_, cx| {
                     let view=view.read(cx);
-                    format!("steps={steps_arranged} definition={definition_arranged} hover-arranged={diagnostic_hover_arranged} documents={} tree={} syntax={} server={} codes={:?} hover={} tabs={:?}",view.documents_ready(),view.tree_scene_ready(cx),view.active_syntax_ready(),view.language_server_settled(),view.active_diagnostic_codes(),view.diagnostic_hover_visible(),view.open_document_ids())
+                    format!("language-arranged={language_arranged} language-ready={language_ready} steps={steps_arranged} definition={definition_arranged} hover-arranged={diagnostic_hover_arranged} documents={} tree={} syntax={} server={} codes={:?} hover={} tabs={:?}",view.documents_ready(),view.tree_scene_ready(cx),view.active_syntax_ready(),view.language_server_settled(),view.active_diagnostic_codes(),view.diagnostic_hover_visible(),view.open_document_ids())
                 });
                 eprintln!("tempest-scene-failed: 30s timeout; waiting for submitted frame / idle redraws / window id: submitted={} window={window_number:?}; state={state:?}", submitted.is_some());
                 std::process::exit(1);
@@ -112,6 +132,15 @@ fn arrange(
             continue;
         }
         match step {
+            Step::HoverDoc
+            | Step::Signature
+            | Step::Usages
+            | Step::FileStructure
+            | Step::FileStructureQuery
+            | Step::WorkspaceSymbols
+            | Step::Targets
+            | Step::Problems
+            | Step::Deprecated => {}
             Step::FindBar
             | Step::Replace
             | Step::FindNoResults
@@ -150,6 +179,67 @@ fn arrange(
             Step::HoverBack => view.hover_tooltip_when_laid_out("back", cx),
             Step::ShowSpecimen => view.show_specimen(cx),
         }
+    }
+}
+
+fn language_step(
+    scene: &tempest_ui::state::scenes::Scene,
+) -> Option<tempest_ui::state::scenes::Step> {
+    use tempest_ui::state::scenes::Step;
+    scene.steps.iter().copied().find(|step| {
+        matches!(
+            step,
+            Step::HoverDoc
+                | Step::Signature
+                | Step::Usages
+                | Step::FileStructure
+                | Step::FileStructureQuery
+                | Step::WorkspaceSymbols
+                | Step::Targets
+                | Step::Problems
+                | Step::Deprecated
+        )
+    })
+}
+
+fn arrange_language_scene(
+    step: tempest_ui::state::scenes::Step,
+    view: &mut tempest_ui::foundation::Foundation,
+    window: &mut Window,
+    cx: &mut gpui::Context<tempest_ui::foundation::Foundation>,
+) -> bool {
+    use tempest_ui::state::scenes::Step;
+    match step {
+        Step::HoverDoc | Step::Deprecated => {
+            view.arrange_hover_scene(step == Step::Deprecated, window, cx)
+        }
+        Step::Signature => view.arrange_signature_scene(cx),
+        Step::Usages => view.arrange_usages_scene(window, cx),
+        Step::FileStructure | Step::FileStructureQuery | Step::WorkspaceSymbols | Step::Targets => {
+            view.arrange_symbols_scene(step, window, cx)
+        }
+        Step::Problems => view.arrange_problems_scene(cx),
+        _ => false,
+    }
+}
+
+fn language_scene_ready(
+    step: tempest_ui::state::scenes::Step,
+    view: &tempest_ui::foundation::Foundation,
+) -> bool {
+    use tempest_ui::state::scenes::Step;
+    match step {
+        Step::HoverDoc => view.arrange_hover_scene_ready(false),
+        Step::Deprecated => {
+            view.arrange_hover_scene_ready(true) && view.arrange_problems_scene_ready(true)
+        }
+        Step::Signature => view.arrange_signature_scene_ready(),
+        Step::Usages => view.arrange_usages_scene_ready(),
+        Step::FileStructure | Step::FileStructureQuery | Step::WorkspaceSymbols | Step::Targets => {
+            view.arrange_symbols_scene_ready(step)
+        }
+        Step::Problems => view.arrange_problems_scene_ready(false),
+        _ => false,
     }
 }
 
@@ -202,6 +292,42 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[gpui::test]
+    fn language_scenes_wait_for_applied_answers(cx: &mut gpui::TestAppContext) {
+        use tempest_ui::{foundation::Foundation, state::theme::Appearance, theme_adapter};
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(cx);
+        });
+        let window = cx.add_window(Foundation::new);
+        let view = window.root(cx).unwrap();
+        for name in [
+            "hover-doc",
+            "signature",
+            "usages",
+            "file-structure",
+            "file-structure-query",
+            "workspace-symbols",
+            "targets",
+            "problems",
+            "deprecated",
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            let step = language_step(scene).expect("language scene step");
+            assert!(features_main(scene), "{name}");
+            assert!(
+                !base_step(&step),
+                "{name}: request must follow the definition"
+            );
+            assert!(
+                !view.read_with(cx, |view, _| language_scene_ready(step, view)),
+                "{name}: no server answer has applied"
+            );
+        }
+    }
+
     #[gpui::test]
     fn find_scenes_wait_for_applied_results_and_arrange_the_mock_state(
         cx: &mut gpui::TestAppContext,

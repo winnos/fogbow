@@ -633,3 +633,33 @@ impl Foundation {
         row.into_any_element()
     }
 }
+
+impl Foundation {
+    pub fn arrange_signature_scene(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.name() == "backends.ts")
+        else {
+            return false;
+        };
+        let Some(byte) = doc
+            .buffer
+            .as_ref()
+            .and_then(|buffer| buffer.to_string().rfind("loadSession(backend, id"))
+        else {
+            return false;
+        };
+        self.select_at(byte + "loadSession(backend, id".len(), false, false, cx);
+        self.signature_help(cx)
+    }
+
+    pub fn arrange_signature_scene_ready(&self) -> bool {
+        self.signature.showing.as_ref().is_some_and(|showing| {
+            self.signature_current()
+                .is_some_and(|current| self.signature.slot.accepts(&showing.ticket, &current))
+                && !showing.label.active.is_empty()
+                && showing.help.signatures.len() > 1
+        })
+    }
+}

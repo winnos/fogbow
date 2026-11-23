@@ -856,3 +856,88 @@ impl Foundation {
         HoverArrangement::Ready
     }
 }
+
+impl Foundation {
+    /// Drive the real pointer request on a documented fixture symbol.
+    pub fn arrange_hover_scene(
+        &mut self,
+        deprecated: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(doc) = self
+            .documents
+            .active()
+            .filter(|doc| doc.name() == "backends.ts")
+        else {
+            return false;
+        };
+        let Some(buffer) = doc.buffer.as_ref() else {
+            return false;
+        };
+        let source = buffer.to_string();
+        let byte = if deprecated {
+            let Some(byte) = source.rfind("loadSession(") else {
+                return false;
+            };
+            byte
+        } else {
+            let Some(byte) = source.find("interface SessionBackend") else {
+                return false;
+            };
+            byte + "interface ".len()
+        };
+        if deprecated
+            && !doc
+                .diagnostics
+                .entries
+                .iter()
+                .any(|d| d.deprecated && d.range.contains(&byte))
+        {
+            return false;
+        }
+        let offset = buffer.byte_to_utf16_offset(byte);
+        if doc.selections.selections[0].head != byte {
+            self.select_at(byte, false, false, cx);
+            return false;
+        }
+        let Some((_, area)) = self.input.bounds else {
+            return false;
+        };
+        let Some(bounds) = self.input_range_bounds(
+            offset
+                ..offset
+                    + if deprecated {
+                        "loadSession".len()
+                    } else {
+                        "SessionBackend".len()
+                    },
+            area,
+            window,
+            cx,
+        ) else {
+            return false;
+        };
+        if !area.contains(&bounds.center()) {
+            return false;
+        }
+        self.hover_at(bounds.center(), window, cx);
+        true
+    }
+
+    pub fn arrange_hover_scene_ready(&self, deprecated: bool) -> bool {
+        self.hover_documentation
+            .documentation
+            .as_ref()
+            .is_some_and(|documentation| {
+                !documentation.model.blocks.is_empty()
+                    && self.hover_ticket_current(&documentation.key, &documentation.ticket)
+                    && self.diagnostic_hover.shown()
+                    && (!deprecated
+                        || self
+                            .diagnostic_hover
+                            .target()
+                            .is_some_and(|target| target.diagnostic.deprecated))
+            })
+    }
+}

@@ -162,3 +162,30 @@ impl Foundation {
         true
     }
 }
+
+impl Foundation {
+    pub fn arrange_problems_scene(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        let byte = doc.selections.selections[0].head;
+        self.select_at(byte, false, false, cx);
+        self.arrange_problems_scene_ready(false)
+    }
+
+    pub fn arrange_problems_scene_ready(&self, deprecated: bool) -> bool {
+        self.documents.active().is_some_and(|doc| {
+            doc.diagnostics.revision > 0
+                && !doc.diagnostics.entries.is_empty()
+                && if deprecated {
+                    doc.diagnostics
+                        .entries
+                        .iter()
+                        .any(|diagnostic| diagnostic.deprecated)
+                } else {
+                    let counts = self.problem_counts();
+                    counts.errors + counts.warnings > 0
+                }
+        })
+    }
+}
