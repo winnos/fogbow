@@ -37,6 +37,7 @@ pub mod lsp;
 pub mod markdown;
 pub mod navigation;
 pub mod popup;
+pub mod problems;
 pub mod recent;
 pub mod requests;
 pub mod settings;

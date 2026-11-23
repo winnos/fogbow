@@ -170,6 +170,7 @@ pub const MENUS: &[Menu] = &[
             A(GoToLine),
             A(RecentFiles),
             A(NextProblem),
+            A(PreviousProblem),
         ],
     },
     Menu {
@@ -291,6 +292,7 @@ mod tests {
                 GoToLine,
                 RecentFiles,
                 NextProblem,
+                PreviousProblem,
                 KeyboardShortcuts
             ]
         );

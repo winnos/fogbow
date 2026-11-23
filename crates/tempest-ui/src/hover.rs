@@ -60,6 +60,37 @@ pub(crate) fn open_link(url: &str, cx: &mut App) {
 }
 
 impl Foundation {
+    pub(crate) fn show_problem_hover(
+        &mut self,
+        diagnostic: crate::state::diagnostics::Diagnostic,
+        cx: &mut Context<Self>,
+    ) {
+        let doc = self.documents.active().unwrap();
+        let byte = doc.selections.selections[0].head;
+        let word = WordKey {
+            document: doc.id,
+            version: doc.version,
+            range: byte..byte,
+            selections: doc.selections.clone(),
+        };
+        let target = crate::state::diagnostics::Target {
+            document: doc.id,
+            version: doc.version,
+            diagnostic,
+            related: Vec::new(),
+            bounds: Rect::default(),
+        };
+        self.hover_request = None;
+        self.hover_documentation.clear();
+        self.hover_documentation.requested = Some(word.clone());
+        self.diagnostic_hover.show_at_caret(
+            Some(target),
+            Some(word),
+            self.input.epoch.elapsed().as_millis() as u64,
+        );
+        cx.notify();
+    }
+
     pub fn show_hover(&mut self, cx: &mut Context<Self>) -> bool {
         if !crate::state::actions::ActionId::ShowHover
             .spec()
@@ -280,7 +311,12 @@ impl Foundation {
                     )
                     .is_some()
                 });
-            if !visible {
+            if !visible
+                && !self
+                    .documents
+                    .active()
+                    .is_some_and(|doc| doc.viewport.borrow().reveal_caret)
+            {
                 self.diagnostic_hover.hide();
             }
         }

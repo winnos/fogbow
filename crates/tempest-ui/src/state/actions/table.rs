@@ -104,7 +104,8 @@ macro_rules! action_table {
             RecentFiles, "RecentFiles", "Recent Files", None, key("r", CTRL), 2, Some(always), true;
             NextRecentTab, "NextRecentTab", "Next Recent Tab", None, key("tab", CTRL), 2, Some(tabs), true;
             PreviousRecentTab, "PreviousRecentTab", "Previous Recent Tab", None, key("tab", CTRL | SHIFT), 2, Some(tabs), true;
-            NextProblem, "NextProblem", "Next Problem", None, None, 2, None, true;
+            NextProblem, "NextProblem", "Next Problem", None, key("f8", 0), 2, Some(problems), true;
+            PreviousProblem, "PreviousProblem", "Previous Problem", None, key("f8", SHIFT), 2, Some(problems), true;
             KeyboardShortcuts, "KeyboardShortcuts", "Keyboard Shortcuts", None, None, 2, Some(always), true;
             ProjectMenu, "ProjectMenu", "Project menu", None, None, 1, Some(always), false;
             RunConfigurations, "RunConfigurations", "Run configurations", None, None, 4, None, false;

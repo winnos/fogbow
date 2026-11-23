@@ -261,6 +261,9 @@ fn hover_command(c: &ActionContext) -> bool {
 fn restart_server(c: &ActionContext) -> bool {
     c.server_restartable
 }
+fn problems(c: &ActionContext) -> bool {
+    active(c) && c.has_problems
+}
 fn dirty(c: &ActionContext) -> bool {
     c.dirty_count > 0
 }

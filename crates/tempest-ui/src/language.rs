@@ -22,6 +22,8 @@ language_actions! {
     SignatureHelp => signature_help,
     GoToTypeDefinition => go_to_type_definition,
     GoToImplementation => go_to_implementation,
+    NextProblem => next_problem,
+    PreviousProblem => previous_problem,
 }
 
 #[cfg(test)]

@@ -279,7 +279,8 @@ closed with Escape or a selection.
 | `RecentFiles` | Recent Files | `ctrl-r` | Built |
 | `NextRecentTab` | Next Recent Tab | `ctrl-tab` | Built |
 | `PreviousRecentTab` | Previous Recent Tab | `ctrl-shift-tab` | Built |
-| `NextProblem` | Next Problem | `Unbound` | Not built |
+| `NextProblem` | Next Problem | `f8` | Built |
+| `PreviousProblem` | Previous Problem | `shift-f8` | Built |
 | `KeyboardShortcuts` | Keyboard Shortcuts | `Unbound` | Built |
 | `ProjectMenu` | Project menu | `Unbound` | Built |
 | `RunConfigurations` | Run configurations | `Unbound` | Not built |
