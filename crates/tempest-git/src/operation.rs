@@ -2,7 +2,8 @@ use std::{path::Path, path::PathBuf};
 
 use crate::{
     ApplyOutcome, Blame, BlameOptions, Branch, Change, Entry, GitError, LogPage, LogQuery,
-    PathHistoryEntry, PopOutcome, RangeHistory, Repository, Sequence, Stash, Status,
+    MergeMode, ParkEntry, ParkSelection, ParkStore, PathHistoryEntry, PopOutcome, RangeHistory,
+    RebasePlan, Repository, RestoreOutcome, Sequence, SequenceOutcome, Stash, Status,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -15,6 +16,17 @@ pub enum OperationId {
     StashApply,
     StashPop,
     StashDrop,
+    Merge,
+    Rebase,
+    RebaseInteractive,
+    CherryPick,
+    SequenceContinue,
+    SequenceAbort,
+    SequenceSkip,
+    ParkSave,
+    ParkRestore,
+    ParkDrop,
+    ParkImport,
     Log,
     FileHistory,
     FolderHistory,
@@ -33,6 +45,17 @@ impl OperationId {
             Self::StashApply => "git.stash.apply",
             Self::StashPop => "git.stash.pop",
             Self::StashDrop => "git.stash.drop",
+            Self::Merge => "git.merge",
+            Self::Rebase => "git.rebase",
+            Self::RebaseInteractive => "git.rebase.interactive",
+            Self::CherryPick => "git.cherry-pick",
+            Self::SequenceContinue => "git.sequence.continue",
+            Self::SequenceAbort => "git.sequence.abort",
+            Self::SequenceSkip => "git.sequence.skip",
+            Self::ParkSave => "git.park.save",
+            Self::ParkRestore => "git.park.restore",
+            Self::ParkDrop => "git.park.drop",
+            Self::ParkImport => "git.park.import",
             Self::Log => "git.log",
             Self::FileHistory => "git.history.file",
             Self::FolderHistory => "git.history.folder",
@@ -58,6 +81,13 @@ pub enum OperationInput {
     Paths,
     Path,
     LineRange,
+    MergeOptions,
+    RebaseOptions,
+    RebasePlan,
+    CherryPickOptions,
+    ParkSelection,
+    ParkEntry,
+    Patch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +112,21 @@ pub fn operations() -> &'static [OperationInfo] {
         info(Id::StashApply, "Apply Stash", Input::Stash),
         info(Id::StashPop, "Pop Stash", Input::Stash),
         info(Id::StashDrop, "Drop Stash", Input::Stash),
+        info(Id::Merge, "Merge…", Input::MergeOptions),
+        info(Id::Rebase, "Rebase…", Input::RebaseOptions),
+        info(
+            Id::RebaseInteractive,
+            "Interactive Rebase…",
+            Input::RebasePlan,
+        ),
+        info(Id::CherryPick, "Cherry-Pick…", Input::CherryPickOptions),
+        info(Id::SequenceContinue, "Continue", Input::None),
+        info(Id::SequenceAbort, "Abort", Input::None),
+        info(Id::SequenceSkip, "Skip", Input::None),
+        info(Id::ParkSave, "Park Changes…", Input::ParkSelection),
+        info(Id::ParkRestore, "Unpark", Input::ParkEntry),
+        info(Id::ParkDrop, "Drop Parked Changes", Input::ParkEntry),
+        info(Id::ParkImport, "Import Patch…", Input::Patch),
         info(Id::Log, "Show Log", Input::None),
         info(Id::FileHistory, "Show File History", Input::Path),
         info(Id::FolderHistory, "Show Folder History", Input::Path),
@@ -137,6 +182,13 @@ pub enum Availability {
 pub fn available(id: OperationId, context: &OperationContext) -> Availability {
     let entries = &context.status.entries;
     let has_commit = context.status.head.oid.is_some();
+    let no_sequence = context.sequence == Sequence::None;
+    let supported_sequence = !matches!(context.sequence, Sequence::None | Sequence::Am);
+    let has_conflicts = || {
+        entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Conflicted { .. }))
+    };
     let index_changed = || {
         entries.iter().any(
             |entry| matches!(entry, Entry::Tracked { index, .. } if *index != Change::Unmodified),
@@ -165,11 +217,7 @@ pub fn available(id: OperationId, context: &OperationContext) -> Availability {
         }
     };
     match id {
-        OperationId::Commit
-            if entries
-                .iter()
-                .any(|entry| matches!(entry, Entry::Conflicted { .. })) =>
-        {
+        OperationId::Commit if has_conflicts() => {
             Availability::Unavailable("Resolve merge conflicts before committing")
         }
         OperationId::Commit => check(
@@ -188,6 +236,33 @@ pub fn available(id: OperationId, context: &OperationContext) -> Availability {
         ),
         OperationId::StashApply | OperationId::StashPop | OperationId::StashDrop => {
             check(!context.stashes.is_empty(), "No stashes")
+        }
+        OperationId::Merge
+        | OperationId::Rebase
+        | OperationId::RebaseInteractive
+        | OperationId::CherryPick => {
+            if !no_sequence {
+                Availability::Unavailable("Finish the current Git operation first")
+            } else {
+                check(has_commit, "No commit at HEAD")
+            }
+        }
+        OperationId::SequenceContinue if supported_sequence && has_conflicts() => {
+            Availability::Unavailable("Resolve conflicts before continuing")
+        }
+        OperationId::SequenceContinue | OperationId::SequenceAbort => {
+            check(supported_sequence, "No supported Git operation in progress")
+        }
+        OperationId::SequenceSkip => check(
+            supported_sequence && !matches!(context.sequence, Sequence::Merge { .. }),
+            "No Git operation that supports skipping",
+        ),
+        OperationId::ParkSave => check(
+            has_commit && (index_changed() || worktree_changed()),
+            "Parking needs an existing commit and working or staged changes",
+        ),
+        OperationId::ParkRestore | OperationId::ParkDrop | OperationId::ParkImport => {
+            Availability::Available
         }
         OperationId::Log => check(has_commit, "No commit at HEAD"),
         OperationId::FileHistory | OperationId::Blame => {
@@ -230,6 +305,41 @@ pub enum OperationRequest<'a> {
     StashDrop {
         oid: String,
     },
+    Merge {
+        revision: String,
+        mode: MergeMode,
+    },
+    Rebase {
+        upstream: String,
+        onto: Option<String>,
+    },
+    RebaseInteractive(RebasePlan),
+    CherryPick {
+        oids: Vec<String>,
+        record_origin: bool,
+    },
+    SequenceContinue,
+    SequenceAbort,
+    SequenceSkip,
+    ParkSave {
+        app_support: PathBuf,
+        name: String,
+        selection: ParkSelection,
+    },
+    ParkRestore {
+        app_support: PathBuf,
+        id: String,
+        remove_when_clean: bool,
+    },
+    ParkDrop {
+        app_support: PathBuf,
+        id: String,
+    },
+    ParkImport {
+        app_support: PathBuf,
+        name: String,
+        patch: Vec<u8>,
+    },
     Log(LogQuery),
     FileHistory {
         path: PathBuf,
@@ -264,6 +374,14 @@ pub enum OperationOutcome {
     StashApply(ApplyOutcome),
     StashPop(PopOutcome),
     StashDrop,
+    SequenceCompleted { head: String },
+    SequenceStopped(Sequence),
+    SequenceAborted,
+    ParkSaved(ParkEntry),
+    ParkRestored,
+    ParkRestoreConflicted { paths: Vec<PathBuf> },
+    ParkDropped,
+    ParkImported(ParkEntry),
     Log(LogPage),
     FileHistory(Vec<PathHistoryEntry>),
     FolderHistory(Vec<PathHistoryEntry>),
@@ -304,6 +422,49 @@ pub fn execute(
             repository.stash_drop(&oid)?;
             Done::StashDrop
         }
+        Run::Merge { revision, mode } => sequence_result(repository.merge(&revision, mode, None))?,
+        Run::Rebase { upstream, onto } => {
+            sequence_result(repository.rebase(&upstream, onto.as_deref(), None))?
+        }
+        Run::RebaseInteractive(plan) => {
+            sequence_result(repository.rebase_interactive(&plan, None))?
+        }
+        Run::CherryPick {
+            oids,
+            record_origin,
+        } => {
+            let oids: Vec<_> = oids.iter().map(String::as_str).collect();
+            sequence_result(repository.cherry_pick(&oids, record_origin, None))?
+        }
+        Run::SequenceContinue => sequence_result(repository.sequence_continue(None))?,
+        Run::SequenceAbort => {
+            repository.sequence_abort()?;
+            Done::SequenceAborted
+        }
+        Run::SequenceSkip => sequence_result(repository.sequence_skip(None))?,
+        Run::ParkSave {
+            app_support,
+            name,
+            selection,
+        } => Done::ParkSaved(ParkStore::open(&app_support, repository)?.save(&name, selection)?),
+        Run::ParkRestore {
+            app_support,
+            id,
+            remove_when_clean,
+        } => match ParkStore::open(&app_support, repository)?.restore(&id, remove_when_clean) {
+            RestoreOutcome::Clean => Done::ParkRestored,
+            RestoreOutcome::Conflicted { paths } => Done::ParkRestoreConflicted { paths },
+            RestoreOutcome::Failed(error) => return Err(error),
+        },
+        Run::ParkDrop { app_support, id } => {
+            ParkStore::open(&app_support, repository)?.drop(&id)?;
+            Done::ParkDropped
+        }
+        Run::ParkImport {
+            app_support,
+            name,
+            patch,
+        } => Done::ParkImported(ParkStore::open(&app_support, repository)?.import(&name, &patch)?),
         Run::Log(query) => Done::Log(repository.log(&query)?),
         Run::FileHistory { path, skip, limit } => {
             Done::FileHistory(repository.file_history(&path, skip, limit)?)
@@ -324,6 +485,14 @@ pub fn execute(
     })
 }
 
+fn sequence_result(outcome: SequenceOutcome) -> Result<OperationOutcome, GitError> {
+    match outcome {
+        SequenceOutcome::Completed { head } => Ok(OperationOutcome::SequenceCompleted { head }),
+        SequenceOutcome::Stopped(sequence) => Ok(OperationOutcome::SequenceStopped(sequence)),
+        SequenceOutcome::Failed(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
@@ -342,6 +511,17 @@ mod tests {
             StashApply,
             StashPop,
             StashDrop,
+            Merge,
+            Rebase,
+            RebaseInteractive,
+            CherryPick,
+            SequenceContinue,
+            SequenceAbort,
+            SequenceSkip,
+            ParkSave,
+            ParkRestore,
+            ParkDrop,
+            ParkImport,
             Log,
             FileHistory,
             FolderHistory,
