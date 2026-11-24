@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::{Arc, Mutex};
 
 use crate::auth::{Credentialed, insecure_daemon};
 use bytes::Bytes;
@@ -19,9 +20,10 @@ use crate::{DockerError, Endpoint};
 pub(crate) type EngineRequest = Request<Empty<Bytes>>;
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
+#[derive(Clone)]
 pub(crate) struct Transport {
     pub(crate) connector: Connector,
-    pooled: Option<Connection>,
+    pooled: Arc<Mutex<Option<Connection>>>,
 }
 
 #[derive(Clone)]
@@ -34,57 +36,76 @@ impl Transport {
     pub(crate) fn new(connector: Connector) -> Self {
         Self {
             connector,
-            pooled: None,
+            pooled: Arc::default(),
         }
     }
 
-    pub(crate) async fn reset(&mut self) -> Option<TunnelExit> {
-        self.pooled.take()?.close().await
+    pub(crate) async fn close(&self) {
+        let connection = self.pooled.lock().unwrap().take();
+        if let Some(connection) = connection {
+            connection.close().await;
+        }
     }
 
     pub(crate) async fn request(
-        &mut self,
+        &self,
         request: EngineRequest,
         deadline: Instant,
     ) -> Result<Response<Bytes>, DockerError> {
         if Instant::now() >= deadline {
             return Err(DockerError::Timeout);
         }
-        let request = if let Some(connection) = &mut self.pooled {
+        let pooled = self.pooled.lock().unwrap().take();
+        let request = if let Some(mut connection) = pooled {
             match connection.send_before(request, deadline).await {
-                Ok(response) => return self.receive(response, deadline).await,
-                Err(SendFailure::Undelivered(request, _)) => *request,
-                Err(SendFailure::Sent(error)) => return Err(self.finish_error(error).await),
+                Ok(response) => return self.receive(connection, response, deadline).await,
+                Err(SendFailure::Undelivered(request, _)) => {
+                    connection.close().await;
+                    *request
+                }
+                Err(SendFailure::Sent(error)) => {
+                    return Err(report(connection.close().await, error));
+                }
             }
         } else {
             request
         };
 
-        self.reset().await;
-        let connection = self.connector.dial(deadline).await?;
-        let connection = self.pooled.insert(connection);
+        let mut connection = self.connector.dial(deadline).await?;
         match connection.send_before(request, deadline).await {
-            Ok(response) => self.receive(response, deadline).await,
+            Ok(response) => self.receive(connection, response, deadline).await,
             Err(SendFailure::Undelivered(_, error) | SendFailure::Sent(error)) => {
-                Err(self.finish_error(error).await)
+                Err(report(connection.close().await, error))
             }
         }
     }
 
     async fn receive(
-        &mut self,
+        &self,
+        connection: Connection,
         response: Response<Incoming>,
         deadline: Instant,
     ) -> Result<Response<Bytes>, DockerError> {
-        match timeout_at(deadline, collect(response)).await {
-            Ok(Ok(response)) => Ok(response),
-            Ok(Err(error)) => Err(self.finish_error(error).await),
-            Err(_) => Err(self.finish_error(DockerError::Timeout).await),
-        }
-    }
-
-    async fn finish_error(&mut self, error: DockerError) -> DockerError {
-        report(self.reset().await, error)
+        let error = match timeout_at(deadline, collect(response)).await {
+            Ok(Ok(response)) => {
+                let excess = {
+                    let mut pooled = self.pooled.lock().unwrap();
+                    if pooled.is_none() {
+                        *pooled = Some(connection);
+                        None
+                    } else {
+                        Some(connection)
+                    }
+                };
+                if let Some(connection) = excess {
+                    connection.close().await;
+                }
+                return Ok(response);
+            }
+            Ok(Err(error)) => error,
+            Err(_) => DockerError::Timeout,
+        };
+        Err(report(connection.close().await, error))
     }
 }
 

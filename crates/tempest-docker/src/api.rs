@@ -147,11 +147,11 @@ impl Docker {
     }
 }
 
-async fn run(mut commands: jobs::UnboundedReceiver<Command>, mut transport: Transport) {
+async fn run(mut commands: jobs::UnboundedReceiver<Command>, transport: Transport) {
     let (shutdown, _) = watch::channel(());
-    let mut streams = JoinSet::new();
+    let mut tasks = JoinSet::new();
     while let Some(command) = poll_fn(|cx| {
-        while let Poll::Ready(Some(_)) = streams.poll_join_next(cx) {}
+        while let Poll::Ready(Some(_)) = tasks.poll_join_next(cx) {}
         commands.poll_recv(cx)
     })
     .await
@@ -162,16 +162,19 @@ async fn run(mut commands: jobs::UnboundedReceiver<Command>, mut transport: Tran
                 deadline,
                 reply,
             } => {
-                let _ = reply.send(transport.request(*request, deadline).await);
+                let transport = transport.clone();
+                tasks.spawn(async move {
+                    let _ = reply.send(transport.request(*request, deadline).await);
+                });
             }
             Command::Stream(serve) => {
-                streams.spawn(serve(transport.connector.clone(), shutdown.subscribe()));
+                tasks.spawn(serve(transport.connector.clone(), shutdown.subscribe()));
             }
         }
     }
     drop(shutdown);
-    transport.reset().await;
-    while streams.join_next().await.is_some() {}
+    while tasks.join_next().await.is_some() {}
+    transport.close().await;
 }
 
 pub(crate) fn api_error(response: &Response<Bytes>) -> DockerError {

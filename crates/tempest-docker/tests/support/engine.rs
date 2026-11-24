@@ -46,10 +46,10 @@ pub fn body(bytes: impl Into<Bytes>) -> TestBody {
     Full::new(bytes.into()).boxed_unsync()
 }
 
-pub fn delayed_body(delay: Duration) -> TestBody {
+pub fn body_after(ready: impl Future<Output = ()> + Send + 'static) -> TestBody {
     chunks([], false)
         .with_trailers(async move {
-            tokio::time::sleep(delay).await;
+            ready.await;
             None
         })
         .boxed_unsync()

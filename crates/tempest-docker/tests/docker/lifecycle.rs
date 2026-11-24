@@ -1,11 +1,14 @@
+use std::sync::{Mutex, mpsc};
+use std::thread;
 use std::time::Duration;
 
 use hyper::{Method, Response, StatusCode};
 use tempest_docker::{Docker, DockerError, RemoveOptions};
 use tempest_project::TrustStore;
+use tokio::sync::oneshot;
 
 use crate::support::{
-    engine::{Engine, body, delayed_body},
+    engine::{Engine, body, body_after},
     env,
 };
 
@@ -109,7 +112,7 @@ fn stop_uses_the_inspected_timeout_without_sending_a_grace_override() {
         "/_ping" => Response::new(body("OK")),
         "/v1.47/containers/web/json" => Response::new(body(r#"{"Config":{"StopTimeout":30}}"#)),
         "/v1.47/containers/web/stop" if request.uri().query().is_none() => {
-            Response::new(delayed_body(Duration::from_secs(11)))
+            Response::new(body_after(tokio::time::sleep(Duration::from_secs(11))))
         }
         path => panic!("unexpected Engine request: {path}"),
     });
@@ -118,4 +121,38 @@ fn stop_uses_the_inspected_timeout_without_sending_a_grace_override() {
     let docker = Docker::connect(&engine.endpoint(), &env(project.path(), &trust)).unwrap();
 
     docker.stop("web", None).unwrap();
+}
+
+#[test]
+fn lists_containers_while_a_long_stop_is_in_flight() {
+    let (stopping, stop_started) = mpsc::channel();
+    let (finish, stopped) = oneshot::channel();
+    let stopped = Mutex::new(Some(stopped));
+    let engine = Engine::unix(move |request| match request.uri().path() {
+        "/_ping" => Response::new(body("OK")),
+        "/v1.47/containers/web/stop" => {
+            assert_eq!(request.uri().query(), Some("t=30"));
+            let stopped = stopped.lock().unwrap().take().unwrap();
+            stopping.send(()).unwrap();
+            Response::new(body_after(async {
+                let _ = tokio::time::timeout(Duration::from_secs(12), stopped).await;
+            }))
+        }
+        "/v1.47/containers/json" => Response::new(body("[]")),
+        path => panic!("unexpected Engine request: {path}"),
+    });
+    let project = tempfile::tempdir().unwrap();
+    let trust = TrustStore::load(project.path());
+    let docker = Docker::connect(&engine.endpoint(), &env(project.path(), &trust)).unwrap();
+
+    thread::scope(|scope| {
+        let stop = scope.spawn(|| docker.stop("web", Some(30)));
+        stop_started.recv_timeout(Duration::from_secs(5)).unwrap();
+        let listed = docker.containers();
+        let connections = engine.active_connections();
+        let _ = finish.send(());
+        stop.join().unwrap().unwrap();
+        assert!(listed.unwrap().is_empty());
+        assert_eq!(connections, 2);
+    });
 }
