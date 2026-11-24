@@ -55,7 +55,7 @@ struct Import {
     url: Option<Url>,
     method: Option<Method>,
     headers: Vec<(HeaderName, String)>,
-    data: Vec<String>,
+    data: Option<String>,
     json: bool,
     get: bool,
     head: bool,
@@ -170,7 +170,11 @@ impl Import {
                 if flag == "--json" {
                     self.json = true;
                 }
-                self.data.push(value.to_owned());
+                let data = self.data.get_or_insert_with(String::new);
+                if flag != "--json" && !data.is_empty() {
+                    data.push('&');
+                }
+                data.push_str(value);
             }
         }
         Ok(masked)
@@ -192,9 +196,12 @@ impl Import {
         if self.json {
             self.default_header(header::CONTENT_TYPE, "application/json");
             self.default_header(header::ACCEPT, "application/json");
+        } else if self.data.is_some() && !self.get {
+            self.default_header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
         }
         let mut url = self.url.ok_or(CurlError::MissingUrl)?;
-        let mut data = self.data.join("&");
+        let has_data = self.data.is_some();
+        let mut data = self.data.unwrap_or_default();
         if self.get && !data.is_empty() {
             let query = url
                 .query()
@@ -206,7 +213,7 @@ impl Import {
         let method = self.method.unwrap_or({
             if self.head {
                 Method::HEAD
-            } else if self.get || self.data.is_empty() {
+            } else if self.get || !has_data {
                 Method::GET
             } else {
                 Method::POST

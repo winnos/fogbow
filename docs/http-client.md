@@ -187,8 +187,8 @@ so it can be run.
 | --- | --- |
 | `-X`, `--request`, `--url` | Set method and URL. |
 | `-H`, `--header` | Add a header. |
-| `-d`, `--data`, `--data-raw`, `--data-binary`, `--data-ascii` | Add inline data and imply POST. Repeated values join with `&`. |
-| `--json` | Add inline data with JSON content and accept headers. |
+| `-d`, `--data`, `--data-raw`, `--data-binary`, `--data-ascii` | Add inline data and imply POST. Repeated values join with `&`. Request bodies default to `application/x-www-form-urlencoded`. |
+| `--json` | Append an inline fragment with no separator and default the content and accept headers to `application/json`. |
 | `-G`, `--get`, `-I`, `--head` | Move data into the query or select HEAD. |
 | `-u`, `--user`, `-A`, `--user-agent`, `-e`, `--referer`, `-b`, `--cookie` | Add Basic authorization, User-Agent, Referer or Cookie headers. |
 | `-L`, `--location` | Follow redirects. When absent, import adds `@no-redirect`. |

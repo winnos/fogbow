@@ -30,6 +30,10 @@ fn imports_method_headers_and_data() {
             (header::USER_AGENT, "test agent".into()),
             (header::REFERER, "https://referer.invalid".into()),
             (header::COOKIE, "session=test".into()),
+            (
+                header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded".into()
+            ),
         ]
     );
     assert!(!req.directives.no_redirect);
@@ -46,6 +50,30 @@ fn data_implies_post_and_joins_repeats() {
     );
     assert_eq!(req.method, Method::POST);
     assert_eq!(req.body, Body::Text("a=1&b=2&@c=3&d=4".into()));
+}
+
+#[test]
+fn data_defaults_to_a_form_content_type_unless_overridden_or_moved_to_query() {
+    let req = imported("curl -d 'x=1' https://example.invalid");
+    assert_eq!(
+        req.headers,
+        [(
+            header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded".into()
+        )]
+    );
+    let req = imported("curl -d 'x=1' -H 'Content-Type: text/plain' https://example.invalid");
+    assert_eq!(req.headers, [(header::CONTENT_TYPE, "text/plain".into())]);
+    let req = imported("curl -G -d 'x=1' https://example.invalid");
+    assert!(req.headers.is_empty());
+}
+
+#[test]
+fn repeated_json_flags_concatenate_fragments() {
+    let req = imported("curl --json '[1' --json ',2]' https://example.invalid");
+    assert_eq!(req.body, Body::Text("[1,2]".into()));
+    let req = imported("curl --json 'A' -d 'B' --json 'C' https://example.invalid");
+    assert_eq!(req.body, Body::Text("A&BC".into()));
 }
 
 #[test]
