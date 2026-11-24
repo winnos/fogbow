@@ -39,6 +39,15 @@ impl Level {
             _ => None,
         }
     }
+
+    /// Adjust a configured level when the caller detects JSX in the source.
+    /// The boolean tells the caller whether to report an upgrade.
+    pub fn with_jsx(self) -> (Self, bool) {
+        match self {
+            Self::Es5_1 => (Self::Es6, true),
+            level => (level, false),
+        }
+    }
 }
 
 /// The setting that supplied a document's configured level.
@@ -49,11 +58,13 @@ pub enum Source {
     Folder(PathBuf),
 }
 
-/// The configured language level for a document and where it came from.
+/// The configured and effective language levels for a document.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Resolution {
     pub configured: Level,
+    pub effective: Level,
     pub source: Source,
+    pub jsx_upgraded: bool,
 }
 
 /// An invalid path, an I/O failure, or a configuration diagnostic.
@@ -124,6 +135,15 @@ impl LanguageLevels {
                 None => (Level::Latest, Source::Default),
             },
         };
-        Ok(Resolution { configured, source })
+        let (effective, jsx_upgraded) = match file.extension().and_then(|ext| ext.to_str()) {
+            Some("jsx" | "tsx") => configured.with_jsx(),
+            _ => (configured, false),
+        };
+        Ok(Resolution {
+            configured,
+            effective,
+            source,
+            jsx_upgraded,
+        })
     }
 }

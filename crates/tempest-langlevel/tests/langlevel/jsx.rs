@@ -1,0 +1,53 @@
+use super::*;
+
+#[test]
+fn jsx_and_tsx_upgrade_project_and_folder_es5_1() {
+    let project = Project::new();
+    for (settings, source) in [
+        (r#"{"level":"es5.1"}"#, Source::Project),
+        (
+            r#"{"folders":{"src":"es5.1"}}"#,
+            Source::Folder("src".into()),
+        ),
+    ] {
+        project.write_config(settings);
+        for file in ["src/component.jsx", "src/component.tsx"] {
+            let resolution = project.resolve(file);
+            assert_eq!(resolution.configured, Level::Es5_1);
+            assert_eq!(resolution.effective, Level::Es6);
+            assert!(resolution.jsx_upgraded);
+            assert_eq!(resolution.source, source);
+        }
+    }
+}
+
+#[test]
+fn other_extensions_keep_es5_1() {
+    let project = Project::new();
+    project.write_config(r#"{"level":"es5.1"}"#);
+    for file in ["component.js", "component.ts", "component.JSX"] {
+        let resolution = project.resolve(file);
+        assert_eq!(resolution.configured, Level::Es5_1);
+        assert_eq!(resolution.effective, Level::Es5_1);
+        assert!(!resolution.jsx_upgraded);
+    }
+}
+
+#[test]
+fn jsx_keeps_es6_and_latest() {
+    let project = Project::new();
+    for level in [Level::Es6, Level::Latest] {
+        project.write_config(format!(r#"{{"level":"{}"}}"#, level.name()));
+        let resolution = project.resolve("component.jsx");
+        assert_eq!(resolution.configured, level);
+        assert_eq!(resolution.effective, level);
+        assert!(!resolution.jsx_upgraded);
+    }
+}
+
+#[test]
+fn caller_can_apply_jsx_detected_in_source() {
+    assert_eq!(Level::Es5_1.with_jsx(), (Level::Es6, true));
+    assert_eq!(Level::Es6.with_jsx(), (Level::Es6, false));
+    assert_eq!(Level::Latest.with_jsx(), (Level::Latest, false));
+}
