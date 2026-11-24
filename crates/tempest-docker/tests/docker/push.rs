@@ -342,3 +342,43 @@ fn keeps_a_malformed_auths_entry_out_of_errors() {
     }
     cli.children.assert_gone();
 }
+
+#[test]
+fn pushes_with_legacy_registry_urls_in_auths() {
+    for (image, path, registry, key) in [
+        (
+            IMAGE,
+            PUSH,
+            REGISTRY,
+            "https://registry.example.invalid:5000/token",
+        ),
+        (
+            "alpine",
+            "/v1.47/images/alpine/push?tag=latest",
+            HUB_KEY,
+            "index.docker.io",
+        ),
+        (
+            "alpine",
+            "/v1.47/images/alpine/push?tag=latest",
+            HUB_KEY,
+            "http://index.docker.io/v1/",
+        ),
+    ] {
+        let cli = Cli::new(false);
+        config(
+            &cli,
+            &json!({"auths": {key: {"auth": "dXNlcjpwYXNz"}}}).to_string(),
+        );
+        let engine = daemon(path, move |auth| {
+            assert_eq!(
+                auth,
+                json!({"username": "user", "password": "pass", "serveraddress": registry})
+            );
+            Response::new(body(PROGRESS))
+        });
+        let docker = Docker::connect(&engine.endpoint(), &cli.env()).unwrap();
+
+        finished(docker.push(image).unwrap());
+    }
+}

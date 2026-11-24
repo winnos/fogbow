@@ -64,6 +64,12 @@ impl Config {
         let Some(auth) = self
             .auths
             .get(registry)
+            .or_else(|| {
+                self.auths
+                    .iter()
+                    .find(|(key, _)| auths_registry(key) == registry)
+                    .map(|(_, entry)| entry)
+            })
             .and_then(|entry| entry.auth.as_deref())
             .filter(|auth| !auth.is_empty())
         else {
@@ -77,6 +83,15 @@ impl Config {
             username: username.into(),
             password: password.into(),
         }))
+    }
+}
+
+fn auths_registry(key: &str) -> &str {
+    let address = key.split_once("://").map_or(key, |(_, address)| address);
+    let host = address.split_once('/').map_or(address, |(host, _)| host);
+    match host {
+        "index.docker.io" => DOCKER_HUB,
+        _ => host,
     }
 }
 
