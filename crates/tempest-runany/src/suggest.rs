@@ -19,6 +19,8 @@ pub struct Suggestion {
     pub source: Source,
     pub kind: EntryKind,
     pub target: Target,
+    /// The raw query began with an ASCII space.
+    pub skip_history: bool,
     /// Byte ranges in `display`.
     pub matched: Vec<Range<usize>>,
 }
@@ -37,13 +39,20 @@ struct Candidate {
 }
 
 impl Candidate {
-    fn new(display: &str, source: Source, kind: EntryKind, target: Target) -> Self {
+    fn new(
+        display: &str,
+        source: Source,
+        kind: EntryKind,
+        target: Target,
+        skip_history: bool,
+    ) -> Self {
         Self {
             suggestion: Suggestion {
                 display: display.into(),
                 source,
                 kind,
                 target,
+                skip_history,
                 matched: Vec::new(),
             },
             last_run_ms: None,
@@ -67,8 +76,9 @@ pub fn suggest(query: &Query<'_>) -> Vec<Suggestion> {
     if query.limit == 0 {
         return Vec::new();
     }
+    let skip_history = query.line.starts_with(' ');
     let line = query.line.trim();
-    let mut candidates = candidates(query);
+    let mut candidates = candidates(query, skip_history);
     if line.is_empty() {
         candidates.sort_by_key(|item| (item.suggestion.source, Reverse(item.last_run_ms)));
         return candidates
@@ -120,12 +130,13 @@ pub fn suggest(query: &Query<'_>) -> Vec<Suggestion> {
             Input::Command { line } => (EntryKind::Command, command(&line, query.catalog.root())),
             Input::Empty => unreachable!("query is nonempty"),
         };
-        suggestions.push(Candidate::new(line, Source::Typed, kind, target).suggestion);
+        suggestions
+            .push(Candidate::new(line, Source::Typed, kind, target, skip_history).suggestion);
     }
     suggestions
 }
 
-fn candidates(query: &Query<'_>) -> Vec<Candidate> {
+fn candidates(query: &Query<'_>, skip_history: bool) -> Vec<Candidate> {
     let mut candidates = Vec::new();
     for config in query.configurations {
         candidates.push(Candidate::new(
@@ -133,6 +144,7 @@ fn candidates(query: &Query<'_>) -> Vec<Candidate> {
             Source::Configuration,
             EntryKind::Config,
             config.target.clone(),
+            skip_history,
         ));
     }
     for script in query.catalog.scripts() {
@@ -145,12 +157,19 @@ fn candidates(query: &Query<'_>) -> Vec<Candidate> {
             Source::Script,
             EntryKind::Script,
             target,
+            skip_history,
         ));
     }
     for entry in query.history {
         if entry.kind == EntryKind::Command {
             let target = command(&entry.line, query.catalog.root());
-            let mut candidate = Candidate::new(&entry.line, Source::Recent, entry.kind, target);
+            let mut candidate = Candidate::new(
+                &entry.line,
+                Source::Recent,
+                entry.kind,
+                target,
+                skip_history,
+            );
             candidate.promote(entry.last_run_ms);
             candidates.push(candidate);
         } else if let Some(candidate) = candidates.iter_mut().find(|item| {

@@ -69,13 +69,16 @@ pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Start
         })?,
         Target::Command { line, cwd } => run_command(request, trust, line, cwd)?,
     };
-    let history = request.history.map_or(Ok(()), |history| {
-        history.record(
-            &request.suggestion.display,
-            request.suggestion.kind,
-            SystemTime::now(),
-        )
-    });
+    let history = request
+        .history
+        .filter(|_| !request.suggestion.skip_history)
+        .map_or(Ok(()), |history| {
+            history.record(
+                &request.suggestion.display,
+                request.suggestion.kind,
+                SystemTime::now(),
+            )
+        });
     Ok(Started { running, history })
 }
 

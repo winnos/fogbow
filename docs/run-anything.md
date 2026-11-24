@@ -38,7 +38,13 @@ For blank input, recent entries sort by last run, followed by configurations in 
 
 The file is a JSON object with `version: 1` and an `entries` list. Each entry stores `line`, `kind` (`script`, `command`, or `config`), `last_run_ms` (Unix epoch milliseconds), and `count`. The line is the suggestion's display text, including the package label for workspace scripts. Recording moves that line to the front, increments its count, and retains at most 50 entries. Missing, corrupt, or unknown-version history reads as empty.
 
-`History::record` skips raw lines that start with an ASCII space and lines with assignment-shaped `NAME=value` words, including leading assignments, `export NAME=value`, `env NAME=value`, and inline forms. This filter covers those forms only. For a typed line with a leading space, the caller must pass `None` in `ExecuteRequest::history` before the original input is discarded. The query trims input for classification and matching, and execution records the selected display text. The same `None` option skips recording any selected suggestion.
+An ASCII space at the start of the raw query skips recording for any suggestion selected from that query. Callers can also pass `None` in `ExecuteRequest::history` to skip recording. The history store filters empty display text, lines starting with an ASCII space, and lines containing any of these forms.
+
+- Assignment-shaped `NAME=value` words, including leading or inline assignments and the `export NAME=value` and `env NAME=value` forms.
+- `--password`, `--passwd`, `--token`, `--secret`, or `--api-key` flags with a separate value or an attached `=value`.
+- Attached short password flags such as `-p<value>`.
+- `Authorization:` headers or `Bearer` tokens.
+- URLs with `user:password@` in the authority.
 
 ## Execution
 

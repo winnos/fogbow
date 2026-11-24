@@ -280,6 +280,21 @@ fn dropping_a_run_kills_a_shell_command() {
 }
 
 #[test]
+fn skips_history_for_a_leading_space_through_suggest_and_execute() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let raw = format!(" {}; printf private", fixture.pids.mark());
+    let suggestion = fixture.suggestion(&raw);
+    let started = fixture.run(&suggestion).unwrap();
+    let (stdout, _, status) = until_exit(&started.running);
+    fixture.pids.assert_gone(1);
+    assert_eq!(status, ExitStatus::Code(0));
+    assert_eq!(stdout, b"private");
+    started.history.unwrap();
+    history_unwritten(&fixture);
+}
+
+#[test]
 fn refuses_a_root_removed_after_suggesting_and_a_file_as_directory() {
     let mut fixture = Fixture::new();
     fixture.approve();

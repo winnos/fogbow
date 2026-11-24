@@ -73,7 +73,11 @@ impl History {
     }
 
     pub fn record(&self, line: &str, kind: EntryKind, at: SystemTime) -> io::Result<()> {
-        if line.starts_with(' ') || line.trim().is_empty() || contains_assignment(line) {
+        if line.starts_with(' ')
+            || line.trim().is_empty()
+            || contains_assignment(line)
+            || contains_credentials(line)
+        {
             return Ok(());
         }
         // The sibling lock stays stable across atomic replacements of the JSON file.
@@ -126,15 +130,42 @@ impl History {
 
 fn contains_assignment(line: &str) -> bool {
     // Check after shell separators too, including assignments with quoted values.
+    shell_words(line).any(|word| {
+        let Some((name, _)) = word.split_once('=') else {
+            return false;
+        };
+        let mut bytes = name.bytes();
+        bytes
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+            && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    })
+}
+
+fn shell_words(line: &str) -> impl Iterator<Item = &str> {
     line.split(|ch: char| ch.is_whitespace() || ";&|()<>'\"`".contains(ch))
-        .any(|word| {
-            let Some((name, _)) = word.split_once('=') else {
-                return false;
-            };
-            let mut bytes = name.bytes();
-            bytes
+}
+
+fn contains_credentials(line: &str) -> bool {
+    let lowercase = line.to_ascii_lowercase();
+    lowercase.contains("authorization:")
+        || lowercase.contains("bearer ")
+        || shell_words(line).any(|word| {
+            let flag = word.split_once('=').map_or(word, |(flag, _)| flag);
+            matches!(
+                flag,
+                "--password" | "--passwd" | "--token" | "--secret" | "--api-key"
+            ) || word
+                .strip_prefix("-p")
+                .is_some_and(|value| !value.is_empty())
+        })
+        || line.match_indices("://").any(|(index, _)| {
+            let authority = line[index + 3..]
+                .split(|ch: char| ch.is_whitespace() || "/?#'\"`".contains(ch))
                 .next()
-                .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-                && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .unwrap_or_default();
+            authority
+                .split_once('@')
+                .is_some_and(|(userinfo, _)| userinfo.contains(':'))
         })
 }

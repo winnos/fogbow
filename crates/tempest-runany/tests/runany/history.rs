@@ -420,3 +420,49 @@ fn records_lines_whose_equals_sign_is_not_an_assignment() {
         assert_eq!(fixture.history.entries()[0].line, line, "{line:?}");
     }
 }
+
+#[test]
+fn skips_long_credential_flags_with_equals_values() {
+    let fixture = Fixture::new();
+    for flag in ["password", "passwd", "token", "secret", "api-key"] {
+        fixture.record(&format!("tool --{flag}=example"));
+        assert!(!fixture.file().exists(), "--{flag}=value reached history");
+    }
+}
+
+#[test]
+fn skips_long_credential_flags_with_separate_values() {
+    let fixture = Fixture::new();
+    for flag in ["password", "passwd", "token", "secret", "api-key"] {
+        fixture.record(&format!("tool --{flag} 'example'"));
+        assert!(!fixture.file().exists(), "--{flag} value reached history");
+    }
+}
+
+#[test]
+fn skips_an_attached_short_password_flag() {
+    let fixture = Fixture::new();
+    fixture.record("tool -pexample");
+    assert!(!fixture.file().exists());
+}
+
+#[test]
+fn skips_an_authorization_header() {
+    let fixture = Fixture::new();
+    fixture.record("curl -H 'authorization: Basic example' https://example.test");
+    assert!(!fixture.file().exists());
+}
+
+#[test]
+fn skips_a_bearer_token() {
+    let fixture = Fixture::new();
+    fixture.record("tool 'Bearer example'");
+    assert!(!fixture.file().exists());
+}
+
+#[test]
+fn skips_url_userinfo_with_a_password() {
+    let fixture = Fixture::new();
+    fixture.record("git clone 'https://user:example@example.test/repo'");
+    assert!(!fixture.file().exists());
+}
