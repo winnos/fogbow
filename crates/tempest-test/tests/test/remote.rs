@@ -766,8 +766,8 @@ fn late_remote_report_write_after_cancel_leaves_no_staging_directory() {
 #[test]
 fn a_failed_remote_kill_is_reported_and_still_removes_the_staging_directory() {
     let fixture = Fixture::new(RunnerKind::Jest);
-    // Every `docker rm -f` answers "No such container", so the remote kill fails.
-    fixture.fake.rm_misses(1000);
+    fixture.fake.rm_misses(1);
+    fixture.fake.fail_rm();
     let (run, launch, pid) = held_runner(&fixture, Kind::Image, Scope::All, "exit 143");
     assert!(run.killer().kill());
     let events = collect(&run);

@@ -172,6 +172,9 @@ def docker(argv):
         misses = ROOT / "rm-misses"
         if misses.exists() and len(list(ROOT.glob("kill-*.json"))) <= int(misses.read_text()):
             print(f"No such container: {name}", file=sys.stderr)
+            return 0
+        if (ROOT / "rm-error").exists():
+            print(f"Error response from daemon: cannot remove container: {name}", file=sys.stderr)
             return 1
         return kill(name)
     if action == "exec" and words[0] != "-w":

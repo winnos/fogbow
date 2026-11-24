@@ -149,6 +149,10 @@ impl FakeRemote {
         fs::write(self.cli.path().join("rm-misses"), count.to_string()).unwrap();
     }
 
+    pub fn fail_rm(&self) {
+        fs::write(self.cli.path().join("rm-error"), []).unwrap();
+    }
+
     pub fn use_real_node(&self) {
         let node = find_executable(
             OsStr::new("node"),

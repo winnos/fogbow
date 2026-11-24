@@ -37,9 +37,10 @@ interpreter delegates to the existing local runner. [Interpreter model](../crate
 The image bind mount is one argument,
 `type=bind,"source=<local_root>","target=<remote_root>"`. The daemon must see the
 source path. `Interpreter::Image` has no `node` field. Programs and Node shebangs
-resolve using the image's PATH. Image cancel retries a `No such container`
-response every 500 ms for up to five seconds while the container may still be
-starting. [Argument builders](../crates/tempest-interpreter/src/wrap.rs) · [Kill handling](../crates/tempest-interpreter/src/running.rs)
+resolve using the image's PATH. Image cancel retries when Docker prints
+`No such container` on stderr, including when it exits with code zero. It
+retries every 500 ms for up to five seconds, then treats a still-missing
+container as already removed. [Argument builders](../crates/tempest-interpreter/src/wrap.rs) · [Kill handling](../crates/tempest-interpreter/src/running.rs)
 
 Compose resolves a running container once at connect, using the project and
 service labels. It prefers replica 1 when several containers match. A recreated

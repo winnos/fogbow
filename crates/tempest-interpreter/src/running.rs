@@ -146,22 +146,19 @@ impl KillPlan {
             ) else {
                 return false;
             };
-            if output.code == Some(0) {
-                return true;
-            }
             let missing = b"No such container";
-            if !self.image_run
-                || !output
+            let missing_container = self.image_run
+                && output
                     .stderr
                     .windows(missing.len())
-                    .any(|bytes| bytes == missing)
-                || Instant::now() + IMAGE_RETRY_DELAY > retry_deadline
-            {
-                return false;
+                    .any(|bytes| bytes == missing);
+            if !missing_container {
+                return output.code == Some(0);
             }
-            thread::sleep(IMAGE_RETRY_DELAY);
+            let remaining = retry_deadline.saturating_duration_since(Instant::now());
+            thread::sleep(IMAGE_RETRY_DELAY.min(remaining));
             if Instant::now() >= retry_deadline {
-                return false;
+                return true;
             }
         }
     }
