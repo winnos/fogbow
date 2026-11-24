@@ -2,10 +2,18 @@ use std::fmt;
 
 use crate::secret::Secret;
 
-#[derive(Debug)]
 pub struct Request {
     pub url: String,
     pub headers: Vec<(String, HeaderValue)>,
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Request")
+            .field("url", &"[redacted]")
+            .field("headers", &self.headers)
+            .finish()
+    }
 }
 
 pub struct HeaderValue(Value);

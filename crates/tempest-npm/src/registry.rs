@@ -99,6 +99,10 @@ impl Package {
         let (response, sent_validator) = {
             let mut redirects = 0;
             loop {
+                let request_url = url.to_string();
+                if npmrc.contains_token(&request_url) {
+                    return Err(FetchError::InvalidUrl);
+                }
                 let scope = auth_scope(&url);
                 if scope
                     .as_deref()
@@ -131,7 +135,7 @@ impl Package {
                 }
                 let response = transport
                     .get(&Request {
-                        url: url.to_string(),
+                        url: request_url,
                         headers,
                     })
                     .map_err(|error| FetchError::Transport(redact_error(error, npmrc)))?;

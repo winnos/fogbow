@@ -67,7 +67,9 @@ and disables upgrade fixes. Version hints remain available.
    `_auth`, `username`, `_password`, `certfile` or `keyfile`, the lookup returns
    `Unavailable(UnsupportedAuth)` without requesting that URL.
 4. A token is held in a redacting type and kept out of the cache, diagnostics
-   and update messages.
+   and update messages. The initial request URL and redirect destinations
+   are refused if they contain a known token value. Request debug output
+   redacts the URL.
 
 ## Cache and offline behavior
 

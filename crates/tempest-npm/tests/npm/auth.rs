@@ -334,3 +334,32 @@ fn refresh_backoff_after_unauthorized_clears_when_effective_token_changes() {
             .is_some_and(|header| header == format!("Bearer {replacement}"))
     );
 }
+
+#[test]
+fn token_in_expanded_registry_url_is_refused_before_transport() {
+    let mut fixture = Fixture::new();
+    fixture.options.env = Arc::new(|name| (name == "FIXTURE_AUTH").then(test_secret));
+    fixture.user_npmrc(&format!(
+        "registry=https://other.example.test/${{FIXTURE_AUTH}}/\n{KEY}:_authToken=${{FIXTURE_AUTH}}"
+    ));
+    let manifest = fixture.dependency("pkg", "^1");
+    let (service, fake) = start(&fixture, [Step::Reply(packument())]);
+    fixture.hints_with(&service, &manifest).unwrap();
+    assert!(matches!(
+        fixture.update(&service).result,
+        Err(FetchError::InvalidUrl)
+    ));
+    assert!(fake.seen.lock().unwrap().is_empty());
+    assert_eq!(fs::read_dir(&fixture.options.cache_dir).unwrap().count(), 0);
+}
+
+#[test]
+fn token_in_request_url_is_redacted_in_debug() {
+    let request = tempest_npm::Request {
+        url: format!("https://other.example.test/{}/pkg", test_secret()),
+        headers: Vec::new(),
+    };
+    let debug = format!("{request:?}");
+    assert!(debug.contains("[redacted]"));
+    assert!(!debug.contains(&test_secret()));
+}
