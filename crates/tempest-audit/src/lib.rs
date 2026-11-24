@@ -1,5 +1,7 @@
 //! Package-manager dependency audits for Tempest.
 
+#[cfg(test)]
+mod berry;
 mod manifest;
 mod model;
 #[cfg(test)]
@@ -9,6 +11,9 @@ mod parser;
 #[cfg(test)]
 mod v1;
 
+#[cfg(test)]
+#[path = "../tests/audit/berry.rs"]
+mod berry_tests;
 #[cfg(test)]
 #[path = "../tests/audit/npm.rs"]
 mod npm_tests;
