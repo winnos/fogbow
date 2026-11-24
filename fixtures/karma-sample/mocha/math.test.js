@@ -5,10 +5,10 @@ context('math', () => {
     if (grep >= 0 && mocha.grep !== args[grep + 1]) {
       throw new Error('the wrapper did not pass the selection to client.mocha.grep');
     }
-    if (1 + 2 !== 3) throw new Error('expected 3');
+    if (add(1, 2) !== 3) throw new Error('expected 3');
   });
 
   specify('fails on purpose', () => {
-    if (1 + 2 !== 4) throw new Error('deliberate failure');
+    if (add(1, 2) !== 4) throw new Error('deliberate failure');
   });
 });

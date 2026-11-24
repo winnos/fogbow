@@ -5,12 +5,13 @@ use std::{
 };
 
 use crate::{
-    FileReport, NodeKind, RunnerKind, Scope, Status, TestEvent, TestNode, list_tests_for,
-    name_filter,
+    FileReport, NodeKind, RunnerKind, Scope, Status, TestEvent, TestNode, detect::ancestry,
+    list_tests_for, name_filter,
 };
 
 pub(crate) const CONFIG_ENV: &str = "TEMPEST_KARMA_CONFIG";
 pub(crate) const GREP_ENV: &str = "TEMPEST_KARMA_GREP";
+pub(crate) const COVERAGE_ENV: &str = "TEMPEST_KARMA_COVERAGE";
 pub(crate) const CONFIG_SOURCE: &str = include_str!("reporter/karma.conf.cjs");
 
 pub(crate) fn config_path(package: &Path) -> Option<PathBuf> {
@@ -23,6 +24,10 @@ pub(crate) fn config_path(package: &Path) -> Option<PathBuf> {
     .into_iter()
     .map(|name| package.join(name))
     .find(|path| path.is_file())
+}
+
+pub(crate) fn has_coverage(root: &Path, package: &Path) -> bool {
+    ancestry(root, package).any(|dir| dir.join("node_modules/karma-coverage").is_dir())
 }
 
 pub(crate) fn grep(scope: &Scope) -> Option<String> {

@@ -3,6 +3,8 @@ module.exports = config => {
     frameworks: ['mocha'],
     browsers: ['jsdom'],
     hostname: '127.0.0.1',
-    files: ['math.test.js'],
+    files: ['../src/math.js', 'math.test.js'],
+    plugins: ['karma-mocha', 'karma-jsdom-launcher'],
+    preprocessors: process.env.TEMPEST_KARMA_COVERAGE ? { '../src/math.js': ['coverage'] } : {},
   });
 };

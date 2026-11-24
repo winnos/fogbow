@@ -632,12 +632,14 @@ impl Drop for KarmaProcesses<'_> {
     }
 }
 
-fn karma_run(
-    fixture: &Prepared,
-    package: &Path,
-    scope: Scope,
-    cancel_after_first: bool,
-) -> Vec<TestEvent> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KarmaRun {
+    Tests,
+    Coverage,
+    CancelAfterFirstResult,
+}
+
+fn karma_run(fixture: &Prepared, package: &Path, scope: Scope, mode: KarmaRun) -> Vec<TestEvent> {
     let mut children = KarmaProcesses::snapshot(&fixture.root);
     let run = run(
         &TestRequest {
@@ -645,7 +647,7 @@ fn karma_run(
             package_dir: package,
             scope,
             runner: None,
-            coverage: false,
+            coverage: mode == KarmaRun::Coverage,
             path_env: &fixture.path,
         },
         &fixture.trust,
@@ -654,7 +656,7 @@ fn karma_run(
     children.remaining().unwrap();
     let mut first_events = Vec::new();
     let deadline = Instant::now() + TIMEOUT;
-    if cancel_after_first {
+    if mode == KarmaRun::CancelAfterFirstResult {
         loop {
             let event = run
                 .events()
@@ -713,7 +715,7 @@ fn karma_jsdom_reports_the_test_tree_and_filters_all_scopes() {
             let clean = fixture.clean();
             let runner = detect(&fixture.root, &fixture.root).unwrap().unwrap();
             assert_eq!(runner.kind, RunnerKind::Karma);
-            let all = karma_run(fixture, &fixture.root, Scope::All, false);
+            let all = karma_run(fixture, &fixture.root, Scope::All, KarmaRun::Tests);
             let all_report = report(&all, 1);
             assert!(all_report.all_files);
             assert!(!all_report.partial);
@@ -785,7 +787,7 @@ fn karma_jsdom_reports_the_test_tree_and_filters_all_scopes() {
                 ),
                 (Scope::Failed(tree.failed()), &math, FAIL, 1, true),
             ] {
-                let events = karma_run(fixture, &fixture.root, scope, false);
+                let events = karma_run(fixture, &fixture.root, scope, KarmaRun::Tests);
                 let report = report(&events, code);
                 assert_eq!(report.partial, partial);
                 assert!(!report.all_files);
@@ -829,7 +831,7 @@ fn karma_uses_the_mocha_dialect_from_the_evaluated_config() {
                     file: file.clone(),
                     names: chain.clone(),
                 },
-                false,
+                KarmaRun::Tests,
             );
             let report = report(&events, 0);
             assert_eq!(report.files.len(), 1);
@@ -908,7 +910,12 @@ fn karma_jsdom_cancels_after_streaming_a_result() {
         |fixture, _| {
             let fixture =
                 copy_karma_package(fixture, &fixture.root, "src/clean.test.js", None, true);
-            let events = karma_run(&fixture, &fixture.root, Scope::All, true);
+            let events = karma_run(
+                &fixture,
+                &fixture.root,
+                Scope::All,
+                KarmaRun::CancelAfterFirstResult,
+            );
             assert_karma_cancelled(&events, &fixture.clean());
         },
     );
@@ -954,7 +961,7 @@ fn karma_runs_in_chrome_headless() {
         let (smoke, package) = copy.as_ref().map_or((fixture, headless.as_path()), |copy| {
             (copy, copy.root.as_path())
         });
-        let events = karma_run(smoke, package, Scope::All, false);
+        let events = karma_run(smoke, package, Scope::All, KarmaRun::Tests);
         let report = report(&events, 0);
         assert_eq!(report.files.len(), 1);
         assert_eq!(report.files[0].path, package.join("smoke.test.js"));
@@ -963,7 +970,12 @@ fn karma_runs_in_chrome_headless() {
         assert_eq!(report.files[0].tests[0].status, Status::Passed);
 
         let cancelled = copy_karma_package(fixture, &headless, "smoke.test.js", fallback, true);
-        let events = karma_run(&cancelled, &cancelled.root, Scope::All, true);
+        let events = karma_run(
+            &cancelled,
+            &cancelled.root,
+            Scope::All,
+            KarmaRun::CancelAfterFirstResult,
+        );
         assert_karma_cancelled(&events, &cancelled.root.join("smoke.test.js"));
         assert_eq!(paths_under(&fixture.root), before);
     });
@@ -1713,6 +1725,67 @@ fn run_coverage(events: &[TestEvent]) -> &Coverage {
         1,
     );
     coverage
+}
+
+fn assert_karma_math_coverage(coverage: &Coverage, fixture: &Prepared) {
+    assert!(coverage.complete, "{coverage:?}");
+    let [math] = coverage.files.as_slice() else {
+        panic!("expected coverage for math.js: {coverage:?}")
+    };
+    assert_eq!(math.path, fixture.root.join("src/math.js"));
+    assert_eq!(math.line_state(2), Some(LineState::Partial));
+    assert_eq!(math.line_state(3), Some(LineState::Uncovered));
+    assert_eq!(math.line_state(5), Some(LineState::Covered));
+}
+
+#[test]
+fn karma_coverage_collects_istanbul_json_outside_the_fixture() {
+    with_fixture(
+        KARMA,
+        "karma_coverage_collects_istanbul_json_outside_the_fixture",
+        |fixture, _| {
+            let before = paths_under(&fixture.root);
+            let events = karma_run(fixture, &fixture.root, Scope::All, KarmaRun::Coverage);
+            assert!(
+                report(&events, 1)
+                    .files
+                    .iter()
+                    .any(|file| file.path == fixture.math() && file.failed)
+            );
+            assert_karma_math_coverage(run_coverage(&events), fixture);
+            assert!(!fixture.root.join("coverage").exists());
+            assert_eq!(paths_under(&fixture.root), before);
+        },
+    );
+}
+
+#[test]
+fn karma_coverage_loads_the_plugin_with_an_explicit_plugin_list() {
+    with_fixture(
+        KARMA,
+        "karma_coverage_loads_the_plugin_with_an_explicit_plugin_list",
+        |fixture, _| {
+            let before = paths_under(&fixture.root);
+            let package = fixture.root.join("mocha");
+            let file = package.join("math.test.js");
+            let events = karma_run(
+                fixture,
+                &package,
+                Scope::Test {
+                    file: file.clone(),
+                    names: names(&["math", "adds two numbers"]),
+                },
+                KarmaRun::Coverage,
+            );
+            let report = report(&events, 0);
+            assert_eq!(report.files.len(), 1);
+            assert_eq!(report.files[0].path, file);
+            assert_eq!(report.files[0].tests[0].status, Status::Passed);
+            assert_karma_math_coverage(run_coverage(&events), fixture);
+            assert!(!package.join("coverage").exists());
+            assert_eq!(paths_under(&fixture.root), before);
+        },
+    );
 }
 
 fn check_coverage_run(fixture: &Prepared, sample: Sample) {

@@ -170,6 +170,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 Some(mocha_coverage_wrapper(&runner.package_dir, &root)?),
                 false,
             ),
+            RunnerKind::Karma if karma::has_coverage(&root, &runner.package_dir) => (None, false),
             RunnerKind::Karma | RunnerKind::Playwright => {
                 return Err(TestError::CoverageUnavailable(runner.kind));
             }
@@ -255,6 +256,12 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             spec.env.push((karma::GREP_ENV.into(), grep.into()));
         } else {
             spec.env_remove.push(karma::GREP_ENV.into());
+        }
+        if let Some(coverage) = &job.coverage {
+            spec.env
+                .push((karma::COVERAGE_ENV.into(), coverage.as_os_str().to_owned()));
+        } else {
+            spec.env_remove.push(karma::COVERAGE_ENV.into());
         }
     }
     if preflight {

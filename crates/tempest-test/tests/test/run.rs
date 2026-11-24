@@ -66,6 +66,11 @@ echo "$$" > "$scratch/karma.pid"
 printf '%s\n' "$TEMPEST_KARMA_CONFIG" >> "$scratch/karma.config"
 printf '%s' "${TEMPEST_KARMA_GREP:-}" > "$scratch/karma.grep"
 test "$1" = start && test -f "$2" && test -f "${2%/*}/karma-reporter.cjs"
+if [ -n "${TEMPEST_KARMA_COVERAGE:-}" ]; then
+    test -d "$TEMPEST_KARMA_COVERAGE"
+    printf '%s' "$TEMPEST_KARMA_COVERAGE" > "$scratch/karma.coverage"
+    printf '%s' "$2" > "$scratch/karma.wrapper"
+fi
 if [ -f "$scratch/records" ]; then
     while IFS= read -r record; do
         printf '%s%s\n' "$TEMPEST_TEST_MARKER" "$record"
@@ -1084,7 +1089,7 @@ fn karma_requires_a_config_and_trust_before_spawning() {
 }
 
 #[test]
-fn karma_coverage_is_unavailable_without_spawning() {
+fn karma_coverage_is_unavailable_without_an_in_project_plugin() {
     let fixture = Fixture::karma();
     fs::write(
         fixture.package.join("karma.conf.js"),
@@ -1100,6 +1105,50 @@ fn karma_coverage_is_unavailable_without_spawning() {
         Err(TestError::CoverageUnavailable(RunnerKind::Karma))
     ));
     assert!(!fixture.scratch.join("karma.config").exists());
+
+    fs::create_dir_all(fixture.scratch.join("node_modules/karma-coverage")).unwrap();
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CoverageUnavailable(RunnerKind::Karma))
+    ));
+    assert!(!fixture.scratch.join("karma.config").exists());
+}
+
+#[test]
+fn karma_coverage_uses_its_run_directory_and_keeps_results_when_json_is_missing() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    fs::create_dir_all(fixture.project.join("node_modules/karma-coverage")).unwrap();
+    fixture.records(&[
+        json!({ "event": "files", "paths": [&fixture.file], "frameworks": ["jasmine"] }),
+        json!({ "event": "result", "names": ["selected"], "status": "passed", "messages": [] }),
+    ]);
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    let run = run(&request, &fixture.trust).unwrap();
+    let events = until_completed(&run);
+    fixture.assert_karma_exited();
+    let directory = PathBuf::from(fixture.read("karma.coverage"));
+    let wrapper = PathBuf::from(fixture.read("karma.wrapper"));
+    assert_eq!(directory, wrapper.with_file_name("coverage-0"));
+    assert!(directory.starts_with(env::temp_dir().canonicalize().unwrap()));
+    assert!(!directory.starts_with(&fixture.project));
+    assert!(
+        matches!(events.as_slice(), [
+        TestEvent::Finished { file, test },
+        TestEvent::FileFinished { .. },
+        TestEvent::Coverage(Coverage { files, complete: false }),
+        TestEvent::Completed { report: Some(report), code: Some(0), .. },
+    ] if file == &fixture.file && test.names == ["selected"] && test.status == Status::Passed
+        && files.is_empty() && report.files.len() == 1 && report.files[0].tests == [test.clone()]),
+        "{events:?}"
+    );
 }
 
 const KARMA_SLEEP: &str = "/bin/sleep 30 &\necho $! > \"$scratch/karma-child.pid\"\nwait\n";
@@ -1204,6 +1253,42 @@ fn dropping_karma_removes_its_descendant() {
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+#[test]
+fn cancelling_karma_coverage_omits_coverage_and_removes_its_descendant() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    fs::create_dir_all(fixture.package.join("node_modules/karma-coverage")).unwrap();
+    let sleeper = KarmaSleeper::new(&fixture);
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    let run = run(&request, &fixture.trust).unwrap();
+    let pid = sleeper.wait_for_pid();
+    assert!(run.killer().kill());
+    let events = until_completed(&run);
+    sleeper.assert_gone(pid);
+    fixture.assert_karma_exited();
+    assert!(fixture.scratch.join("karma.coverage").is_file());
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Coverage(_)))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(TestEvent::Completed {
+            code: None,
+            signal: Some(_),
+            ..
+        })
+    ));
 }
 
 #[test]

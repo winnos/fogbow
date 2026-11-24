@@ -162,6 +162,7 @@ provides it.
 | --- | --- |
 | Jest | `--coverage --coverageReporters=json --coverageDirectory=<dir>` |
 | Vitest | `--coverage.enabled=true --coverage.reporter=json --coverage.reportsDirectory=<dir> --coverage.reportOnFailure=true`. Install `@vitest/coverage-v8` or `@vitest/coverage-istanbul` within the package ancestry. Tempest passes `--coverage.provider=istanbul` when only Istanbul is installed. |
+| Karma | The wrapper adds the `karma-coverage` reporter. `TEMPEST_KARMA_COVERAGE` names the private directory for `coverage-final.json`. Install `karma-coverage` within the package ancestry and configure instrumentation in the user's `preprocessors`. |
 | Mocha | Tempest starts `c8` with `--reporter=json --report-dir=<dir> --temp-directory=<dir>/raw` and the normal Mocha command. It falls back to `nyc` with `--temp-dir=<dir>/raw`. The executables must be in the ancestry from the package through the project root. |
 | Playwright | A coverage request returns `CoverageUnavailable` before any runner process starts. |
 
@@ -173,6 +174,10 @@ A cancelled run omits the coverage event. Hit counts are summed across
 invocations in the same run. Under Mocha, a failed rerun can load the
 configured suite once per selected file and count shared execution more
 than once.
+
+The Karma coverage run assumes a single browser and reads Istanbul JSON
+from `karma-coverage`. LCOV and `karma-coverage-istanbul-reporter` are
+outside the Karma run path.
 
 `parse_istanbul` and `parse_lcov` import reports independently of a test
 run. Relative paths resolve against the supplied base, and only files
