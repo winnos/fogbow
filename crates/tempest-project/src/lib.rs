@@ -1,13 +1,18 @@
 //! Filesystem services that can run on a background executor.
 
-mod atomic;
+pub mod atomic;
 mod directory;
 pub mod editorconfig;
+mod ignore_matcher;
 pub mod jsonc;
+mod project_watch;
 mod walk;
 pub mod watch;
 
 pub use directory::{DirectoryEntry, DirectoryProfile, list_dir, list_dir_profiled};
+pub use ignore_matcher::IgnoreMatcher;
+pub use project_watch::{ChangeKind, ProjectChange, ProjectEvent, ProjectWatcher};
+pub use watch::WatchError;
 mod index;
 pub use index::{index_files, index_files_with_skipped};
 

@@ -1,0 +1,457 @@
+use std::{
+    io,
+    io::{Read, Write},
+    process::{Child, Stdio},
+    sync::mpsc::{self, Receiver, Sender},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use crate::{ProcessError, Spec, Stream};
+
+#[derive(Clone, Copy)]
+pub struct Limits {
+    pub stdout: u64,
+    pub stderr: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum Termination {
+    /// Kill the process group immediately.
+    Immediate,
+    /// On Unix, allow a two-second SIGTERM grace period before SIGKILL.
+    Graceful,
+}
+
+#[derive(Debug)]
+pub struct Collected {
+    pub code: Option<i32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Collect a child's output within the supplied deadline and output limits.
+///
+/// Setting and removing the same environment variable is a programming error.
+pub fn collect(
+    spec: &Spec,
+    stdin: &[u8],
+    timeout: Duration,
+    limits: Limits,
+    termination: Termination,
+) -> Result<Collected, ProcessError> {
+    let started = Instant::now();
+    let mut command = spec.command();
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(ProcessError::Spawn)?;
+    let mut input = child.stdin.take().expect("piped stdin");
+    let stdout_pipe = child.stdout.take().expect("piped stdout");
+    let stderr_pipe = child.stderr.take().expect("piped stderr");
+    let stdin = stdin.to_vec();
+    let writer = thread::spawn(move || match input.write_all(&stdin) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => result.map_err(ProcessError::Io),
+    });
+    let (overflow_tx, overflow_rx) = mpsc::channel();
+    let stdout_overflow = overflow_tx.clone();
+    let stdout =
+        thread::spawn(move || drain(stdout_pipe, limits.stdout, Stream::Stdout, stdout_overflow));
+    let stderr =
+        thread::spawn(move || drain(stderr_pipe, limits.stderr, Stream::Stderr, overflow_tx));
+
+    let result = wait_for_exit(&mut child, started, timeout, &overflow_rx);
+    // A failed OS wait may mean the leader was already reaped.
+    if !matches!(result, Err(ProcessError::Io(_))) {
+        stop_process_group(&mut child, result.is_err(), termination);
+    }
+    // The same deadline applies if a descendant has inherited one of the pipes.
+    result?;
+    let status = child.wait().map_err(ProcessError::Io)?;
+    while !(writer.is_finished() && stdout.is_finished() && stderr.is_finished()) {
+        check_overflow(&overflow_rx)?;
+        if !pause(started, timeout) {
+            return Err(ProcessError::TimedOut);
+        }
+    }
+    let stdout = join(stdout)?;
+    let stderr = join(stderr)?;
+    join(writer)?;
+    Ok(Collected {
+        code: status.code(),
+        stdout,
+        stderr,
+    })
+}
+
+fn wait_for_exit(
+    child: &mut Child,
+    started: Instant,
+    timeout: Duration,
+    overflow: &Receiver<Stream>,
+) -> Result<(), ProcessError> {
+    loop {
+        check_overflow(overflow)?;
+        #[cfg(unix)]
+        let exited = crate::unix::observe_exit(child.id(), libc::WNOHANG);
+        #[cfg(not(unix))]
+        let exited = child.try_wait().map(|status| status.is_some());
+        if exited.map_err(ProcessError::Io)? {
+            return Ok(());
+        }
+        if !pause(started, timeout) {
+            return Err(ProcessError::TimedOut);
+        }
+    }
+}
+
+fn stop_process_group(child: &mut Child, running: bool, _termination: Termination) {
+    #[cfg(unix)]
+    {
+        use crate::unix::{KILL_GRACE, signal_group};
+
+        if running && matches!(_termination, Termination::Graceful) {
+            // Keep the leader unreaped while the group has time to clean up.
+            signal_group(child.id(), libc::SIGTERM);
+            thread::sleep(KILL_GRACE);
+        }
+        // Descendants can keep the group and the pipes open after the leader exits.
+        signal_group(child.id(), libc::SIGKILL);
+    }
+    if running {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+fn pause(started: Instant, timeout: Duration) -> bool {
+    let remaining = timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return false;
+    }
+    thread::sleep(remaining.min(Duration::from_millis(5)));
+    true
+}
+
+fn drain(
+    mut pipe: impl Read,
+    limit: u64,
+    stream: Stream,
+    overflow: Sender<Stream>,
+) -> Result<Vec<u8>, ProcessError> {
+    let mut bytes = Vec::new();
+    let read = pipe
+        .by_ref()
+        .take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(ProcessError::Io)?;
+    if read as u64 == limit {
+        match pipe.read_exact(&mut [0]) {
+            Ok(()) => {
+                let _ = overflow.send(stream);
+                return Err(ProcessError::OutputLimit(stream));
+            }
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {}
+            Err(error) => return Err(ProcessError::Io(error)),
+        }
+    }
+    Ok(bytes)
+}
+
+fn check_overflow(overflow: &Receiver<Stream>) -> Result<(), ProcessError> {
+    if let Ok(stream) = overflow.try_recv() {
+        return Err(ProcessError::OutputLimit(stream));
+    }
+    Ok(())
+}
+
+fn join<T>(handle: JoinHandle<Result<T, ProcessError>>) -> Result<T, ProcessError> {
+    handle.join().map_err(|_| ProcessError::ThreadPanicked)?
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::{env, ffi::OsString, fs, os::unix::fs::PermissionsExt, path::Path};
+
+    use super::*;
+
+    fn stub(root: &Path, script: &str) -> Spec {
+        let cwd = root.canonicalize().unwrap();
+        let bin = cwd.join("test-tool");
+        fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        // A newly written executable can take seconds to start under load on
+        // macOS, so the shell reads the script instead of the kernel executing it.
+        Spec {
+            program: "/bin/sh".into(),
+            args: vec![bin.into()],
+            cwd,
+            env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+            env_remove: vec![],
+        }
+    }
+
+    const LIMITS: Limits = Limits {
+        stdout: 64 * 1024 * 1024,
+        stderr: 1024 * 1024,
+    };
+
+    fn run(tool: &Spec, stdin: &[u8], timeout: Duration) -> Result<Collected, ProcessError> {
+        collect(tool, stdin, timeout, LIMITS, Termination::Immediate)
+    }
+
+    #[test]
+    fn large_input_and_output_do_not_deadlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = stub(
+            dir.path(),
+            "/usr/bin/head -c 1048576 /dev/zero >&2\n/bin/cat",
+        );
+        let input = vec![b'a'; 4 * 1024 * 1024];
+        let output = run(&tool, &input, Duration::from_secs(3)).unwrap();
+        assert_eq!(output.code, Some(0));
+        assert_eq!(output.stdout, input);
+        assert_eq!(output.stderr, vec![0; LIMITS.stderr as usize]);
+    }
+
+    fn child_pid(root: &Path) -> ChildPid {
+        let marker = root.join("child.pid");
+        let started = Instant::now();
+        loop {
+            if let Some(pid) = fs::read_to_string(&marker)
+                .ok()
+                .and_then(|text| text.trim().parse::<libc::pid_t>().ok())
+                .filter(|&pid| pid > 0)
+            {
+                return ChildPid(Some(pid));
+            }
+            assert!(
+                started.elapsed() < Duration::from_millis(2500),
+                "test tool did not publish a descendant PID in {}",
+                marker.display()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    struct ChildPid(Option<libc::pid_t>);
+
+    impl ChildPid {
+        fn gone(&mut self) -> bool {
+            let pid = self.0.unwrap();
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(2) {
+                if unsafe { libc::kill(pid, 0) } == -1
+                    && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+                {
+                    self.0 = None;
+                    return true;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            false
+        }
+    }
+
+    impl Drop for ChildPid {
+        fn drop(&mut self) {
+            if let Some(pid) = self.0 {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+
+    fn assert_oversized_output_fails(script: &str, stream: Stream) {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = stub(
+            dir.path(),
+            &format!("/bin/sleep 60 &\nprintf '%s' \"$!\" > child.pid\n{script}\nwait"),
+        );
+        let limits = Limits {
+            stdout: 32,
+            stderr: 64,
+        };
+        let result = collect(
+            &tool,
+            &[],
+            Duration::from_secs(3),
+            limits,
+            Termination::Immediate,
+        );
+        assert!(
+            child_pid(dir.path()).gone(),
+            "process group descendant survived"
+        );
+        let Err(error) = result else {
+            panic!("accepted oversized {stream}");
+        };
+        assert!(
+            matches!(&error, ProcessError::OutputLimit(actual) if *actual == stream),
+            "expected a failure for excessive {stream}, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_stdout_kills_the_process_group() {
+        assert_oversized_output_fails("/usr/bin/head -c 33 /dev/zero", Stream::Stdout);
+    }
+
+    #[test]
+    fn oversized_stderr_kills_the_process_group() {
+        assert_oversized_output_fails("/usr/bin/head -c 65 /dev/zero >&2", Stream::Stderr);
+    }
+
+    #[test]
+    fn timeout_kills_the_whole_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = stub(
+            dir.path(),
+            "/bin/sleep 60 &\nprintf '%s' \"$!\" > child.pid\nwait",
+        );
+        let started = Instant::now();
+        let timeout = Duration::from_secs(3);
+        let (mut pid, result) = thread::scope(|scope| {
+            let job = scope.spawn(|| run(&tool, &[], timeout));
+            let pid = child_pid(dir.path());
+            (pid, job.join().unwrap())
+        });
+        let elapsed = started.elapsed();
+        assert!(pid.gone(), "process group descendant survived");
+        assert!(matches!(result, Err(ProcessError::TimedOut)));
+        assert!(elapsed < timeout * 5);
+    }
+
+    #[test]
+    fn exited_leader_with_a_background_child_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = stub(
+            dir.path(),
+            "/bin/sleep 60 &\nprintf '%s' \"$!\" > child.pid\nexit 0",
+        );
+        let timeout = Duration::from_secs(3);
+        let started = Instant::now();
+        let result = run(&tool, &[], timeout);
+        let elapsed = started.elapsed();
+        let gone = child_pid(dir.path()).gone();
+        assert_eq!(result.unwrap().code, Some(0));
+        assert!(gone);
+        assert!(elapsed < timeout * 5);
+    }
+
+    #[test]
+    fn nonzero_exit_keeps_the_code_and_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = stub(dir.path(), "printf 'reason\\n' >&2\nexit 7");
+        let output = run(&tool, &[], Duration::from_secs(2)).unwrap();
+        assert_eq!(output.code, Some(7));
+        assert_eq!(output.stderr, b"reason\n");
+    }
+
+    #[test]
+    fn child_runs_in_the_package_directory_with_the_given_path() {
+        let dir = tempfile::Builder::new()
+            .prefix("Tempest Dự án thử ")
+            .tempdir()
+            .unwrap();
+        let mut tool = stub(dir.path(), "pwd\nprintf '%s\\n' \"$PATH\"");
+        let path = "/some/path:/usr/bin:/bin";
+        tool.env[0].1 = path.into();
+        let output = run(&tool, &[], Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("{}\n{}\n", tool.cwd.display(), path)
+        );
+    }
+
+    #[test]
+    fn stub_that_never_reads_stdin_does_not_hang_the_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = stub(dir.path(), "/bin/sleep 1");
+        let started = Instant::now();
+        let timeout = Duration::from_millis(250);
+        let result = run(&tool, &vec![0; 4 * 1024 * 1024], timeout);
+        assert!(matches!(result, Err(ProcessError::TimedOut)));
+        assert!(started.elapsed() < timeout * 5);
+    }
+
+    #[test]
+    fn missing_binary_is_a_failed_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tool = stub(dir.path(), "exit 0");
+        tool.program = dir.path().join("missing");
+        let result = run(&tool, &[], Duration::from_secs(2));
+        assert!(
+            matches!(result, Err(ProcessError::Spawn(error)) if error.kind() == io::ErrorKind::NotFound)
+        );
+    }
+
+    #[test]
+    fn removed_variable_is_absent_from_the_child_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = stub(dir.path(), "exit 0");
+        spec.program = "/usr/bin/env".into();
+        spec.args.clear();
+        spec.env.clear();
+        assert!(env::var_os("PATH").is_some());
+        let inherited = run(&spec, &[], Duration::from_secs(2)).unwrap();
+        assert!(
+            inherited
+                .stdout
+                .split(|&b| b == b'\n')
+                .any(|line| line.starts_with(b"PATH="))
+        );
+
+        spec.env_remove.push(OsString::from("PATH"));
+        let scrubbed = run(&spec, &[], Duration::from_secs(2)).unwrap();
+        assert!(
+            !scrubbed
+                .stdout
+                .split(|&b| b == b'\n')
+                .any(|line| line.starts_with(b"PATH="))
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "a variable cannot be set and removed")]
+    fn conflicting_environment_entries_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spec = stub(dir.path(), "exit 0");
+        spec.env_remove.push("PATH".into());
+        let _ = run(&spec, &[], Duration::from_secs(2));
+    }
+
+    #[test]
+    fn graceful_timeout_allows_cleanup_then_kills_a_term_ignoring_descendant() {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = stub(
+            dir.path(),
+            r#"trap 'printf cleaned > cleanup; exit 0' TERM
+/bin/sh -c 'trap "" TERM; printf "%s" "$$" > child.pid; exec /bin/sleep 60' &
+wait"#,
+        );
+        let (mut pid, result) = thread::scope(|scope| {
+            let job = scope.spawn(|| {
+                collect(
+                    &tool,
+                    &[],
+                    Duration::from_secs(3),
+                    LIMITS,
+                    Termination::Graceful,
+                )
+            });
+            let pid = child_pid(dir.path());
+            (pid, job.join().unwrap())
+        });
+        assert!(matches!(result, Err(ProcessError::TimedOut)));
+        assert_eq!(fs::read(dir.path().join("cleanup")).unwrap(), b"cleaned");
+        assert!(pid.gone(), "process group descendant survived");
+    }
+}

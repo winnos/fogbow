@@ -48,6 +48,11 @@ No dependency licence is replaced by Tempest's own licence.
 | tree-sitter-javascript | 0.25.0 | MIT | [source](https://crates.io/crates/tree-sitter-javascript/0.25.0) |
 | tree-sitter-json | 0.24.8 | MIT | [source](https://crates.io/crates/tree-sitter-json/0.24.8) |
 | Tokio | 1.54.1 | MIT | [source](https://crates.io/crates/tokio/1.54.1) |
+| ureq | 3.5.1 | MIT OR Apache-2.0 | [source](https://crates.io/api/v1/crates/ureq/3.5.1/download) |
+| rustls | 0.23.46 | Apache-2.0 OR ISC OR MIT | [source](https://crates.io/api/v1/crates/rustls/0.23.46/download) |
+| rustls-native-certs | 0.8.5 | Apache-2.0 OR ISC OR MIT | [source](https://crates.io/api/v1/crates/rustls-native-certs/0.8.5/download) |
+| nodejs-semver | 7.0.0 | Apache-2.0 | [source](https://crates.io/api/v1/crates/nodejs-semver/7.0.0/download) |
+| globset | 0.4.21 | Unlicense OR MIT | [source](https://crates.io/api/v1/crates/globset/0.4.21/download) |
 | markdown | 1.0.0 | MIT | [source](https://crates.io/crates/markdown/1.0.0) |
 
 The toolkit also brings Ropey 2.0.0-beta.1 (MIT OR Apache-2.0).

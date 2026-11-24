@@ -1,0 +1,126 @@
+# Debugger core
+
+`tempest-dap` is a gpui-free Debug Adapter Protocol (DAP) client for launching
+and attaching to Node.js programs through vscode-js-debug.
+[Public exports](../crates/tempest-dap/src/lib.rs)
+
+## Locating js-debug
+
+`locate` checks the explicit adapter directory first, then `TEMPEST_JS_DEBUG`,
+then `<app-support>/js-debug`. Each candidate must contain
+`src/dapDebugServer.js`. An invalid candidate falls through to the next one.
+
+Tempest never downloads the adapter. The lookup skips VS Code extension
+directories because the `.vsix` lacks the standalone server. It also skips npm,
+where the `js-debug` package is unrelated.
+
+If all candidates fail, the error lists the checked server paths in lookup order.
+
+```text
+vscode-js-debug was not found (checked: <paths>). Extract js-debug-dap-v1.140.1.tar.gz from https://github.com/microsoft/vscode-js-debug/releases into the Tempest app-support folder, or set TEMPEST_JS_DEBUG.
+```
+
+[Lookup implementation](../crates/tempest-dap/src/locate.rs)
+
+## Installing js-debug
+
+Download `js-debug-dap-v1.140.1.tar.gz` and extract it so the adapter directory
+is `~/Library/Application Support/Tempest/js-debug`.
+[vscode-js-debug v1.140.1 release](https://github.com/microsoft/vscode-js-debug/releases/tag/v1.140.1)
+
+```sh
+app_support="$HOME/Library/Application Support/Tempest"
+mkdir -p "$app_support"
+tar -xzf js-debug-dap-v1.140.1.tar.gz -C "$app_support"
+```
+
+To use another location, set `TEMPEST_JS_DEBUG` to the extracted `js-debug`
+directory. For development, `scripts/prepare-js-debug.sh` fetches the pinned
+version, verifies the archive's SHA-256 before extracting it into the user cache
+(`$XDG_CACHE_HOME` or `~/Library/Caches`), and prints the export command.
+[Adapter preparation script](../scripts/prepare-js-debug.sh)
+
+## Transport and sessions
+
+On Unix, Tempest starts `node dapDebugServer.js <socket>` through
+`tempest-process`. The socket lives in a private `0700` temporary directory.
+Each session has its own connection. The root supervises the session tree,
+and each accepted `startDebugging` request opens a child connection that
+carries threads and stops. [Adapter startup](../crates/tempest-dap/src/launch.rs)
+
+`disconnect` requests termination for a launched debuggee and detaches from an
+attached one. Dropping the session closes the connections and terminates the
+adapter's process group. In a macOS check with js-debug v1.140.1, the running
+`./loop.js` debuggee shared the adapter's process group and exited both when the
+session was dropped and when the adapter received `SIGKILL`. The fixture's PID
+disappeared immediately after the adapter exited. `pgrep -f fixtures/node-debuggee`
+returned no matches even while the fixture ran because js-debug passed a relative
+path. A `pgrep` check for `./loop.js` found the PID before shutdown and returned
+no matches after it. [Session lifecycle](../crates/tempest-dap/src/session.rs)
+
+## Launch and attach
+
+`Session::launch` takes a `LaunchConfig` with the project root, Node program,
+arguments, working directory, stop-on-entry flag, PATH and initial
+breakpoints. The program and working directory must resolve inside the project.
+`Session::attach` takes an `AttachConfig` with the project root, inspector host
+and port, PATH and initial breakpoints. `DEFAULT_ATTACH_PORT` is `9229`.
+
+Both calls take an already resolved adapter. They reload persisted project trust
+before looking up any project paths or Node, again before spawning the adapter,
+and again before opening each child connection. [Launch and attach implementation](../crates/tempest-dap/src/launch.rs)
+
+`SessionError` covers untrusted projects, missing Node, overlong socket paths,
+invalid launch paths or adapter startup failures, readiness timeouts, process
+errors, I/O errors and DAP request errors. After startup, `SessionEvent::Ended`
+reports the end reason, including a rejected launch or attach and revoked trust.
+[Session errors and events](../crates/tempest-dap/src/session.rs)
+
+## Breakpoints, stepping and inspection
+
+`set_breakpoints` replaces the breakpoint list for a source on every live
+session and stores it for future children. `SourceBreakpoint` supports plain
+line breakpoints, conditions and log messages. A breakpoint can start
+unverified and become verified through a `BreakpointChanged` event when
+js-debug resolves it.
+
+`continue_`, `next`, `step_in`, `step_out`, `pause`, `threads`, `stack_trace`,
+`scopes`, `variables`, `evaluate` and `terminate` each return a `Pending`.
+Call `Pending::wait(timeout)` for the result.
+[Session requests](../crates/tempest-dap/src/session.rs)
+
+## State model
+
+`DebugState::apply` folds events into plain data without I/O. A new stop, a
+continue for the stopped thread or all threads, exit of the stopped thread,
+child session end, or overall session end clears the affected frames, scopes
+and variables.
+
+Use `set_threads`, `set_frames`, `set_scopes`, `set_variables` and
+`push_evaluation` to store request results. Frames, scopes and variables are
+stored only for stopped sessions. Capture `SessionState::stop_generation`
+when issuing an inspection request and pass it to the corresponding setter
+with the response. Output and evaluation history are each capped at 10,000 entries per session,
+discarding the oldest entries as new ones arrive.
+[State implementation](../crates/tempest-dap/src/state.rs)
+
+## Tests
+
+The framing, protocol, lookup and state tests run without js-debug. On Unix,
+the connection, session, transport and trust tests also run without it. The
+real launch, pause and attach tests require Node on PATH and a standalone
+adapter. Each prints a `skipped:` line with the reason if a prerequisite is
+missing. The missing-adapter lookup test runs even without the adapter.
+
+```sh
+eval "$(scripts/prepare-js-debug.sh | tail -1)"
+cargo test -p tempest-dap --test dap real
+```
+
+[Real integration tests](../crates/tempest-dap/tests/dap/real.rs)
+
+## Out of scope
+
+Browser debugging, inline values, exception-breakpoint UI, terminal auto-attach
+and Windows support are outside this core.
+[Public exports](../crates/tempest-dap/src/lib.rs)

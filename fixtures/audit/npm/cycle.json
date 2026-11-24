@@ -1,0 +1,86 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "root": {
+      "name": "root",
+      "severity": "high",
+      "isDirect": true,
+      "via": [
+        "a"
+      ],
+      "effects": [],
+      "range": "<2.0.0",
+      "nodes": [
+        "node_modules/root"
+      ],
+      "fixAvailable": true
+    },
+    "a": {
+      "name": "a",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        "b"
+      ],
+      "effects": [
+        "root",
+        "b"
+      ],
+      "range": "<2.0.0",
+      "nodes": [
+        "node_modules/a"
+      ],
+      "fixAvailable": true
+    },
+    "b": {
+      "name": "b",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        "a",
+        {
+          "source": 104,
+          "name": "b",
+          "dependency": "b",
+          "title": "Example issue in b",
+          "url": "https://example.invalid/advisories/104",
+          "severity": "high",
+          "range": "<2.0.0",
+          "cwe": [
+            "CWE-20"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": null
+          }
+        }
+      ],
+      "effects": [
+        "a"
+      ],
+      "range": "<2.0.0",
+      "nodes": [
+        "node_modules/b"
+      ],
+      "fixAvailable": true
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 3,
+      "critical": 0,
+      "total": 3
+    },
+    "dependencies": {
+      "prod": 5,
+      "dev": 0,
+      "optional": 0,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 5
+    }
+  }
+}
