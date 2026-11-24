@@ -1,0 +1,292 @@
+use std::{
+    io,
+    os::{fd::OwnedFd, unix::process::ExitStatusExt},
+    process::ExitStatus,
+};
+
+use crate::Spec;
+
+#[derive(Clone, Copy)]
+pub enum SpawnStdin {
+    Null,
+    Piped,
+}
+
+pub struct PipedChild {
+    pub pid: ChildPid,
+    pub stdin: Option<OwnedFd>,
+    pub stdout: OwnedFd,
+    pub stderr: OwnedFd,
+}
+
+/// The unreaped leader of the process group created by [spawn_clean].
+pub struct ChildPid(libc::pid_t);
+
+impl ChildPid {
+    pub fn id(&self) -> u32 {
+        self.0 as u32
+    }
+
+    /// Reap this child. Signal the group first if it needs to be terminated.
+    pub fn wait(self) -> io::Result<ExitStatus> {
+        let mut status = 0;
+        loop {
+            if unsafe { libc::waitpid(self.0, &mut status, 0) } == self.0 {
+                return Ok(ExitStatus::from_raw(status));
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+}
+
+/// Start a child in its own process group with piped stdout and stderr.
+/// The caller owns the parent pipe ends and must reap the child with [ChildPid::wait].
+pub fn spawn_clean(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
+    spawn_impl(spec, stdin)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn spawn_impl(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
+    use std::{os::unix::process::CommandExt, process::Stdio};
+
+    let mut command = spec.command();
+    command
+        .process_group(0)
+        .stdin(match stdin {
+            SpawnStdin::Null => Stdio::null(),
+            SpawnStdin::Piped => Stdio::piped(),
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let limit = crate::unix::fd_limit()?;
+    // SAFETY: the hook only calls async-signal-safe functions before exec.
+    unsafe {
+        command.pre_exec(move || {
+            crate::unix::close_inherited_fds(limit);
+            Ok(())
+        })
+    };
+    let mut child = command.spawn()?;
+    Ok(PipedChild {
+        pid: ChildPid(child.id() as libc::pid_t),
+        stdin: child.stdin.take().map(Into::into),
+        stdout: child.stdout.take().expect("piped stdout").into(),
+        stderr: child.stderr.take().expect("piped stderr").into(),
+    })
+}
+
+#[cfg(target_vendor = "apple")]
+use apple::spawn_impl;
+
+#[cfg(target_vendor = "apple")]
+mod apple {
+    use std::{
+        collections::BTreeMap,
+        env,
+        ffi::{CString, OsStr},
+        mem::MaybeUninit,
+        os::{
+            fd::{AsRawFd, FromRawFd, RawFd},
+            unix::ffi::OsStrExt,
+        },
+        path, ptr,
+    };
+
+    use super::*;
+
+    // libc declares this function only for macOS.
+    unsafe extern "C" {
+        fn posix_spawn_file_actions_addchdir_np(
+            actions: *mut libc::posix_spawn_file_actions_t,
+            path: *const libc::c_char,
+        ) -> libc::c_int;
+    }
+
+    pub(super) fn spawn_impl(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
+        let argv = std::iter::once(spec.program.as_os_str())
+            .chain(spec.args.iter().map(AsRef::as_ref))
+            .map(c_string)
+            .collect::<io::Result<Vec<_>>>()?;
+        let cwd = c_string(spec.cwd.as_os_str())?;
+        let mut env = env::vars_os().collect::<BTreeMap<_, _>>();
+        for (key, value) in &spec.env {
+            validate(key.as_bytes())?;
+            validate(value.as_bytes())?;
+            env.insert(key.clone(), value.clone());
+        }
+        for key in &spec.env_remove {
+            validate(key.as_bytes())?;
+            env.remove(key);
+        }
+        let envp = env
+            .iter()
+            .map(|(key, value)| {
+                let mut entry = key.as_bytes().to_vec();
+                entry.push(b'=');
+                entry.extend_from_slice(value.as_bytes());
+                CString::new(entry).map_err(invalid_input)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let program = if spec.program.as_os_str().is_empty() || spec.program.is_absolute() {
+            spec.program.clone()
+        } else if spec.program.as_os_str().as_bytes().contains(&b'/') {
+            path::absolute(spec.cwd.join(&spec.program))?
+        } else {
+            let path = env
+                .get(OsStr::new("PATH"))
+                .map_or(OsStr::new("/usr/bin:/bin"), AsRef::as_ref);
+            crate::find_executable_in(spec.program.as_os_str(), path, &spec.cwd)
+                .ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?
+        };
+        let program = c_string(program.as_os_str())?;
+        let argv_ptrs = pointers(&argv);
+        let envp_ptrs = pointers(&envp);
+
+        let mut actions = FileActions::new()?;
+        let attrs = Attributes::new()?;
+        let (stdin, child_stdin) = match stdin {
+            SpawnStdin::Null => (None, None),
+            SpawnStdin::Piped => {
+                let (reader, writer) = io::pipe()?;
+                (Some(writer.into()), Some(above_stdio(reader.into())?))
+            }
+        };
+        let (stdout, child_stdout) = io::pipe()?;
+        let child_stdout = above_stdio(child_stdout.into())?;
+        let (stderr, child_stderr) = io::pipe()?;
+        let child_stderr = above_stdio(child_stderr.into())?;
+
+        check(unsafe { posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr()) })?;
+        match &child_stdin {
+            Some(fd) => actions.dup(fd, libc::STDIN_FILENO)?,
+            None => check(unsafe {
+                libc::posix_spawn_file_actions_addopen(
+                    &mut actions.0,
+                    libc::STDIN_FILENO,
+                    c"/dev/null".as_ptr(),
+                    libc::O_RDONLY,
+                    0,
+                )
+            })?,
+        }
+        actions.dup(&child_stdout, libc::STDOUT_FILENO)?;
+        actions.dup(&child_stderr, libc::STDERR_FILENO)?;
+        let mut pid = 0;
+        // All action fds and the NUL-terminated pointer arrays live through this call.
+        check(unsafe {
+            libc::posix_spawn(
+                &mut pid,
+                program.as_ptr(),
+                &actions.0,
+                &attrs.0,
+                argv_ptrs.as_ptr(),
+                envp_ptrs.as_ptr(),
+            )
+        })?;
+        drop((child_stdin, child_stdout, child_stderr));
+        Ok(PipedChild {
+            pid: ChildPid(pid),
+            stdin,
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+        })
+    }
+
+    fn invalid_input(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidInput, error)
+    }
+
+    fn validate(bytes: &[u8]) -> io::Result<()> {
+        if bytes.contains(&0) {
+            Err(invalid_input("NUL byte in environment"))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn c_string(value: &OsStr) -> io::Result<CString> {
+        CString::new(value.as_bytes()).map_err(invalid_input)
+    }
+
+    fn pointers(strings: &[CString]) -> Vec<*mut libc::c_char> {
+        strings
+            .iter()
+            .map(|value| value.as_ptr().cast_mut())
+            .chain(std::iter::once(ptr::null_mut()))
+            .collect()
+    }
+
+    fn check(errno: libc::c_int) -> io::Result<()> {
+        if errno == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::from_raw_os_error(errno))
+        }
+    }
+
+    fn above_stdio(fd: OwnedFd) -> io::Result<OwnedFd> {
+        // Keep dup2 sources distinct from all targets even if stdio was closed.
+        if fd.as_raw_fd() > libc::STDERR_FILENO {
+            return Ok(fd);
+        }
+        let dup = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+        if dup == -1 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(unsafe { OwnedFd::from_raw_fd(dup) })
+        }
+    }
+
+    struct FileActions(libc::posix_spawn_file_actions_t);
+
+    impl FileActions {
+        fn new() -> io::Result<Self> {
+            let mut actions = MaybeUninit::uninit();
+            check(unsafe { libc::posix_spawn_file_actions_init(actions.as_mut_ptr()) })?;
+            Ok(Self(unsafe { actions.assume_init() }))
+        }
+
+        fn dup(&mut self, fd: &OwnedFd, target: RawFd) -> io::Result<()> {
+            check(unsafe {
+                libc::posix_spawn_file_actions_adddup2(&mut self.0, fd.as_raw_fd(), target)
+            })
+        }
+    }
+
+    impl Drop for FileActions {
+        fn drop(&mut self) {
+            unsafe { libc::posix_spawn_file_actions_destroy(&mut self.0) };
+        }
+    }
+
+    struct Attributes(libc::posix_spawnattr_t);
+
+    impl Attributes {
+        fn new() -> io::Result<Self> {
+            let mut attrs = MaybeUninit::uninit();
+            check(unsafe { libc::posix_spawnattr_init(attrs.as_mut_ptr()) })?;
+            let mut attrs = Self(unsafe { attrs.assume_init() });
+            let flags = libc::POSIX_SPAWN_CLOEXEC_DEFAULT
+                | libc::POSIX_SPAWN_SETPGROUP
+                | libc::POSIX_SPAWN_SETSIGDEF;
+            let mut signals = 0;
+            unsafe {
+                libc::sigemptyset(&mut signals);
+                libc::sigaddset(&mut signals, libc::SIGPIPE);
+                check(libc::posix_spawnattr_setsigdefault(&mut attrs.0, &signals))?;
+                check(libc::posix_spawnattr_setpgroup(&mut attrs.0, 0))?;
+                check(libc::posix_spawnattr_setflags(&mut attrs.0, flags as _))?;
+            }
+            Ok(attrs)
+        }
+    }
+
+    impl Drop for Attributes {
+        fn drop(&mut self) {
+            unsafe { libc::posix_spawnattr_destroy(&mut self.0) };
+        }
+    }
+}
