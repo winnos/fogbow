@@ -238,6 +238,14 @@ fn block_prelude<'a>(
     if (dialect == Dialect::Less && less_mixin_definition(tokens)) || custom_property(tokens) {
         return Prelude::Skip;
     }
+    if dialect != Dialect::Css
+        && let [parent, rest @ ..] = tokens
+        && parent.kind == Kind::Punct('&')
+        && trim_space(rest).is_empty()
+    {
+        // A bare parent selector reuses the enclosing rule's selector and classes.
+        return Prelude::Group { inherit: true };
+    }
     Prelude::Style {
         selector: tokens,
         inherit: true,

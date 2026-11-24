@@ -98,3 +98,25 @@ fn local_scope_and_nested_suffix_rules_carry_their_compositions() {
     assert_eq!(primary.compositions[0].names, ["base"]);
     assert!(module.classes()[0].compositions.is_empty());
 }
+
+#[test]
+fn bare_parent_rules_compose_onto_the_enclosing_classes() {
+    for dialect in [Dialect::Scss, Dialect::Less] {
+        let module = CssModule::parse(
+            ".a, .b { & /* parent */ { composes: shared; & { composes: extra; } } .child { composes: own; } }",
+            dialect,
+        );
+        assert_eq!(module.classes().len(), 3);
+        for class in &module.classes()[..2] {
+            let names: Vec<_> = class
+                .compositions
+                .iter()
+                .flat_map(|item| &item.names)
+                .collect();
+            assert_eq!(names, &["shared", "extra"], "{dialect:?}: {}", class.name);
+        }
+        let child = &module.classes()[2];
+        assert_eq!(child.name, "child");
+        assert_eq!(child.compositions[0].names, ["own"]);
+    }
+}
