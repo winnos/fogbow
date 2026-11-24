@@ -92,11 +92,10 @@ fn parse_v2(value: Value, out: &mut ReportBuilder<'_>) -> Result<(), OutputError
         if advisories.is_empty() {
             continue;
         }
-        let paths = if entry.is_direct {
-            vec![(name.as_str(), Relation::Direct)]
-        } else {
-            direct_paths(name, &vulnerabilities, &effects)
-        };
+        let mut paths = direct_paths(name, &vulnerabilities, &effects);
+        if entry.is_direct {
+            paths.push((name.as_str(), Relation::Direct));
+        }
         for raw in advisories {
             let hit = AdvisoryHit {
                 advisory: Advisory {
