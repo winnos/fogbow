@@ -654,13 +654,19 @@ impl Harness {
             .collect()
     }
     fn wait_requests(&mut self, count: usize) {
+        self.wait_for_server_log("workspace request missing", |h| {
+            h.workspace_requests().len() >= count
+        });
+    }
+    #[track_caller]
+    fn wait_for_server_log(&mut self, description: &str, ready: impl Fn(&Self) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
             self.v.run_until_parked();
-            if self.workspace_requests().len() >= count {
+            if ready(self) {
                 return;
             }
-            assert!(Instant::now() < deadline, "workspace request missing");
+            assert!(Instant::now() < deadline, "{description}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -719,8 +725,14 @@ fn one_request_is_in_flight_and_a_superseded_one_is_cancelled(cx: &mut TestAppCo
     h.mode("timeout");
     h.v.simulate_input("a");
     h.wait_requests(1);
+    let first_id = h.workspace_requests()[0]["id"].clone();
     h.v.simulate_input("b");
     h.wait_requests(2);
+    h.wait_for_server_log("workspace cancellation missing", |h| {
+        h.fixture.messages().iter().any(|message| {
+            message["method"] == "$/cancelRequest" && message["params"]["id"] == first_id
+        })
+    });
     assert!(
         h.fixture
             .messages()
