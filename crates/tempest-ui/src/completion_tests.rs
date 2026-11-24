@@ -3222,3 +3222,61 @@ fn clicking_a_row_during_a_composition_commits_and_closes_without_accepting(
     assert!(!h.shown());
     h.shutdown();
 }
+
+#[gpui::test]
+fn switching_twice_before_sync_closes_each_completion_owner(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    let first = h.owner.read_with(&h.v, |v, _| v.documents.active.unwrap());
+    let mut ids = Vec::new();
+    for name in ["second.ts", "third.ts"] {
+        let path = h.fixture.root.join(name);
+        std::fs::write(&path, "").unwrap();
+        h.owner
+            .update(&mut h.v, |v, cx| v.open_document(path.clone(), cx));
+        h.until(|v| {
+            v.documents
+                .active()
+                .is_some_and(|d| d.name() == name && d.buffer.is_some())
+        });
+        ids.push(h.owner.read_with(&h.v, |v, _| v.documents.active.unwrap()));
+    }
+    h.v.update(|w, app| h.owner.update(app, |v, cx| v.switch_document(first, w, cx)));
+    h.frame();
+    h.open();
+    let before = completion::CLOSE_CALLS.with(|count| count.get());
+    let (remains, after_switch, after_sync) = h.v.update(|w, app| {
+        h.owner.update(app, |v, cx| {
+            v.switch_document(ids[0], w, cx);
+            v.replace_text_in_range(None, "a", w, cx);
+            assert!(v.documents.get(ids[0]).unwrap().completion.note.is_some());
+            v.switch_document(ids[1], w, cx);
+            let remains = v.documents.get(ids[0]).unwrap().completion.has_state();
+            let after_switch = completion::CLOSE_CALLS.with(|count| count.get());
+            v.sync_completion(w, cx);
+            (
+                remains || v.documents.get(ids[0]).unwrap().completion.has_state(),
+                after_switch,
+                completion::CLOSE_CALLS.with(|count| count.get()),
+            )
+        })
+    });
+    h.shutdown();
+    eprintln!(
+        "intermediate state={remains}, transition closes={}, sync closes={}",
+        after_switch - before,
+        after_sync - after_switch
+    );
+    assert!(
+        !remains,
+        "leaving an intermediate tab must close its completion state"
+    );
+    assert_eq!(
+        after_switch,
+        before + 2,
+        "each owner closes at its transition"
+    );
+    assert_eq!(
+        after_sync, after_switch,
+        "sync must not close an owner twice"
+    );
+}

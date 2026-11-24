@@ -210,6 +210,9 @@ impl Documents {
     pub(crate) fn prepare_document(&mut self, id: DocumentId) {
         if let Some(doc) = self.get_mut(id) {
             doc.drain_pending_accept(Duration::ZERO);
+            if doc.completion.has_state() {
+                doc.completion.close();
+            }
         }
         if let Some(doc) = self.get_mut(id)
             && let Some(command) = doc.syntax.take_pending(doc.version, Duration::ZERO, true)
