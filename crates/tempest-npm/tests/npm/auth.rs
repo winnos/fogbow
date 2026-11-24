@@ -290,3 +290,47 @@ fn request_carries_only_the_documented_headers() {
         assert_eq!(request.headers.len(), 3 + index);
     }
 }
+
+#[test]
+fn refresh_backoff_after_unauthorized_clears_when_effective_token_changes() {
+    let fixture = configured(REGISTRY, KEY);
+    let manifest = fixture.dependency("pkg", "^1");
+    let (service, fake) = start(
+        &fixture,
+        [Step::Reply(reply(401)), Step::Reply(packument())],
+    );
+    let freshness = || {
+        fixture
+            .hints_with(&service, &manifest)
+            .unwrap()
+            .remove(0)
+            .freshness
+    };
+
+    assert_eq!(freshness(), Freshness::Missing);
+    assert!(matches!(
+        fixture.update(&service).result,
+        Err(FetchError::Unavailable(Reason::Unauthorized))
+    ));
+    let configure = |token: &str, other: &str| {
+        fixture.user_npmrc(&format!(
+            "registry={REGISTRY}\n{KEY}:_authToken={token}\n//other.example.test/:_authToken={other}"
+        ));
+    };
+    configure(&test_secret(), "other-fixture-credential");
+    assert_eq!(freshness(), Freshness::Unavailable(Reason::Unauthorized));
+    assert_eq!(fake.seen.lock().unwrap().len(), 1);
+
+    let replacement = format!("{}-rotated", test_secret());
+    configure(&replacement, "other-fixture-credential");
+    assert_eq!(freshness(), Freshness::Missing);
+    fixture.update(&service).result.unwrap();
+    assert_eq!(freshness(), Freshness::Fresh);
+    let seen = fake.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert!(
+        seen[1]
+            .header("Authorization")
+            .is_some_and(|header| header == format!("Bearer {replacement}"))
+    );
+}

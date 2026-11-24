@@ -1,12 +1,14 @@
 use std::{collections::BTreeMap, fmt, io};
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use ureq::http::Uri;
 
 use crate::{
     HeaderValue, Reason, Request, Response, Transport, TransportError,
     cache::{Cache, CacheEntry},
     npmrc::Npmrc,
+    secret::Secret,
 };
 
 #[derive(Debug)]
@@ -77,6 +79,13 @@ impl Package {
         }
     }
 
+    pub(crate) fn auth_fingerprint(&self, npmrc: &Npmrc) -> Option<[u8; 32]> {
+        let url = self.url().ok()?;
+        let scope = auth_scope(&url);
+        let token = https_token(&url, scope.as_deref(), npmrc)?;
+        Some(Sha256::digest(token.as_str()).into())
+    }
+
     pub(crate) fn fetch(
         &self,
         cache: &Cache,
@@ -117,9 +126,7 @@ impl Package {
                 if let Some(etag) = validator {
                     headers.push(("If-None-Match".into(), HeaderValue::new(etag)));
                 }
-                if url.scheme_str() == Some("https")
-                    && let Some(token) = scope.as_deref().and_then(|scope| npmrc.token(scope))
-                {
+                if let Some(token) = https_token(&url, scope.as_deref(), npmrc) {
                     headers.push(("Authorization".into(), HeaderValue::bearer(token)));
                 }
                 let response = transport
@@ -217,6 +224,13 @@ fn parse_url(url: &str) -> Result<Uri, FetchError> {
         return Err(FetchError::InvalidUrl);
     }
     Ok(uri)
+}
+
+fn https_token<'a>(url: &Uri, scope: Option<&str>, npmrc: &'a Npmrc) -> Option<&'a Secret> {
+    if url.scheme_str() != Some("https") {
+        return None;
+    }
+    npmrc.token(scope?)
 }
 
 fn auth_scope(url: &Uri) -> Option<String> {

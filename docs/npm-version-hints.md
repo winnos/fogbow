@@ -84,3 +84,8 @@ the existing versions. With networking off or a transport failure, cached
 versions of any age are returned as `Offline` with their timestamp. A cache
 miss in those cases is `Missing`. Registry responses such as HTTP 404 or
 401/403 can report `Unavailable`. [Cache implementation](../crates/tempest-npm/src/cache.rs)
+
+A failed refresh can be retried on a later hint request. The delay starts
+at one minute and doubles after each consecutive failure, up to one hour.
+A successful refresh resets the delay. After HTTP 401 or 403, a change in
+the effective bearer token for the registry URL allows an immediate retry.

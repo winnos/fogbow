@@ -253,3 +253,61 @@ fn dropping_the_service_stops_the_workers() {
     drop(service);
     dropped.recv_timeout(WAIT).unwrap();
 }
+
+#[test]
+fn refresh_backoff_expires_and_caps_at_one_hour() {
+    let fixture = Fixture::new();
+    let manifest = fixture.dependency("pkg", "^1");
+    fixture.seed(DEFAULT_REGISTRY, "pkg", &["1.2.3"], &[("latest", "1.2.3")]);
+    let fetched_at = (fixture.options.clock)();
+    fixture.now.fetch_add(3600, Ordering::Relaxed);
+
+    let delays = [60, 120, 240, 480, 960, 1920, 3600, 3600];
+    let (last_step, gate) = Step::blocked(packument());
+    let fake = Arc::new(Fake::new(
+        [Step::Fail(TransportError::Timeout), Step::Reply(reply(404))]
+            .into_iter()
+            .chain((2..delays.len()).map(|_| Step::Fail(TransportError::Timeout)))
+            .chain([last_step]),
+    ));
+    let service = fixture.service_with(true, fake.clone());
+    let freshness = || {
+        fixture
+            .hints_with(&service, &manifest)
+            .unwrap()
+            .remove(0)
+            .freshness
+    };
+
+    assert_eq!(freshness(), Freshness::Stale);
+    for (index, delay) in delays.into_iter().enumerate() {
+        let update = fixture.update(&service);
+        let failed = if index == 1 {
+            assert!(matches!(
+                update.result,
+                Err(FetchError::Unavailable(Reason::NotFound))
+            ));
+            Freshness::Unavailable(Reason::NotFound)
+        } else {
+            assert!(matches!(
+                update.result,
+                Err(FetchError::Transport(TransportError::Timeout))
+            ));
+            Freshness::Offline { fetched_at }
+        };
+        fixture.now.fetch_add(delay - 1, Ordering::Relaxed);
+        assert_eq!(freshness(), failed);
+        assert_eq!(fake.seen.lock().unwrap().len(), index + 1);
+        fixture.now.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(freshness(), Freshness::Stale);
+    }
+
+    gate.entered.recv_timeout(WAIT).unwrap();
+    for _ in 0..4 {
+        assert_eq!(freshness(), Freshness::Stale);
+    }
+    gate.release.send(()).unwrap();
+    fixture.update(&service).result.unwrap();
+    assert_eq!(freshness(), Freshness::Fresh);
+    assert_eq!(fake.seen.lock().unwrap().len(), delays.len() + 1);
+}

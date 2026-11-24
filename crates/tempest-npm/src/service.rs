@@ -8,7 +8,7 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     thread,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use tempest_project::{TrustStore, jsonc::ConfigError};
@@ -228,27 +228,48 @@ impl NpmHints {
         {
             return (entry, Freshness::Fresh);
         }
-        let freshness = match states.get(&package) {
-            Some(Refresh::Failed(Some(reason))) => {
-                return (entry, Freshness::Unavailable(reason.clone()));
+        let backoff = match states.get(&package) {
+            Some(Refresh::Pending) => {
+                let freshness = pending(&entry);
+                return (entry, freshness);
             }
-            Some(Refresh::Failed(None)) => offline(&entry),
-            Some(Refresh::Pending) => pending(&entry),
-            None => {
-                let refresh = Job {
-                    package,
-                    dependency: dependency.to_owned(),
-                    npmrc: Arc::clone(npmrc),
-                    cached: entry.clone(),
-                };
-                states.insert(refresh.package.clone(), Refresh::Pending);
-                if let Err(error) = workers.send.send(refresh) {
-                    states.remove(&error.0.package);
-                    offline(&entry)
+            Some(Refresh::Failed(failure)) => {
+                let auth_changed = failure.reason == Some(Reason::Unauthorized)
+                    && failure.auth != package.auth_fingerprint(npmrc);
+                if auth_changed {
+                    INITIAL_BACKOFF
+                } else if self
+                    .cache
+                    .now()
+                    .duration_since(failure.at)
+                    .unwrap_or_default()
+                    >= failure.backoff
+                {
+                    (failure.backoff * 2).min(MAX_BACKOFF)
                 } else {
-                    pending(&entry)
+                    let freshness = failure.reason.as_ref().map_or_else(
+                        || offline(&entry),
+                        |reason| Freshness::Unavailable(reason.clone()),
+                    );
+                    return (entry, freshness);
                 }
             }
+            None => INITIAL_BACKOFF,
+        };
+
+        let refresh = Job {
+            package,
+            dependency: dependency.to_owned(),
+            npmrc: Arc::clone(npmrc),
+            cached: entry.clone(),
+            backoff,
+        };
+        states.insert(refresh.package.clone(), Refresh::Pending);
+        let freshness = if let Err(error) = workers.send.send(refresh) {
+            states.remove(&error.0.package);
+            offline(&entry)
+        } else {
+            pending(&entry)
         };
         (entry, freshness)
     }
@@ -275,11 +296,22 @@ struct Job {
     dependency: String,
     npmrc: Arc<Npmrc>,
     cached: Option<CacheEntry>,
+    backoff: Duration,
 }
+
+const INITIAL_BACKOFF: Duration = Duration::from_secs(60);
+const MAX_BACKOFF: Duration = Duration::from_secs(3600);
 
 enum Refresh {
     Pending,
-    Failed(Option<Reason>),
+    Failed(Failure),
+}
+
+struct Failure {
+    at: SystemTime,
+    backoff: Duration,
+    reason: Option<Reason>,
+    auth: Option<[u8; 32]>,
 }
 
 struct Workers {
@@ -312,6 +344,7 @@ impl Workers {
                             dependency,
                             npmrc,
                             cached,
+                            backoff,
                         }) = job
                         else {
                             break;
@@ -328,13 +361,25 @@ impl Workers {
                             Ok(()) => {
                                 states.remove(&package);
                             }
-                            Err(FetchError::Unavailable(reason)) => {
-                                states.insert(package, Refresh::Failed(Some(reason.clone())));
-                            }
-                            // Keep the failure visible when the caller handles this update.
-                            // Requeuing here would turn every failed update into another request.
-                            Err(_) => {
-                                states.insert(package, Refresh::Failed(None));
+                            Err(error) => {
+                                let reason = match error {
+                                    FetchError::Unavailable(reason) => Some(reason.clone()),
+                                    _ => None,
+                                };
+                                let auth = if reason == Some(Reason::Unauthorized) {
+                                    package.auth_fingerprint(&npmrc)
+                                } else {
+                                    None
+                                };
+                                states.insert(
+                                    package,
+                                    Refresh::Failed(Failure {
+                                        at: cache.now(),
+                                        backoff,
+                                        reason,
+                                        auth,
+                                    }),
+                                );
                             }
                         }
                         if updates
