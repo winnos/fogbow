@@ -1,0 +1,266 @@
+use std::{
+    collections::BTreeMap,
+    fmt, fs, io,
+    path::{Path, PathBuf},
+};
+
+use crate::{Manifest, ManifestError, PluginId, Source, Version, state};
+
+#[derive(Clone, Debug)]
+pub struct Store {
+    directory: PathBuf,
+    bundled: Option<PathBuf>,
+    engine: Version,
+}
+
+#[derive(Debug)]
+pub enum StoreError {
+    Io(io::Error),
+    UnknownPlugin,
+    BundledNotUninstallable,
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(f),
+            Self::UnknownPlugin => f.write_str("Unknown plugin"),
+            Self::BundledNotUninstallable => f.write_str("Bundled plugins cannot be uninstalled"),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for StoreError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+#[derive(Debug)]
+pub struct Registry {
+    plugins: Vec<Plugin>,
+    errors: Vec<DiscoveryError>,
+}
+
+impl Registry {
+    pub fn plugins(&self) -> &[Plugin] {
+        &self.plugins
+    }
+
+    pub fn get(&self, id: &PluginId) -> Option<&Plugin> {
+        let index = self
+            .plugins
+            .binary_search_by(|plugin| plugin.manifest.id.cmp(id))
+            .ok()?;
+        Some(&self.plugins[index])
+    }
+
+    pub fn errors(&self) -> &[DiscoveryError] {
+        &self.errors
+    }
+}
+
+#[derive(Debug)]
+pub struct Plugin {
+    pub manifest: Manifest,
+    pub source: Source,
+    pub root: PathBuf,
+    pub enablement: Enablement,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Enablement {
+    Enabled,
+    Disabled,
+    CrashDisabled,
+}
+
+#[derive(Debug)]
+pub struct DiscoveryError {
+    pub source: Source,
+    pub directory: PathBuf,
+    pub errors: Vec<ManifestError>,
+}
+
+impl Store {
+    /// `app_support` is the per-user directory. State lives under `<app_support>/plugins`.
+    pub fn new(app_support: impl AsRef<Path>, bundled: Option<PathBuf>, engine: Version) -> Self {
+        Self {
+            directory: app_support.as_ref().join("plugins"),
+            bundled,
+            engine,
+        }
+    }
+
+    pub fn plugins_dir(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn engine(&self) -> &Version {
+        &self.engine
+    }
+
+    pub fn discover(&self) -> Registry {
+        self.sweep_staging();
+        let mut registry = self.scan();
+        // Read state after the directories so a newly published plugin uses the latest state.
+        let state = state::State::load(&self.directory);
+        for plugin in &mut registry.plugins {
+            let Some(entry) = state.plugins.get(plugin.manifest.id.as_str()) else {
+                continue;
+            };
+            plugin.enablement =
+                if entry.crash_disabled.as_deref() == Some(plugin.manifest.version.as_str()) {
+                    Enablement::CrashDisabled
+                } else {
+                    match entry.enabled {
+                        Some(true) => Enablement::Enabled,
+                        Some(false) => Enablement::Disabled,
+                        None => plugin.enablement,
+                    }
+                };
+        }
+        registry
+    }
+
+    pub fn enable(&self, id: &PluginId) -> Result<(), StoreError> {
+        self.set_enabled(id, true)
+    }
+
+    pub fn disable(&self, id: &PluginId) -> Result<(), StoreError> {
+        self.set_enabled(id, false)
+    }
+
+    /// The caller must stop a running plugin before uninstalling it.
+    pub fn uninstall(&self, id: &PluginId) -> Result<(), StoreError> {
+        let _lock = state::lock(&self.directory)?;
+        let registry = self.scan();
+        let plugin = registry.get(id).ok_or(StoreError::UnknownPlugin)?;
+        if plugin.source == Source::Bundled {
+            return Err(StoreError::BundledNotUninstallable);
+        }
+
+        let staging = self.directory.join(".staging");
+        fs::create_dir_all(&staging)?;
+        if !staging.symlink_metadata()?.is_dir() {
+            return Err(io::Error::other("Plugin staging must be a directory").into());
+        }
+        let removed = tempfile::tempdir_in(staging)?;
+        let mut state = state::State::load(&self.directory);
+        state.plugins.remove(id.as_str());
+        // Publish first so an interrupted uninstall leaves a disabled plugin.
+        state.write(&self.directory)?;
+        fs::rename(&plugin.root, removed.path().join(id.as_str()))?;
+        removed.close()?;
+        Ok(())
+    }
+
+    fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), StoreError> {
+        let _lock = state::lock(&self.directory)?;
+        if self.scan().get(id).is_none() {
+            return Err(StoreError::UnknownPlugin);
+        }
+        let mut state = state::State::load(&self.directory);
+        let entry = state.plugins.entry(id.as_str().to_owned()).or_default();
+        entry.enabled = Some(enabled);
+        entry.crash_disabled = None;
+        Ok(state.write(&self.directory)?)
+    }
+
+    fn scan(&self) -> Registry {
+        let installed = self.directory.join("installed");
+        let sources = [
+            (Source::Bundled, self.bundled.as_deref()),
+            (Source::User, Some(installed.as_path())),
+        ];
+        let mut plugins = BTreeMap::new();
+        let mut errors = Vec::new();
+        for (source, directory) in sources {
+            let Some(directory) = directory else {
+                continue;
+            };
+            for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
+                let root = entry.path();
+                let name = entry.file_name();
+                if name.as_encoded_bytes().starts_with(b".") || !root.is_dir() {
+                    continue;
+                }
+                match Manifest::load(&root, source, &self.engine).and_then(|manifest| {
+                    let mut errors = Vec::new();
+                    if name != manifest.id.as_str() {
+                        errors.push(ManifestError::IdMismatch);
+                    }
+                    if plugins.contains_key(&manifest.id) {
+                        errors.push(ManifestError::DuplicateId);
+                    }
+                    if errors.is_empty() {
+                        Ok(manifest)
+                    } else {
+                        Err(errors)
+                    }
+                }) {
+                    Ok(manifest) => {
+                        plugins.insert(
+                            manifest.id.clone(),
+                            Plugin {
+                                manifest,
+                                source,
+                                root,
+                                enablement: match source {
+                                    Source::Bundled => Enablement::Enabled,
+                                    Source::User => Enablement::Disabled,
+                                },
+                            },
+                        );
+                    }
+                    Err(mut rejected) => {
+                        // Reserved user manifests cannot return their parsed id.
+                        if rejected.contains(&ManifestError::ReservedId)
+                            && name
+                                .to_str()
+                                .and_then(PluginId::parse)
+                                .is_some_and(|id| plugins.contains_key(&id))
+                        {
+                            rejected.push(ManifestError::DuplicateId);
+                        }
+                        errors.push(DiscoveryError {
+                            source,
+                            directory: root,
+                            errors: rejected,
+                        });
+                    }
+                }
+            }
+        }
+        Registry {
+            plugins: plugins.into_values().collect(),
+            errors,
+        }
+    }
+
+    fn sweep_staging(&self) {
+        let staging = self.directory.join(".staging");
+        if !staging.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            return;
+        }
+        let Some(_lock) = state::try_lock(&self.directory) else {
+            return;
+        };
+        for entry in fs::read_dir(staging).into_iter().flatten().flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let _ = fs::remove_dir_all(entry.path());
+            } else {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}

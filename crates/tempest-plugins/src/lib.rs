@@ -2,6 +2,8 @@
 
 mod id;
 mod manifest;
+mod state;
+mod store;
 mod version;
 
 pub use id::PluginId;
@@ -9,4 +11,5 @@ pub use manifest::{
     Capability, Command, Contributes, ContributionKind, Grammar, LanguageServer, MANIFEST_FILE,
     Main, Manifest, ManifestError, Source, Theme,
 };
+pub use store::{DiscoveryError, Enablement, Plugin, Registry, Store, StoreError};
 pub use version::Version;
