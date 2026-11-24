@@ -35,7 +35,11 @@ impl CliEnv {
             .map_err(|_| DockerError::Untrusted)?;
         self.check_trust(&cwd)?;
         let program = find_executable(tool, &self.path).ok_or(DockerError::CliNotFound)?;
-        Ok(Spec {
+        Ok(self.spec(program, cwd, args))
+    }
+
+    pub(crate) fn spec(&self, program: PathBuf, cwd: PathBuf, args: Vec<OsString>) -> Spec {
+        Spec {
             program,
             args,
             cwd,
@@ -55,7 +59,7 @@ impl CliEnv {
             ]
             .map(OsString::from)
             .into(),
-        })
+        }
     }
 
     pub(crate) fn check_trust(&self, cwd: &Path) -> Result<(), DockerError> {

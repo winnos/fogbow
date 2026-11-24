@@ -9,6 +9,9 @@ mod connection;
 #[path = "docker/context.rs"]
 mod context;
 
+#[path = "docker/exec.rs"]
+mod exec;
+
 #[path = "docker/lifecycle.rs"]
 mod lifecycle;
 

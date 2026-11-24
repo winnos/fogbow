@@ -177,8 +177,12 @@ impl Children {
     }
 
     pub fn assert_pid_gone(&self, pid: libc::pid_t) {
+        self.assert_pid_gone_within(pid, Duration::from_secs(2));
+    }
+
+    pub fn assert_pid_gone_within(&self, pid: libc::pid_t, timeout: Duration) {
         if !self.checked.borrow().contains(&pid) {
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + timeout;
             while !gone(pid) || !gone(-pid) {
                 assert!(
                     Instant::now() < deadline,
