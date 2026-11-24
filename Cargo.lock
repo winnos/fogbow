@@ -6486,6 +6486,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-scaffold"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
+]
+
+[[package]]
 name = "tempest-syntax"
 version = "0.1.0"
 dependencies = [

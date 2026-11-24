@@ -161,7 +161,7 @@ terminal, debugger, plugins or packaging/updater.
 
 ## Workspace and licences
 
-Twenty-one crates separate the application, UI, text, syntax, language-server,
+Twenty-two crates separate the application, UI, text, syntax, language-server,
 project, formatting and backend service layers. UI state remains toolkit-free.
 Only `tempest` and `tempest-ui` depend on GPUI. `tempest-lsp` depends on neither
 UI nor syntax. The commands in [AGENTS.md](AGENTS.md) check build/tests,
@@ -196,6 +196,7 @@ and coverage to `tempest-test`. [Git core](docs/git-core.md) · [Test-runner cor
 Post-M6 adds Karma and Cypress to `tempest-test`. [Test-runner core](docs/test-runner.md)
 
 - `tempest-frameworks` resolves which framework applies to a file. [Framework mapping](docs/framework-mapping.md)
+- `tempest-scaffold` generates new projects from official templates. [Project scaffold](docs/project-scaffold.md)
 
 Major dependencies include GPUI/gpui-component (Apache-2.0), Ropey (MIT),
 tree-sitter and its JS/TS/JSON grammars (MIT), Tokio (MIT), ureq
