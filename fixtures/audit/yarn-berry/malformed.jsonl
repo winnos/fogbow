@@ -1,0 +1,2 @@
+{"value":"direct","children":{"ID":501,"Issue":"Example issue in direct","URL":"https://example.invalid/advisories/501","Severity":"high","Vulnerable Versions":"<2.0.0","Tree Versions":["1.0.0"],"Dependents":["app@workspace:packages/app"]}}
+{"value":"broken","children":
