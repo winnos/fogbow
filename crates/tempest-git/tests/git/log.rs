@@ -316,3 +316,31 @@ fn every_parent_edge_lands_on_its_parent_across_octopus_criss_cross_and_long_edg
         );
     }
 }
+
+#[test]
+fn two_branches_merged_with_the_same_commit_keep_both_paths_to_it() {
+    let f = Fixture::new();
+    commit(&f, "root", "root", 1);
+    f.git(&["branch", "side"]);
+    f.git(&["branch", "shared"]);
+    commit_on(&f, "shared", "x", 2);
+    commit_on(&f, "main", "a", 3);
+    commit_on(&f, "side", "b", 4);
+    merge_into(&f, "main", "main takes x", &["shared"]);
+    merge_into(&f, "side", "side takes x", &["shared"]);
+
+    let rows = page(&f, LogRefs::All, 20).rows;
+    let x = rows.iter().find(|row| row.commit.subject == "x").unwrap();
+    for (index, row) in rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.commit.parents.len() == 2)
+    {
+        let edge = row
+            .edges
+            .iter()
+            .find(|edge| edge.kind == EdgeKind::MergeParent)
+            .unwrap();
+        assert_eq!(landing(&rows, index, edge.to), Some(x.commit.oid.as_str()));
+    }
+}

@@ -22,7 +22,7 @@ pub(crate) struct Lanes {
 pub(crate) struct Placed {
     pub lane: u16,
     pub width: u16,
-    parents: Vec<(usize, EdgeKind)>,
+    parents: Vec<(usize, EdgeKind, bool)>,
 }
 
 impl Lanes {
@@ -38,11 +38,12 @@ impl Lanes {
         let mut parent_slots = Vec::with_capacity(parents.len());
         if let Some((first, rest)) = parents.split_first() {
             self.reserve(lane, first);
-            parent_slots.push((lane, EdgeKind::FirstParent));
+            parent_slots.push((lane, EdgeKind::FirstParent, false));
             for parent in rest {
-                let slot = self.waiting_for(parent).unwrap_or_else(|| self.free());
+                let waiting = self.waiting_for(parent);
+                let slot = waiting.unwrap_or_else(|| self.free());
                 self.reserve(slot, parent);
-                parent_slots.push((slot, EdgeKind::MergeParent));
+                parent_slots.push((slot, EdgeKind::MergeParent, waiting.is_some()));
             }
         }
 
@@ -61,23 +62,33 @@ impl Lanes {
 
     pub(crate) fn edges_to(&self, placed: &Placed, next: Option<&str>) -> Vec<Edge> {
         let target = next.and_then(|oid| self.waiting_for(oid));
-        self.slots
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, oid)| {
-                let oid = oid.as_deref()?;
-                let to = if next == Some(oid) {
-                    target.unwrap_or(slot)
-                } else {
-                    slot
-                } as u16;
-                let parent = placed.parents.iter().find(|(index, _)| *index == slot);
-                let (from, kind) = parent
-                    .map(|(_, kind)| (placed.lane, *kind))
-                    .unwrap_or((slot as u16, EdgeKind::Through));
-                Some(Edge { from, to, kind })
-            })
-            .collect()
+        let mut edges = Vec::new();
+        for (slot, oid) in self.slots.iter().enumerate() {
+            let Some(oid) = oid.as_deref() else {
+                continue;
+            };
+            let to = if next == Some(oid) {
+                target.unwrap_or(slot)
+            } else {
+                slot
+            } as u16;
+            let parent = placed.parents.iter().find(|(index, _, _)| *index == slot);
+            if let Some(&(_, kind, _)) = parent {
+                edges.push(Edge {
+                    from: placed.lane,
+                    to,
+                    kind,
+                });
+            }
+            if parent.is_none_or(|&(_, _, reused)| reused) {
+                edges.push(Edge {
+                    from: slot as u16,
+                    to,
+                    kind: EdgeKind::Through,
+                });
+            }
+        }
+        edges
     }
 
     fn waiting_for(&self, oid: &str) -> Option<usize> {
@@ -181,6 +192,7 @@ mod tests {
                 3,
                 vec![
                     edge(1, 0, MergeParent),
+                    edge(0, 0, Through),
                     edge(1, 1, FirstParent),
                     edge(2, 2, Through)
                 ]
