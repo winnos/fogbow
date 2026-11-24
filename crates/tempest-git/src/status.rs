@@ -1,4 +1,7 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use crate::{GitError, Repository, invoke::Mode, path_from_bytes};
 
@@ -59,6 +62,10 @@ pub struct Status {
 impl Repository {
     /// Report HEAD and changes in the opened project, with worktree-relative paths.
     pub fn status(&self) -> Result<Status, GitError> {
+        self.status_for(self.project_pathspec())
+    }
+
+    pub(crate) fn status_for(&self, path: Option<&Path>) -> Result<Status, GitError> {
         let mut args = [
             "status",
             "--porcelain=v2",
@@ -68,7 +75,7 @@ impl Repository {
         ]
         .map(OsString::from)
         .to_vec();
-        if let Some(path) = self.project_pathspec() {
+        if let Some(path) = path {
             args.extend(["--".into(), path.as_os_str().to_owned()]);
         }
         parse(&self.git.invoke(&args, &[], Mode::Read, None)?)

@@ -22,6 +22,8 @@ mod open;
 mod stage_file;
 #[path = "git/stage_hunk.rs"]
 mod stage_hunk;
+#[path = "git/stash.rs"]
+mod stash;
 #[path = "git/status.rs"]
 mod status;
 mod support;

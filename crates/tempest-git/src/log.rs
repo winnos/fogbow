@@ -164,7 +164,7 @@ impl Repository {
         Ok(starts)
     }
 
-    fn resolve_commit(&self, name: &str) -> Result<Option<String>, GitError> {
+    pub(crate) fn resolve_commit(&self, name: &str) -> Result<Option<String>, GitError> {
         let revision = format!("{name}^{{commit}}");
         let args = [
             "rev-parse",

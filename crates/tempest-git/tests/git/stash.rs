@@ -1,0 +1,149 @@
+use std::{fs, path::PathBuf};
+
+use tempest_git::{ApplyOutcome, GitError, Repository, Stash};
+
+use crate::support::Fixture;
+
+fn repository() -> (Fixture, Repository) {
+    let f = Fixture::new();
+    fs::write(f.root.join("file"), "base\n").unwrap();
+    f.commit_all("base");
+    let repo = f.open(&f.root);
+    (f, repo)
+}
+
+fn save(f: &Fixture, repo: &Repository, value: &str) -> Stash {
+    fs::write(f.root.join("file"), value).unwrap();
+    repo.stash_save(value, false).unwrap().unwrap()
+}
+
+#[test]
+fn stash_save_list_and_apply_round_trip() {
+    let (f, repo) = repository();
+    assert!(repo.stash_list().unwrap().is_empty());
+    let base = repo.status().unwrap().head.oid.unwrap();
+    let stash = save(&f, &repo, "stash message: with a colon");
+    assert_eq!(stash.branch.as_deref(), Some("main"));
+    assert_eq!(stash.message, "stash message: with a colon");
+    assert_eq!(stash.index, 0);
+    assert_eq!(stash.base, base);
+    assert!(stash.time > 0);
+    assert!(!stash.has_untracked);
+    assert_eq!(repo.stash_list().unwrap(), [stash.clone()]);
+    assert_eq!(fs::read(f.root.join("file")).unwrap(), b"base\n");
+    assert_eq!(repo.stash_apply(&stash.oid).unwrap(), ApplyOutcome::Clean);
+    assert_eq!(
+        fs::read_to_string(f.root.join("file")).unwrap(),
+        stash.message
+    );
+    assert_eq!(repo.stash_list().unwrap(), [stash]);
+}
+
+#[test]
+fn stash_clean_save_is_empty_and_an_empty_message_uses_git_wip() {
+    let (f, repo) = repository();
+    assert_eq!(repo.stash_save("clean", true).unwrap(), None);
+    fs::write(f.root.join("file"), "edit").unwrap();
+    let stash = repo.stash_save("", false).unwrap().unwrap();
+    assert_eq!(stash.branch.as_deref(), Some("main"));
+    assert!(stash.message.ends_with(" base"));
+    assert_eq!(repo.stash_save("clean again", false).unwrap(), None);
+    assert_eq!(repo.stash_list().unwrap(), [stash]);
+}
+
+#[test]
+fn stash_include_untracked_keeps_ignored_files_in_the_same_directory() {
+    let (f, repo) = repository();
+    fs::write(f.root.join(".gitignore"), "*.ignored\n").unwrap();
+    f.commit_all("ignore");
+    let directory = f.root.join("scratch");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("draft"), "draft").unwrap();
+    fs::write(directory.join("keep.ignored"), "keep").unwrap();
+    let stash = repo.stash_save("draft", true).unwrap().unwrap();
+    assert!(stash.has_untracked);
+    assert!(!directory.join("draft").exists());
+    assert_eq!(fs::read(directory.join("keep.ignored")).unwrap(), b"keep");
+    assert_eq!(repo.stash_apply(&stash.oid).unwrap(), ApplyOutcome::Clean);
+    assert_eq!(fs::read(directory.join("draft")).unwrap(), b"draft");
+    assert_eq!(fs::read(directory.join("keep.ignored")).unwrap(), b"keep");
+}
+
+#[test]
+fn stash_is_repository_wide_from_an_opened_subfolder() {
+    let (f, _) = repository();
+    let package = f.root.join("package");
+    fs::create_dir(&package).unwrap();
+    fs::write(package.join("package.json"), "{}\n").unwrap();
+    f.commit_all("add the project manifest");
+    let repo = f.open(&package);
+    let outside = f.root.join("untracked-outside");
+    fs::write(&outside, "outside").unwrap();
+    let stash = repo.stash_save("repository-wide", true).unwrap().unwrap();
+    assert!(!outside.exists());
+    assert_eq!(repo.stash_apply(&stash.oid).unwrap(), ApplyOutcome::Clean);
+    assert_eq!(fs::read(outside).unwrap(), b"outside");
+}
+
+#[test]
+fn stash_apply_uses_the_commit_id_after_new_entries_shift_the_stack() {
+    let (f, repo) = repository();
+    save(&f, &repo, "first");
+    let target = save(&f, &repo, "second");
+    save(&f, &repo, "third");
+    assert_eq!(repo.stash_list().unwrap()[1].oid, target.oid);
+    assert_eq!(repo.stash_apply(&target.oid).unwrap(), ApplyOutcome::Clean);
+    assert_eq!(fs::read(f.root.join("file")).unwrap(), b"second");
+    assert_eq!(repo.stash_list().unwrap().len(), 3);
+}
+
+#[test]
+fn stash_apply_reports_and_keeps_a_conflict_outside_the_opened_folder() {
+    let (f, repo) = repository();
+    let stash = save(&f, &repo, "stashed");
+    let package = f.root.join("package");
+    fs::create_dir(&package).unwrap();
+    fs::write(f.root.join("file"), "committed difference\n").unwrap();
+    f.commit_all("other");
+    let subfolder = f.open(&package);
+    assert_eq!(
+        subfolder.stash_apply(&stash.oid).unwrap(),
+        ApplyOutcome::Conflicted(vec![PathBuf::from("file")])
+    );
+    assert_eq!(subfolder.stash_list().unwrap(), [stash]);
+}
+
+#[test]
+fn stash_apply_returns_git_stderr_for_dirty_overlapping_changes() {
+    let (f, repo) = repository();
+    let stash = save(&f, &repo, "stashed");
+    fs::write(f.root.join("file"), "dirty\n").unwrap();
+    let error = repo.stash_apply(&stash.oid).unwrap_err();
+    assert!(
+        matches!(error, GitError::Failed { code: Some(_), stderr } if stderr.contains("overwritten"))
+    );
+    assert_eq!(fs::read(f.root.join("file")).unwrap(), b"dirty\n");
+    assert_eq!(repo.stash_list().unwrap(), [stash]);
+}
+
+#[test]
+fn stash_apply_rejects_an_object_that_is_not_a_stash() {
+    let (f, repo) = repository();
+    let head = repo.status().unwrap().head.oid.unwrap();
+    for invalid in [head.as_str(), "--index"] {
+        assert!(matches!(
+            repo.stash_apply(invalid),
+            Err(GitError::Failed { code: None, .. })
+        ));
+    }
+    assert_eq!(fs::read(f.root.join("file")).unwrap(), b"base\n");
+}
+
+#[test]
+fn stash_saved_on_detached_head_has_no_branch() {
+    let (f, repo) = repository();
+    f.git(&["switch", "--detach"]);
+    let stash = save(&f, &repo, "detached");
+    assert_eq!(stash.branch, None);
+    assert_eq!(stash.message, "detached");
+}

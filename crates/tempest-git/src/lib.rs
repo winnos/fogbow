@@ -12,6 +12,7 @@ mod invoke;
 mod log;
 mod repo;
 mod stage;
+mod stash;
 mod status;
 
 #[cfg(test)]
@@ -33,6 +34,7 @@ pub use graph::{Edge, EdgeKind};
 pub use history::{PathChange, PathHistoryEntry, RangeHistory, RangeHistoryEntry};
 pub use log::{CommitSummary, GraphRow, LogCursor, LogPage, LogQuery, LogRefs};
 pub use repo::Repository;
+pub use stash::{ApplyOutcome, Stash};
 pub use status::{Change, ConflictKind, Entry, Head, Status};
 use tempest_process::ProcessError;
 
