@@ -103,6 +103,11 @@ fn decode_segment(raw: &str) -> Result<std::borrow::Cow<'_, str>, Refusal> {
 
 fn checked_path(root: &Path, path: &Path) -> Result<PathBuf, Refusal> {
     let path = path.canonicalize().map_err(|_| Refusal::NotFound)?;
+    check_containment(root, &path)?;
+    Ok(path)
+}
+
+pub(crate) fn check_containment(root: &Path, path: &Path) -> Result<(), Refusal> {
     let relative = path.strip_prefix(root).map_err(|_| Refusal::NotFound)?;
     if relative
         .components()
@@ -110,7 +115,7 @@ fn checked_path(root: &Path, path: &Path) -> Result<PathBuf, Refusal> {
     {
         return Err(Refusal::NotFound);
     }
-    Ok(path)
+    Ok(())
 }
 
 #[cfg(test)]

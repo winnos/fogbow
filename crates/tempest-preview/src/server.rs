@@ -285,7 +285,7 @@ async fn handle(
             .header(header::CACHE_CONTROL, "no-store")
             .body(full(Bytes::new()))
             .unwrap(),
-        Ok(Target::File { path, mime }) => match open_file(&path) {
+        Ok(Target::File { path, mime }) => match open_file(&root, &path) {
             Ok((file, length)) => file_response(file, length, mime, head)
                 .unwrap_or_else(|_| empty(StatusCode::NOT_FOUND)),
             Err(_) => empty(StatusCode::NOT_FOUND),
@@ -300,13 +300,89 @@ async fn handle(
     }
 }
 
-fn open_file(path: &Path) -> io::Result<(File, u64)> {
-    let file = File::open(path)?;
+fn open_file(root: &Path, path: &Path) -> io::Result<(File, u64)> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        // A path can become a FIFO before open. Get the handle without waiting for a writer.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let length = validate_open_file(root, &file)?;
+    Ok((file, length))
+}
+
+fn validate_open_file(root: &Path, file: &File) -> io::Result<u64> {
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    Ok((file, metadata.len()))
+    route::check_containment(root, &opened_path(file)?).map_err(|_| io::ErrorKind::NotFound)?;
+    Ok(metadata.len())
+}
+
+#[cfg(target_os = "macos")]
+fn opened_path(file: &File) -> io::Result<PathBuf> {
+    use std::{
+        ffi::{CStr, OsStr},
+        os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    };
+
+    let mut path = [0u8; libc::MAXPATHLEN as usize];
+    // F_GETPATH writes a NUL-terminated path into a buffer of at least MAXPATHLEN bytes.
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, path.as_mut_ptr()) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let path = CStr::from_bytes_until_nul(&path).map_err(io::Error::other)?;
+    Ok(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+}
+
+#[cfg(target_os = "linux")]
+fn opened_path(file: &File) -> io::Result<PathBuf> {
+    use std::os::fd::AsRawFd;
+
+    std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(windows)]
+fn opened_path(file: &File) -> io::Result<PathBuf> {
+    use std::{
+        ffi::OsString,
+        os::windows::{
+            ffi::OsStringExt,
+            io::{AsRawHandle, RawHandle},
+        },
+    };
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        #[link_name = "GetFinalPathNameByHandleW"]
+        fn get_final_path(handle: RawHandle, path: *mut u16, capacity: u32, flags: u32) -> u32;
+    }
+
+    // The default flags request a normalized DOS path, in the form used by canonicalize.
+    let handle = file.as_raw_handle();
+    let capacity = unsafe { get_final_path(handle, std::ptr::null_mut(), 0, 0) };
+    if capacity == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut path = vec![0; capacity as usize];
+    let length = unsafe { get_final_path(handle, path.as_mut_ptr(), capacity, 0) };
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length >= capacity {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(PathBuf::from(OsString::from_wide(&path[..length as usize])))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn opened_path(_file: &File) -> io::Result<PathBuf> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 fn file_response(
@@ -386,6 +462,17 @@ fn empty(status: StatusCode) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[test]
+    fn rejects_an_open_handle_outside_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let root_path = root.path().canonicalize().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+
+        let error = validate_open_file(&root_path, outside.as_file()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn streams_non_html_response_in_fixed_size_frames() {

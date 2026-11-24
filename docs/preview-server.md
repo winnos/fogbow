@@ -23,7 +23,7 @@ The server checks the host, origin and fetch metadata before dispatching the met
 | A target outside origin form, invalid percent encoding or invalid decoded UTF-8 | 400. |
 | A decoded segment that is empty, equals `.` or `..`, or contains a slash, backslash or NUL | 400. Windows also rejects colons within segments. The root slash and a single trailing slash are valid delimiters. |
 | A segment that starts with `.` | 404. The check also applies to the canonical path underneath the served root. |
-| A path that is missing, unreadable, escapes the canonical root or resolves to an unsupported file type | 404. Symlinks to visible files within the root are allowed. |
+| A path that is missing, unreadable, escapes the canonical root or resolves to an unsupported file type | 404. Symlinks to visible files within the root are allowed. The server checks the opened handle's path and file type before serving from it. |
 | A directory without a trailing slash | 302 with `Cache-Control: no-store`. `Location` is a root-relative URL built by re-encoding each segment, appending a slash and preserving the original query string. |
 | A directory with a trailing slash | Serve its eligible `index.html`, or 404 if it has none. |
 | A regular file | 200. HEAD carries the GET headers and omits the body. |

@@ -14,6 +14,7 @@ http-body-util = { workspace = true, features = ["channel"] }
 hyper-util.workspace = true
 bytes.workspace = true
 futures-util = { version = "=0.3.34", default-features = false }
+libc.workspace = true
 percent-encoding.workspace = true
 url.workspace = true
 sha2.workspace = true
@@ -21,4 +22,3 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-libc.workspace = true
