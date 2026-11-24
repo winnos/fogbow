@@ -51,10 +51,14 @@ impl Live {
         };
         let host = env::var("DOCKER_HOST").ok();
         let context = env::var("DOCKER_CONTEXT").ok();
+        let tls_verify = env::var_os("DOCKER_TLS_VERIFY");
+        let cert_path = env::var_os("DOCKER_CERT_PATH").map(PathBuf::from);
         let runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
         let discovery = DiscoveryEnv {
             docker_host: host.as_deref(),
             docker_context: context.as_deref(),
+            docker_tls_verify: tls_verify.as_deref(),
+            docker_cert_path: cert_path.as_deref(),
             xdg_runtime_dir: runtime.as_deref(),
             ..DiscoveryEnv::new(&home)
         };

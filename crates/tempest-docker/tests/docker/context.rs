@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::net::UnixListener;
 
@@ -207,4 +208,51 @@ fn refuses_push_credentials_for_a_resolved_plain_remote_tcp_context() {
     assert_eq!(engine.requests()[0].path, "/_ping");
     assert_eq!(cli.children.pids().len(), 1);
     cli.children.assert_gone();
+}
+
+#[test]
+fn discovers_a_verified_tcp_host_using_the_docker_tls_environment() {
+    let cli = Cli::new(false);
+    let custom_certs = cli.path().join("custom-certs");
+    let (server, files) = mutual_tls(&custom_certs);
+    let engine = Engine::tcp(Some(server), |_| Response::new(body("OK")));
+    let Endpoint::Tcp { port, .. } = engine.endpoint() else {
+        unreachable!()
+    };
+    let host = format!("tcp://127.0.0.1:{port}");
+    let env = cli.env();
+    let mut discovery = DiscoveryEnv {
+        docker_host: Some(&host),
+        docker_tls_verify: Some(OsStr::new("0")),
+        docker_cert_path: Some(&custom_certs),
+        ..DiscoveryEnv::new(cli.path())
+    };
+    let endpoint = default_endpoint(&discovery, &env).unwrap();
+    assert_eq!(
+        endpoint,
+        Endpoint::Tcp {
+            host: "127.0.0.1".into(),
+            port,
+            tls: Some(files),
+        }
+    );
+    Docker::connect(&endpoint, &env).unwrap();
+
+    for path in [None, Some(std::path::Path::new(""))] {
+        discovery.docker_cert_path = path;
+        assert!(
+            matches!(default_endpoint(&discovery, &env), Some(Endpoint::Tcp { tls: Some(files), .. })
+            if files.ca == env.config_dir.join("ca.pem")
+                && files.cert == env.config_dir.join("cert.pem")
+                && files.key == env.config_dir.join("key.pem"))
+        );
+    }
+    discovery.docker_cert_path = Some(&custom_certs);
+    for verify in [None, Some(OsStr::new(""))] {
+        discovery.docker_tls_verify = verify;
+        assert_eq!(
+            default_endpoint(&discovery, &env),
+            Some(Endpoint::parse(&host).unwrap())
+        );
+    }
 }

@@ -41,6 +41,20 @@ pub fn default_endpoint(discovery: &DiscoveryEnv<'_>, env: &DockerEnv<'_>) -> Op
     discovery
         .docker_host
         .and_then(|host| Endpoint::parse(host).ok())
+        .map(|mut endpoint| {
+            if let Endpoint::Tcp { tls, .. } = &mut endpoint
+                && discovery
+                    .docker_tls_verify
+                    .is_some_and(|value| !value.is_empty())
+            {
+                let directory = discovery
+                    .docker_cert_path
+                    .filter(|path| !path.as_os_str().is_empty())
+                    .unwrap_or(env.config_dir);
+                *tls = Some(TlsFiles::in_directory(directory));
+            }
+            endpoint
+        })
         .or_else(|| {
             discovery
                 .docker_context
@@ -79,12 +93,7 @@ pub(crate) fn resolve_context(name: &str, cli: &CliEnv) -> Result<Endpoint, Dock
                 ))
             };
         }
-        let directory = context.storage.tls_path.join("docker");
-        let files = TlsFiles {
-            ca: directory.join("ca.pem"),
-            cert: directory.join("cert.pem"),
-            key: directory.join("key.pem"),
-        };
+        let files = TlsFiles::in_directory(&context.storage.tls_path.join("docker"));
         if !context.tls_material.docker.is_empty()
             || [&files.ca, &files.cert, &files.key]
                 .iter()

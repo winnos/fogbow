@@ -28,7 +28,7 @@ Reconnect with the named context to pick up changes to its endpoint or TLS paths
 
 An endpoint must answer the unversioned `GET /_ping` with status 200 and an `API-Version` header. The client uses the lower of the daemon version and 1.47 for subsequent paths. A version below 1.41 returns `DockerError::UnsupportedApiVersion`. Ordinary calls have a ten-second deadline from submission. Buffered calls reuse an available keep-alive connection or open a separate connection if another call is using it. A connection closed before dispatch gets one re-dial. The client never replays a request after dispatch. [Docker Engine API v1.47](https://docs.docker.com/reference/api/engine/version/v1.47/)
 
-Pass environment values to `DiscoveryEnv`. `default_endpoint` chooses a valid `DOCKER_HOST`, then a valid `DOCKER_CONTEXT`, then the CLI's active context, then the first existing socket. Trust or CLI lookup failure skips the active-context probe. `contexts` lists the CLI's named contexts and returns `ContextSummary` entries. The UI owns saving user-added connections.
+Pass environment values to `DiscoveryEnv`. `default_endpoint` chooses a valid `DOCKER_HOST`, then a valid `DOCKER_CONTEXT`, then the CLI's active context, then the first existing socket. For a TCP `DOCKER_HOST`, a non-empty `DOCKER_TLS_VERIFY` enables verified TLS. The client reads `ca.pem`, `cert.pem` and `key.pem` from `DOCKER_CERT_PATH` or the supplied Docker config directory. Trust or CLI lookup failure skips the active-context probe. `contexts` lists the CLI's named contexts and returns `ContextSummary` entries. The UI owns saving user-added connections.
 
 `existing_sockets` probes these locations in order.
 

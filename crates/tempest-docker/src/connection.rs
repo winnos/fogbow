@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 
@@ -26,6 +27,16 @@ pub struct TlsFiles {
     pub ca: PathBuf,
     pub cert: PathBuf,
     pub key: PathBuf,
+}
+
+impl TlsFiles {
+    pub(crate) fn in_directory(directory: &Path) -> Self {
+        Self {
+            ca: directory.join("ca.pem"),
+            cert: directory.join("cert.pem"),
+            key: directory.join("key.pem"),
+        }
+    }
 }
 
 impl Endpoint {
@@ -114,6 +125,8 @@ fn valid_name(name: &str, punctuation: &[u8]) -> bool {
 pub struct DiscoveryEnv<'a> {
     pub docker_host: Option<&'a str>,
     pub docker_context: Option<&'a str>,
+    pub docker_tls_verify: Option<&'a OsStr>,
+    pub docker_cert_path: Option<&'a Path>,
     pub home: &'a Path,
     pub xdg_runtime_dir: Option<&'a Path>,
     pub system_socket: &'a Path,
@@ -124,6 +137,8 @@ impl<'a> DiscoveryEnv<'a> {
         Self {
             docker_host: None,
             docker_context: None,
+            docker_tls_verify: None,
+            docker_cert_path: None,
             home,
             xdg_runtime_dir: None,
             system_socket: Path::new("/var/run/docker.sock"),
