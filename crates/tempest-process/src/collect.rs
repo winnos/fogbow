@@ -1,9 +1,12 @@
 #[cfg(target_os = "macos")]
-use std::os::fd::OwnedFd;
+use crate::{PipedChild, SpawnStdin, spawn_clean};
+#[cfg(not(unix))]
+use std::process::Child;
+#[cfg(not(target_os = "macos"))]
+use std::process::Stdio;
 use std::{
     io,
     io::{Read, Write},
-    process::{Child, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -49,30 +52,44 @@ pub fn collect(
     termination: Termination,
 ) -> Result<Collected, ProcessError> {
     let started = Instant::now();
-    let mut command = spec.command();
-    #[cfg(not(target_os = "macos"))]
-    command.stdin(Stdio::piped());
-    #[cfg(target_os = "macos")]
-    let (input, child_stdin) = UnixStream::pair().map_err(ProcessError::Io)?;
-    #[cfg(target_os = "macos")]
-    command.stdin(Stdio::from(OwnedFd::from(child_stdin)));
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
     #[cfg(unix)]
     let (wake, stop) = UnixStream::pair().map_err(ProcessError::Io)?;
     #[cfg(unix)]
     let wake = WakeOnDrop(wake);
-    let mut child = command.spawn().map_err(ProcessError::Spawn)?;
     #[cfg(target_os = "macos")]
-    drop(command);
+    let (child, input, stdout_pipe, stderr_pipe) = {
+        let (input, child_stdin) = UnixStream::pair().map_err(ProcessError::Io)?;
+        let PipedChild {
+            pid,
+            stdout,
+            stderr,
+            ..
+        } = spawn_clean(spec, SpawnStdin::Fd(child_stdin.into())).map_err(ProcessError::Spawn)?;
+        (
+            pid,
+            input,
+            io::PipeReader::from(stdout),
+            io::PipeReader::from(stderr),
+        )
+    };
     #[cfg(not(target_os = "macos"))]
-    let input = child.stdin.take().expect("piped stdin");
-    let stdout_pipe = child.stdout.take().expect("piped stdout");
-    let stderr_pipe = child.stderr.take().expect("piped stderr");
+    let (mut child, input, stdout_pipe, stderr_pipe) = {
+        #[cfg(unix)]
+        use std::os::unix::process::CommandExt;
+
+        let mut command = spec.command();
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn().map_err(ProcessError::Spawn)?;
+        let input = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        (child, input, stdout, stderr)
+    };
     let stdin = stdin.to_vec();
     #[cfg(unix)]
     let stop = Arc::new(stop);
@@ -132,13 +149,32 @@ pub fn collect(
     let stderr =
         thread::spawn(move || drain(stderr_pipe, limits.stderr, Stream::Stderr, overflow_tx));
 
-    let result = wait_for_exit(&mut child, started, timeout, &overflow_rx);
-    // A failed OS wait may mean the leader was already reaped.
-    if !matches!(result, Err(ProcessError::Io(_))) {
-        stop_process_group(&mut child, result.is_err(), termination);
+    #[cfg(unix)]
+    let pid = child.id();
+    let result = match wait_for_exit(
+        #[cfg(unix)]
+        pid,
+        #[cfg(not(unix))]
+        &mut child,
+        started,
+        timeout,
+        &overflow_rx,
+    ) {
+        // A failed OS wait may mean the leader was already reaped.
+        Err(ProcessError::Io(error)) => return Err(ProcessError::Io(error)),
+        result => result,
+    };
+    #[cfg(unix)]
+    stop_process_group(pid, result.is_err(), termination);
+    #[cfg(not(unix))]
+    let _ = termination;
+    #[cfg(not(target_os = "macos"))]
+    if result.is_err() {
+        let _ = child.kill();
     }
+    let status = child.wait().map_err(ProcessError::Io);
     result?;
-    let status = child.wait().map_err(ProcessError::Io)?;
+    let status = status?;
     // After the group is killed, only outside processes can keep the pipes open.
     // Drain buffered output without waiting for those processes to close them.
     #[cfg(unix)]
@@ -165,7 +201,8 @@ pub fn collect(
 }
 
 fn wait_for_exit(
-    child: &mut Child,
+    #[cfg(unix)] pid: u32,
+    #[cfg(not(unix))] child: &mut Child,
     started: Instant,
     timeout: Duration,
     overflow: &Receiver<Stream>,
@@ -173,7 +210,7 @@ fn wait_for_exit(
     loop {
         check_overflow(overflow)?;
         #[cfg(unix)]
-        let exited = crate::unix::observe_exit(child.id(), libc::WNOHANG);
+        let exited = crate::unix::observe_exit(pid, libc::WNOHANG);
         #[cfg(not(unix))]
         let exited = child.try_wait().map(|status| status.is_some());
         if exited.map_err(ProcessError::Io)? {
@@ -185,23 +222,17 @@ fn wait_for_exit(
     }
 }
 
-fn stop_process_group(child: &mut Child, running: bool, _termination: Termination) {
-    #[cfg(unix)]
-    {
-        use crate::unix::{KILL_GRACE, signal_group};
+#[cfg(unix)]
+fn stop_process_group(pid: u32, running: bool, termination: Termination) {
+    use crate::unix::{KILL_GRACE, signal_group};
 
-        if running && matches!(_termination, Termination::Graceful) {
-            // Keep the leader unreaped while the group has time to clean up.
-            signal_group(child.id(), libc::SIGTERM);
-            thread::sleep(KILL_GRACE);
-        }
-        // Descendants can keep the group and the pipes open after the leader exits.
-        signal_group(child.id(), libc::SIGKILL);
+    if running && matches!(termination, Termination::Graceful) {
+        // Keep the leader unreaped while the group has time to clean up.
+        signal_group(pid, libc::SIGTERM);
+        thread::sleep(KILL_GRACE);
     }
-    if running {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    // Descendants can keep the group and the pipes open after the leader exits.
+    signal_group(pid, libc::SIGKILL);
 }
 
 fn pause(started: Instant, timeout: Duration) -> bool {

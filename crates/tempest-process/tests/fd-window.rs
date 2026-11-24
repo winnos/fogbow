@@ -217,6 +217,37 @@ fn collect_completes_with_every_descriptor_captured_by_a_foreign_spawn() {
 }
 
 #[test]
+fn collect_child_does_not_inherit_a_stray_descriptor() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (read, _write) = io::pipe().unwrap();
+    // F_DUPFD leaves CLOEXEC clear, and a high fd avoids the descriptors ls opens.
+    let stray = unsafe { libc::fcntl(read.as_raw_fd(), libc::F_DUPFD, 64) };
+    assert!(
+        stray >= 0,
+        "duplicate a stray fd: {}",
+        io::Error::last_os_error()
+    );
+    let stray = unsafe { OwnedFd::from_raw_fd(stray) };
+    let collected = collect(
+        &spec(dir.path(), "/bin/ls", &["/dev/fd"]),
+        b"",
+        Duration::from_secs(10),
+        LIMITS,
+        Termination::Immediate,
+    )
+    .unwrap();
+    assert_eq!(collected.code, Some(0), "{:?}", collected.stderr);
+    let descriptors = String::from_utf8(collected.stdout).unwrap();
+    let number = stray.as_raw_fd().to_string();
+    assert!(
+        !descriptors.split_whitespace().any(|fd| fd == number),
+        "collect child inherited fd {number}: {descriptors:?}"
+    );
+}
+
+#[test]
 fn stream_reports_exit_with_every_descriptor_captured_by_a_foreign_spawn() {
     let dir = tempfile::tempdir().unwrap();
     let script = r#"python3 -c 'import pathlib, subprocess; child = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True); pathlib.Path("child.pid").write_text(str(child.pid))'; printf out; exit 7"#;

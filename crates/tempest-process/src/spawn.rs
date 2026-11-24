@@ -9,12 +9,14 @@ use crate::Spec;
 
 /// Selects the child's standard input for [spawn_clean].
 #[must_use]
-#[derive(Clone, Copy)]
 pub enum SpawnStdin {
     /// Read EOF from the null device.
     Null,
     /// Create a pipe and return its writer to the caller.
     Piped,
+    /// Use the caller's descriptor as stdin.
+    #[cfg(target_os = "macos")]
+    Fd(OwnedFd),
 }
 
 /// The child leader and the owned ends of its standard I/O pipes.
@@ -128,6 +130,8 @@ fn spawn_std(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
         .stdin(match stdin {
             SpawnStdin::Null => Stdio::null(),
             SpawnStdin::Piped => Stdio::piped(),
+            #[cfg(target_os = "macos")]
+            SpawnStdin::Fd(fd) => Stdio::from(fd),
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -181,6 +185,7 @@ mod apple {
         stdin: SpawnStdin,
         add_chdir: AddChdir,
     ) -> io::Result<PipedChild> {
+        spec.assert_valid_env();
         let argv = std::iter::once(spec.program.as_os_str())
             .chain(spec.args.iter().map(AsRef::as_ref))
             .map(c_string)
@@ -224,6 +229,7 @@ mod apple {
         let attrs = Attributes::new()?;
         let (stdin, child_stdin) = match stdin {
             SpawnStdin::Null => (None, None),
+            SpawnStdin::Fd(fd) => (None, Some(above_stdio(fd)?)),
             SpawnStdin::Piped => {
                 let (reader, writer) = io::pipe()?;
                 (Some(writer.into()), Some(above_stdio(reader.into())?))

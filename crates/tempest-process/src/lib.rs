@@ -30,13 +30,17 @@ pub struct Spec {
 }
 
 impl Spec {
-    fn command(&self) -> Command {
+    fn assert_valid_env(&self) {
         debug_assert!(
             self.env
                 .iter()
                 .all(|(name, _)| !self.env_remove.contains(name)),
             "a variable cannot be set and removed"
         );
+    }
+
+    fn command(&self) -> Command {
+        self.assert_valid_env();
         let mut command = Command::new(&self.program);
         command
             .args(&self.args)
