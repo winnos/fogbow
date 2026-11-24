@@ -140,6 +140,19 @@ impl EditLog {
         }
         Some(range)
     }
+    /// Keep a pointer anchored before text inserted at the same byte, and
+    /// collapse it to the start if its original text was replaced.
+    pub fn map_anchor(&self, mut byte: usize, from: u64) -> Option<usize> {
+        if !self.can_map(from) {
+            return None;
+        }
+        for entry in self.entries.iter().filter(|entry| entry.version > from) {
+            for &span in &entry.spans {
+                byte = anchor(byte, span, false);
+            }
+        }
+        Some(byte)
+    }
     /// A request caret is the old word end: typing exactly there extends the
     /// accepted range rather than moving that original end past the new text.
     pub fn map_end(&self, mut byte: usize, from: u64) -> Option<usize> {

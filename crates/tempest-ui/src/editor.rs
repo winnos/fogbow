@@ -1556,7 +1556,18 @@ impl Element for EditorElement {
                 {
                     return;
                 }
-                this.drain_pending_accept(cx);
+                let version = this.documents.active().unwrap().version;
+                let byte = if this.drain_pending_accept(cx) {
+                    this.documents
+                        .active()
+                        .unwrap()
+                        .completion
+                        .log
+                        .map_anchor(byte, version)
+                        .expect("completion drain retains its edit mapping")
+                } else {
+                    byte
+                };
                 this.focus_editor(window, cx);
                 if event.button == MouseButton::Right || event.modifiers.control {
                     this.request_editor_menu(byte, event.position, cx);

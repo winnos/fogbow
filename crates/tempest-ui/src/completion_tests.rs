@@ -2317,6 +2317,40 @@ fn control_click_accepts_before_opening_the_context_menu(cx: &mut TestAppContext
     pending_context_menu(cx, true);
 }
 
+fn pending_click_after_accept(cx: &mut TestAppContext, button: gpui::MouseButton) {
+    let mut h = Harness::new(cx, "a xyz", true);
+    h.caret(1);
+    h.resolve_mode("hold");
+    h.open();
+    h.accept();
+    h.wait_messages("completionItem/resolve", 1);
+    assert!(h.accepting());
+    assert_eq!(h.text(), "a xyz");
+    let position = h.point_at(3);
+    h.v.simulate_mouse_down(position, button, Default::default());
+    assert_eq!(h.text(), "alpha xyz");
+    assert!(!h.accepting());
+    assert_eq!(h.accepts(), 1);
+    assert_eq!(h.selections(), tempest_text::SelectionSet::caret(7));
+    assert_eq!(
+        h.owner.read_with(&h.v, |v, _| v.menu.is_some()),
+        button == gpui::MouseButton::Right
+    );
+    h.v.simulate_mouse_up(position, button, Default::default());
+    h.advance(301);
+    assert_eq!(h.selections(), tempest_text::SelectionSet::caret(7));
+    assert_eq!(h.accepts(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn left_click_after_pending_accept_maps_to_the_clicked_text(cx: &mut TestAppContext) {
+    pending_click_after_accept(cx, gpui::MouseButton::Left);
+}
+#[gpui::test]
+fn right_click_after_pending_accept_maps_to_the_clicked_text(cx: &mut TestAppContext) {
+    pending_click_after_accept(cx, gpui::MouseButton::Right);
+}
+
 fn pending_carrier(cx: &mut TestAppContext, cause: &str) {
     let mut h = Harness::held(cx);
     crate::completion::DRAIN_CARRIERS.with(|c| c.borrow_mut().clear());
