@@ -122,10 +122,11 @@ fn generates_all_template_and_language_pairs_with_exact_arguments() {
         assert_eq!(lines.next().unwrap(), "offline=true");
         assert_eq!(lines.next().unwrap(), format!("analytics={analytics}"));
         let pin = format!("--package={package}");
+        let prefix = format!("--prefix={}", fixture.target.display());
         let argv: Vec<_> = lines.map_while(|line| line.strip_prefix("arg=")).collect();
         assert_eq!(
             argv,
-            ["exec", "--yes", &pin, "--"]
+            ["exec", "--yes", &pin, &prefix, "--"]
                 .into_iter()
                 .chain(args.split(' '))
                 .collect::<Vec<_>>()
@@ -283,18 +284,200 @@ fn requires_trust_for_the_nearest_enclosing_npm_folder() {
         Err(ScaffoldError::ParentUntrusted)
     ));
     assert!(!fixture.parent.join("npm.log").exists());
-    let mut trust = TrustStore::load(fixture.trust.directory());
-    trust.trust(ancestor).unwrap();
-    // A marker nearer the target requires its own approval.
     fs::write(fixture.parent.join(".npmrc"), "").unwrap();
+    let mut trust = TrustStore::load(fixture.trust.directory());
+    trust.trust(&fixture.parent).unwrap();
     assert!(matches!(
         start(&request, &trust),
         Err(ScaffoldError::ParentUntrusted)
     ));
     assert!(!fixture.parent.join("npm.log").exists());
-    trust.trust(&fixture.parent).unwrap();
+    trust.trust(ancestor).unwrap();
     let running = start(&request, &trust).unwrap();
     fixture.finish(&running).1.unwrap();
+}
+
+#[test]
+fn home_npmrc_without_a_local_prefix_does_not_require_project_trust() {
+    const NAME: &str = "generate::home_npmrc_without_a_local_prefix_does_not_require_project_trust";
+    if let Some(home) = env::var_os("TEMPEST_TEST_HOME_NPMRC") {
+        assert_eq!(env::var_os("HOME").unwrap(), home);
+        let fixture = Fixture::new("");
+        let target = Path::new(&home).join("new-app");
+        let request = tempest_scaffold::ScaffoldRequest {
+            target: &target,
+            ..fixture.request(Playwright, TypeScript)
+        };
+        let running = start(&request, &fixture.trust).unwrap();
+        super::drain(&running, Instant::now() + TIMEOUT).1.unwrap();
+        super::assert_exited(&Path::new(&home).join("npm.pid"));
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join(".npmrc"), "audit=false\n").unwrap();
+    let output = Command::new(env::current_exe().unwrap())
+        .args(["--exact", NAME, "--nocapture"])
+        .env("TEMPEST_TEST_HOME_NPMRC", home.path())
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn removes_inherited_npm_prefix_overrides() {
+    const NAME: &str = "generate::removes_inherited_npm_prefix_overrides";
+    if env::var_os("TEMPEST_TEST_NPM_PREFIX").is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env("TEMPEST_TEST_NPM_PREFIX", "1")
+            .env("npm_config_prefix", "/outside-project")
+            .env("NPM_CONFIG_LOCAL_PREFIX", "/another-project")
+            .env("npm_config_userconfig", "/user-config")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let print_config = r#"
+printf '%s\n' "${npm_config_prefix-unset}" "${NPM_CONFIG_LOCAL_PREFIX-unset}" "${npm_config_userconfig-unset}" > prefix-env
+"#;
+    let fixture = Fixture::with_behaviors(print_config, print_config);
+    let running = fixture.start();
+    fixture.finish(&running).1.unwrap();
+    for dir in [&fixture.parent, &fixture.target] {
+        assert_eq!(
+            fs::read_to_string(dir.join("prefix-env")).unwrap(),
+            "unset\nunset\n/user-config\n"
+        );
+    }
+}
+
+#[test]
+fn uses_the_same_enclosing_prefix_as_npm() {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let Some(npm) = tempest_process::find_executable(OsStr::new("npm"), &path) else {
+        eprintln!("npm unavailable; skipping local prefix comparison");
+        return;
+    };
+    let fixture = Fixture::new("");
+    let cache = tempfile::tempdir().unwrap();
+    let ancestor = fixture.parent.parent().unwrap();
+    fs::create_dir(ancestor.join("node_modules")).unwrap();
+    fs::write(fixture.parent.join(".npmrc"), "").unwrap();
+    let output = Command::new(npm)
+        .arg("prefix")
+        .current_dir(&fixture.parent)
+        .env_clear()
+        .env("PATH", path)
+        .env("npm_config_cache", cache.path())
+        .env("npm_config_userconfig", cache.path().join("user-npmrc"))
+        .env("npm_config_globalconfig", cache.path().join("global-npmrc"))
+        .env("npm_config_offline", "true")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let prefix = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(Path::new(prefix.trim()), ancestor);
+    let mut trust = TrustStore::load(fixture.trust.directory());
+    trust.trust(prefix.trim()).unwrap();
+    let running = start(&fixture.request(Playwright, TypeScript), &trust).unwrap();
+    fixture.finish(&running).1.unwrap();
+}
+
+#[test]
+fn pins_npm_project_config_to_the_validated_prefix() {
+    let path = env::var_os("PATH").unwrap_or_default();
+    let Some(npm) = tempest_process::find_executable(OsStr::new("npm"), &path) else {
+        eprintln!("npm unavailable; skipping project config probe");
+        return;
+    };
+    let cache = tempfile::tempdir().unwrap();
+    let mut seen_prefixes = Vec::new();
+    let mut expected_prefixes = Vec::new();
+    let mut seen_shells = Vec::new();
+    for workspace in [false, true] {
+        let fixture = Fixture::new("");
+        let outer = fixture.parent.parent().unwrap();
+        let mut trust = TrustStore::load(fixture.trust.directory());
+        if workspace {
+            fs::write(
+                outer.join("package.json"),
+                r#"{"name":"outer","workspaces":["projects"]}"#,
+            )
+            .unwrap();
+            fs::write(fixture.parent.join("package.json"), r#"{"name":"member"}"#).unwrap();
+            fs::write(outer.join(".npmrc"), "script-shell=/test/outer-shell\n").unwrap();
+            trust.trust(&fixture.parent).unwrap();
+        } else {
+            fs::write(
+                fixture.parent.join(".npmrc"),
+                "script-shell=/test/parent-shell\n",
+            )
+            .unwrap();
+        }
+        let run = start(&fixture.request(Playwright, TypeScript), &trust).unwrap();
+        fixture.finish(&run).1.unwrap();
+        let log = fixture.log();
+        let flags: Vec<_> = log
+            .lines()
+            .filter_map(|line| line.strip_prefix("arg="))
+            .filter(|arg| arg.starts_with("--prefix="))
+            .collect();
+        let probe = |args: &[&str]| {
+            let output = Command::new(&npm)
+                .args(&flags)
+                .args(args)
+                .current_dir(&fixture.parent)
+                .env_clear()
+                .env("PATH", &path)
+                .env("npm_config_cache", cache.path())
+                .env("npm_config_userconfig", cache.path().join("user-npmrc"))
+                .env("npm_config_globalconfig", cache.path().join("global-npmrc"))
+                .env("npm_config_offline", "true")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        seen_prefixes.push(probe(&["prefix"]));
+        if !workspace {
+            seen_shells.push(probe(&["config", "get", "script-shell"]));
+        }
+        expected_prefixes.push(if workspace {
+            fixture.parent.clone()
+        } else {
+            fixture.target.clone()
+        });
+    }
+    assert_eq!(
+        (seen_prefixes, seen_shells),
+        (
+            expected_prefixes
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect(),
+            vec!["null".into()]
+        ),
+    );
 }
 
 #[test]

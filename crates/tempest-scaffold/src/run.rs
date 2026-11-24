@@ -1,6 +1,6 @@
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fmt, fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -248,7 +248,7 @@ pub fn start(request: &ScaffoldRequest<'_>, trust: &TrustStore) -> Result<Scaffo
     if !info.languages.contains(&request.language) {
         return Err(ScaffoldError::UnsupportedLanguage);
     }
-    check_parent_trust(&parent, trust)?;
+    let prefix = trusted_prefix(&parent, trust)?.unwrap_or(&target);
 
     let mut entries = env::split_paths(request.path_env)
         .filter(|path| path.is_absolute())
@@ -260,7 +260,13 @@ pub fn start(request: &ScaffoldRequest<'_>, trust: &TrustStore) -> Result<Scaffo
     let program =
         find_executable_in(OsStr::new("npm"), &path, &parent).ok_or(ScaffoldError::NpmNotFound)?;
     let mut env = vec![("PATH".into(), path)];
-    let mut env_remove = Vec::new();
+    let mut env_remove: Vec<_> = env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| {
+            name.eq_ignore_ascii_case("npm_config_prefix")
+                || name.eq_ignore_ascii_case("npm_config_local_prefix")
+        })
+        .collect();
     if request.network {
         env_remove.push("npm_config_offline".into());
     } else {
@@ -273,6 +279,7 @@ pub fn start(request: &ScaffoldRequest<'_>, trust: &TrustStore) -> Result<Scaffo
         "exec".into(),
         "--yes".into(),
         format!("--package={}", info.package).into(),
+        prefix_argument(prefix),
         "--".into(),
     ];
     args.extend(
@@ -331,9 +338,12 @@ fn complete(
     })();
     if info.installs {
         spec.cwd = target.clone();
-        spec.args = ["install", "--no-audit", "--no-fund"]
-            .map(Into::into)
-            .into();
+        spec.args = vec![
+            "install".into(),
+            prefix_argument(&target),
+            "--no-audit".into(),
+            "--no-fund".into(),
+        ];
         let installed = trusted
             .and_then(|()| killer.start_install(&spec, trust_dir, sender))
             .and_then(|running| forward(running, Phase::Install, sender));
@@ -355,18 +365,43 @@ fn valid_name(name: &str, template: Template) -> bool {
             || (name.as_bytes()[0].is_ascii_lowercase() && !name.contains(['_', '~'])))
 }
 
-fn check_parent_trust(parent: &Path, trust: &TrustStore) -> Result<(), ScaffoldError> {
+fn prefix_argument(path: &Path) -> OsString {
+    let mut argument = OsString::from("--prefix=");
+    argument.push(path);
+    argument
+}
+
+fn trusted_prefix<'a>(
+    parent: &'a Path,
+    trust: &TrustStore,
+) -> Result<Option<&'a Path>, ScaffoldError> {
     for dir in parent.ancestors() {
-        for marker in ["package.json", "node_modules", ".npmrc"] {
-            match fs::symlink_metadata(dir.join(marker)) {
-                Ok(_) if TrustStore::load(trust.directory()).is_trusted(dir) => return Ok(()),
-                Ok(_) => return Err(ScaffoldError::ParentUntrusted),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        for (marker, is_dir) in [("package.json", false), ("node_modules", true)] {
+            match fs::metadata(dir.join(marker)) {
+                Ok(metadata)
+                    if if is_dir {
+                        metadata.is_dir()
+                    } else {
+                        metadata.is_file()
+                    } =>
+                {
+                    return if TrustStore::load(trust.directory()).is_trusted(dir) {
+                        Ok(Some(dir))
+                    } else {
+                        Err(ScaffoldError::ParentUntrusted)
+                    };
+                }
+                Ok(_) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) => {}
                 Err(error) => return Err(error.into()),
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn forward(

@@ -47,7 +47,10 @@ printf 'vite' > node_modules/vite/bin/vite.js
             assert_eq!(summary.next_steps, ["npx playwright install"]);
         } else {
             assert_eq!(phases, [Phase::Generate, Phase::Install]);
-            assert!(log.ends_with("arg=install\narg=--no-audit\narg=--no-fund\n"));
+            assert!(log.ends_with(&format!(
+                "arg=install\narg=--prefix={}\narg=--no-audit\narg=--no-fund\n",
+                fixture.target.display()
+            )));
             assert_eq!(
                 log.lines()
                     .filter(|line| line.starts_with("cwd="))

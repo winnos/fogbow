@@ -40,7 +40,7 @@ fi
 printf '%s\n' "$$" > npm.pid
 printf 'cwd=%s\nPATH=%s\noffline=%s\nanalytics=%s\n' "$PWD" "$PATH" "${npm_config_offline-unset}" "${NG_CLI_ANALYTICS-unset}" > npm.log
 printf 'arg=%s\n' "$@" >> npm.log
-shift 4
+shift 5
 case "$1" in ng|sv) shift ;; esac
 target="$2"
 /bin/mkdir -p "$target/src" "$target/node_modules" "$target/.git"

@@ -4,7 +4,8 @@
 official template. Call `catalogue()` to populate the template picker and
 `start()` to run the selection.
 
-The generator command is `npm exec --yes --package=<package> -- <arguments>`.
+The generator command is
+`npm exec --yes --package=<package> --prefix=<path> -- <arguments>`.
 
 | Template | Package major | Arguments after `--` |
 | --- | --- | --- |
@@ -23,9 +24,15 @@ also contain `.`, `_`, `~`, and `-` after the first character, up to 214
 bytes. Angular requires a leading letter and disallows `_` and `~`.
 
 The generator runs from the target's parent. If the nearest directory
-containing `package.json`, `node_modules`, or `.npmrc` is untrusted, the
-core returns `ParentUntrusted` before running npm. Both npm lookup and the
-child's `PATH` use only the request's absolute path entries.
+containing a `package.json` file or a `node_modules` directory is untrusted,
+the core returns `ParentUntrusted` before running npm. An `.npmrc` alone
+does not establish a local prefix. npm can still read the user's `.npmrc`
+as user configuration. The generator pins npm's prefix to the validated
+directory or to the empty target when there is no enclosing npm project.
+This keeps implicit workspace discovery and a project `.npmrc` in the
+working directory from changing the approved configuration. The core removes
+inherited `npm_config_prefix` and `npm_config_local_prefix` settings. Both npm
+lookup and the child's `PATH` use only the request's absolute path entries.
 
 The caller supplies `network` explicitly. With `false`, the child uses
 `npm_config_offline=true` and can use packages already in the npm cache.
@@ -38,7 +45,8 @@ stderr as `Output`. Once generation succeeds, the core saves the user's
 trust approval. A failed trust write ends the run before install. For
 React, Vite, Vue, Angular, and SvelteKit, the core then emits
 `Phase(Install)`, reloads the trust store, and runs
-`npm install --no-audit --no-fund` in the target if it is still trusted.
+`npm install --prefix=<target> --no-audit --no-fund` in the target if it is
+still trusted.
 Playwright installs its npm dependencies during generation.
 
 `Finished` delivers the result of the flow. Calling
