@@ -1,5 +1,6 @@
 //! Project script discovery and execution for Tempest.
 
+mod config;
 mod manager;
 #[cfg(unix)]
 mod remote;
@@ -7,6 +8,7 @@ mod remote;
 mod run;
 mod scripts;
 
+pub use config::{RunConfiguration, Target};
 pub use manager::{PackageManager, command_line, detect_package_manager};
 #[cfg(unix)]
 pub use remote::{CommandRequest, RemoteRunError, run_command_on, run_script_on};
