@@ -6,6 +6,12 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+#[cfg(unix)]
+use std::{
+    net::Shutdown,
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    sync::Arc,
+};
 
 use crate::{ProcessError, Spec, Stream};
 
@@ -51,19 +57,58 @@ pub fn collect(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    #[cfg(unix)]
+    let (wake, stop) = UnixStream::pair().map_err(ProcessError::Io)?;
+    #[cfg(unix)]
+    let wake = WakeOnDrop(wake);
     let mut child = command.spawn().map_err(ProcessError::Spawn)?;
-    let mut input = child.stdin.take().expect("piped stdin");
+    let input = child.stdin.take().expect("piped stdin");
     let stdout_pipe = child.stdout.take().expect("piped stdout");
     let stderr_pipe = child.stderr.take().expect("piped stderr");
     let stdin = stdin.to_vec();
+    #[cfg(unix)]
+    let stop = Arc::new(stop);
+    #[cfg(unix)]
+    let writer = {
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || write_stdin(input, &stdin, &stop))
+    };
+    #[cfg(not(unix))]
+    let mut input = input;
+    #[cfg(not(unix))]
     let writer = thread::spawn(move || match input.write_all(&stdin) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result.map_err(ProcessError::Io),
     });
     let (overflow_tx, overflow_rx) = mpsc::channel();
     let stdout_overflow = overflow_tx.clone();
+    #[cfg(unix)]
+    let stdout = {
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || {
+            drain(
+                stdout_pipe,
+                limits.stdout,
+                Stream::Stdout,
+                stdout_overflow,
+                &stop,
+            )
+        })
+    };
+    #[cfg(unix)]
+    let stderr = thread::spawn(move || {
+        drain(
+            stderr_pipe,
+            limits.stderr,
+            Stream::Stderr,
+            overflow_tx,
+            &stop,
+        )
+    });
+    #[cfg(not(unix))]
     let stdout =
         thread::spawn(move || drain(stdout_pipe, limits.stdout, Stream::Stdout, stdout_overflow));
+    #[cfg(not(unix))]
     let stderr =
         thread::spawn(move || drain(stderr_pipe, limits.stderr, Stream::Stderr, overflow_tx));
 
@@ -72,9 +117,12 @@ pub fn collect(
     if !matches!(result, Err(ProcessError::Io(_))) {
         stop_process_group(&mut child, result.is_err(), termination);
     }
-    // The same deadline applies if a descendant has inherited one of the pipes.
     result?;
     let status = child.wait().map_err(ProcessError::Io)?;
+    // After the group is killed, only outside processes can keep the pipes open.
+    // Drain buffered output without waiting for those processes to close them.
+    #[cfg(unix)]
+    drop(wake);
     while !(writer.is_finished() && stdout.is_finished() && stderr.is_finished()) {
         check_overflow(&overflow_rx)?;
         if !pause(started, timeout) {
@@ -140,6 +188,142 @@ fn pause(started: Instant, timeout: Duration) -> bool {
     true
 }
 
+#[cfg(unix)]
+struct WakeOnDrop(UnixStream);
+
+#[cfg(unix)]
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+        // Signal the peer even if a concurrent spawn inherited a copy of this socket.
+        let _ = self.0.shutdown(Shutdown::Write);
+    }
+}
+
+#[cfg(unix)]
+fn write_stdin(
+    mut input: impl Write + AsRawFd,
+    mut bytes: &[u8],
+    stop: &UnixStream,
+) -> Result<(), ProcessError> {
+    set_nonblocking(&input)?;
+    let mut fds = pipe_and_stop(&input, libc::POLLOUT, stop);
+    while !bytes.is_empty() {
+        poll(&mut fds, -1)?;
+        if fds[1].revents != 0 {
+            break;
+        }
+        match input.write(bytes) {
+            Ok(0) => return Err(ProcessError::Io(io::ErrorKind::WriteZero.into())),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) => match error.kind() {
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => continue,
+                io::ErrorKind::BrokenPipe => break,
+                _ => return Err(ProcessError::Io(error)),
+            },
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn drain(
+    mut pipe: impl Read + AsRawFd,
+    limit: u64,
+    stream: Stream,
+    overflow: Sender<Stream>,
+    stop: &UnixStream,
+) -> Result<Vec<u8>, ProcessError> {
+    const FINAL_DRAIN_CHUNKS: usize = 128;
+
+    set_nonblocking(&pipe)?;
+    let mut fds = pipe_and_stop(&pipe, libc::POLLIN, stop);
+    let mut timeout = -1;
+    let mut final_chunks = 0;
+    let mut buffer = [0; 8192];
+    let mut bytes = Vec::new();
+    loop {
+        let remaining = limit - bytes.len() as u64;
+        // Even at the chunk cap, probe for overflow if we reached the byte limit.
+        if final_chunks == FINAL_DRAIN_CHUNKS && remaining != 0 {
+            break;
+        }
+        poll(&mut fds, timeout)?;
+        if fds[1].revents != 0 {
+            fds[1].fd = -1;
+            timeout = 0;
+        }
+        if fds[0].revents == 0 {
+            break;
+        }
+        let read_size = remaining.saturating_add(1).min(buffer.len() as u64) as usize;
+        match pipe.read(&mut buffer[..read_size]) {
+            Ok(0) => break,
+            Ok(size) if size as u64 > remaining => {
+                let _ = overflow.send(stream);
+                return Err(ProcessError::OutputLimit(stream));
+            }
+            Ok(size) => {
+                bytes.extend_from_slice(&buffer[..size]);
+                if timeout == 0 {
+                    final_chunks += 1;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if timeout == 0 {
+                    break;
+                }
+            }
+            Err(error) => return Err(ProcessError::Io(error)),
+        }
+    }
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn set_nonblocking(pipe: &impl AsRawFd) -> Result<(), ProcessError> {
+    let fd = pipe.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(ProcessError::Io(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn pipe_and_stop(
+    pipe: &impl AsRawFd,
+    events: libc::c_short,
+    stop: &UnixStream,
+) -> [libc::pollfd; 2] {
+    [
+        libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: stop.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ]
+}
+
+#[cfg(unix)]
+fn poll(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> Result<(), ProcessError> {
+    loop {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } >= 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(ProcessError::Io(error));
+        }
+    }
+}
+
+#[cfg(not(unix))]
 fn drain(
     mut pipe: impl Read,
     limit: u64,
