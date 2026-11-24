@@ -8,12 +8,12 @@ use std::{
 use tempest_project::{ChangeKind, ProjectEvent, index_files};
 
 const MAX_BYTES: u64 = 1024 * 1024;
-type FileItems = BTreeMap<PathBuf, Vec<TodoItem>>;
+type FileResults = BTreeMap<PathBuf, io::Result<Vec<TodoItem>>>;
 
 pub struct TodoIndex {
     root: PathBuf,
     patterns: Patterns,
-    files: FileItems,
+    files: FileResults,
 }
 
 impl TodoIndex {
@@ -31,19 +31,15 @@ impl TodoIndex {
         match event {
             ProjectEvent::Rescan => self.files = scan_project(&self.root, &self.patterns)?,
             ProjectEvent::Changes(changes) => {
-                let mut updates = Vec::with_capacity(changes.len());
                 for change in changes {
-                    let items = match change.kind {
-                        ChangeKind::Changed => read_file(&self.root, &change.path, &self.patterns)?,
-                        ChangeKind::Removed => Vec::new(),
-                    };
-                    updates.push((&change.path, items));
-                }
-                for (path, items) in updates {
-                    if items.is_empty() {
-                        self.files.remove(path);
-                    } else {
-                        self.files.insert(path.clone(), items);
+                    match change.kind {
+                        ChangeKind::Changed => {
+                            let result = read_file(&self.root, &change.path, &self.patterns);
+                            update_file(&mut self.files, &change.path, result);
+                        }
+                        ChangeKind::Removed => {
+                            self.files.remove(&change.path);
+                        }
                     }
                 }
             }
@@ -51,20 +47,33 @@ impl TodoIndex {
         Ok(())
     }
 
+    /// File read failures from the initial scan and subsequent updates.
+    /// A successful retry, removal or rescan clears an obsolete failure.
+    pub fn unreadable_files(&self) -> impl Iterator<Item = (&Path, &io::Error)> {
+        self.files
+            .iter()
+            .filter_map(|(path, result)| result.as_ref().err().map(|error| (path.as_path(), error)))
+    }
+
+    fn file_items(&self) -> impl Iterator<Item = (&Path, &[TodoItem])> {
+        self.files.iter().filter_map(|(path, result)| {
+            result.as_deref().ok().map(|items| (path.as_path(), items))
+        })
+    }
+
     pub fn items(&self) -> Vec<&TodoItem> {
-        self.files.values().flatten().collect()
+        self.file_items().flat_map(|(_, items)| items).collect()
     }
 
     pub fn by_file(&self) -> Vec<(&Path, Vec<&TodoItem>)> {
-        self.files
-            .iter()
-            .map(|(path, items)| (path.as_path(), items.iter().collect()))
+        self.file_items()
+            .map(|(path, items)| (path, items.iter().collect()))
             .collect()
     }
 
     pub fn by_pattern(&self) -> Vec<(&str, Vec<&TodoItem>)> {
         let mut groups: HashMap<&str, Vec<&TodoItem>> = HashMap::new();
-        for item in self.files.values().flatten() {
+        for item in self.file_items().flat_map(|(_, items)| items) {
             groups.entry(&item.pattern).or_default().push(item);
         }
         self.patterns
@@ -75,15 +84,20 @@ impl TodoIndex {
     }
 }
 
-fn scan_project(root: &Path, patterns: &Patterns) -> io::Result<FileItems> {
+fn scan_project(root: &Path, patterns: &Patterns) -> io::Result<FileResults> {
     let mut files = BTreeMap::new();
     for path in index_files(root)? {
-        let items = read_file(root, &path, patterns)?;
-        if !items.is_empty() {
-            files.insert(path, items);
-        }
+        update_file(&mut files, &path, read_file(root, &path, patterns));
     }
     Ok(files)
+}
+
+fn update_file(files: &mut FileResults, path: &Path, result: io::Result<Vec<TodoItem>>) {
+    if result.as_ref().is_ok_and(Vec::is_empty) {
+        files.remove(path);
+    } else {
+        files.insert(path.to_owned(), result);
+    }
 }
 
 fn read_file(root: &Path, path: &Path, patterns: &Patterns) -> io::Result<Vec<TodoItem>> {

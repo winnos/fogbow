@@ -29,7 +29,9 @@ and shell heredocs can affect comment detection.
 
 The initial scan follows project `.gitignore` rules and skips `.git`,
 `node_modules`, symlinks, files over 1 MiB, files containing NUL bytes and
-invalid UTF-8. A watcher `Changes` batch rescans `Changed` paths and drops
+invalid UTF-8. File read errors skip the affected file and are available from
+`TodoIndex::unreadable_files()` until the file is read successfully or removed.
+A watcher `Changes` batch rescans `Changed` paths and drops
 `Removed` paths. A `Rescan`, including one triggered by a directory move
 or removal, rebuilds the index. `scan_text` also accepts
 caller-provided text, with zero-based line and byte-column positions.
