@@ -108,3 +108,18 @@ fn tsconfig_json_is_scanned_and_plain_json_is_not() {
 fn unknown_extension_is_unsupported() {
     assert!(scan_text(Path::new("a.rs"), "// TODO", &Patterns::new(&[]).unwrap()).is_none());
 }
+
+#[test]
+fn hash_apostrophe_in_yaml_prose_keeps_later_comments() {
+    let source = "name: It's here\n# TODO: first\nkey: 'v'\n# TODO: second\n";
+    assert_eq!(
+        texts(&scan("ci.yml", source)),
+        ["TODO: first", "TODO: second"]
+    );
+}
+
+#[test]
+fn hash_apostrophe_in_shell_prose_keeps_later_comments() {
+    let source = "echo don't\n# TODO: shell\n";
+    assert_eq!(texts(&scan("x.sh", source)), ["TODO: shell"]);
+}

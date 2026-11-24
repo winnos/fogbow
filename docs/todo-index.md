@@ -16,7 +16,7 @@ The editor UI is a later milestone. [Public exports](../crates/tempest-todo/src/
 | `.css` | `/* … */` |
 | `.scss`, `.less` | `//`, `/* … */` |
 | `.jsonc`, `tsconfig*.json`, `jsconfig*.json` | `//`, `/* … */` |
-| `.yml`, `.yaml`, `.toml`, `.sh`, `.bash`, `.zsh`, `.env` files, `Dockerfile`, `Makefile` | `#`. Filenames starting with `.env` also use this rule. |
+| `.yml`, `.yaml`, `.toml`, `.sh`, `.bash`, `.zsh`, `.env` files, `Dockerfile`, `Makefile` | `#`. An unescaped newline ends a quoted span. Filenames starting with `.env` also use this rule. |
 | `.md`, `.mdx` | `<!-- … -->` |
 | `.html`, `.vue`, `.svelte`, `.astro` | `<!-- … -->` in markup. `<script>` regions use the JavaScript rules, and `<style>` regions use CSS rules or SCSS/Less rules when `lang` says `scss` or `less`. |
 

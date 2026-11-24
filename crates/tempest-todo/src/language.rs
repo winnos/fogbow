@@ -14,6 +14,7 @@ pub(crate) struct Code {
     pub jsx: bool,
     pub quotes: &'static [u8],
     pub templates: bool,
+    pub single_line_quotes: bool,
 }
 
 pub(crate) const CSS: Code = Code {
@@ -22,6 +23,7 @@ pub(crate) const CSS: Code = Code {
     jsx: false,
     quotes: b"'\"",
     templates: false,
+    single_line_quotes: false,
 };
 pub(crate) const SCSS: Code = Code {
     line_comment: Some("//"),
@@ -29,6 +31,7 @@ pub(crate) const SCSS: Code = Code {
 };
 pub(crate) const JS: Code = Code {
     templates: true,
+    single_line_quotes: true,
     ..SCSS
 };
 const JSX: Code = Code { jsx: true, ..JS };
@@ -39,6 +42,7 @@ const JSONC: Code = Code {
 const HASH: Code = Code {
     line_comment: Some("#"),
     block_comments: false,
+    single_line_quotes: true,
     ..CSS
 };
 

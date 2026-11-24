@@ -63,7 +63,7 @@ fn code(source: &str, start: usize, dialect: Code, emit: &mut impl FnMut(Comment
                 _ => position += 1,
             }
         } else if dialect.quotes.contains(&byte) {
-            position = quoted_end(bytes, position, dialect.templates);
+            position = quoted_end(bytes, position, dialect.single_line_quotes);
             previous = Previous::Operand;
         } else if dialect.templates && byte == b'`' {
             frames.push(Frame::Template);
