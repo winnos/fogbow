@@ -9,7 +9,10 @@ use std::{
 #[cfg(unix)]
 use std::{
     net::Shutdown,
-    os::{fd::AsRawFd, unix::net::UnixStream},
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     sync::Arc,
 };
 
@@ -48,10 +51,13 @@ pub fn collect(
 ) -> Result<Collected, ProcessError> {
     let started = Instant::now();
     let mut command = spec.command();
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    #[cfg(not(unix))]
+    command.stdin(Stdio::piped());
+    #[cfg(unix)]
+    let (input, child_stdin) = UnixStream::pair().map_err(ProcessError::Io)?;
+    #[cfg(unix)]
+    command.stdin(Stdio::from(OwnedFd::from(child_stdin)));
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -62,6 +68,9 @@ pub fn collect(
     #[cfg(unix)]
     let wake = WakeOnDrop(wake);
     let mut child = command.spawn().map_err(ProcessError::Spawn)?;
+    #[cfg(unix)]
+    drop(command);
+    #[cfg(not(unix))]
     let input = child.stdin.take().expect("piped stdin");
     let stdout_pipe = child.stdout.take().expect("piped stdout");
     let stderr_pipe = child.stderr.take().expect("piped stderr");
@@ -69,17 +78,20 @@ pub fn collect(
     #[cfg(unix)]
     let stop = Arc::new(stop);
     #[cfg(unix)]
-    let writer = {
+    let writer = if stdin.is_empty() {
+        drop(WakeOnDrop(input));
+        None
+    } else {
         let stop = Arc::clone(&stop);
-        thread::spawn(move || write_stdin(input, &stdin, &stop))
+        Some(thread::spawn(move || write_stdin(input, &stdin, &stop)))
     };
     #[cfg(not(unix))]
     let mut input = input;
     #[cfg(not(unix))]
-    let writer = thread::spawn(move || match input.write_all(&stdin) {
+    let writer = Some(thread::spawn(move || match input.write_all(&stdin) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result.map_err(ProcessError::Io),
-    });
+    }));
     let (overflow_tx, overflow_rx) = mpsc::channel();
     let stdout_overflow = overflow_tx.clone();
     #[cfg(unix)]
@@ -123,7 +135,10 @@ pub fn collect(
     // Drain buffered output without waiting for those processes to close them.
     #[cfg(unix)]
     drop(wake);
-    while !(writer.is_finished() && stdout.is_finished() && stderr.is_finished()) {
+    while !(writer.as_ref().is_none_or(JoinHandle::is_finished)
+        && stdout.is_finished()
+        && stderr.is_finished())
+    {
         check_overflow(&overflow_rx)?;
         if !pause(started, timeout) {
             return Err(ProcessError::TimedOut);
@@ -131,7 +146,9 @@ pub fn collect(
     }
     let stdout = join(stdout)?;
     let stderr = join(stderr)?;
-    join(writer)?;
+    if let Some(writer) = writer {
+        join(writer)?;
+    }
     Ok(Collected {
         code: status.code(),
         stdout,
@@ -200,13 +217,11 @@ impl Drop for WakeOnDrop {
 }
 
 #[cfg(unix)]
-fn write_stdin(
-    mut input: impl Write + AsRawFd,
-    mut bytes: &[u8],
-    stop: &UnixStream,
-) -> Result<(), ProcessError> {
-    set_nonblocking(&input)?;
-    let mut fds = pipe_and_stop(&input, libc::POLLOUT, stop);
+fn write_stdin(input: UnixStream, mut bytes: &[u8], stop: &UnixStream) -> Result<(), ProcessError> {
+    let mut input = WakeOnDrop(input);
+    let input = &mut input.0;
+    set_nonblocking(input)?;
+    let mut fds = pipe_and_stop(input, libc::POLLOUT, stop);
     while !bytes.is_empty() {
         poll(&mut fds, -1)?;
         if fds[1].revents != 0 {
