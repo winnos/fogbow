@@ -212,7 +212,28 @@ pub fn plan(
     if matches!(item.ranges.main, MainEdit::Default { invalid: true }) {
         warnings.push(Warning::InvalidMainEdit);
     }
-    let (raw, snippet) = inserted_text(item, resolved);
+    let (mut raw, mut snippet) = inserted_text(item, resolved);
+    if snippet
+        && matches!(
+            doc.path
+                .extension()
+                .and_then(|extension| extension.to_str()),
+            Some("tsx" | "jsx")
+        )
+        && raw
+            .strip_prefix(item.payload.label.as_str())
+            .is_some_and(|rest| rest.starts_with('('))
+        && completion::word_start(buffer, caret).is_some_and(|word| {
+            [1, 2].into_iter().any(|width| {
+                word.checked_sub(width)
+                    .and_then(|start| buffer.slice(start..word).ok())
+                    .is_some_and(|prefix| matches!(prefix.to_string().as_str(), "<" | "</"))
+            })
+        })
+    {
+        raw = item.payload.label.clone();
+        snippet = false;
+    }
     let parsed = snippet.then(|| snippet::parse(&raw));
     let text = parsed
         .as_ref()
@@ -467,6 +488,58 @@ mod tests {
         assert_eq!(text(&doc), "f(x, y)");
         assert_eq!(doc.selections.selections[0].range(), 2..3);
         assert_eq!(plan.stops, Some(vec![vec![2..3], vec![5..6], vec![7..7]]));
+    }
+    #[test]
+    fn jsx_tag_names_insert_plain_labels_and_keep_imports_in_one_transaction() {
+        const IMPORT: &str = "import { Card } from './format';\n";
+        for (extension, source, insert, snippet, plain_tag) in [
+            ("tsx", "\n<Ca", "Card(${1:props})$0", true, true),
+            ("tsx", "\n</Ca", "Card(${1:props})$0", true, true),
+            ("jsx", "\n<Ca", "Card(${1:props})$0", true, true),
+            ("jsx", "\n</Ca", "Card(${1:props})$0", true, true),
+            ("tsx", "\nCa", "Card(${1:props})$0", true, false),
+            ("ts", "\n<Ca", "Card(${1:props})$0", true, false),
+            ("js", "\n<Ca", "Card(${1:props})$0", true, false),
+            ("tsx", "\n< Ca", "Card(${1:props})$0", true, false),
+            ("tsx", "\n</ Ca", "Card(${1:props})$0", true, false),
+            ("tsx", "\n<Ca", "Other(${1:props})$0", true, false),
+            ("tsx", "\n<Ca", "Card(props)", false, false),
+        ] {
+            for resolve in [false, true] {
+                let mut doc = document(source);
+                doc.path.set_extension(extension);
+                let mut value = payload("Card");
+                value.insert = if resolve { "Card" } else { insert }.into();
+                value.snippet = snippet && !resolve;
+                let start = source.len() - 2;
+                showing(&mut doc, vec![value], start);
+                let mut item =
+                    AcceptItem::from_list(doc.completion.showing.as_ref().unwrap(), 0).unwrap();
+                item.ranges.additional = Additional::Valid(vec![(0..0, IMPORT.into())]);
+                let mut answer = resolved(&doc, &item);
+                answer.text = Some((insert.into(), snippet));
+                answer.additional = item.ranges.additional.clone();
+                let plan = accept(&mut doc, &item, resolve.then_some(&answer));
+                let inserted = if plain_tag {
+                    "Card".into()
+                } else if snippet {
+                    snippet::parse(insert).text
+                } else {
+                    insert.into()
+                };
+                assert_eq!(
+                    text(&doc),
+                    format!("{IMPORT}{}{inserted}", &source[..start]),
+                    "{extension} {source:?}, resolve={resolve}"
+                );
+                assert_eq!(plan.stops.is_none(), plain_tag || !snippet);
+                assert_eq!(plan.transaction.changes.len(), 2);
+                assert!(plan.warnings.is_empty());
+                doc.apply(DocumentEdit::Undo, EditKind::Isolated, Duration::ZERO)
+                    .unwrap();
+                assert_eq!(text(&doc), source, "undo includes the import");
+            }
+        }
     }
     #[test]
     fn an_import_before_the_call_shifts_the_snippet_stops() {
