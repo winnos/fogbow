@@ -13,50 +13,51 @@ pub(crate) fn classes(text: &str, dialect: Dialect) -> Vec<Class> {
     let mut blocks = Vec::new();
     let mut prelude = Vec::new();
     let mut parentheses = 0usize;
-    let mut lexer = Lexer::new(text);
+    let mut lexer = Lexer::new(text, dialect);
     while let Some(token) = lexer.next() {
         match token.kind {
             Kind::Punct('(') => parentheses += 1,
             Kind::Punct(')') => parentheses = parentheses.saturating_sub(1),
             Kind::Punct('{') if parentheses == 0 => {
-                let parent = blocks.last().and_then(Block::rule);
-                let block = if matches!(blocks.last(), Some(Block::Skipped)) {
-                    Block::Skipped
-                } else if let Some(name) = at_rule(&prelude) {
-                    match name {
-                        "media" | "supports" | "container" | "layer" | "document" => {
-                            Block::Group(parent.cloned())
+                let current = blocks.last();
+                let parent = current.and_then(Block::rule);
+                let block = match block_prelude(&prelude, dialect, current) {
+                    Prelude::Skip => Block::Skipped,
+                    Prelude::Group { inherit } => Block::Group(parent.filter(|_| inherit).cloned()),
+                    Prelude::Style { selector, inherit } => {
+                        let tails = parent.filter(|_| inherit).map(|rule| &rule.tails);
+                        let (occurrences, tails) = selector_classes(selector, tails, dialect);
+                        if tails.modes.0 == [false; 2] {
+                            Block::Skipped
+                        } else {
+                            let mut rule_classes = HashSet::new();
+                            for (name, mode, range) in occurrences {
+                                let line = lines.partition_point(|&start| start <= range.start) - 1;
+                                let location = Location {
+                                    column: range.start - lines[line],
+                                    range,
+                                    line,
+                                };
+                                let index =
+                                    *by_name.entry((name.to_string(), mode)).or_insert_with(|| {
+                                        let index = classes.len();
+                                        classes.push(Class {
+                                            name: name.to_string(),
+                                            mode,
+                                            locations: Vec::new(),
+                                            compositions: Vec::new(),
+                                        });
+                                        index
+                                    });
+                                classes[index].locations.push(location);
+                                rule_classes.insert(index);
+                            }
+                            Block::Rule(Rc::new(Rule {
+                                tails,
+                                classes: rule_classes,
+                            }))
                         }
-                        _ => Block::Skipped,
                     }
-                } else {
-                    let mut rule_classes = HashSet::new();
-                    let (occurrences, tails) =
-                        selector_classes(&prelude, parent.map(|rule| &rule.tails), dialect);
-                    for (name, mode, range) in occurrences {
-                        let line = lines.partition_point(|&start| start <= range.start) - 1;
-                        let location = Location {
-                            column: range.start - lines[line],
-                            range,
-                            line,
-                        };
-                        let index = *by_name.entry((name.to_string(), mode)).or_insert_with(|| {
-                            let index = classes.len();
-                            classes.push(Class {
-                                name: name.to_string(),
-                                mode,
-                                locations: Vec::new(),
-                                compositions: Vec::new(),
-                            });
-                            index
-                        });
-                        classes[index].locations.push(location);
-                        rule_classes.insert(index);
-                    }
-                    Block::Rule(Rc::new(Rule {
-                        tails,
-                        classes: rule_classes,
-                    }))
                 };
                 blocks.push(block);
                 prelude.clear();
@@ -144,7 +145,11 @@ fn composition(tokens: &[&Token], text: &str) -> Option<Composition> {
 }
 
 fn decode_string(text: &str) -> String {
-    let mut lexer = Lexer { text, offset: 0 };
+    let mut lexer = Lexer {
+        text,
+        offset: 0,
+        dialect: Dialect::Css,
+    };
     let mut decoded = String::new();
     while let Some(ch) = lexer.bump() {
         if ch != '\\' {
@@ -160,14 +165,83 @@ fn decode_string(text: &str) -> String {
     decoded
 }
 
-fn at_rule(tokens: &[Token]) -> Option<&str> {
-    let first = tokens.iter().position(|token| token.kind != Kind::Space)?;
-    match tokens.get(first..first + 2)? {
-        [at, name] if at.kind == Kind::Punct('@') && at.range.end == name.range.start => {
-            name.ident()
-        }
-        _ => None,
+enum Prelude<'a> {
+    Skip,
+    Group {
+        inherit: bool,
+    },
+    Style {
+        selector: &'a [Token],
+        inherit: bool,
+    },
+}
+
+fn block_prelude<'a>(
+    tokens: &'a [Token],
+    dialect: Dialect,
+    current: Option<&Block>,
+) -> Prelude<'a> {
+    if matches!(current, Some(Block::Skipped))
+        || tokens.iter().any(|token| token.kind == Kind::Interpolation)
+    {
+        return Prelude::Skip;
     }
+    let tokens = trim_space(tokens);
+    if let [at, name, rest @ ..] = tokens
+        && at.kind == Kind::Punct('@')
+        && at.range.end == name.range.start
+        && let Some(name) = name.ident()
+    {
+        return match name {
+            "media" | "supports" | "container" | "layer" | "document" => {
+                Prelude::Group { inherit: true }
+            }
+            "include" | "if" | "else" | "each" | "for" | "while" if dialect == Dialect::Scss => {
+                Prelude::Group { inherit: true }
+            }
+            "at-root" if dialect == Dialect::Scss => {
+                let selector = trim_space(rest);
+                if selector.is_empty() || selector[0].kind == Kind::Punct('(') {
+                    Prelude::Group { inherit: false }
+                } else {
+                    Prelude::Style {
+                        selector,
+                        inherit: false,
+                    }
+                }
+            }
+            _ => Prelude::Skip,
+        };
+    }
+    if (dialect == Dialect::Less && less_mixin_definition(tokens)) || custom_property(tokens) {
+        return Prelude::Skip;
+    }
+    Prelude::Style {
+        selector: tokens,
+        inherit: true,
+    }
+}
+
+fn trim_space(tokens: &[Token]) -> &[Token] {
+    let first = tokens
+        .iter()
+        .position(|token| token.kind != Kind::Space)
+        .unwrap_or(tokens.len());
+    &tokens[first..]
+}
+
+fn less_mixin_definition(tokens: &[Token]) -> bool {
+    matches!(tokens, [prefix, name, rest @ ..]
+        if matches!(prefix.kind, Kind::Punct('.' | '#'))
+            && prefix.range.end == name.range.start
+            && name.ident().is_some()
+            && trim_space(rest).first().is_some_and(|token| token.kind == Kind::Punct('(')))
+}
+
+fn custom_property(tokens: &[Token]) -> bool {
+    matches!(tokens, [name, rest @ ..]
+        if name.ident().is_some_and(|name| name.starts_with("--"))
+            && trim_space(rest).first().is_some_and(|token| token.kind == Kind::Punct(':')))
 }
 
 const MAX_PARENT_CLASSES: usize = 256;
@@ -313,6 +387,15 @@ fn scan_alternative(
     occurrences: &mut Vec<Occurrence>,
     tails: &mut Tails,
 ) {
+    if dialect == Dialect::Scss
+        && tokens.windows(2).any(|pair| {
+            pair[0].kind == Kind::Punct('%')
+                && pair[0].range.end == pair[1].range.start
+                && pair[1].ident().is_some()
+        })
+    {
+        return;
+    }
     let local = Modes::only(ClassMode::Local);
     let parent_modes = parent.map_or(local, |parent| parent.modes);
     let explicit = tokens.iter().any(|token| token.kind == Kind::Punct('&'));
@@ -485,6 +568,7 @@ enum Kind {
     Space,
     Opaque,
     Quoted,
+    Interpolation,
 }
 
 struct Token {
@@ -504,12 +588,14 @@ impl Token {
 struct Lexer<'a> {
     text: &'a str,
     offset: usize,
+    dialect: Dialect,
 }
 
 impl<'a> Lexer<'a> {
-    fn new(text: &'a str) -> Self {
+    fn new(text: &'a str, dialect: Dialect) -> Self {
         Self {
             text,
+            dialect,
             offset: if text.starts_with('\u{feff}') {
                 '\u{feff}'.len_utf8()
             } else {
@@ -530,11 +616,21 @@ impl<'a> Lexer<'a> {
 
     fn next(&mut self) -> Option<Token> {
         let start = self.offset;
+        if self.comment() {
+            return Some(Token {
+                kind: Kind::Space,
+                range: start..self.offset,
+            });
+        }
         let rest = self.rest();
         let ch = self.bump()?;
-        let kind = if let Some(comment) = rest.strip_prefix("/*") {
-            self.offset = start + 2 + comment.find("*/").map_or(comment.len(), |end| end + 2);
-            Kind::Space
+        let kind = if self.dialect != Dialect::Css
+            && matches!(ch, '#' | '@')
+            && self.rest().starts_with('{')
+        {
+            self.bump();
+            self.interpolation();
+            Kind::Interpolation
         } else if css_space(ch) {
             Kind::Space
         } else if matches!(ch, '\'' | '"') {
@@ -549,7 +645,9 @@ impl<'a> Lexer<'a> {
         } else if starts_ident(rest) {
             self.offset = start;
             let name = self.ident();
-            if name.eq_ignore_ascii_case("url") && self.rest().starts_with('(') {
+            // Less also permits a mixin literally named `.url()` or `#url()`.
+            let mixin = self.dialect == Dialect::Less && self.text[..start].ends_with(['.', '#']);
+            if name.eq_ignore_ascii_case("url") && self.rest().starts_with('(') && !mixin {
                 self.bump();
                 self.group(')');
                 Kind::Opaque
@@ -586,21 +684,58 @@ impl<'a> Lexer<'a> {
         false
     }
 
+    fn comment(&mut self) -> bool {
+        let rest = self.rest();
+        if let Some(comment) = rest.strip_prefix("/*") {
+            self.offset += 2 + comment.find("*/").map_or(comment.len(), |end| end + 2);
+            true
+        } else if self.dialect != Dialect::Css
+            && let Some(comment) = rest.strip_prefix("//")
+        {
+            self.offset += 2 + comment.find(['\n', '\r']).unwrap_or(comment.len());
+            true
+        } else {
+            false
+        }
+    }
+
     fn group(&mut self, end: char) {
-        while let Some(ch) = self.bump() {
-            match ch {
-                ch if ch == end => break,
-                '\'' | '"' => {
-                    self.quoted(ch);
+        loop {
+            // An unquoted URL can contain slashes as ordinary characters.
+            if end == ']' && self.comment() {
+                continue;
+            }
+            match self.bump() {
+                Some(ch) if ch == end => break,
+                Some(quote @ ('\'' | '"')) => {
+                    self.quoted(quote);
                 }
-                '\\' => {
+                Some('\\') => {
                     self.bump();
                 }
-                '/' if self.rest().starts_with('*') => {
-                    let comment = &self.rest()[1..];
-                    self.offset += 1 + comment.find("*/").map_or(comment.len(), |end| end + 2);
+                Some(_) => {}
+                None => break,
+            }
+        }
+    }
+
+    fn interpolation(&mut self) {
+        let mut depth = 1;
+        while depth > 0 {
+            if self.comment() {
+                continue;
+            }
+            match self.bump() {
+                Some('{') => depth += 1,
+                Some('}') => depth -= 1,
+                Some(quote @ ('\'' | '"')) => {
+                    self.quoted(quote);
                 }
-                _ => {}
+                Some('\\') => {
+                    self.bump();
+                }
+                Some(_) => {}
+                None => break,
             }
         }
     }
