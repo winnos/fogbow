@@ -51,7 +51,9 @@ to the root, and other names are looked up on the supplied `PATH`.
 
 The built-in project watcher applies the project's ignore rules. During the
 first debounce window after registration, it filters file write notifications
-whose current modification time predates watcher startup. Each rule
+whose current modification time predates watcher startup. The project watcher
+delivers a batch after 200 ms without new changes or, while changes keep arriving,
+no later than 1 s after the batch's first change. Each rule
 then waits for its own quiet period after the last matching change. A batch
 runs once per changed file when `args` or `cwd` use a file macro, or once for
 the batch otherwise. Runs for a rule are sequential. Changes during an

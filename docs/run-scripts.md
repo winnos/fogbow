@@ -50,3 +50,9 @@ handle and dropping the process both request termination of the group, with
 SIGTERM followed by SIGKILL after a two-second background grace if needed.
 The interactive terminal core is the pty module of tempest-process.
 [Process runner and PTY core](process-and-pty.md)
+
+## Run configurations
+
+`tempest-run` owns `RunConfiguration` and `Target`, which `tempest-runany`
+re-exports and `tempest-scaffold` uses to describe the dev script.
+[Model](../crates/tempest-run/src/config.rs) · [Run Anything core](run-anything.md) · [Project scaffold](project-scaffold.md)

@@ -6831,6 +6831,7 @@ dependencies = [
 name = "tempest-cssmodules"
 version = "0.1.0"
 dependencies = [
+ "tempest-project",
  "tempest-syntax",
  "tempfile",
  "tree-sitter",
@@ -7079,6 +7080,7 @@ dependencies = [
  "jsonc-parser",
  "notify",
  "serde_json",
+ "sha2 0.10.9",
  "tempest-text",
  "tempfile",
 ]

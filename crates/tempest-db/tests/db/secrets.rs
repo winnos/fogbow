@@ -198,3 +198,17 @@ fn a_malformed_private_file_error_never_shows_its_contents() {
             .is_err()
     );
 }
+
+#[test]
+fn invalid_utf8_in_commondir_is_an_invalid_git_marker() {
+    let project = Project::new();
+    let git_dir = project.root.path().join("git-dir");
+    fs::create_dir(&git_dir).unwrap();
+    fs::write(project.root.path().join(".git"), "gitdir: git-dir\n").unwrap();
+    fs::write(git_dir.join("commondir"), [0xff]).unwrap();
+
+    assert!(matches!(
+        PrivateStore::new(project.root.path(), project.app_support.path()),
+        Err(Error::InvalidGitMarker)
+    ));
+}

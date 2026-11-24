@@ -2,12 +2,49 @@ use std::{
     fs,
     io::Write,
     path::Path,
-    sync::mpsc::{self, Receiver, RecvTimeoutError},
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 use tempest_project::{ChangeKind, ProjectChange, ProjectEvent, ProjectWatcher, WatchError};
 
 type Events = Receiver<Result<ProjectEvent, WatchError>>;
+
+struct Writer {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Writer {
+    fn start(root: &Path, start: Instant) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer_stop = Arc::clone(&stop);
+        let path = root.join("b.txt");
+        let handle = thread::spawn(move || {
+            while !writer_stop.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(6) {
+                let _ = fs::write(&path, b"ongoing change");
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        Self {
+            stop,
+            handle: Some(handle),
+        }
+    }
+}
 
 fn start(root: &Path) -> (ProjectWatcher, Events) {
     let (send, events) = mpsc::channel();
@@ -102,6 +139,32 @@ fn rapid_writes_to_one_file_collapse_into_one_entry() {
     drop(file);
     one_change(&events, "burst.ts", ChangeKind::Changed);
     assert_quiet(&events);
+}
+
+#[test]
+fn changes_are_delivered_within_a_bound_while_events_keep_arriving() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let (_watcher, events) = watched(root);
+    fs::write(root.join("a.txt"), "initial change").unwrap();
+    let start = Instant::now();
+
+    let _writer = Writer::start(root, start);
+
+    let bound = Duration::from_secs(3);
+    let mut delivered = false;
+    while let Some(remaining) = bound.checked_sub(start.elapsed()) {
+        let Ok(event) = events.recv_timeout(remaining) else {
+            break;
+        };
+        if matches!(event.unwrap(), ProjectEvent::Changes(changes)
+            if changes.iter().any(|change| change.path == Path::new("a.txt")))
+        {
+            delivered = true;
+            break;
+        }
+    }
+    assert!(delivered, "a.txt was not reported within 3 s");
 }
 
 #[test]
@@ -204,4 +267,31 @@ fn dropping_the_watcher_stops_callbacks() {
             Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => break,
         }
     }
+}
+
+#[test]
+fn a_continuous_stream_is_delivered_in_repeated_coalesced_batches() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let (_watcher, events) = watched(root);
+    let start = Instant::now();
+
+    let _writer = Writer::start(root, start);
+
+    let window = Duration::from_millis(3500);
+    let mut deliveries = 0;
+    while let Some(remaining) = window.checked_sub(start.elapsed()) {
+        let Ok(event) = events.recv_timeout(remaining) else {
+            break;
+        };
+        if matches!(event.unwrap(), ProjectEvent::Changes(changes)
+            if changes.iter().any(|change| change.path == Path::new("b.txt")))
+        {
+            deliveries += 1;
+        }
+    }
+    assert!(
+        (2..=8).contains(&deliveries),
+        "expected 2 to 8 batches for b.txt in 3.5 s, got {deliveries}"
+    );
 }

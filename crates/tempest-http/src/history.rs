@@ -11,7 +11,6 @@ use tempest_project::atomic;
 
 use crate::{
     CollectedResponse, HandlerOutcome, ResolvedRequest, SensitiveField,
-    env::path_key,
     redact::{REDACTED, Redactor, SecretValues, credential},
 };
 
@@ -82,7 +81,7 @@ impl History {
     pub fn open(app_support: &Path, project_root: &Path) -> io::Result<Self> {
         let directory = app_support
             .join("http-history")
-            .join(path_key(&project_root.canonicalize()?));
+            .join(tempest_project::path_key(&project_root.canonicalize()?));
         Ok(Self { directory })
     }
 

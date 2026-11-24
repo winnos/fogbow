@@ -5,7 +5,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use tempest_project::ProjectKeyError;
 
 type Values = BTreeMap<String, String>;
 
@@ -95,11 +95,13 @@ impl std::error::Error for EnvError {}
 impl Environments {
     pub fn load(root: &Path, app_support: &Path) -> Result<Self, EnvError> {
         let root = canonical(root)?;
+        let key = tempest_project::project_key(&root).map_err(|error| match error {
+            ProjectKeyError::Io { path, source } => EnvError::Io { path, source },
+            ProjectKeyError::InvalidGitMarker(path) => EnvError::InvalidGitMarker(path),
+        })?;
         let private_path = app_support
             .join("http")
-            .join(path_key(
-                &git_common_dir(&root)?.unwrap_or_else(|| root.clone()),
-            ))
+            .join(key)
             .join("http-env.private.json");
         let shared = read(&root.join(".tempest/http-env.json"), false)?;
         let private = read(&private_path, true)?;
@@ -159,13 +161,6 @@ impl Environments {
             .map(|env| env.tls.clone())
             .unwrap_or_default()
     }
-}
-
-pub(crate) fn path_key(canonical: &Path) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(canonical.as_os_str().as_encoded_bytes())
-    )
 }
 
 fn read(path: &Path, private: bool) -> Result<BTreeMap<String, Environment>, EnvError> {
@@ -239,44 +234,4 @@ fn optional_read(path: &Path) -> Result<Option<Vec<u8>>, EnvError> {
             source,
         }),
     }
-}
-
-fn git_common_dir(root: &Path) -> Result<Option<PathBuf>, EnvError> {
-    for directory in root.ancestors() {
-        let marker = directory.join(".git");
-        match fs::metadata(&marker) {
-            Ok(metadata) if metadata.is_dir() => return canonical(&marker).map(Some),
-            Ok(metadata) if metadata.is_file() => {
-                let text = fs::read_to_string(&marker).map_err(|source| EnvError::Io {
-                    path: marker.clone(),
-                    source,
-                })?;
-                let git_dir = text
-                    .trim_end()
-                    .strip_prefix("gitdir: ")
-                    .filter(|path| !path.is_empty())
-                    .ok_or_else(|| EnvError::InvalidGitMarker(marker.clone()))?;
-                let git_dir = canonical(&directory.join(git_dir))?;
-                let common = git_dir.join("commondir");
-                if let Some(bytes) = optional_read(&common)? {
-                    let relative = std::str::from_utf8(&bytes)
-                        .ok()
-                        .map(str::trim_end)
-                        .filter(|path| !path.is_empty())
-                        .ok_or(EnvError::InvalidGitMarker(common))?;
-                    return canonical(&git_dir.join(relative)).map(Some);
-                }
-                return Ok(Some(git_dir));
-            }
-            Ok(_) => return Err(EnvError::InvalidGitMarker(marker)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(source) => {
-                return Err(EnvError::Io {
-                    path: marker,
-                    source,
-                });
-            }
-        }
-    }
-    Ok(None)
 }

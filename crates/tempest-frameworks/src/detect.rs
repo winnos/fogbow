@@ -1,11 +1,9 @@
-use std::{
-    fs, io,
-    path::{Component, Path, PathBuf},
-};
+use std::path::Path;
 
 use serde_json::Value;
+use tempest_project::read_bounded;
 
-use crate::{Framework, Resolved, Source, read_bounded};
+use crate::{Framework, Resolved, Source};
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const PRECEDENCE: &[(Framework, &[&str])] = &[
@@ -60,51 +58,4 @@ fn declared_framework(manifest: &Value) -> Option<Framework> {
             })
             .then_some(*framework)
     })
-}
-
-pub(crate) fn resolve_path(path: &Path) -> io::Result<PathBuf> {
-    resolve_path_with_links(path, 40)
-}
-
-fn resolve_path_with_links(path: &Path, links_left: u8) -> io::Result<PathBuf> {
-    match path.canonicalize() {
-        Ok(path) => return Ok(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-
-    // Canonicalize the existing prefix even for paths to unsaved files. A
-    // dangling symlink still has a destination that must be checked for escape.
-    let mut resolved = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Normal(name) => {
-                resolved.push(name);
-                match resolved.canonicalize() {
-                    Ok(path) => resolved = path,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        match fs::read_link(&resolved) {
-                            Ok(target) if links_left > 0 => {
-                                resolved.pop();
-                                resolved = resolve_path_with_links(
-                                    &resolved.join(target),
-                                    links_left - 1,
-                                )?;
-                            }
-                            Ok(_) => return Err(io::Error::other("Too many symlinks in path")),
-                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-    }
-    Ok(resolved)
 }
