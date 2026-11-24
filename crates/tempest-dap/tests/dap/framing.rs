@@ -139,3 +139,25 @@ fn write_then_read_round_trips_utf8() {
     assert_eq!(reader.read_frame().unwrap().unwrap(), utf8);
     assert_eq!(reader.read_frame().unwrap().unwrap(), body);
 }
+
+#[test]
+fn a_large_header_does_not_allocate_the_body_before_reading() {
+    struct Eof;
+
+    impl Read for Eof {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            assert!(
+                buffer.len() < MAX_BODY_BYTES,
+                "read requested the entire declared body"
+            );
+            Ok(0)
+        }
+    }
+
+    let header = format!("Content-Length: {MAX_BODY_BYTES}\r\n\r\n");
+    let mut reader = FrameReader::new(header.as_bytes().chain(Eof));
+    assert!(matches!(
+        reader.read_frame(),
+        Err(FrameError::UnexpectedEof)
+    ));
+}

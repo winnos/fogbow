@@ -109,13 +109,15 @@ impl<R: Read> FrameReader<R> {
         if length > MAX_BODY_BYTES {
             return Err(FrameError::BodyTooLarge(length));
         }
-        let mut body = vec![0; length];
+        let mut body = Vec::new();
         self.reader
-            .read_exact(&mut body)
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::UnexpectedEof => FrameError::UnexpectedEof,
-                _ => FrameError::Io(error),
-            })?;
+            .by_ref()
+            .take(length as u64)
+            .read_to_end(&mut body)
+            .map_err(FrameError::Io)?;
+        if body.len() != length {
+            return Err(FrameError::UnexpectedEof);
+        }
         Ok(Some(body))
     }
 }
