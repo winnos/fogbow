@@ -329,6 +329,98 @@ fn a_plain_accept_keeps_tab_stepping_through_the_placeholders(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_snippet_without_stops_keeps_outer_tab_navigation(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"");
+    accept_local_snippet(&owner, &mut v, "f(${1:a}, ${2:b})$0");
+    accept_local_snippet(&owner, &mut v, "g()");
+    v.simulate_keystrokes("tab");
+    let (text, selection) = state(&owner, &v);
+    assert_eq!(selection.range(), 7..8);
+    assert_eq!(text, "f(g(), b)");
+}
+
+#[gpui::test]
+fn a_snippet_with_only_a_final_stop_keeps_outer_tab_navigation(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"");
+    accept_local_snippet(&owner, &mut v, "f(${1:a}, ${2:b})$0");
+    accept_local_snippet(&owner, &mut v, "now()$0");
+    v.simulate_keystrokes("tab");
+    let (text, selection) = state(&owner, &v);
+    assert_eq!(selection.range(), 9..10);
+    assert_eq!(text, "f(now(), b)");
+}
+
+#[gpui::test]
+fn a_snippet_over_the_mirror_limit_keeps_outer_tab_navigation(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"");
+    accept_local_snippet(&owner, &mut v, "f(${1:a}, ${2:b})$0");
+    let snippet = format!("${{1:x}}{}$0", "$1".repeat(SelectionSet::MAX));
+    accept_local_snippet(&owner, &mut v, &snippet);
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.documents.active().unwrap().completion.accept_logs, 1);
+    });
+    v.simulate_keystrokes("tab");
+    let (text, selection) = state(&owner, &v);
+    let inserted = "x".repeat(SelectionSet::MAX + 1);
+    let next = 4 + inserted.len();
+    assert_eq!(selection.range(), next..next + 1);
+    assert_eq!(text, format!("f({inserted}, b)"));
+}
+
+#[gpui::test]
+fn a_snippet_with_a_skipped_caret_keeps_outer_tab_navigation(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"");
+    accept_local_snippet(&owner, &mut v, "f(${1:a}, ${2:b}); g($1)$0");
+    owner.update(&mut v, |view, _| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        // The secondary caret is still inside its mirror, but the preceding
+        // byte is `(` instead of the primary's replaced text `a`.
+        doc.selections.selections[1] = Selection::caret(11);
+    });
+    accept_local_snippet(&owner, &mut v, "now(${1:value})$0");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.completion.accept_logs, 1);
+        assert_eq!(doc.selections.selections[1], Selection::caret(20));
+    });
+    v.simulate_keystrokes("tab");
+    let (text, selection) = state(&owner, &v);
+    assert_eq!(selection.range(), 14..15);
+    assert_eq!(text, "f(now(value), b); g(a)");
+}
+
+fn accept_local_snippet(owner: &Entity<Foundation>, v: &mut VisualTestContext, text: &str) {
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            let range = doc.selections.selections[0].range();
+            let mut item = completion::tests::payload("function");
+            item.insert = text.into();
+            item.snippet = true;
+            if !range.is_empty() {
+                item.filter_text = doc
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .slice(range.clone())
+                    .unwrap()
+                    .to_string();
+            }
+            completion::tests::showing(doc, vec![item], range.start);
+            let list = doc.completion.showing.as_mut().unwrap();
+            assert!(list.apply_ranked(list.rank(|| false).unwrap()));
+            assert!(view.accept_completion(window, cx));
+        });
+    });
+}
+
+#[gpui::test]
 fn a_snippet_accept_replaces_the_outer_session(cx: &mut TestAppContext) {
     let (_temp, owner, mut v) = setup(cx, b"");
     accept(&owner, &mut v, "f(${1:a}, ${2:b})$0");

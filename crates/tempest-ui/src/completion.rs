@@ -1274,8 +1274,11 @@ impl Foundation {
             .active
             .and_then(|id| self.documents.get_mut(id))
             .unwrap();
-        if let Some(stops) = accepted.stops {
-            doc.snippet = crate::state::snippet::SnippetSession::start(stops, &doc.selections);
+        if let Some(stops) = accepted.stops
+            && let Some(session) =
+                crate::state::snippet::SnippetSession::start(stops, &doc.selections)
+        {
+            doc.snippet = Some(session);
         }
         doc.history.break_group();
         doc.viewport.borrow_mut().reveal_caret = true;

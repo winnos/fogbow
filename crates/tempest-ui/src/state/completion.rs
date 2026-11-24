@@ -718,9 +718,8 @@ impl super::documents::Document {
         if plan
             .warnings
             .contains(&completion_accept::Warning::SkippedCaret)
-            && plan.stops.take().is_some()
         {
-            self.snippet = None;
+            plan.stops = None;
         }
         Some(Accepted {
             id: pending.id,
