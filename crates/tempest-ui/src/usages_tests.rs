@@ -29,9 +29,22 @@ impl Harness {
                 },
             )
             .replace(
+                "def send(value):",
+                "highlight_count = 0\n\ndef send(value):",
+            )
+            .replace(
+                "    with open(log, 'a') as out: out.write(json.dumps(message) + '\\n')",
+                r#"    if message.get('method') == 'textDocument/documentHighlight':
+        highlight_count += 1
+        mode = open(log + '.mode').read() if os.path.exists(log + '.mode') else 'normal'
+        ack = log + '.mode-read.' + str(highlight_count)
+        with open(ack + '.tmp', 'w') as out: json.dump(dict(id=message['id'], mode=mode), out)
+        os.replace(ack + '.tmp', ack)
+    with open(log, 'a') as out: out.write(json.dumps(message) + '\n')"#,
+            )
+            .replace(
                 "    if method == 'shutdown':",
                 r#"    if method == 'textDocument/documentHighlight':
-        mode = open(log + '.mode').read() if os.path.exists(log + '.mode') else 'normal'
         if mode == 'error': send(dict(id=message['id'], error=dict(code=-32603,message=mode)))
         elif mode != 'hold': send(dict(id=message['id'],result=json.load(open(log + '.answer'))))
     if method == 'shutdown':"#,
@@ -104,6 +117,32 @@ impl Harness {
             .filter(|m| m["method"] == "textDocument/documentHighlight")
             .count()
     }
+    fn sent_requests(&self) -> usize {
+        self.owner
+            .read_with(&self.v, |v, _| usize::try_from(v.usage.requests).unwrap())
+    }
+    fn wait_requests(&mut self, sent: usize) {
+        self.wait_for_server(|h| h.requests() >= sent);
+    }
+    #[track_caller]
+    fn wait_for_server(&mut self, ready: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !ready(self) {
+            self.v.run_until_parked();
+            assert!(Instant::now() < deadline, "usage server log did not settle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn wait_mode(&mut self, request: usize, mode: &str) {
+        let ack = self
+            .fixture
+            .log
+            .with_extension(format!("jsonl.mode-read.{request}"));
+        self.wait_for_server(|_| ack.exists());
+        let ack: serde_json::Value = serde_json::from_slice(&std::fs::read(ack).unwrap()).unwrap();
+        assert_eq!(ack["mode"], mode);
+        assert!(ack["id"].is_number(), "{ack}");
+    }
     fn shutdown(&mut self) {
         if let Some(session) = self.owner.update(&mut self.v, |view, _| {
             view.take_language_server_for_shutdown()
@@ -126,6 +165,7 @@ impl Harness {
         });
         self.frame();
         self.until(|v| v.usage_request.is_none());
+        self.wait_requests(self.sent_requests());
     }
     fn open(&mut self) {
         self.caret(3);
@@ -379,11 +419,15 @@ fn cancelling_composition_retries_an_answer_rejected_while_marked(cx: &mut TestA
         assert!(!v.accept_usages(&ticket, vec![(2..5, Kind::Read)]));
         v.usage_request = None;
     });
+    let sent_before = h.sent_requests();
+    h.wait_mode(sent_before, "hold");
     h.mode("normal");
+    h.wait_requests(sent_before);
     let before = h.requests();
     h.owner.update(&mut h.v, |v, _| v.clear_composition());
     h.settle();
     assert_eq!(h.text(), "x foo foo");
+    assert_eq!(h.sent_requests(), sent_before + 1);
     assert_eq!(
         h.requests(),
         before + 1,
