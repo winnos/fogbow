@@ -27,7 +27,7 @@ use tokio::{
 use crate::{
     ResolvedRequest, redirect,
     timeout::{PhaseConnector, idle_before, is_connect_timeout, response_head},
-    tls::NativeRoots,
+    tls::{NativeRoots, TlsFingerprint, TlsMaterial},
 };
 
 pub const EVENT_CAPACITY: usize = 16;
@@ -271,7 +271,12 @@ enum Protocol {
 
 pub(crate) struct Transport {
     roots: NativeRoots,
-    clients: RefCell<HashMap<(Protocol, crate::TlsOptions), ConnectionClient>>,
+    clients: RefCell<HashMap<(Protocol, crate::TlsOptions), CachedClient>>,
+}
+
+struct CachedClient {
+    fingerprint: TlsFingerprint,
+    client: ConnectionClient,
 }
 
 impl Transport {
@@ -293,11 +298,15 @@ impl Transport {
             Some(Version::HTTP_2) => Protocol::Http2,
             _ => return Err(HttpError::InvalidRequest),
         };
+        let files = TlsMaterial::load(tls)?;
+        let fingerprint = files.fingerprint();
         let key = (protocol, tls.clone());
-        if let Some(client) = self.clients.borrow().get(&key) {
-            return Ok(client.clone());
+        if let Some(cached) = self.clients.borrow().get(&key)
+            && cached.fingerprint == fingerprint
+        {
+            return Ok(cached.client.clone());
         }
-        let config = self.roots.config(tls)?;
+        let config = self.roots.config(tls.verify, &files)?;
         let connector = HttpsConnectorBuilder::new()
             .with_tls_config(config)
             .https_or_http();
@@ -311,7 +320,13 @@ impl Transport {
             .pool_max_idle_per_host(0)
             .retry_canceled_requests(false)
             .build(PhaseConnector(connector));
-        self.clients.borrow_mut().insert(key, client.clone());
+        self.clients.borrow_mut().insert(
+            key,
+            CachedClient {
+                fingerprint,
+                client: client.clone(),
+            },
+        );
         Ok(client)
     }
 

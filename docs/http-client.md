@@ -124,6 +124,8 @@ Each private environment may have a `$tls` object. It accepts `verify`
 the private environment file. The shared environment rejects `$tls`.
 Setting `verify: false` disables certificate validation and marks the
 exchange insecure. TLS still checks the handshake signature.
+The client reads the configured PEM files for each connection attempt and
+uses their content hashes to detect rotations at the same paths.
 
 The loopback probes observed HTTP/1.1 by default over cleartext, HTTP/2
 with prior knowledge over cleartext, and HTTP/2 via ALPN when TLS offered

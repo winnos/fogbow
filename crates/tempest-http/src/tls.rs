@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::{fs, path::Path, sync::Arc};
 
 use rustls::{
     ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
@@ -6,6 +6,7 @@ use rustls::{
     crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature},
 };
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject};
+use sha2::{Digest, Sha256};
 
 use crate::{HttpError, TlsOptions};
 
@@ -28,18 +29,24 @@ impl NativeRoots {
         Self { roots, warning }
     }
 
-    pub(crate) fn config(&self, options: &TlsOptions) -> Result<ClientConfig, HttpError> {
+    pub(crate) fn config(
+        &self,
+        verify: bool,
+        files: &TlsMaterial<'_>,
+    ) -> Result<ClientConfig, HttpError> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut roots = self.roots.clone();
-        if let Some(path) = &options.ca {
-            for cert in certificates(path)? {
-                roots.add(cert).map_err(|error| invalid_file(path, error))?;
+        if let Some(ca) = &files.ca {
+            for cert in ca.certificates()? {
+                roots
+                    .add(cert)
+                    .map_err(|error| invalid_file(ca.path, error))?;
             }
         }
         let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
             .with_safe_default_protocol_versions()
             .map_err(|error| HttpError::TlsConfiguration(error.to_string()))?;
-        let builder = if options.verify {
+        let builder = if verify {
             builder.with_root_certificates(roots)
         } else {
             builder
@@ -48,32 +55,78 @@ impl NativeRoots {
                     provider.signature_verification_algorithms,
                 )))
         };
-        let config = match (&options.client_cert, &options.client_key) {
-            (None, None) => builder.with_no_client_auth(),
-            (Some(cert), Some(key)) => builder
+        let config = match &files.identity {
+            None => builder.with_no_client_auth(),
+            Some((cert, key)) => builder
                 .with_client_auth_cert(
-                    certificates(cert)?,
-                    PrivateKeyDer::from_pem_file(key).map_err(|error| invalid_file(key, error))?,
+                    cert.certificates()?,
+                    PrivateKeyDer::from_pem_slice(&key.bytes)
+                        .map_err(|error| invalid_file(key.path, error))?,
                 )
                 .map_err(|error| HttpError::TlsConfiguration(error.to_string()))?,
+        };
+        Ok(config)
+    }
+}
+
+pub(crate) type TlsFingerprint = [Option<[u8; 32]>; 3];
+
+pub(crate) struct TlsMaterial<'a> {
+    ca: Option<PemFile<'a>>,
+    identity: Option<(PemFile<'a>, PemFile<'a>)>,
+}
+
+impl<'a> TlsMaterial<'a> {
+    pub(crate) fn load(options: &'a TlsOptions) -> Result<Self, HttpError> {
+        let ca = options.ca.as_deref().map(PemFile::load).transpose()?;
+        let identity = match (
+            options.client_cert.as_deref(),
+            options.client_key.as_deref(),
+        ) {
+            (None, None) => None,
+            (Some(cert), Some(key)) => Some((PemFile::load(cert)?, PemFile::load(key)?)),
             _ => {
                 return Err(HttpError::TlsConfiguration(
                     "clientCert and clientKey must be configured together".into(),
                 ));
             }
         };
-        Ok(config)
+        Ok(Self { ca, identity })
+    }
+
+    pub(crate) fn fingerprint(&self) -> TlsFingerprint {
+        [
+            self.ca.as_ref().map(PemFile::fingerprint),
+            self.identity.as_ref().map(|(cert, _)| cert.fingerprint()),
+            self.identity.as_ref().map(|(_, key)| key.fingerprint()),
+        ]
     }
 }
 
-fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, HttpError> {
-    let certs = CertificateDer::pem_file_iter(path)
-        .and_then(|iter| iter.collect::<Result<Vec<_>, _>>())
-        .map_err(|error| invalid_file(path, error))?;
-    if certs.is_empty() {
-        return Err(invalid_file(path, "no PEM certificates found"));
+struct PemFile<'a> {
+    path: &'a Path,
+    bytes: Vec<u8>,
+}
+
+impl<'a> PemFile<'a> {
+    fn load(path: &'a Path) -> Result<Self, HttpError> {
+        let bytes = fs::read(path).map_err(|error| invalid_file(path, error))?;
+        Ok(Self { path, bytes })
     }
-    Ok(certs)
+
+    fn fingerprint(&self) -> [u8; 32] {
+        Sha256::digest(&self.bytes).into()
+    }
+
+    fn certificates(&self) -> Result<Vec<CertificateDer<'static>>, HttpError> {
+        let certs = CertificateDer::pem_slice_iter(&self.bytes)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| invalid_file(self.path, error))?;
+        if certs.is_empty() {
+            return Err(invalid_file(self.path, "no PEM certificates found"));
+        }
+        Ok(certs)
+    }
 }
 
 fn invalid_file(path: &Path, error: impl std::fmt::Display) -> HttpError {

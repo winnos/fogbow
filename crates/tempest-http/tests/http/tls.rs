@@ -111,6 +111,55 @@ fn trusts_a_server_signed_by_the_custom_ca() {
 }
 
 #[test]
+fn reloads_a_rotated_ca_when_the_path_size_and_mtime_match() {
+    runtime(async {
+        let first = ca();
+        let second = ca();
+        let first_key = signed(&first, "127.0.0.1", ExtendedKeyUsagePurpose::ServerAuth);
+        let second_key = signed(&second, "127.0.0.1", ExtendedKeyUsagePurpose::ServerAuth);
+        let first_server = Server::start(Some(tls_config(&first_key)), |_| async {
+            Response::new(body("first"))
+        });
+        let second_server = Server::start(Some(tls_config(&second_key)), |_| async {
+            Response::new(body("second"))
+        });
+        let mut first_pem = first.pem().into_bytes();
+        let mut second_pem = second.pem().into_bytes();
+        let size = first_pem.len().max(second_pem.len());
+        first_pem.resize(size, b'\n');
+        second_pem.resize(size, b'\n');
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("ca.pem");
+        fs::write(&path, first_pem).unwrap();
+        let mtime = fs::metadata(&path).unwrap().modified().unwrap();
+        let client = HttpClient::new().unwrap();
+        let mut req = request(first_server.url("/"));
+        req.tls.ca = Some(path.clone());
+        assert_eq!(
+            collect(client.send(req.clone())).await.unwrap().body,
+            "first"
+        );
+        fs::write(&path, second_pem).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+        req.url = second_server.url("/").parse().unwrap();
+        assert_eq!(
+            collect(client.send(req.clone())).await.unwrap().body,
+            "second"
+        );
+        fs::remove_file(&path).unwrap();
+        assert!(
+            matches!(collect(client.send(req)).await, Err(HttpError::TlsFile { path: missing, .. }) if missing == path)
+        );
+    });
+}
+
+#[test]
 fn presents_a_client_certificate_when_configured() {
     runtime(async {
         let (server, _dir, tls) = mutual_tls();
