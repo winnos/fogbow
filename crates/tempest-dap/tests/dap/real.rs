@@ -484,7 +484,7 @@ fn launch_without_js_debug_reports_where_it_looked() {
     let expected = support.path().join("js-debug/src/dapDebugServer.js");
     let error = locate(None, None, support.path()).unwrap_err();
     let tempest_dap::LocateError::NotFound { checked } = &error;
-    assert_eq!(checked, &[expected.clone()]);
+    assert_eq!(checked, std::slice::from_ref(&expected));
     assert!(error.to_string().contains(expected.to_str().unwrap()));
     assert!(error.to_string().contains(JS_DEBUG_ENV));
 }

@@ -355,9 +355,7 @@ impl Supervisor {
                 event,
                 body,
             } => {
-                if self.shared.connection(session).is_none() {
-                    return None;
-                }
+                self.shared.connection(session)?;
                 if event == "terminated" {
                     if session == SessionId::ROOT {
                         return Some(self.disconnect_reason(EndReason::Terminated));
@@ -1058,7 +1056,10 @@ mod tests {
             .unwrap();
         let expected = json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 3}]});
         for connection in [&root, &child, &grandchild] {
-            assert_eq!(connection.received("setBreakpoints"), [expected.clone()]);
+            assert_eq!(
+                connection.received("setBreakpoints"),
+                std::slice::from_ref(&expected)
+            );
         }
     }
 
