@@ -27,6 +27,7 @@ fn invocations(kind: RunnerKind, scope: &Scope) -> Vec<Vec<OsString>> {
         scope,
         Path::new("/tmp/reporter"),
         Path::new("/tmp/result.json"),
+        None,
     )
 }
 
@@ -176,6 +177,7 @@ fn a_path_with_spaces_stays_one_argument() {
         &scope,
         Path::new("/tmp/a b.cjs"),
         Path::new("/tmp/a b.json"),
+        None,
     )
     .try_into()
     .expect("one invocation");
@@ -268,5 +270,44 @@ fn playwright_arguments_use_a_test_list_only_for_scoped_runs() {
             ])
         ),
         [scoped, scoped]
+    );
+}
+
+#[test]
+fn coverage_arguments_append_only_the_selected_runners_flags() {
+    let parameters = |kind| {
+        arguments(
+            kind,
+            &Scope::All,
+            Path::new("/tmp/reporter"),
+            Path::new("/tmp/result.json"),
+            Some(Path::new("/tmp/coverage dir")),
+        )
+        .remove(0)
+    };
+    assert_eq!(
+        parameters(RunnerKind::Jest),
+        [
+            JEST.as_slice(),
+            &[
+                "--coverage",
+                "--coverageReporters=json",
+                "--coverageDirectory=/tmp/coverage dir"
+            ]
+        ]
+        .concat()
+    );
+    assert_eq!(
+        parameters(RunnerKind::Vitest),
+        [
+            VITEST.as_slice(),
+            &[
+                "--coverage.enabled=true",
+                "--coverage.reporter=json",
+                "--coverage.reportsDirectory=/tmp/coverage dir",
+                "--coverage.reportOnFailure=true"
+            ]
+        ]
+        .concat()
     );
 }

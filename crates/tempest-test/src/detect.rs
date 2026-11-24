@@ -128,7 +128,10 @@ fn canonical_package(
     Ok((root, package_dir))
 }
 
-fn ancestry<'a>(root: &'a Path, package_dir: &'a Path) -> impl Iterator<Item = &'a Path> + Clone {
+pub(crate) fn ancestry<'a>(
+    root: &'a Path,
+    package_dir: &'a Path,
+) -> impl Iterator<Item = &'a Path> + Clone {
     package_dir
         .ancestors()
         .take_while(move |dir| dir.starts_with(root))

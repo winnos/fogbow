@@ -13,8 +13,8 @@ use std::{
 use serde_json::{Value, json};
 use tempest_project::TrustStore;
 use tempest_test::{
-    NodeKind, RunnerKind, Scope, Status, TestError, TestEvent, TestNode, TestRequest, TestRun,
-    TestTree, run,
+    Coverage, NodeKind, RunnerKind, Scope, Status, TestError, TestEvent, TestNode, TestRequest,
+    TestRun, TestTree, run,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(8);
@@ -116,6 +116,7 @@ impl Fixture {
             package_dir: &self.package,
             scope,
             runner: None,
+            coverage: false,
             path_env: &self.path,
         }
     }
@@ -400,6 +401,81 @@ fn cancelling_playwright_preflight_prevents_the_test_process() {
             code: None,
             signal: Some(_),
         })
+    ));
+    assert!(!fixture.scratch.join("args").exists());
+}
+
+#[test]
+fn missing_coverage_is_incomplete_and_keeps_the_test_report() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.report(&[report_file(
+        &fixture.file,
+        "passed",
+        &[("selected", "passed")],
+    )]);
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    let run = run(&request, &fixture.trust).unwrap();
+    let events = until_completed(&run);
+    assert!(matches!(
+        events.as_slice(),
+        [TestEvent::Coverage(Coverage { files, complete: false }), TestEvent::Completed { report: Some(report), code: Some(0), .. }]
+            if files.is_empty() && report.files.len() == 1
+    ));
+}
+
+#[test]
+fn cancelling_a_run_suppresses_the_coverage_event() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.records(&[result_record(&fixture.file, "early")]);
+    fixture.write("body", WAIT_FOR_GATE);
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    let run = run(&request, &fixture.trust).unwrap();
+    assert!(matches!(
+        run.events().recv_timeout(TIMEOUT).unwrap(),
+        TestEvent::Finished { .. }
+    ));
+    assert!(run.killer().kill());
+    let events = until_completed(&run);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Coverage(_)))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(TestEvent::Completed {
+            signal: Some(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn vitest_coverage_requires_a_provider_inside_the_project() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"vitest":"5"}}"#,
+    )
+    .unwrap();
+    executable(&fixture.bin.with_file_name("vitest"), RUNNER);
+    fs::create_dir_all(fixture.scratch.join("node_modules/@vitest/coverage-v8")).unwrap();
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CoverageUnavailable(RunnerKind::Vitest))
     ));
     assert!(!fixture.scratch.join("args").exists());
 }

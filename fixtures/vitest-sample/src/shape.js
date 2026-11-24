@@ -1,5 +1,6 @@
 export function sign(n) {
-  return n < 0 ? 'negative' : 'positive';
+  const positive = 'positive';
+  return n < 0 ? 'negative' : positive;
 }
 
 export function unusedShape() {

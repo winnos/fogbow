@@ -19,10 +19,13 @@ use tempest_process::{
 use tempest_project::TrustStore;
 
 use crate::{
-    DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope, StreamSplitter,
-    TestEvent, TestReport,
+    Coverage, DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope,
+    StreamSplitter, TestEvent, TestReport,
     command::{Invocation, invocations, playwright_arguments},
-    detect, detect_all, parse_report, reporter_source,
+    coverage::MAX_COVERAGE_BYTES,
+    detect,
+    detect::ancestry,
+    detect_all, parse_istanbul, parse_report, reporter_source,
 };
 
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
@@ -32,6 +35,7 @@ pub struct TestRequest<'a> {
     pub package_dir: &'a Path,
     pub scope: Scope,
     pub runner: Option<RunnerKind>,
+    pub coverage: bool,
     pub path_env: &'a OsStr,
 }
 
@@ -42,6 +46,7 @@ pub enum TestError {
     EmptyFailedSelection,
     NoRunner,
     RunnerNotInstalled(RunnerKind),
+    CoverageUnavailable(RunnerKind),
     NodeNotFound,
     Io(io::Error),
     Process(ProcessError),
@@ -55,6 +60,9 @@ impl fmt::Display for TestError {
             Self::EmptyFailedSelection => f.write_str("No failed tests selected"),
             Self::NoRunner => f.write_str("No test runner found"),
             Self::RunnerNotInstalled(kind) => write!(f, "{} is not installed", kind.name()),
+            Self::CoverageUnavailable(kind) => {
+                write!(f, "Coverage is unavailable for {}", kind.name())
+            }
             Self::NodeNotFound => f.write_str("Node is not on PATH"),
             Self::Io(error) => error.fmt(f),
             Self::Process(error) => error.fmt(f),
@@ -145,6 +153,9 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         DetectError::Io(error) => TestError::Io(error),
     })?
     .ok_or(TestError::NoRunner)?;
+    if request.coverage {
+        require_coverage(runner.kind, &runner.package_dir, &root)?;
+    }
     let program = runner
         .bin
         .ok_or(TestError::RunnerNotInstalled(runner.kind))?;
@@ -169,6 +180,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     fs::write(&reporter, source)?;
     let marker = new_marker()?;
     let report_directory = directory.path().to_owned();
+    let coverage_requested = request.coverage;
     let mut jobs = invocations(&scope)
         .into_iter()
         .enumerate()
@@ -178,9 +190,14 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             } else {
                 format!("result-{index}.json")
             };
-            (invocation, report_directory.join(filename))
+            Job {
+                invocation,
+                output: report_directory.join(filename),
+                coverage: coverage_requested
+                    .then(|| report_directory.join(format!("coverage-{index}"))),
+            }
         });
-    let (mut invocation, mut output) = jobs.next().expect("validated nonempty scope");
+    let mut job = jobs.next().expect("validated nonempty scope");
     let mut preflight = runner.kind == RunnerKind::Playwright && !matches!(scope, Scope::All);
     let mut aggregate = Some(Report {
         files: Vec::new(),
@@ -200,28 +217,14 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     if preflight {
         spec.args = playwright_arguments(&reporter);
         spec.args.push("--list".into());
-        set_report_path(&mut spec, &output.with_file_name("preflight.json"));
+        set_report_path(&mut spec, &job.output.with_file_name("preflight.json"));
     } else {
-        prepare_invocation(
-            &mut spec,
-            &invocation,
-            runner.kind,
-            &reporter,
-            &output,
-            None,
-        )?;
+        prepare_invocation(&mut spec, &job, runner.kind, &reporter, None)?;
     }
     let mut running = match spawn_checked(&spec, &trust_directory, &root) {
         Err(TestError::Process(_)) if preflight => {
             preflight = false;
-            prepare_invocation(
-                &mut spec,
-                &invocation,
-                runner.kind,
-                &reporter,
-                &output,
-                None,
-            )?;
+            prepare_invocation(&mut spec, &job, runner.kind, &reporter, None)?;
             spawn_checked(&spec, &trust_directory, &root)?
         }
         result => result?,
@@ -235,15 +238,20 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         let mut code = Some(0);
         let mut signal = None;
         let mut playwright_root = None;
+        let mut coverage = coverage_requested.then(|| Coverage {
+            files: Vec::new(),
+            complete: true,
+        });
         loop {
             let Some((status, discovered_root)) = pump(
                 &running,
                 &sender,
                 &marker,
-                (!preflight).then_some(&invocation),
+                (!preflight).then_some(&job.invocation),
             ) else {
                 *state.lock().unwrap() = RunState::Finished;
                 aggregate = None;
+                coverage = None;
                 code = None;
                 break;
             };
@@ -256,13 +264,31 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                         signal = Some(status);
                     }
                 }
-                match (&mut aggregate, read_report(&output, &invocation)) {
+                match (&mut aggregate, read_report(&job.output, &job.invocation)) {
                     (Some(report), Some(files)) => report.files.extend(files),
                     _ => aggregate = None,
+                }
+                if let Some(coverage) = &mut coverage {
+                    let incoming = job
+                        .coverage
+                        .as_ref()
+                        .and_then(|directory| {
+                            read_bounded(&directory.join("coverage-final.json"), MAX_COVERAGE_BYTES)
+                        })
+                        .and_then(|bytes| parse_istanbul(&bytes, &spec.cwd, &root).ok());
+                    if let Some(incoming) = incoming {
+                        coverage.merge(incoming);
+                    } else {
+                        coverage.complete = false;
+                    }
+                    coverage.complete &= signal.is_none();
                 }
             }
 
             let mut state = state.lock().unwrap();
+            if matches!(*state, RunState::Cancelled) {
+                coverage = None;
+            }
             if preflight {
                 preflight = false;
                 if matches!(*state, RunState::Cancelled) {
@@ -290,15 +316,14 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                     *state = RunState::Finished;
                     break;
                 }
-                (invocation, output) = next;
+                job = next;
             }
 
             match prepare_invocation(
                 &mut spec,
-                &invocation,
+                &job,
                 runner.kind,
                 &reporter,
-                &output,
                 playwright_root.as_deref(),
             )
             .map_err(TestError::Io)
@@ -311,6 +336,9 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 Err(error) => {
                     *state = RunState::Finished;
                     aggregate = None;
+                    if let Some(coverage) = &mut coverage {
+                        coverage.complete = false;
+                    }
                     code = None;
                     let _ = sender.send(TestEvent::Output {
                         stderr: true,
@@ -319,6 +347,9 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                     break;
                 }
             }
+        }
+        if let Some(coverage) = coverage {
+            let _ = sender.send(TestEvent::Coverage(coverage));
         }
         let _ = sender.send(TestEvent::Completed {
             report: aggregate,
@@ -330,19 +361,24 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     Ok(TestRun { events, killer })
 }
 
+struct Job {
+    invocation: Invocation,
+    output: PathBuf,
+    coverage: Option<PathBuf>,
+}
+
 fn prepare_invocation(
     spec: &mut Spec,
-    invocation: &Invocation,
+    job: &Job,
     kind: RunnerKind,
     reporter: &Path,
-    output: &Path,
     playwright_root: Option<&Path>,
 ) -> io::Result<()> {
     let list = if kind == RunnerKind::Playwright {
         playwright_root
-            .and_then(|root| invocation.playwright_list(root))
+            .and_then(|root| job.invocation.playwright_list(root))
             .map(|contents| {
-                let list = output.with_extension("test-list");
+                let list = job.output.with_extension("test-list");
                 fs::write(&list, contents)?;
                 Ok::<_, io::Error>(list)
             })
@@ -350,11 +386,40 @@ fn prepare_invocation(
     } else {
         None
     };
-    spec.args = invocation.arguments(kind, reporter, output, list.as_deref());
+    if let Some(directory) = &job.coverage {
+        fs::create_dir(directory)?;
+    }
+    spec.args = job.invocation.arguments(
+        kind,
+        reporter,
+        &job.output,
+        list.as_deref(),
+        job.coverage.as_deref(),
+    );
     if matches!(kind, RunnerKind::Mocha | RunnerKind::Playwright) {
-        set_report_path(spec, output);
+        set_report_path(spec, &job.output);
     }
     Ok(())
+}
+
+fn require_coverage(kind: RunnerKind, package: &Path, root: &Path) -> Result<(), TestError> {
+    let available = match kind {
+        RunnerKind::Jest => true,
+        RunnerKind::Vitest => ancestry(root, package).any(|directory| {
+            ["coverage-v8", "coverage-istanbul"].iter().any(|provider| {
+                directory
+                    .join("node_modules/@vitest")
+                    .join(provider)
+                    .is_dir()
+            })
+        }),
+        RunnerKind::Mocha | RunnerKind::Playwright => false,
+    };
+    if available {
+        Ok(())
+    } else {
+        Err(TestError::CoverageUnavailable(kind))
+    }
 }
 
 fn set_report_path(spec: &mut Spec, output: &Path) {
@@ -507,19 +572,7 @@ fn normalize_event(event: &mut TestEvent, invocation: &Invocation) -> bool {
 }
 
 fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>> {
-    let metadata = fs::metadata(output).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    File::open(output)
-        .ok()?
-        .take(MAX_REPORT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_REPORT_BYTES {
-        return None;
-    }
+    let bytes = read_bounded(output, MAX_REPORT_BYTES)?;
     let mut report = parse_report(&bytes).ok()?;
     report.files.retain_mut(|file| {
         canonicalize(&mut file.path);
@@ -534,6 +587,20 @@ fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>
         invocation.names.is_empty() || load_failed || !file.tests.is_empty()
     });
     Some(report.files)
+}
+
+fn read_bounded(output: &Path, limit: u64) -> Option<Vec<u8>> {
+    let metadata = fs::metadata(output).ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(output)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
 fn canonicalize(file: &mut PathBuf) {

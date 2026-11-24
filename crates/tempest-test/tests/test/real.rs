@@ -82,12 +82,23 @@ impl Prepared {
     }
 
     fn run_in(&self, package_dir: &Path, scope: Scope, tree: &mut TestTree) -> Vec<TestEvent> {
+        self.run_request(package_dir, scope, tree, false)
+    }
+
+    fn run_request(
+        &self,
+        package_dir: &Path,
+        scope: Scope,
+        tree: &mut TestTree,
+        coverage: bool,
+    ) -> Vec<TestEvent> {
         let run = run(
             &TestRequest {
                 project_root: &self.root,
                 package_dir,
                 scope,
                 runner: None,
+                coverage,
                 path_env: &self.path,
             },
             &self.trust,
@@ -793,6 +804,7 @@ fn check_streams_before_exit(fixture: &Prepared, sample: Sample) {
             package_dir: &root,
             scope: Scope::All,
             runner: None,
+            coverage: false,
             path_env: &fixture.path,
         },
         &trust,
@@ -890,6 +902,7 @@ fn mocha_parallel_hooks_report_the_test_or_file_they_failed() {
                     package_dir: &root,
                     scope: Scope::All,
                     runner: None,
+                    coverage: false,
                     path_env: &fixture.path,
                 },
                 &trust,
@@ -1143,6 +1156,146 @@ fn jest_generated_istanbul_coverage_has_all_three_line_states() {
                 shape_states(&coverage, &fixture.root, "module.exports"),
                 SHAPE_STATES
             );
+        },
+    );
+}
+
+fn run_coverage(events: &[TestEvent]) -> &Coverage {
+    let [
+        ..,
+        TestEvent::Coverage(coverage),
+        TestEvent::Completed { .. },
+    ] = events
+    else {
+        panic!("Expected Coverage immediately before Completed: {events:?}");
+    };
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, TestEvent::Coverage(_)))
+            .count(),
+        1,
+    );
+    coverage
+}
+
+fn check_coverage_run(fixture: &Prepared, sample: Sample) {
+    let before = paths_under(&fixture.root);
+    let mut regular = TestTree::new();
+    report(&fixture.run(Scope::All, &mut regular), 1);
+    let mut covered = TestTree::new();
+    let events = fixture.run_request(&fixture.root, Scope::All, &mut covered, true);
+    report(&events, 1);
+    let coverage = run_coverage(&events);
+    assert!(coverage.complete, "{events:?}");
+    let covered_marker = if sample.kind == RunnerKind::Vitest {
+        "const positive"
+    } else {
+        "module.exports"
+    };
+    assert_eq!(
+        shape_states(coverage, &fixture.root, covered_marker),
+        SHAPE_STATES
+    );
+    assert!(
+        coverage
+            .files
+            .iter()
+            .all(|file| file.path.starts_with(&fixture.root))
+    );
+    regular.files.sort_by(|a, b| a.path.cmp(&b.path));
+    covered.files.sort_by(|a, b| a.path.cmp(&b.path));
+    assert_eq!(covered, regular);
+    assert_eq!(paths_under(&fixture.root), before);
+
+    if matches!(sample.kind, RunnerKind::Jest | RunnerKind::Vitest) {
+        let rerun = fixture.run_request(
+            &fixture.root,
+            Scope::Failed(covered.failed()),
+            &mut covered,
+            true,
+        );
+        assert!(report(&rerun, 1).partial);
+        assert!(run_coverage(&rerun).complete, "{rerun:?}");
+        assert_eq!(paths_under(&fixture.root), before);
+    }
+}
+
+#[test]
+fn jest_runs_with_coverage_and_preserves_the_result_tree() {
+    with_fixture(
+        JEST,
+        "jest_runs_with_coverage_and_preserves_the_result_tree",
+        check_coverage_run,
+    );
+}
+
+#[test]
+fn vitest_runs_with_coverage_and_preserves_the_result_tree() {
+    with_fixture(
+        VITEST,
+        "vitest_runs_with_coverage_and_preserves_the_result_tree",
+        check_coverage_run,
+    );
+}
+
+#[test]
+fn jest_coverage_sums_hits_from_separate_failed_file_invocations() {
+    with_fixture(
+        JEST,
+        "jest_coverage_sums_hits_from_separate_failed_file_invocations",
+        |fixture, _| {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path().canonicalize().unwrap();
+            std::os::unix::fs::symlink(
+                fixture.root.join("node_modules"),
+                root.join("node_modules"),
+            )
+            .unwrap();
+            fs::copy(fixture.root.join("package.json"), root.join("package.json")).unwrap();
+            fs::create_dir(root.join("src")).unwrap();
+            fs::copy(fixture.root.join("src/shape.js"), root.join("src/shape.js")).unwrap();
+            for n in [1, 2] {
+                fs::write(root.join(format!("src/part-{n}.test.js")), format!(
+                "const {{sign}} = require('./shape');\ntest('checks {n}', () => expect(sign({n})).toBe('negative'));\n"
+            )).unwrap();
+            }
+            let support = tempfile::tempdir().unwrap();
+            let mut trust = TrustStore::load(support.path());
+            trust.trust(&root).unwrap();
+            let mut tree = TestTree::new();
+            let request = TestRequest {
+                project_root: &root,
+                package_dir: &root,
+                runner: None,
+                scope: Scope::All,
+                coverage: false,
+                path_env: &fixture.path,
+            };
+            let baseline = run(&request, &trust).unwrap();
+            report(&drain(&baseline, &mut tree, TIMEOUT), 1);
+            assert_eq!(tree.failed().len(), 2);
+            let request = TestRequest {
+                scope: Scope::Failed(tree.failed()),
+                coverage: true,
+                ..request
+            };
+            let rerun = run(&request, &trust).unwrap();
+            let events = drain(&rerun, &mut tree, TIMEOUT);
+            assert_eq!(report(&events, 1).files.len(), 2);
+            let coverage = run_coverage(&events);
+            assert!(coverage.complete);
+            assert_eq!(
+                shape_states(coverage, &root, "module.exports"),
+                SHAPE_STATES
+            );
+            let shape = coverage
+                .files
+                .iter()
+                .find(|file| file.path == root.join("src/shape.js"))
+                .unwrap();
+            assert!(shape.branches.iter().any(|branch| branch.hits == Some(2)));
+            assert!(shape.lines.iter().any(|line| line.hits == 2));
         },
     );
 }

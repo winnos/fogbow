@@ -1,10 +1,22 @@
 use std::path::Path;
 
 use tempest_test::{
-    Failure, FileReport, NodeKind, Report, Status, TestEvent, TestNode, TestReport, TestTree,
+    Coverage, Failure, FileReport, NodeKind, Report, Status, TestEvent, TestNode, TestReport,
+    TestTree,
 };
 
 const FILE: &str = "/p/src/test.js";
+
+#[test]
+fn coverage_events_leave_the_test_tree_unchanged() {
+    let mut tree = listed();
+    let before = tree.clone();
+    tree.apply(&TestEvent::Coverage(Coverage {
+        files: Vec::new(),
+        complete: true,
+    }));
+    assert_eq!(tree, before);
+}
 
 fn names(parts: &[&str]) -> Vec<String> {
     parts.iter().map(|part| (*part).to_owned()).collect()

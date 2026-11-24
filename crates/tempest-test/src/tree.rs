@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Report, TestReport};
+use crate::{Coverage, Report, TestReport};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
@@ -97,6 +97,7 @@ pub enum TestEvent {
         stderr: bool,
         bytes: Vec<u8>,
     },
+    Coverage(Coverage),
     Completed {
         report: Option<Report>,
         code: Option<i32>,
@@ -140,7 +141,7 @@ impl TestTree {
                 file.message.clone_from(message);
                 file.derive_status();
             }
-            TestEvent::Output { .. } => {}
+            TestEvent::Output { .. } | TestEvent::Coverage(_) => {}
             TestEvent::Completed { report, .. } => {
                 self.complete = report.is_some();
                 if let Some(report) = report {

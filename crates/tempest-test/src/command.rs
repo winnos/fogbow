@@ -96,13 +96,14 @@ pub fn arguments(
     scope: &Scope,
     reporter: &Path,
     output: &Path,
+    coverage: Option<&Path>,
 ) -> Vec<Vec<OsString>> {
     invocations(scope)
         .into_iter()
         .map(|invocation| {
             let list = (kind == RunnerKind::Playwright && invocation.file.is_some())
                 .then(|| output.with_extension("test-list"));
-            invocation.arguments(kind, reporter, output, list.as_deref())
+            invocation.arguments(kind, reporter, output, list.as_deref(), coverage)
         })
         .collect()
 }
@@ -114,6 +115,7 @@ impl Invocation {
         reporter: &Path,
         output: &Path,
         test_list: Option<&Path>,
+        coverage: Option<&Path>,
     ) -> Vec<OsString> {
         if kind == RunnerKind::Playwright {
             let mut args = playwright_arguments(reporter);
@@ -164,6 +166,22 @@ impl Invocation {
                 "-t"
             };
             args.extend([flag.into(), name_filter(kind, &self.names).into()]);
+        }
+        if let Some(directory) = coverage {
+            match kind {
+                RunnerKind::Jest => args.extend([
+                    "--coverage".into(),
+                    "--coverageReporters=json".into(),
+                    path_option("--coverageDirectory=", directory),
+                ]),
+                RunnerKind::Vitest => args.extend([
+                    "--coverage.enabled=true".into(),
+                    "--coverage.reporter=json".into(),
+                    path_option("--coverage.reportsDirectory=", directory),
+                    "--coverage.reportOnFailure=true".into(),
+                ]),
+                RunnerKind::Mocha | RunnerKind::Playwright => {}
+            }
         }
         args
     }
