@@ -1555,3 +1555,60 @@ fn playwright_load_errors_leave_the_tree_incomplete() {
         },
     );
 }
+
+#[test]
+fn playwright_preflight_timeout_runs_the_whole_file_with_exact_filtering() {
+    with_fixture(
+        PLAYWRIGHT,
+        "playwright_preflight_timeout_runs_the_whole_file_with_exact_filtering",
+        |fixture, _| {
+            let fixture = playwright_scratch(
+                fixture,
+                "
+            import { writeFileSync } from 'node:fs';
+            if (process.argv.includes('--list')) {
+                writeFileSync('preflight-started', '');
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+            }
+            export default { testDir: './tests', workers: 1 };
+        ",
+            );
+            let file = fixture.root.join("tests/scoped.spec.ts");
+            fs::write(
+                &file,
+                "
+            import { writeFileSync } from 'node:fs';
+            import { test } from '@playwright/test';
+            test('selected', () => {});
+            test('whole file ran', () => { writeFileSync('whole-file-ran', ''); });
+        ",
+            )
+            .unwrap();
+            let names = names(&["selected"]);
+            let run = run(
+                &TestRequest {
+                    project_root: &fixture.root,
+                    package_dir: &fixture.root,
+                    scope: Scope::Test {
+                        file: file.clone(),
+                        names: names.clone(),
+                    },
+                    runner: None,
+                    coverage: false,
+                    path_env: &fixture.path,
+                },
+                &fixture.trust,
+            )
+            .unwrap();
+            let mut tree = TestTree::new();
+            let events = drain(&run, &mut tree, Duration::from_secs(75));
+            assert!(fixture.root.join("preflight-started").is_file());
+            assert!(fixture.root.join("whole-file-ran").is_file());
+            assert!(report(&events, 0).partial);
+            assert_eq!(
+                finished(&events),
+                [(file.as_path(), names.as_slice(), Status::Passed)]
+            );
+        },
+    );
+}

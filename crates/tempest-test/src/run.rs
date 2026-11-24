@@ -8,9 +8,10 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use tempest_process::{
@@ -28,6 +29,7 @@ use crate::{
     detect_all, parse_istanbul, parse_report, reporter_source,
 };
 
+const PLAYWRIGHT_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct TestRequest<'a> {
@@ -258,6 +260,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         }
         result => result?,
     };
+    let mut preflight_deadline = preflight.then(|| Instant::now() + PLAYWRIGHT_PREFLIGHT_TIMEOUT);
     let state = Arc::new(Mutex::new(RunState::Running(running.killer())));
     let killer = TestKiller {
         state: Arc::clone(&state),
@@ -277,6 +280,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 &sender,
                 &marker,
                 (!preflight).then_some(&job.invocation),
+                preflight_deadline.take(),
             ) else {
                 *state.lock().unwrap() = RunState::Finished;
                 aggregate = None;
@@ -572,9 +576,29 @@ fn pump(
     sender: &Sender<TestEvent>,
     marker: &str,
     invocation: Option<&Invocation>,
+    mut deadline: Option<Instant>,
 ) -> Option<(ExitStatus, Option<PathBuf>)> {
     let mut splitter = StreamSplitter::new(marker);
-    for event in running.events() {
+    let mut timed_out = false;
+    loop {
+        let events = running.events();
+        let next = match deadline {
+            Some(at) => match at.checked_duration_since(Instant::now()) {
+                Some(remaining) => events.recv_timeout(remaining),
+                None => Err(RecvTimeoutError::Timeout),
+            },
+            None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let event = match next {
+            Ok(event) => event,
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => {
+                running.killer().kill();
+                timed_out = true;
+                deadline = None;
+                continue;
+            }
+        };
         let (events, exit) = match event {
             Event::Stdout(bytes) => (splitter.push(&bytes), None),
             Event::Stderr(bytes) => (
@@ -596,10 +620,14 @@ fn pump(
             }
         }
         if let Some(status) = exit {
-            return Some((status, splitter.take_playwright_root()));
+            return Some((
+                status,
+                (!timed_out)
+                    .then(|| splitter.take_playwright_root())
+                    .flatten(),
+            ));
         }
     }
-    None
 }
 
 fn normalize_event(event: &mut TestEvent, invocation: &Invocation) -> bool {

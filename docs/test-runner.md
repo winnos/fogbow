@@ -60,7 +60,8 @@ Whole-file runs omit the name pattern.
 
 Playwright uses one extra `playwright test --list` invocation per scoped
 run to obtain the evaluated test root from the reporter. The preflight
-uses the trusted package and supports cancellation. A test-list line
+uses the trusted package and supports cancellation. Tempest terminates the
+preflight after 60 seconds and falls back to a whole-file selection. A test-list line
 contains a path relative to that root followed by its title chain,
 delimited by ` › `. Whole-file lines contain the path alone. Titles
 containing a delimiter, newline or surrounding whitespace use the
