@@ -93,6 +93,11 @@ fn wait_pid(
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
     use super::*;
 
     #[test]
@@ -105,6 +110,62 @@ mod tests {
         let wait = child.wait();
         assert!(exited.unwrap());
         assert!(matches!(wait, Err(error) if error.raw_os_error() == Some(libc::ECHILD)));
+    }
+
+    #[test]
+    fn dropping_a_running_child_arranges_for_it_to_be_reaped() {
+        struct KillOnDrop(Option<ChildPid>);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                if let Some(child) = self.0.take() {
+                    crate::unix::signal_group(child.id(), libc::SIGKILL);
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let spec = Spec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "trap '' TERM; printf ready > ready; read -r ignored".into(),
+                "tempest-child-reaping".into(),
+            ],
+            cwd: dir.path().to_owned(),
+            env: vec![],
+            env_remove: vec![],
+        };
+        let child = spawn_clean(&spec, SpawnStdin::Piped).unwrap();
+        let pid = child.pid.id();
+        let mut cleanup = KillOnDrop(Some(child.pid));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !fs::exists(dir.path().join("ready")).unwrap() {
+            assert!(Instant::now() < deadline, "child did not become ready");
+            thread::sleep(Duration::from_millis(10));
+        }
+        // TERM requests group termination while the fixture stays blocked on stdin.
+        crate::unix::signal_group(pid, libc::SIGTERM);
+        assert!(!crate::unix::observe_exit(pid, libc::WNOHANG).unwrap());
+        drop(cleanup.0.take());
+        crate::unix::signal_group(pid, libc::SIGKILL);
+        drop(child.stdin);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            // Observe without taking the zombie from the background reaper.
+            if let Err(error) = crate::unix::observe_exit(pid, libc::WNOHANG) {
+                assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+                let error = wait_pid(pid as libc::pid_t, &mut 0, libc::WNOHANG).unwrap_err();
+                assert_eq!(error.raw_os_error(), Some(libc::ECHILD));
+                break;
+            }
+            if Instant::now() >= deadline {
+                let _ = wait_pid(pid as libc::pid_t, &mut 0, 0);
+                panic!("running child {pid} was not reaped after drop");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
