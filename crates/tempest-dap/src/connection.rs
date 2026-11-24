@@ -1,6 +1,7 @@
 use crate::SessionId;
 use crate::framing::{FrameReader, write_frame};
 use crate::protocol::{Message, Request, Response};
+use crate::session::REQUEST_TIMEOUT;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fmt;
@@ -118,6 +119,7 @@ impl Connection {
         stream: UnixStream,
         incoming: mpsc::Sender<Incoming>,
     ) -> io::Result<Arc<Self>> {
+        stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
         let reader = stream.try_clone()?;
         let waiters = Arc::new(Mutex::new(Some(HashMap::new())));
         let shared = Arc::clone(&waiters);
@@ -160,11 +162,15 @@ impl Connection {
             command: command.to_owned(),
             arguments,
         });
-        if self.write(&message).is_err() {
+        if let Err(error) = self.write(&message) {
             if let Some(entries) = self.waiters.lock().unwrap().as_mut()
                 && let Some(Waiter::Pending(sender)) = entries.remove(&seq)
             {
-                let _ = sender.send(Err(RequestError::Closed));
+                let failure = match error.kind() {
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => RequestError::Timeout,
+                    _ => RequestError::Closed,
+                };
+                let _ = sender.send(Err(failure));
             }
             self.close();
             return None;
@@ -182,14 +188,18 @@ impl Connection {
         let mut next_seq = self.next_seq.lock().unwrap();
         let seq = *next_seq;
         *next_seq += 1;
-        self.write(&Message::Response(Response {
+        let result = self.write(&Message::Response(Response {
             seq,
             request_seq,
             success,
             command: command.to_owned(),
             message: message.map(str::to_owned),
             body: Value::Null,
-        }))
+        }));
+        if result.is_err() {
+            self.close();
+        }
+        result
     }
 
     fn write(&self, message: &Message) -> io::Result<()> {
@@ -339,6 +349,33 @@ mod tests {
                 body,
                 message,
             }),
+        );
+    }
+
+    #[test]
+    fn a_stalled_socket_write_times_out_and_closes_the_connection() {
+        let (client, _, _unread_peer, incoming) = pair();
+        assert_eq!(
+            client.stream.write_timeout().unwrap(),
+            Some(crate::session::REQUEST_TIMEOUT)
+        );
+        client
+            .stream
+            .set_write_timeout(Some(Duration::from_millis(40)))
+            .unwrap();
+        let response = client.request(
+            "evaluate",
+            json!({"expression": "x".repeat(2 * 1024 * 1024)}),
+            Ok,
+        );
+        assert_eq!(response.wait(TIMEOUT), Err(RequestError::Timeout));
+        assert!(matches!(
+            incoming.recv_timeout(TIMEOUT),
+            Ok(Incoming::Closed { session: ID })
+        ));
+        assert_eq!(
+            client.request("threads", Value::Null, Ok).wait(TIMEOUT),
+            Err(RequestError::Closed)
         );
     }
 

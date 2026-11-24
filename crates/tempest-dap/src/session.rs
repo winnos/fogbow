@@ -88,8 +88,13 @@ impl Emitter {
     }
 }
 
+struct SessionConnection {
+    connection: Arc<Connection>,
+    started: bool,
+}
+
 struct Shared {
-    connections: Mutex<BTreeMap<SessionId, Arc<Connection>>>,
+    connections: Mutex<BTreeMap<SessionId, SessionConnection>>,
     breakpoints: Mutex<Breakpoints>,
     emitter: Emitter,
     disconnecting: AtomicBool,
@@ -97,7 +102,11 @@ struct Shared {
 
 impl Shared {
     fn connection(&self, id: SessionId) -> Option<Arc<Connection>> {
-        self.connections.lock().unwrap().get(&id).cloned()
+        self.connections
+            .lock()
+            .unwrap()
+            .get(&id)
+            .map(|entry| Arc::clone(&entry.connection))
     }
 }
 
@@ -132,7 +141,13 @@ impl Session {
 
         let (sender, events) = mpsc::channel();
         let shared = Arc::new(Shared {
-            connections: Mutex::new(BTreeMap::from([(SessionId::ROOT, Arc::clone(&root))])),
+            connections: Mutex::new(BTreeMap::from([(
+                SessionId::ROOT,
+                SessionConnection {
+                    connection: Arc::clone(&root),
+                    started: true,
+                },
+            )])),
             breakpoints: Mutex::new(start.breakpoints.into_iter().collect()),
             emitter: Emitter {
                 sender: Mutex::new(Some(sender)),
@@ -196,7 +211,15 @@ impl Session {
             stored.insert(source.to_owned(), breakpoints.clone());
         }
 
-        let connections = self.shared.connections.lock().unwrap().clone();
+        let connections: Vec<_> = self
+            .shared
+            .connections
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, entry)| entry.started)
+            .map(|(&id, entry)| (id, Arc::clone(&entry.connection)))
+            .collect();
         let mut result = Ok(());
         for (id, connection) in connections {
             let sent =
@@ -337,8 +360,8 @@ impl Supervisor {
 
     fn end(&mut self, reason: EndReason) {
         let connections = std::mem::take(&mut *self.shared.connections.lock().unwrap());
-        for connection in connections.into_values() {
-            connection.close();
+        for entry in connections.into_values() {
+            entry.connection.close();
         }
         if let Some(killer) = &self.killer {
             killer.kill();
@@ -436,37 +459,58 @@ impl Supervisor {
             return None;
         }
 
-        // Lock order is breakpoints then connections. Keep replay and live edits serialized.
-        let breakpoints = self.shared.breakpoints.lock().unwrap();
         let id = SessionId(self.next_child);
         self.next_child += 1;
         let connection = (self.connect)()
             .and_then(|stream| Connection::start(id, stream, self.incoming.clone()));
         match connection {
             Ok(connection) => {
-                self.shared
-                    .connections
-                    .lock()
-                    .unwrap()
-                    .insert(id, Arc::clone(&connection));
-                self.shared.emitter.emit(SessionEvent::ChildStarted {
-                    session: id,
-                    parent,
-                    name: configuration["name"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                });
-                if handshake(
-                    &connection,
+                self.shared.connections.lock().unwrap().insert(
                     id,
-                    request,
-                    configuration,
-                    &breakpoints,
-                    &self.shared.emitter,
-                )
-                .is_err()
-                {
+                    SessionConnection {
+                        connection: Arc::clone(&connection),
+                        started: false,
+                    },
+                );
+                let request = if request == "launch" {
+                    "launch"
+                } else {
+                    "attach"
+                };
+                let shared = Arc::clone(&self.shared);
+                let incoming = self.incoming.clone();
+                let worker = thread::Builder::new().spawn(move || {
+                    // Keep replay and live edits serialized without blocking the supervisor.
+                    let breakpoints = shared.breakpoints.lock().unwrap();
+                    {
+                        let mut connections = shared.connections.lock().unwrap();
+                        let Some(entry) = connections.get_mut(&id) else {
+                            return;
+                        };
+                        entry.started = true;
+                        shared.emitter.emit(SessionEvent::ChildStarted {
+                            session: id,
+                            parent,
+                            name: configuration["name"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned(),
+                        });
+                    }
+                    if handshake(
+                        &connection,
+                        id,
+                        request,
+                        configuration,
+                        &breakpoints,
+                        &shared.emitter,
+                    )
+                    .is_err()
+                    {
+                        let _ = incoming.send(Incoming::Closed { session: id });
+                    }
+                });
+                if worker.is_err() {
                     self.end_child(id);
                 }
             }
@@ -480,8 +524,8 @@ impl Supervisor {
 
     fn end_child(&self, session: SessionId) {
         let connection = self.shared.connections.lock().unwrap().remove(&session);
-        if let Some(connection) = connection {
-            connection.close();
+        if let Some(entry) = connection {
+            entry.connection.close();
             self.shared
                 .emitter
                 .emit(SessionEvent::ChildEnded { session });
@@ -1029,6 +1073,20 @@ mod tests {
             }
         );
         assert_events_closed(&events);
+    }
+
+    #[test]
+    fn drop_preempts_a_stalled_child_handshake() {
+        let (_project, fake, session, events) = launch();
+        let hold = fake.hold(1, "configurationDone");
+        start_child(&fake.connection(0));
+        hold.wait_for_request();
+        drop(session);
+
+        assert_eq!(end_reason(&events), EndReason::Disconnected);
+        assert_events_closed(&events);
+        hold.release();
+        assert!(fake.connection(1).received("launch").is_empty());
     }
 
     #[test]
