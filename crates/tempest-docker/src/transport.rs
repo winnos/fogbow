@@ -132,7 +132,7 @@ impl Connector {
         if Instant::now() >= deadline {
             return Err(DockerError::Timeout);
         }
-        if matches!(self.endpoint, Endpoint::Ssh { .. } | Endpoint::Context(_)) {
+        if matches!(self.endpoint, Endpoint::Ssh { .. }) {
             let (stream, tunnel) = Tunnel::spawn(&self.endpoint, &self.cli)?;
             return match Connection::new(stream).await {
                 Ok(mut connection) => {

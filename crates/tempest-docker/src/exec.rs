@@ -16,7 +16,7 @@ pub struct ExecRequest<'a> {
 impl Docker {
     /// Runs the requested command through a Docker CLI session with a controlling PTY.
     pub fn exec(&self, request: &ExecRequest<'_>) -> Result<Session, DockerError> {
-        let args = exec_args(&self.endpoint, request)?;
+        let args = exec_args(&self.connector.endpoint, request)?;
         let cli = &self.connector.cli;
         let spec = cli.make_spec(OsStr::new("docker"), args)?;
         cli.check_trust(&spec.cwd)?;
@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn builds_the_exec_command_for_every_connection_kind() {
-        let cases: [(Endpoint, &[&str]); 4] = [
+        let cases: [(Endpoint, &[&str]); 3] = [
             (
                 Endpoint::parse("unix:///example/docker.sock").unwrap(),
                 &["-H", "unix:///example/docker.sock"],
@@ -95,7 +95,6 @@ mod tests {
                 Endpoint::parse("ssh://dev@engine.example.invalid").unwrap(),
                 &["-H", "ssh://dev@engine.example.invalid"],
             ),
-            (Endpoint::context("desk").unwrap(), &["--context", "desk"]),
         ];
         for (endpoint, flags) in cases {
             let spec = spec(&endpoint, Some("xterm-256color"));
@@ -119,7 +118,10 @@ mod tests {
 
     #[test]
     fn removes_docker_environment_overrides() {
-        let spec = spec(&Endpoint::context("desk").unwrap(), None);
+        let spec = spec(
+            &Endpoint::parse("unix:///example/docker.sock").unwrap(),
+            None,
+        );
         assert_eq!(
             spec.env_remove,
             [

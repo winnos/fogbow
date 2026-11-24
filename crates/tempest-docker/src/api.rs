@@ -35,7 +35,6 @@ pub struct DockerEnv<'a> {
 
 pub struct Docker {
     pub(crate) connector: Connector,
-    pub(crate) endpoint: Endpoint,
     commands: Option<jobs::UnboundedSender<Command>>,
     worker: Option<JoinHandle<()>>,
     version: Option<String>,
@@ -54,23 +53,15 @@ impl Docker {
     /// Dials the endpoint and negotiates the Engine API version through `GET /_ping`.
     pub fn connect(endpoint: &Endpoint, env: &DockerEnv<'_>) -> Result<Self, DockerError> {
         let cli = CliEnv::from(env);
-        let transport = match endpoint {
-            Endpoint::Context(name) => {
-                let resolved = crate::context::resolve_context(name, &cli)?;
-                if matches!(resolved, Endpoint::Ssh { .. }) {
-                    endpoint.clone()
-                } else {
-                    resolved
-                }
-            }
+        let endpoint = match endpoint {
+            Endpoint::Context(name) => crate::context::resolve_context(name, &cli)?,
             _ => endpoint.clone(),
         };
-        Self::connect_with_deadline(endpoint.clone(), transport, cli, DEADLINE)
+        Self::connect_with_deadline(endpoint, cli, DEADLINE)
     }
 
     fn connect_with_deadline(
         endpoint: Endpoint,
-        transport_endpoint: Endpoint,
         cli: CliEnv,
         deadline: Duration,
     ) -> Result<Self, DockerError> {
@@ -79,10 +70,7 @@ impl Docker {
             .enable_all()
             .build()
             .map_err(DockerError::Io)?;
-        let connector = Connector {
-            endpoint: transport_endpoint,
-            cli,
-        };
+        let connector = Connector { endpoint, cli };
         let transport = Transport::new(connector.clone());
         let worker = thread::Builder::new()
             .name("tempest-docker".into())
@@ -91,7 +79,6 @@ impl Docker {
 
         let mut docker = Self {
             connector,
-            endpoint,
             commands: Some(commands),
             worker: Some(worker),
             version: None,
@@ -243,7 +230,7 @@ mod tests {
             path_env: OsStr::new(""),
             config_dir: root.path(),
         };
-        Docker::connect_with_deadline(endpoint.clone(), endpoint, (&env).into(), deadline)
+        Docker::connect_with_deadline(endpoint, (&env).into(), deadline)
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use tempest_docker::{Docker, DockerError, Endpoint};
 
-use crate::support::cli::{Cli, dial_stdio, quoted};
+use crate::support::cli::{Cli, dial_stdio, dial_stdio_cases, quoted};
 
 pub(crate) const PING: &str = "HTTP/1.1 200 OK\r\nAPI-Version: 1.47\r\nContent-Length: 2\r\n\r\nOK";
 const CONTAINERS: &str = include_str!("../../../../fixtures/docker/containers.json");
@@ -40,22 +40,35 @@ fn tunnels_an_ssh_endpoint_through_dial_stdio() {
 }
 
 #[test]
-fn tunnels_an_ssh_context_by_name() {
+fn redials_an_ssh_context_through_the_resolved_host() {
     let cli = Cli::new(true);
     let context = r#"[{"Name":"remote","Endpoints":{"docker":{"Host":"ssh://dev@build.example.invalid:2222","SkipTLSVerify":false}}}]"#;
+    let ping = PING.replace("\r\n\r\n", "\r\nConnection: close\r\n\r\n");
+    let listing = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]";
     let script = format!(
         "if [ \"$1\" = context ]; then\n  printf '%s' {}\n  exit 0\nfi\n{}",
         quoted(context),
-        dial_stdio(&[("GET /_ping HTTP/1.1", PING)])
+        dial_stdio_cases(&[
+            &[("GET /_ping HTTP/1.1", &ping)],
+            &[("GET /v1.47/containers/json?all=1 HTTP/1.1", listing)],
+        ])
     );
     cli.install("docker", &script);
     let docker = Docker::connect(&Endpoint::context("remote").unwrap(), &cli.env()).unwrap();
-    let [inspect, tunnel] = cli.children.pids().try_into().unwrap();
+    assert!(docker.containers().unwrap().is_empty());
+    let [inspect, tunnel, redial] = cli.children.pids().try_into().unwrap();
     assert_eq!(cli.args(inspect), ["context", "inspect", "remote"]);
-    assert_eq!(
-        cli.args(tunnel),
-        ["--context", "remote", "system", "dial-stdio"]
-    );
+    for pid in [tunnel, redial] {
+        assert_eq!(
+            cli.args(pid),
+            [
+                "-H",
+                "ssh://dev@build.example.invalid:2222",
+                "system",
+                "dial-stdio"
+            ]
+        );
+    }
     drop(docker);
     cli.children.assert_gone();
 }

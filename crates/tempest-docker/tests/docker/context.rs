@@ -174,3 +174,37 @@ fn prefers_docker_host_then_context_then_current_then_sockets() {
     drop(_listener);
     fs::remove_file(&socket).unwrap();
 }
+
+#[test]
+fn refuses_push_credentials_for_a_resolved_plain_remote_tcp_context() {
+    let cli = Cli::new(true);
+    // Connecting to the unspecified IPv4 address reaches the local fixture without DNS.
+    // It is still ineligible for credentials because it is not a loopback address.
+    let engine = Engine::tcp(None, |_| Response::new(body("OK")));
+    let Endpoint::Tcp { port, .. } = engine.endpoint() else {
+        unreachable!()
+    };
+    let payload = serde_json::json!([{
+        "Name": "desk",
+        "Endpoints": {"docker": {"Host": format!("tcp://0.0.0.0:{port}")}}
+    }]);
+    cli.install(
+        "docker",
+        &format!("printf '%s' {}", quoted(&payload.to_string())),
+    );
+    fs::write(
+        cli.env().config_dir.join("config.json"),
+        include_str!("../../../../fixtures/docker/config-auths.json"),
+    )
+    .unwrap();
+
+    let docker = Docker::connect(&Endpoint::context("desk").unwrap(), &cli.env()).unwrap();
+    assert!(
+        matches!(docker.push("registry.example.invalid:5000/demo"), Err(DockerError::Invalid(message))
+            if message.contains("unencrypted TCP"))
+    );
+    assert_eq!(engine.requests().len(), 1);
+    assert_eq!(engine.requests()[0].path, "/_ping");
+    assert_eq!(cli.children.pids().len(), 1);
+    cli.children.assert_gone();
+}

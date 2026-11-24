@@ -22,7 +22,9 @@ Use `Endpoint::parse` for host URLs or `Endpoint::context` for a named context. 
 | `Unix` | Local Unix socket | `-H unix://PATH` |
 | `Tcp` | Plain TCP, or mutual TLS using the given CA, certificate and private key files | `-H tcp://HOST:PORT`, with `--tlsverify --tlscacert … --tlscert … --tlskey …` for TLS |
 | `Ssh` | CLI `system dial-stdio` tunnel | `-H ssh://[USER@]HOST[:PORT]` |
-| `Context` | CLI `context inspect NAME` selects Unix, TCP, mutual TLS or a tunnel. SSH contexts use the context name when starting the tunnel. | `--context NAME` |
+| `Context` | CLI `context inspect NAME` selects Unix, TCP, mutual TLS or a tunnel once during connect. | The flags for the resolved endpoint above. |
+
+Reconnect with the named context to pick up changes to its endpoint or TLS paths. The connected client uses the resolved endpoint for API requests, tunnel re-dials, CLI exec and registry credential checks.
 
 An endpoint must answer the unversioned `GET /_ping` with status 200 and an `API-Version` header. The client uses the lower of the daemon version and 1.47 for subsequent paths. A version below 1.41 returns `DockerError::UnsupportedApiVersion`. Ordinary calls have a ten-second deadline from submission. Buffered calls reuse an available keep-alive connection or open a separate connection if another call is using it. A connection closed before dispatch gets one re-dial. The client never replays a request after dispatch. [Docker Engine API v1.47](https://docs.docker.com/reference/api/engine/version/v1.47/)
 

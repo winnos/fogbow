@@ -2,14 +2,14 @@ use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 use hyper::Response;
-use tempest_docker::{Docker, DockerError, ExecRequest};
+use tempest_docker::{Docker, DockerError, Endpoint, ExecRequest};
 use tempest_process::{
     ExitStatus,
     pty::{Event, Session, Size},
 };
 
 use crate::support::{
-    cli::Cli,
+    cli::{Cli, quote, quoted},
     engine::{Engine, body},
 };
 
@@ -178,5 +178,44 @@ fn kills_the_exec_process_when_the_session_drops() {
     let [pid] = cli.children.pids().try_into().unwrap();
     drop(session);
     cli.children.assert_pid_gone_within(pid, WAIT);
+    cli.children.assert_gone();
+}
+
+#[test]
+fn exec_keeps_the_socket_resolved_when_the_context_changes() {
+    let cli = Cli::new(true);
+    let engine = Engine::unix(|_| Response::new(body("OK")));
+    let Endpoint::Unix(path) = engine.endpoint() else {
+        unreachable!()
+    };
+    let context_file = cli.path().join("context.json");
+    let context = |socket: &str| {
+        serde_json::json!([{
+            "Name": "desk",
+            "Endpoints": {"docker": {"Host": format!("unix://{socket}")}}
+        }])
+        .to_string()
+    };
+    std::fs::write(&context_file, context(path.to_str().unwrap())).unwrap();
+    cli.install(
+        "docker",
+        &format!(
+            r#"if [ "$1" = context ]; then exec /bin/cat {}; fi
+[ "$1" = -H ] && [ "$2" = {} ]"#,
+            quote(&context_file),
+            quoted(&format!("unix://{}", path.display()))
+        ),
+    );
+    let docker = Docker::connect(&Endpoint::context("desk").unwrap(), &cli.env()).unwrap();
+    std::fs::write(&context_file, context("/replacement.sock")).unwrap();
+    let session = exec(&docker);
+    let (_, status) = finish(&session);
+    let [inspect, command] = cli.children.pids().try_into().unwrap();
+    assert_eq!(cli.args(inspect), ["context", "inspect", "desk"]);
+    assert_eq!(
+        &cli.args(command)[..2],
+        ["-H", &format!("unix://{}", path.display())]
+    );
+    assert_eq!(status, ExitStatus::Code(0));
     cli.children.assert_gone();
 }

@@ -5,8 +5,8 @@ use tempest_process::{Collected, Limits, Spec, Termination, collect, find_execut
 use tempest_project::TrustStore;
 
 use crate::api::DEADLINE;
-use crate::connection::{valid_context, valid_host, valid_ssh_user};
-use crate::{DockerEnv, DockerError, Endpoint};
+use crate::connection::{valid_host, valid_ssh_user};
+use crate::{Docker, DockerEnv, DockerError, Endpoint};
 
 #[derive(Clone)]
 pub(crate) struct CliEnv {
@@ -99,6 +99,13 @@ impl CliEnv {
     }
 }
 
+impl Docker {
+    #[doc(hidden)]
+    pub fn cli_connection_flags(&self) -> Result<Vec<OsString>, DockerError> {
+        connection_flags(&self.connector.endpoint)
+    }
+}
+
 pub(crate) fn connection_flags(endpoint: &Endpoint) -> Result<Vec<OsString>, DockerError> {
     match endpoint {
         Endpoint::Unix(path) if path.is_absolute() => {
@@ -138,7 +145,6 @@ pub(crate) fn connection_flags(endpoint: &Endpoint) -> Result<Vec<OsString>, Doc
             }
             Ok(vec!["-H".into(), url.into()])
         }
-        Endpoint::Context(name) if valid_context(name) => Ok(vec!["--context".into(), name.into()]),
         _ => Err(DockerError::Invalid("invalid Docker CLI endpoint".into())),
     }
 }
@@ -158,7 +164,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_flags_for_every_connection_kind() {
+    fn builds_flags_for_each_resolved_endpoint_kind() {
         assert_eq!(
             connection_flags(&Endpoint::Unix("/tmp/with space.sock".into())).unwrap(),
             ["-H", "unix:///tmp/with space.sock"]
@@ -192,8 +198,11 @@ mod tests {
             ["-H", "ssh://dev@build.example.invalid:2222"]
         );
         assert_eq!(
-            connection_flags(&Endpoint::context("desktop-linux").unwrap()).unwrap(),
-            ["--context", "desktop-linux"]
+            // A context must be resolved before building flags.
+            connection_flags(&Endpoint::context("desktop-linux").unwrap())
+                .unwrap_err()
+                .to_string(),
+            "invalid Docker CLI endpoint"
         );
     }
 }

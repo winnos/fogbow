@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 use tempest_docker::{
-    DiscoveryEnv, Docker, DockerEnv, DockerError, Endpoint, ExecRequest, LogEvent, ProgressEvent,
+    DiscoveryEnv, Docker, DockerEnv, DockerError, ExecRequest, LogEvent, ProgressEvent,
     RemoveOptions, Tail, default_endpoint,
 };
 use tempest_process::{ExitStatus, Limits, Spec, Termination, collect, find_executable, pty};
@@ -21,7 +21,6 @@ const FORCE: RemoveOptions = RemoveOptions {
 
 struct Live {
     docker: Option<Docker>,
-    endpoint: Endpoint,
     cli: Cli,
     path: OsString,
     config: PathBuf,
@@ -65,7 +64,6 @@ impl Live {
             .expect("connect to the configured Docker daemon");
         Some(Self {
             docker: Some(docker),
-            endpoint,
             cli,
             path,
             config,
@@ -84,7 +82,7 @@ impl Live {
             name,
             removed: false,
         };
-        let mut args = create_flags(&self.endpoint);
+        let mut args = self.docker().cli_connection_flags().unwrap();
         args.extend(
             [
                 "create",
@@ -173,52 +171,6 @@ impl Drop for ContainerGuard<'_> {
                 );
             }
         }
-    }
-}
-
-fn create_flags(endpoint: &Endpoint) -> Vec<OsString> {
-    fn bracket(host: &str) -> String {
-        if host.contains(':') {
-            format!("[{host}]")
-        } else {
-            host.to_owned()
-        }
-    }
-    match endpoint {
-        Endpoint::Unix(socket) => {
-            let mut url = OsString::from("unix://");
-            url.push(socket);
-            vec!["-H".into(), url]
-        }
-        Endpoint::Tcp { host, port, tls } => {
-            let mut flags = vec![
-                "-H".into(),
-                format!("tcp://{}:{port}", bracket(host)).into(),
-            ];
-            if let Some(tls) = tls {
-                flags.extend([
-                    "--tlsverify".into(),
-                    "--tlscacert".into(),
-                    tls.ca.as_os_str().to_owned(),
-                    "--tlscert".into(),
-                    tls.cert.as_os_str().to_owned(),
-                    "--tlskey".into(),
-                    tls.key.as_os_str().to_owned(),
-                ]);
-            }
-            flags
-        }
-        Endpoint::Ssh { user, host, port } => {
-            let user = user
-                .as_ref()
-                .map_or_else(String::new, |user| format!("{user}@"));
-            let port = port.map_or_else(String::new, |port| format!(":{port}"));
-            vec![
-                "-H".into(),
-                format!("ssh://{user}{}{port}", bracket(host)).into(),
-            ]
-        }
-        Endpoint::Context(name) => vec!["--context".into(), name.into()],
     }
 }
 
