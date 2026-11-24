@@ -81,6 +81,16 @@ fn does_not_kill_a_long_running_opener() {
     assert_eq!(unsafe { libc::getpgid(pid) }, pid);
     assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
     assert_eq!(unsafe { libc::kill(-pid, 0) }, 0);
-    shim.kill();
-    shim.assert_gone();
+    let unwind = std::panic::catch_unwind(move || {
+        let _shim = shim;
+        std::panic::resume_unwind(Box::new(()));
+    });
+    assert!(unwind.is_err());
+    for target in [pid, -pid] {
+        assert_eq!(unsafe { libc::kill(target, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
+    }
 }

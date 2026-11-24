@@ -40,8 +40,8 @@ impl Opener {
     }
 
     pub fn launch(&mut self, command: &BrowserCommand) {
-        self.child.armed = true;
         launch(command).unwrap();
+        self.child.armed = true;
     }
 
     pub fn pid(&mut self) -> libc::pid_t {
@@ -50,10 +50,6 @@ impl Opener {
 
     pub fn args(&self) -> String {
         fs::read_to_string(self.directory().join("xdg-open.args")).unwrap()
-    }
-
-    pub fn kill(&mut self) {
-        kill_group(self.pid());
     }
 
     pub fn assert_gone(&mut self) {
@@ -77,13 +73,13 @@ exec /bin/sh "$0.body" "$@"
             fs::write(&path, SHIM).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).unwrap();
             let mut child = PidGuard::new(dir.path().join("warm.pid"));
-            child.armed = true;
             let status = Command::new(&path)
                 .arg("--warm-dispatcher")
                 .arg(&child.marker)
                 .process_group(0)
                 .status()
                 .unwrap();
+            child.armed = true;
             assert!(status.success());
             child.assert_gone();
             (dir, path)
@@ -138,16 +134,16 @@ impl PidGuard {
 
 impl Drop for PidGuard {
     fn drop(&mut self) {
-        if self.armed
-            && !self.checked
-            && let Some(pid) = self.wait_for_pid()
-            && (!gone(pid) || !gone(-pid))
-        {
+        if !self.armed || self.checked {
+            return;
+        }
+        let pid = self
+            .wait_for_pid()
+            .expect("opener PID marker missing after 5 s");
+        if !gone(pid) || !gone(-pid) {
             kill_group(pid);
-            let reaped = wait_for_exit(pid);
-            if !thread::panicking() {
-                panic!("opener {pid} survived before cleanup (reaped: {reaped})");
-            }
+            self.assert_gone();
+            assert!(thread::panicking(), "opener {pid} survived before cleanup");
         }
     }
 }
@@ -175,4 +171,58 @@ fn wait_for_exit(pid: libc::pid_t) -> bool {
 fn gone(pid: libc::pid_t) -> bool {
     (unsafe { libc::kill(pid, 0) } == -1)
         && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+#[test]
+#[should_panic(expected = "opener PID marker missing")]
+fn opener_guard_rejects_a_missing_pid_marker() {
+    let root = tempfile::tempdir().unwrap();
+    let mut child = PidGuard::new(root.path().join("missing.pid"));
+    child.armed = true;
+}
+
+#[test]
+fn opener_guard_reports_failed_teardown_on_unwind() {
+    const MARKER: &str = "TEMPEST_PREVIEW_TEST_UNREAPED_OPENER_MARKER";
+    const TEARDOWN_FAILED: i32 = 77;
+    if let Some(marker) = std::env::var_os(MARKER) {
+        // An assertion in Drop during unwind would abort the harness.
+        std::panic::set_hook(Box::new(|failure| {
+            eprintln!("{failure}");
+            std::process::exit(TEARDOWN_FAILED);
+        }));
+        let _ = std::panic::catch_unwind(|| {
+            let mut guard = PidGuard::new(marker.into());
+            guard.armed = true;
+            std::panic::resume_unwind(Box::new(()));
+        });
+        return;
+    }
+
+    let test_binary = std::env::current_exe().unwrap();
+    let shim = Opener::new("/bin/sleep 60");
+    let mut child = Command::new(shim.directory().join("xdg-open"))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id() as libc::pid_t;
+    // Keep the killed child unreaped until after the guard's deadline.
+    let output = Command::new(test_binary)
+        .args([
+            "--exact",
+            "support::opener::opener_guard_reports_failed_teardown_on_unwind",
+            "--nocapture",
+        ])
+        .env(MARKER, &shim.child.marker)
+        .output();
+    kill_group(pid);
+    child.wait().unwrap();
+
+    let output = output.unwrap();
+    assert_eq!(output.status.code(), Some(TEARDOWN_FAILED));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("opener {pid} or its group survived")),
+        "{stderr}"
+    );
 }
