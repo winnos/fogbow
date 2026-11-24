@@ -86,8 +86,10 @@ A `Session` returns a `RunHandle` immediately. Each request emits
 individual failure. Slow readers keep receiving the same ordered events.
 Once the in-memory chunk queue fills, unread body chunks spill into an
 unnamed temporary file that is closed when the reader catches up or drops
-the run. The runtime can finish a response and save history while the
-handle remains unread. Dropping a handle cancels its work. Dropping the
+the run. Each spill file is limited to 16 MiB. Exceeding that limit ends the
+exchange with `EventBufferFull` and records the retained response as
+truncated unless `@no-log` is set. The runtime can finish a response and
+save history while the handle remains unread. Dropping a handle cancels its work. Dropping the
 client joins its private Tokio runtime thread.
 
 The connect deadline defaults to 10 seconds and covers connection setup
@@ -159,9 +161,9 @@ typed `ScriptErrorKind::Limit`.
 History lives under `<app-support>/http-history/<project-key>/`, keyed by the
 SHA-256 of the canonical project root. A single lock protects the versioned
 `index.json`, metadata in `entries/<id>.json` and body bytes in `bodies/<id>`.
-Directories use mode 0700 on Unix. Storage keeps the 50 most recent
-completed exchanges and up to 1 MiB of each stored response body.
-`@no-log` and cancelled exchanges leave no history entry.
+Directories use mode 0700 on Unix. Storage keeps the 50 most recent recorded
+exchanges and up to 1 MiB of each stored response body. `@no-log` and
+exchanges cancelled by the caller leave no history entry.
 
 Credential headers (`Authorization`, `Proxy-Authorization`, `Cookie` and
 `Set-Cookie`) are masked with `<redacted>`. Values from private

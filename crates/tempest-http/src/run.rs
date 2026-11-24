@@ -290,7 +290,7 @@ impl RequestRun<'_> {
             },
         )
         .map_err(RunError::Resolve)?;
-        let response = cancellable(
+        let (response, buffer_error) = cancellable(
             self.cancelled.clone(),
             self.transport.exchange(&resolved, |event| {
                 std::future::ready(self.output.transport(event))
@@ -298,15 +298,21 @@ impl RequestRun<'_> {
         )
         .await
         .map_err(RunError::Http)?;
-        self.output
-            .event(RunEvent::Exchange(Event::Finished {
-                timings: response.timings,
-                bytes: response.bytes,
-            }))
-            .map_err(RunError::Http)?;
-        let handler_refused = request.response_handler.is_some()
+        if buffer_error.is_none() {
+            self.output
+                .event(RunEvent::Exchange(Event::Finished {
+                    timings: response.timings,
+                    bytes: response.bytes,
+                }))
+                .map_err(RunError::Http)?;
+        }
+        let handler_refused = buffer_error.is_none()
+            && request.response_handler.is_some()
             && !TrustStore::load(&self.session.app_support).is_trusted(&self.session.root);
-        if let Some(source) = request.response_handler.filter(|_| !handler_refused) {
+        if let Some(source) = request
+            .response_handler
+            .filter(|_| buffer_error.is_none() && !handler_refused)
+        {
             let (mut handled, captured) =
                 script::execute(&source, self.globals, None, Some(&response), capture);
             secrets.extend(captured);
@@ -334,6 +340,9 @@ impl RequestRun<'_> {
         }
         if handler_refused {
             return Err(RunError::UntrustedHandler);
+        }
+        if let Some(error) = buffer_error {
+            return Err(RunError::Http(error));
         }
         Ok(outcome)
     }

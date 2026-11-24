@@ -10,6 +10,8 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::{EVENT_CAPACITY, Event, HttpError, RunEvent};
 
+const SPILL_CAPACITY: u64 = 16 * 1024 * 1024;
+
 pub(crate) struct RunOutput {
     sender: mpsc::UnboundedSender<Queued>,
     body: Option<Arc<BodyPipe>>,
@@ -54,11 +56,7 @@ impl RunOutput {
             self.send(Queued::Body(body.clone()))?;
             self.body = Some(body);
         }
-        self.body
-            .as_ref()
-            .unwrap()
-            .write(chunk)
-            .map_err(|error| HttpError::EventBuffer(error.to_string()))
+        self.body.as_ref().unwrap().write(chunk)
     }
 
     fn send(&self, event: Queued) -> Result<(), HttpError> {
@@ -132,13 +130,22 @@ impl Spill {
         })
     }
 
-    fn append(&mut self, chunk: &Bytes) -> io::Result<()> {
-        let len = u32::try_from(chunk.len())
-            .map_err(|_| io::Error::other("response frame is too large"))?;
-        self.file.seek(SeekFrom::Start(self.written))?;
-        self.file.write_all(&len.to_le_bytes())?;
-        self.file.write_all(chunk)?;
-        self.written += 4 + u64::from(len);
+    fn append(&mut self, chunk: &Bytes) -> Result<(), HttpError> {
+        let len = u32::try_from(chunk.len()).map_err(|_| HttpError::EventBufferFull {
+            max: SPILL_CAPACITY,
+        })?;
+        let end = self.written + 4 + u64::from(len);
+        if end > SPILL_CAPACITY {
+            return Err(HttpError::EventBufferFull {
+                max: SPILL_CAPACITY,
+            });
+        }
+        self.file
+            .seek(SeekFrom::Start(self.written))
+            .map_err(buffer_io)?;
+        self.file.write_all(&len.to_le_bytes()).map_err(buffer_io)?;
+        self.file.write_all(chunk).map_err(buffer_io)?;
+        self.written = end;
         Ok(())
     }
 
@@ -155,14 +162,14 @@ impl Spill {
 }
 
 impl BodyPipe {
-    fn write(&self, chunk: Bytes) -> io::Result<()> {
+    fn write(&self, chunk: Bytes) -> Result<(), HttpError> {
         let mut state = self.state.lock().unwrap();
         if let Some(spill) = &mut state.spill {
             spill.append(&chunk)?;
         } else if state.memory.len() < EVENT_CAPACITY {
             state.memory.push_back(chunk);
         } else {
-            let mut spill = Spill::new()?;
+            let mut spill = Spill::new().map_err(buffer_io)?;
             spill.append(&chunk)?;
             state.spill = Some(spill);
         }
@@ -192,4 +199,8 @@ impl BodyPipe {
             self.ready.notified().await;
         }
     }
+}
+
+fn buffer_io(error: io::Error) -> HttpError {
+    HttpError::EventBuffer(error.to_string())
 }

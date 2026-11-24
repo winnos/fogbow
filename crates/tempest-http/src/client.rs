@@ -39,6 +39,7 @@ pub enum HttpError {
     RuntimeClosed,
     InvalidRequest,
     EventBuffer(String),
+    EventBufferFull { max: u64 },
     ConnectTimedOut,
     IdleTimedOut,
     RedirectDowngrade,
@@ -56,6 +57,9 @@ impl fmt::Display for HttpError {
             Self::RuntimeClosed => f.write_str("HTTP runtime closed"),
             Self::InvalidRequest => f.write_str("invalid HTTP request"),
             Self::EventBuffer(error) => write!(f, "response event buffer: {error}"),
+            Self::EventBufferFull { max } => {
+                write!(f, "response event buffer exceeded {max} spill bytes")
+            }
             Self::ConnectTimedOut => f.write_str("connection timed out"),
             Self::IdleTimedOut => f.write_str("response idle timeout reached"),
             Self::RedirectDowngrade => f.write_str("refused a redirect from HTTPS to HTTP"),
@@ -212,7 +216,8 @@ impl HttpClient {
                     events.send(event).await.map_err(|_| HttpError::Cancelled)
                 }),
             )
-            .await;
+            .await
+            .and_then(|(response, buffer_error)| buffer_error.map_or(Ok(response), Err));
             let terminal = match &output {
                 Ok(response) => Event::Finished {
                     timings: response.timings,
@@ -314,7 +319,7 @@ impl Transport {
         &self,
         request: &ResolvedRequest,
         mut emit: F,
-    ) -> Result<CollectedResponse, HttpError>
+    ) -> Result<(CollectedResponse, Option<HttpError>), HttpError>
     where
         F: FnMut(Event) -> Fut,
         Fut: Future<Output = Result<(), HttpError>>,
@@ -347,16 +352,24 @@ impl Transport {
         emit(Event::Head(head.clone())).await?;
         let mut retained = Vec::new();
         let mut bytes = 0;
+        let mut buffer_error = None;
         while let Some(frame) = idle_before(request.options.idle_timeout, incoming.frame()).await? {
             if let Ok(chunk) = frame.map_err(|error| transport_error(&error))?.into_data() {
+                match emit(Event::Body(chunk.clone())).await {
+                    Ok(()) => {}
+                    Err(error @ HttpError::EventBufferFull { .. }) => {
+                        buffer_error = Some(error);
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
                 bytes += chunk.len() as u64;
                 let remaining = RETAINED_BODY_CAPACITY - retained.len();
                 retained.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-                emit(Event::Body(chunk)).await?;
             }
         }
-        let truncated = bytes > retained.len() as u64;
-        Ok(CollectedResponse {
+        let truncated = buffer_error.is_some() || bytes > retained.len() as u64;
+        let response = CollectedResponse {
             head,
             body: retained.into(),
             truncated,
@@ -365,7 +378,8 @@ impl Transport {
                 total: started.elapsed(),
             },
             bytes,
-        })
+        };
+        Ok((response, buffer_error))
     }
 
     async fn send_one(&self, request: &ResolvedRequest) -> Result<Response<Incoming>, HttpError> {

@@ -1,7 +1,7 @@
 use std::{fs, path::Path, time::Duration};
 
 use hyper::{Response, header};
-use tempest_http::{Event, HISTORY_BODY_CAPACITY, History, RunEvent};
+use tempest_http::{Event, HISTORY_BODY_CAPACITY, History, HttpError, RunError, RunEvent};
 
 use crate::{
     run::{Fixture, events},
@@ -355,6 +355,40 @@ fn history_is_recorded_when_events_are_not_read() {
             .sum();
         assert_eq!(bytes as u64, entry.bytes);
         assert!(matches!(result.last(), Some(RunEvent::Handled(_))));
+    });
+}
+
+#[test]
+fn spill_overflow_fails_the_exchange_and_records_retained_body() {
+    runtime(async {
+        let (server, _) = many_chunks(2048);
+        let f = Fixture::new(false);
+        let run = f.run_all(&format!("GET {}", server.url("/")));
+        let store = history(&f);
+        let entry = loop {
+            if let Some(entry) = store.entries().unwrap().pop() {
+                break entry;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let result = events(run).await;
+        assert!(
+            matches!(result.last(), Some(RunEvent::Failed(RunError::Http(HttpError::EventBufferFull { max }))) if *max == 16 * 1024 * 1024)
+        );
+        assert!(entry.truncated);
+        let delivered: usize = result
+            .iter()
+            .filter_map(|event| match event {
+                RunEvent::Exchange(Event::Body(chunk)) => Some(chunk.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(entry.bytes, delivered as u64);
+        assert!(delivered < 2048 * 32 * 1024);
+        assert_eq!(
+            store.body(&entry.id).unwrap().unwrap(),
+            vec![b'x'; HISTORY_BODY_CAPACITY]
+        );
     });
 }
 
