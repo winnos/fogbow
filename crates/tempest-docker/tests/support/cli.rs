@@ -138,6 +138,7 @@ pub fn dial_stdio_cases(cases: &[&[(&str, &str)]]) -> String {
 }
 
 /// Like `dial_stdio`, but the fixture shell stays alive as the tunnel leader after its replies.
+#[cfg(target_os = "macos")]
 pub fn dial_stdio_kept_alive(replies: &[(&str, &str)]) -> String {
     let script = dial_stdio(replies);
     let script = script
