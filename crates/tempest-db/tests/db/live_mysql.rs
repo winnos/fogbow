@@ -115,7 +115,9 @@ fn console_a_wrong_password_error_hides_the_password() {
         let mut credentials = store.load(SOURCE_ID).unwrap();
         let marker = project.marker();
         credentials.password = Some(Secret::new(marker.clone()));
-        store.save(SOURCE_ID, &credentials).unwrap();
+        store
+            .save(SOURCE_ID, &project.source(), &credentials)
+            .unwrap();
         let error = service.open(project.root.path(), SOURCE_ID).unwrap_err();
         assert!(matches!(error, Error::MysqlConnect));
         assert!(!error.to_string().contains(&marker));
@@ -506,7 +508,9 @@ fn with_mysql(test: impl FnOnce(&Project, &Service, &SafeMode) + std::panic::Unw
         let store = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
         let mut credentials = store.load(SOURCE_ID).unwrap();
         credentials.password = env::var("TEMPEST_DB_MYSQL_PASSWORD").ok().map(Secret::new);
-        store.save(SOURCE_ID, &credentials).unwrap();
+        store
+            .save(SOURCE_ID, &project.source(), &credentials)
+            .unwrap();
         let safe_mode = SafeMode::default();
         let service = Service::new(project.app_support.path(), safe_mode.clone()).unwrap();
         test(&project, &service, &safe_mode);

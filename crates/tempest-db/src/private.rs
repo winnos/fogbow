@@ -8,7 +8,7 @@ use std::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-use crate::{DataSource, Error, Secret};
+use crate::{DataSource, Error, Secret, sources::EndpointFingerprint};
 
 const PRIVATE_FILE: &str = "data-sources.private.json";
 
@@ -32,8 +32,8 @@ impl Credentials {
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(remote = "Credentials", deny_unknown_fields)]
-struct StoredCredentials {
+#[serde(deny_unknown_fields)]
+struct PrivateEntry {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -43,10 +43,18 @@ struct StoredCredentials {
     password: Option<Secret>,
     #[serde(skip_serializing_if = "Option::is_none")]
     user: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    endpoint: Option<EndpointFingerprint>,
 }
 
-#[derive(Deserialize, Serialize)]
-struct PrivateEntry(#[serde(with = "StoredCredentials")] Credentials);
+impl PrivateEntry {
+    fn credentials(self) -> Credentials {
+        Credentials {
+            password: self.password,
+            user: self.user,
+        }
+    }
+}
 
 fn read_password<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Secret>, D::Error> {
     Ok(Option::<String>::deserialize(input)?.map(Secret::new))
@@ -81,10 +89,35 @@ impl PrivateStore {
     pub fn load(&self, id: &str) -> Result<Credentials, Error> {
         Ok(read(&self.path)?
             .remove(id)
-            .map_or_else(Credentials::default, |entry| entry.0))
+            .map_or_else(Credentials::default, PrivateEntry::credentials))
     }
 
-    pub fn save(&self, id: &str, credentials: &Credentials) -> Result<(), Error> {
+    pub(crate) fn load_for_source(
+        &self,
+        id: &str,
+        source: &DataSource,
+    ) -> Result<Credentials, Error> {
+        let Some(mut entry) = read(&self.path)?.remove(id) else {
+            return Ok(Credentials::default());
+        };
+        let saved_endpoint = entry.endpoint.take();
+        let credentials = entry.credentials();
+        if (credentials.password.is_some() || credentials.user.is_some())
+            && saved_endpoint.as_ref()
+                != Some(&source.endpoint(&self.project_root, credentials.user_for(source)))
+        {
+            return Err(Error::CredentialsEndpointChanged);
+        }
+        Ok(credentials)
+    }
+
+    /// Save credentials for the source settings the user confirmed.
+    pub fn save(
+        &self,
+        id: &str,
+        source: &DataSource,
+        credentials: &Credentials,
+    ) -> Result<(), Error> {
         let parent = self
             .path
             .parent()
@@ -110,7 +143,14 @@ impl PrivateStore {
 
         let path = parent.join(PRIVATE_FILE);
         let mut entries = read(&path)?;
-        entries.insert(id.to_owned(), PrivateEntry(credentials.clone()));
+        entries.insert(
+            id.to_owned(),
+            PrivateEntry {
+                password: credentials.password.clone(),
+                user: credentials.user.clone(),
+                endpoint: Some(source.endpoint(&self.project_root, credentials.user_for(source))),
+            },
+        );
         let mut staged = tempfile::NamedTempFile::new_in(&parent)?;
         #[cfg(unix)]
         {

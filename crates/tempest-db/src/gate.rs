@@ -30,7 +30,8 @@ impl Gate {
             .load()?
             .remove(source_id)
             .ok_or(Error::UnknownSource)?;
-        let credentials = PrivateStore::new(&project_root, &self.app_support)?.load(source_id)?;
+        let credentials = PrivateStore::new(&project_root, &self.app_support)?
+            .load_for_source(source_id, &source)?;
         Ok(Admission(
             (project_root, source, credentials),
             self.safe_mode.clone(),

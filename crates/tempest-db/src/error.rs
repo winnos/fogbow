@@ -12,6 +12,7 @@ pub enum Error {
     SafeMode,
     Untrusted,
     UnknownSource,
+    CredentialsEndpointChanged,
     Unsupported,
     MissingSqlitePath,
     SqliteOpen,
@@ -43,6 +44,9 @@ impl fmt::Display for Error {
             Self::SafeMode => f.write_str("Database connections are disabled in Safe Mode"),
             Self::Untrusted => f.write_str("The project is not trusted"),
             Self::UnknownSource => f.write_str("Unknown data source"),
+            Self::CredentialsEndpointChanged => {
+                f.write_str("The database endpoint changed. Save credentials again")
+            }
             Self::Unsupported => f.write_str("Unsupported database operation"),
             Self::MissingSqlitePath => f.write_str("The SQLite data source needs a file path"),
             Self::SqliteOpen => f.write_str("Could not open the SQLite database"),

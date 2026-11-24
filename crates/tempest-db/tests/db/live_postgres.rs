@@ -99,7 +99,9 @@ fn console_a_wrong_password_error_hides_the_password() {
         let mut credentials = store.load(SOURCE_ID).unwrap();
         let marker = project.marker();
         credentials.password = Some(Secret::new(marker.clone()));
-        store.save(SOURCE_ID, &credentials).unwrap();
+        store
+            .save(SOURCE_ID, &project.source(), &credentials)
+            .unwrap();
         let error = service.open(project.root.path(), SOURCE_ID).unwrap_err();
         assert!(matches!(error, Error::PostgresConnect));
         assert!(!error.to_string().contains(&marker));
@@ -428,6 +430,7 @@ fn with_postgres(test: impl FnOnce(&Project, &Service, &SafeMode) + std::panic::
             .unwrap()
             .save(
                 SOURCE_ID,
+                &project.source(),
                 &tempest_db::Credentials {
                     user: None,
                     password: env::var("TEMPEST_DB_PG_PASSWORD").ok().map(Secret::new),

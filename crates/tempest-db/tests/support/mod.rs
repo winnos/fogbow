@@ -101,6 +101,14 @@ impl Project {
             .unwrap();
     }
 
+    pub fn source(&self) -> DataSource {
+        Sources::new(self.root.path())
+            .load()
+            .unwrap()
+            .remove(SOURCE_ID)
+            .unwrap()
+    }
+
     pub fn open_sqlite(&self, service: &Service) -> Session {
         service.open(self.root.path(), "sample").unwrap()
     }

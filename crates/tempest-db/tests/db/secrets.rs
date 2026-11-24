@@ -1,9 +1,36 @@
 use std::{fs, path::Path};
 
 use sha2::{Digest, Sha256};
-use tempest_db::{Credentials, EngineKind, Error, PrivateStore, Secret};
+use tempest_db::{Credentials, EngineKind, Error, Gate, PrivateStore, SafeMode, Secret, Sources};
 
 use crate::support::{Project, source};
+
+#[test]
+fn legacy_credentials_require_confirmation_before_admission() {
+    let project = Project::new();
+    project.trust();
+    let config = source(EngineKind::Postgres);
+    Sources::new(project.root.path())
+        .save("one", &config)
+        .unwrap();
+    let store = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
+    fs::create_dir_all(store.path().parent().unwrap()).unwrap();
+    fs::write(store.path(), br#"{"one":{"user":"reader"}}"#).unwrap();
+    let gate = Gate::new(project.app_support.path(), SafeMode::default());
+    assert!(matches!(
+        gate.admit(project.root.path(), "one"),
+        Err(Error::CredentialsEndpointChanged)
+    ));
+    let credentials = store.load("one").unwrap();
+    assert_eq!(credentials.user.as_deref(), Some("reader"));
+    store.save("one", &config, &credentials).unwrap();
+    assert_eq!(
+        gate.admit(project.root.path(), "one")
+            .unwrap()
+            .credentials(),
+        &credentials
+    );
+}
 
 #[test]
 fn password_round_trips_through_the_private_store() {
@@ -11,8 +38,16 @@ fn password_round_trips_through_the_private_store() {
     let store = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
     assert_eq!(store.load("absent").unwrap(), Credentials::default());
     let credentials = project.credentials();
-    store.save("one", &credentials).unwrap();
-    store.save("two", &Credentials::default()).unwrap();
+    store
+        .save("one", &source(EngineKind::Postgres), &credentials)
+        .unwrap();
+    store
+        .save(
+            "two",
+            &source(EngineKind::Postgres),
+            &Credentials::default(),
+        )
+        .unwrap();
     let reopened = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
     assert!(reopened.load("one").unwrap().password == credentials.password);
     assert_eq!(reopened.load("one").unwrap().user, credentials.user);
@@ -37,7 +72,9 @@ fn the_private_file_path_is_app_support_db_key() {
         .join("db")
         .join(key(&git))
         .join("data-sources.private.json");
-    store.save("one", &project.credentials()).unwrap();
+    store
+        .save("one", &source(EngineKind::Postgres), &project.credentials())
+        .unwrap();
     assert_eq!(store.path(), expected);
     assert!(expected.is_file());
 }
@@ -59,7 +96,8 @@ fn worktrees_of_one_repository_share_a_private_store() {
     let main = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
     let linked = PrivateStore::new(worktree.path(), project.app_support.path()).unwrap();
     let credentials = project.credentials();
-    main.save("source", &credentials).unwrap();
+    main.save("source", &source(EngineKind::Postgres), &credentials)
+        .unwrap();
     assert_eq!(main.path(), linked.path());
     assert!(linked.load("source").unwrap().password == credentials.password);
 }
@@ -81,7 +119,13 @@ fn the_private_file_is_owner_only_even_when_replacing_a_looser_file() {
 
     let project = Project::new();
     let store = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
-    store.save("one", &Credentials::default()).unwrap();
+    store
+        .save(
+            "one",
+            &source(EngineKind::Postgres),
+            &Credentials::default(),
+        )
+        .unwrap();
     let parent = store.path().parent().unwrap();
     assert_eq!(
         fs::metadata(parent).unwrap().permissions().mode() & 0o777,
@@ -90,7 +134,9 @@ fn the_private_file_is_owner_only_even_when_replacing_a_looser_file() {
     fs::set_permissions(store.path(), fs::Permissions::from_mode(0o644)).unwrap();
     let old_link = parent.join("old-private.json");
     fs::hard_link(store.path(), &old_link).unwrap();
-    store.save("one", &project.credentials()).unwrap();
+    store
+        .save("one", &source(EngineKind::Postgres), &project.credentials())
+        .unwrap();
     assert_eq!(
         fs::metadata(store.path()).unwrap().permissions().mode() & 0o777,
         0o600
@@ -106,7 +152,9 @@ fn the_private_file_is_owner_only_even_when_replacing_a_looser_file() {
 fn a_private_user_overrides_the_shared_user() {
     let project = Project::new();
     let store = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
-    store.save("one", &project.credentials()).unwrap();
+    store
+        .save("one", &source(EngineKind::Postgres), &project.credentials())
+        .unwrap();
     let loaded = store.load("one").unwrap();
     let mut config = source(EngineKind::Postgres);
     config.user = Some("shared-reader".into());
@@ -141,6 +189,7 @@ fn a_malformed_private_file_error_never_shows_its_contents() {
         store
             .save(
                 "one",
+                &source(EngineKind::Postgres),
                 &Credentials {
                     password: Some(Secret::new(marker)),
                     user: None

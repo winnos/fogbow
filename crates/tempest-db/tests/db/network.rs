@@ -6,7 +6,7 @@ use std::{
 };
 
 use tempest_db::{
-    EngineKind, Error, Gate, PageError, PrivateStore, SafeMode, Service, Tls, introspect,
+    EngineKind, Error, Gate, PageError, PrivateStore, SafeMode, Service, Sources, Tls, introspect,
 };
 
 use crate::support::{Project, SOURCE_ID, assert_no_live_threads, expect_rows, with_thread_check};
@@ -15,6 +15,53 @@ const WAIT: Duration = Duration::from_secs(5);
 const SSL_REQUEST: u32 = 80877103;
 const CANCEL_REQUEST: u32 = 80877102;
 const STARTUP: u32 = 196608;
+
+#[test]
+fn changed_credential_host_is_refused_before_opening_a_socket() {
+    with_thread_check(|| {
+        let listener = listen();
+        let project = Project::postgres_with(
+            "127.0.0.2",
+            listener.local_addr().unwrap().port(),
+            Tls::Disable,
+            "loopback".into(),
+            None,
+        );
+        project.trust();
+        let sources = Sources::new(project.root.path());
+        let private = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
+        let credentials = project.credentials();
+        let mut retargeted = project.source();
+        private.save(SOURCE_ID, &retargeted, &credentials).unwrap();
+        retargeted.host = Some("127.0.0.1".into());
+        sources.save(SOURCE_ID, &retargeted).unwrap();
+
+        let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+        let error = service.open(project.root.path(), SOURCE_ID).unwrap_err();
+        assert!(
+            accept(&listener, Duration::ZERO).is_none(),
+            "retargeting must not open a socket"
+        );
+        assert!(matches!(error, Error::CredentialsEndpointChanged));
+
+        private.save(SOURCE_ID, &retargeted, &credentials).unwrap();
+        with_server(
+            || {
+                let mut stream = accept(&listener, WAIT).expect("startup after saving credentials");
+                startup(&mut stream);
+                expect_eof(&mut stream);
+                no_pending_connection(&listener);
+            },
+            || {
+                service
+                    .open(project.root.path(), SOURCE_ID)
+                    .unwrap()
+                    .close()
+                    .unwrap()
+            },
+        );
+    });
+}
 
 #[test]
 fn safe_mode_closes_a_pending_dedicated_postgres_connection() {
@@ -86,7 +133,7 @@ fn mysql_a_connect_failure_never_shows_the_password() {
         project.trust();
         PrivateStore::new(project.root.path(), project.app_support.path())
             .unwrap()
-            .save(SOURCE_ID, &project.credentials())
+            .save(SOURCE_ID, &project.source(), &project.credentials())
             .unwrap();
         let marker = project.marker();
         let server_marker = "server-controlled-fixture-message";
@@ -164,7 +211,7 @@ fn postgres_a_connect_failure_never_shows_the_password() {
         project.trust();
         PrivateStore::new(project.root.path(), project.app_support.path())
             .unwrap()
-            .save("sample", &project.credentials())
+            .save("sample", &project.source(), &project.credentials())
             .unwrap();
         let marker = project.marker();
         let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
