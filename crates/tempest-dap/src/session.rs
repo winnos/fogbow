@@ -96,11 +96,17 @@ struct SessionConnection {
 struct Shared {
     connections: Mutex<BTreeMap<SessionId, SessionConnection>>,
     breakpoints: Mutex<Breakpoints>,
+    project_root: PathBuf,
+    trust_directory: PathBuf,
     emitter: Emitter,
     disconnecting: AtomicBool,
 }
 
 impl Shared {
+    fn is_trusted(&self) -> bool {
+        TrustStore::load(&self.trust_directory).is_trusted(&self.project_root)
+    }
+
     fn connection(&self, id: SessionId) -> Option<Arc<Connection>> {
         self.connections
             .lock()
@@ -149,6 +155,8 @@ impl Session {
                 },
             )])),
             breakpoints: Mutex::new(start.breakpoints.into_iter().collect()),
+            project_root: start.project_root,
+            trust_directory: start.trust_directory,
             emitter: Emitter {
                 sender: Mutex::new(Some(sender)),
             },
@@ -160,8 +168,6 @@ impl Session {
             killer: killer.clone(),
             socket_dir: transport.socket_dir,
             incoming: incoming.clone(),
-            project_root: start.project_root,
-            trust_directory: start.trust_directory,
             next_child: 1,
         };
         let supervisor = thread::Builder::new().spawn(move || supervisor.run(receiver));
@@ -182,12 +188,16 @@ impl Session {
             start.request,
             start.arguments,
             &shared.breakpoints.lock().unwrap(),
-            &shared.emitter,
+            &shared,
         );
         if let Err(error) = result {
-            let _ = incoming.send(Incoming::End(EndReason::StartFailed(error.to_string())));
+            let reason = match error {
+                SessionError::Untrusted => EndReason::Untrusted,
+                _ => EndReason::StartFailed(error.to_string()),
+            };
+            let _ = incoming.send(Incoming::End(reason));
             let _ = supervisor.join();
-            return Err(SessionError::Request(error));
+            return Err(error);
         }
         Ok((
             Self {
@@ -343,8 +353,6 @@ struct Supervisor {
     killer: Option<Killer>,
     socket_dir: Option<tempfile::TempDir>,
     incoming: mpsc::Sender<Incoming>,
-    project_root: PathBuf,
-    trust_directory: PathBuf,
     next_child: u32,
 }
 
@@ -446,7 +454,7 @@ impl Supervisor {
         arguments: Value,
     ) -> Option<EndReason> {
         let command = "startDebugging";
-        if !TrustStore::load(&self.trust_directory).is_trusted(&self.project_root) {
+        if !self.shared.is_trusted() {
             let _ = parent_connection.respond(seq, command, false, Some("Project is not trusted"));
             return Some(EndReason::Untrusted);
         }
@@ -497,18 +505,19 @@ impl Supervisor {
                                 .to_owned(),
                         });
                     }
-                    if handshake(
+                    let failure = match handshake(
                         &connection,
                         id,
                         request,
                         configuration,
                         &breakpoints,
-                        &shared.emitter,
-                    )
-                    .is_err()
-                    {
-                        let _ = incoming.send(Incoming::Closed { session: id });
-                    }
+                        &shared,
+                    ) {
+                        Ok(()) => return,
+                        Err(SessionError::Untrusted) => Incoming::End(EndReason::Untrusted),
+                        Err(_) => Incoming::Closed { session: id },
+                    };
+                    let _ = incoming.send(failure);
                 });
                 if worker.is_err() {
                     self.end_child(id);
@@ -546,8 +555,8 @@ fn handshake(
     request: &str,
     arguments: Value,
     breakpoints: &Breakpoints,
-    emitter: &Emitter,
-) -> Result<(), RequestError> {
+    shared: &Shared,
+) -> Result<(), SessionError> {
     connection
         .request(
             "initialize",
@@ -558,16 +567,23 @@ fn handshake(
             }),
             Ok,
         )
-        .wait(REQUEST_TIMEOUT)?;
+        .wait(REQUEST_TIMEOUT)
+        .map_err(SessionError::Request)?;
     for (source, list) in breakpoints {
-        send_breakpoints(connection, id, source, list, emitter)?;
+        send_breakpoints(connection, id, source, list, &shared.emitter)
+            .map_err(SessionError::Request)?;
     }
     connection
         .request("setExceptionBreakpoints", json!({"filters": []}), Ok)
-        .wait(REQUEST_TIMEOUT)?;
+        .wait(REQUEST_TIMEOUT)
+        .map_err(SessionError::Request)?;
     connection
         .request("configurationDone", Value::Null, Ok)
-        .wait(REQUEST_TIMEOUT)?;
+        .wait(REQUEST_TIMEOUT)
+        .map_err(SessionError::Request)?;
+    if !shared.is_trusted() {
+        return Err(SessionError::Untrusted);
+    }
     connection.request_forwarded(request, arguments);
     Ok(())
 }
@@ -1087,6 +1103,52 @@ mod tests {
         assert_events_closed(&events);
         hold.release();
         assert!(fake.connection(1).received("launch").is_empty());
+    }
+
+    #[test]
+    fn revoking_trust_during_child_configuration_prevents_launch() {
+        let (project, fake, _session, events) = launch();
+        let hold = fake.hold(1, "configurationDone");
+        start_child(&fake.connection(0));
+        hold.wait_for_request();
+        std::fs::write(project.support.path().join("trust.json"), "[]").unwrap();
+        hold.release();
+
+        assert_eq!(end_reason(&events), EndReason::Untrusted);
+        assert_events_closed(&events);
+        assert!(fake.connection(1).received("launch").is_empty());
+    }
+
+    #[test]
+    fn revoking_trust_during_root_configuration_prevents_attach() {
+        let project = Project::trusted();
+        let support = project.support.path().join("trust.json");
+        let (fake, connect) = FakeAdapter::new();
+        let hold = fake.hold(0, "configurationDone");
+        thread::scope(|scope| {
+            let started = scope.spawn(move || {
+                Session::start(
+                    Transport {
+                        connect,
+                        process: None,
+                        socket_dir: None,
+                    },
+                    Start {
+                        request: "attach",
+                        arguments: json!({}),
+                        breakpoints: Vec::new(),
+                        project_root: project.root.path().canonicalize().unwrap(),
+                        trust_directory: project.support.path().to_owned(),
+                    },
+                )
+            });
+            hold.wait_for_request();
+            std::fs::write(support, "[]").unwrap();
+            hold.release();
+            let result = started.join().unwrap();
+            assert!(matches!(result, Err(SessionError::Untrusted)));
+        });
+        assert!(fake.connection(0).received("attach").is_empty());
     }
 
     #[test]
