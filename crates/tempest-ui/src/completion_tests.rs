@@ -4163,3 +4163,45 @@ mod nesting_invariant_paths {
         );
     }
 }
+#[gpui::test]
+fn trigger_completion_is_disabled_after_dont_trust_with_a_connected_server(
+    cx: &mut TestAppContext,
+) {
+    // Mirrors the native perf driver: Don't Trust leaves the verified external
+    // server connected, then the seed is typed and the action is dispatched.
+    let mut h = Harness::new(cx, "", true);
+    let (root, store) = (
+        h.fixture.root.canonicalize().unwrap(),
+        h.fixture.temp.path().join("untrusted-store"),
+    );
+    let trusted_available =
+        h.v.update(|window, cx| window.is_action_available(&crate::actions::TriggerCompletion, cx));
+    assert!(trusted_available, "control: enabled in a trusted folder");
+    h.owner.update(&mut h.v, |v, _| {
+        let mut trust = crate::state::trust::FolderTrust::load(root, store);
+        trust.dont_trust();
+        v.folder_trust = Some(trust);
+        assert_eq!(v.server_trust(), Some(false));
+        assert!(v.language_server_ready());
+    });
+    h.v.simulate_input("a");
+    h.advance(1000);
+    h.v.update(|w, app| w.simulate_next_frame(app));
+    h.v.run_until_parked();
+    let available =
+        h.v.update(|window, cx| window.is_action_available(&crate::actions::TriggerCompletion, cx));
+    h.v.update(|window, cx| {
+        window.dispatch_action(Box::new(crate::actions::TriggerCompletion), cx)
+    });
+    h.advance(1000);
+    let requests = h.requests();
+    h.shutdown();
+    assert_eq!(
+        requests, 0,
+        "an untrusted folder sends no completion request"
+    );
+    assert!(
+        !available,
+        "TriggerCompletion is enabled although completion refuses the untrusted folder"
+    );
+}

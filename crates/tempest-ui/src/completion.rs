@@ -455,15 +455,19 @@ impl Foundation {
         }
     }
 
-    fn completion_passive(&self) -> bool {
-        self.composition().is_none()
-            && self.server_trust() == Some(true)
-            && self.lsp_session.is_some()
+    pub(crate) fn completion_server_available(&self) -> bool {
+        self.server_trust() == Some(true)
             && self
                 .lsp_status
                 .connection
                 .as_ref()
                 .is_some_and(|c| c.capabilities.completion.is_some())
+    }
+
+    fn completion_passive(&self) -> bool {
+        self.composition().is_none()
+            && self.lsp_session.is_some()
+            && self.completion_server_available()
             && self.documents.active().is_some_and(|doc| {
                 doc.syntax.pending_command.is_none()
                     && doc.completion.pending.is_none()

@@ -1032,6 +1032,7 @@ impl Foundation {
                     self.lsp_attached.contains_key(&doc.id) && doc.server_snapshot().is_some()
                 }),
             server_connected: self.language_server_ready(),
+            can_complete: self.completion_server_available(),
             large_file: self
                 .documents
                 .active()
@@ -1044,7 +1045,6 @@ impl Foundation {
             let capabilities = &connection.capabilities;
             context.can_hover = capabilities.hover;
             context.can_signature = capabilities.signature_help.is_some();
-            context.can_complete = capabilities.completion.is_some();
             context.can_type_definition = capabilities.type_definition;
             context.can_implementation = capabilities.implementation;
             context.can_document_symbols = capabilities.document_symbol;
