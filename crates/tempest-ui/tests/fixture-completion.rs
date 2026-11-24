@@ -594,29 +594,133 @@ fn tsx_attribute_source() -> (String, usize) {
     (source, byte)
 }
 
-#[test]
-fn tsx_attribute_completion_accepts_and_its_snippet_steps() {
-    run(async {
-        let (source, byte) = tsx_attribute_source();
-        let fixture = Fixture::source("view.tsx", &source).await;
-        let mut doc = accept_tsx_completion(&fixture, byte, "title").await;
-        let expected = VIEW.replace("title=\"Tempest\"", "title=\"\"");
-        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), expected);
-        let first = expected.find("title=\"").unwrap() + "title=\"".len();
-        assert_eq!(doc.selections, SelectionSet::caret(first));
-        let mut session = doc
-            .snippet
-            .take()
-            .expect("attribute snippet starts a session");
-        assert_eq!(
-            session.stops,
-            vec![vec![first..first], vec![first + 1..first + 1]]
-        );
-        assert_eq!(session.current, 0);
-        assert_eq!(session.step(false), SelectionSet::caret(first + 1));
-        assert!(session.finished());
-        fixture.session.shutdown().await;
+#[gpui::test]
+fn tsx_attribute_completion_accepts_and_its_snippet_steps(cx: &mut gpui::TestAppContext) {
+    use gpui::{App, EntityInputHandler, VisualTestContext, Window};
+    use tempest_ui::{
+        actions,
+        foundation::Foundation,
+        state::theme::Appearance,
+        theme_adapter::{self, ThemeAdapter},
+    };
+
+    fn wait_for(
+        visual: &mut VisualTestContext,
+        condition: &str,
+        mut ready: impl FnMut(&mut Window, &mut App) -> bool,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
+        loop {
+            visual.update(|window, app| window.simulate_next_frame(app));
+            visual.run_until_parked();
+            if visual.update(&mut ready) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {condition}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    let _server = SERVER.lock().unwrap_or_else(|error| error.into_inner());
+    let trust = tempfile::tempdir().unwrap();
+    let root = sample();
+    assert!(
+        root.join("node_modules/.bin/typescript-language-server")
+            .is_file(),
+        "Run fixtures/ts-sample/prepare.sh first"
+    );
+    let path = root.join("src/completion/view.tsx");
+    cx.executor().allow_parking();
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_global(ThemeAdapter::new(Appearance::Dark));
+        theme_adapter::register_fonts(app);
+        app.bind_keys(actions::key_bindings(app));
     });
+    let window = cx.add_window(|window, cx| {
+        let mut view = Foundation::new(window, cx);
+        view.open_project(root, cx);
+        view.open_document(path, cx);
+        view.begin_folder_trust(trust.path().to_owned(), cx);
+        window.activate_window();
+        view
+    });
+    let owner = window.root(cx).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    wait_for(&mut visual, "folder trust", |_, app| {
+        owner.read(app).trust_dialog_visible()
+    });
+    owner.update(&mut visual, |view, cx| view.answer_folder_trust(true, cx));
+    wait_for(
+        &mut visual,
+        "the loaded TSX document and project server",
+        |window, app| {
+            owner.update(app, |view, cx| {
+                view.language_server_settled()
+                    && view.text_length_utf16(window, cx) == Some(VIEW.len())
+            })
+        },
+    );
+    let (source, byte) = tsx_attribute_source();
+    visual.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.focus_editor(window, cx);
+            view.replace_text_in_range(Some(0..VIEW.len()), &source, window, cx);
+            view.select_at(byte, false, false, cx);
+        });
+    });
+    wait_for(
+        &mut visual,
+        "diagnostics for the incomplete attribute",
+        |_, app| !owner.read(app).active_diagnostic_codes().is_empty(),
+    );
+    visual.simulate_keystrokes("ctrl-space");
+    wait_for(
+        &mut visual,
+        "the resolved title completion",
+        |window, app| {
+            owner.update(app, |view, cx| {
+                view.arrange_completion_scene_ready("completion-tsx", window, cx)
+            })
+        },
+    );
+
+    let state = |visual: &mut VisualTestContext| {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                let editable = view.text_input_editable_range(window, cx).unwrap();
+                let text = view
+                    .text_for_range(editable, &mut None, window, cx)
+                    .unwrap();
+                let selection = view.selected_text_range(false, window, cx).unwrap().range;
+                (text, selection)
+            })
+        })
+    };
+    let expected = VIEW.replace("title=\"Tempest\"", "title=\"\"");
+    let first = expected.find("title=\"").unwrap() + "title=\"".len();
+    visual.simulate_keystrokes("enter");
+    assert_eq!(state(&mut visual), (expected.clone(), first..first));
+    visual.simulate_keystrokes("tab");
+    assert_eq!(state(&mut visual), (expected.clone(), first + 1..first + 1));
+    visual.simulate_keystrokes("tab");
+    assert_eq!(
+        state(&mut visual).0,
+        expected.replacen("title=\"\"", "title=\"\"    ", 1)
+    );
+    let session = owner
+        .update(&mut visual, |view, _| {
+            view.take_language_server_for_shutdown()
+        })
+        .unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(session.shutdown());
 }
 
 #[test]

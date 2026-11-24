@@ -106,8 +106,9 @@ fn main() {
         .detach();
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(align_window_origin(
-                    Bounds::centered(None, theme_adapter::capture_size(), cx),
+                window_bounds: Some(WindowBounds::Windowed(initial_window_bounds(
+                    theme_adapter::capture_size(),
+                    cx,
                 ))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.clone().into()),
@@ -153,6 +154,10 @@ fn main() {
     });
 }
 
+fn initial_window_bounds(size: gpui::Size<gpui::Pixels>, cx: &App) -> Bounds<gpui::Pixels> {
+    align_window_origin(Bounds::centered(None, size, cx))
+}
+
 fn align_window_origin(mut bounds: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels> {
     // AppKit expands a fractional initial content rectangle to whole points.
     bounds.origin.x = bounds.origin.x.floor();
@@ -166,22 +171,23 @@ mod tests {
     use gpui::{point, size};
     use tempest_ui::theme_adapter::length;
 
-    #[test]
-    fn centered_window_origins_use_whole_points_without_changing_size() {
-        for (width, height, x, y) in [
-            (1512., 949., 36., 57.),
-            (1513., 950., 36., 58.),
-            (1512., 950., 36., 58.),
-        ] {
-            let visible = Bounds::new(
-                point(length(0.), length(33.)),
-                size(length(width), length(height)),
-            );
-            let centered = Bounds::centered_at(visible.center(), theme_adapter::capture_size());
-            let aligned = align_window_origin(centered);
-            assert_eq!(aligned.origin, point(length(x), length(y)));
-            assert_eq!(aligned.size, theme_adapter::capture_size());
-        }
+    #[gpui::test]
+    fn centered_window_origins_use_whole_points_without_changing_size(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.read(|app| {
+            // Odd requested dimensions put the origin between whole points
+            // on GPUI's 1920 × 1080 headless display.
+            for (requested, x, y) in [
+                (theme_adapter::capture_size(), 240., 90.),
+                (size(length(1441.), length(899.)), 239., 90.),
+                (size(length(1440.), length(901.)), 240., 89.),
+            ] {
+                let bounds = initial_window_bounds(requested, app);
+                assert_eq!(bounds.origin, point(length(x), length(y)));
+                assert_eq!(bounds.size, requested);
+            }
+        });
     }
 
     #[test]
