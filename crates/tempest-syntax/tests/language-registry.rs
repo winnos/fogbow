@@ -10,7 +10,7 @@ fn language_for_path_maps_all_m1_extensions() {
         ("cts", "typescript", "typescript"),
         ("tsx", "tsx", "typescriptreact"),
         ("js", "javascript", "javascript"),
-        ("jsx", "javascript", "javascript"),
+        ("jsx", "javascript", "javascriptreact"),
         ("mjs", "javascript", "javascript"),
         ("cjs", "javascript", "javascript"),
         ("json", "json", "json"),
