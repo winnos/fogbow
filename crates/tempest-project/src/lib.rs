@@ -16,6 +16,9 @@ pub use watch::WatchError;
 mod index;
 pub use index::{index_files, index_files_with_skipped};
 
+mod paths;
+pub use paths::{read_bounded, resolve_path};
+
 mod file;
 mod replace;
 mod search;
