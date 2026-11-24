@@ -1038,3 +1038,44 @@ fn playwright_streams_a_result_while_the_run_is_still_going() {
         check_streams_before_exit,
     );
 }
+
+#[test]
+fn playwright_source_listing_matches_every_reported_test() {
+    with_fixture(
+        PLAYWRIGHT,
+        "playwright_source_listing_matches_every_reported_test",
+        |fixture, _| {
+            let mut tree = TestTree::new();
+            let mut listings = Vec::new();
+            for name in ["math", "clean", "request"] {
+                let path = fixture.root.join(format!("tests/{name}.spec.ts"));
+                let source = fs::read_to_string(&path).unwrap();
+                let listed = list_tests_for(RunnerKind::Playwright, &path, &source);
+                tree.set_listed(&path, &listed);
+                listings.push((path, listed));
+            }
+            let events = fixture.run(Scope::All, &mut tree);
+            assert_eq!(report(&events, 1).files.len(), listings.len());
+            assert!(tree.complete);
+            fn compare(listed: &[TestNode], results: &[TreeNode]) {
+                assert_eq!(listed.len(), results.len());
+                for expected in listed {
+                    let name = expected.name.as_deref().unwrap();
+                    let actual = results.iter().find(|node| node.name == name).unwrap();
+                    assert_eq!(actual.kind, expected.kind);
+                    assert_eq!(actual.line, Some(expected.line));
+                    if expected.kind == NodeKind::Test {
+                        assert!(matches!(
+                            actual.status,
+                            Status::Passed | Status::Failed | Status::Skipped
+                        ));
+                    }
+                    compare(&expected.children, &actual.children);
+                }
+            }
+            for (path, listed) in &listings {
+                compare(listed, &tree.file(path).unwrap().children);
+            }
+        },
+    );
+}

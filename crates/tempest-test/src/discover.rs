@@ -27,11 +27,16 @@ pub fn list_tests_for(runner: RunnerKind, path: &Path, source: &str) -> Vec<Test
 }
 
 fn walk(node: Node<'_>, source: &str, runner: RunnerKind, tests: &mut Vec<TestNode>) {
-    if node.kind() == "call_expression"
-        && let Some(test) = test_call(node, source, runner)
-    {
-        tests.push(test);
-        return;
+    if node.kind() == "call_expression" {
+        if runner == RunnerKind::Playwright {
+            if let Some(members) = playwright_members(node, source) {
+                tests.extend(playwright_test(node, source, &members));
+                return;
+            }
+        } else if let Some(test) = test_call(node, source, runner) {
+            tests.push(test);
+            return;
+        }
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -68,12 +73,65 @@ fn test_call(call: Node<'_>, source: &str, runner: RunnerKind) -> Option<TestNod
         "specify" if runner == RunnerKind::Mocha => NodeKind::Test,
         _ => return None,
     };
+    build_node(call, source, runner, kind, modifier, dynamic, false)
+}
+
+fn playwright_members<'a>(call: Node<'_>, source: &'a str) -> Option<Vec<&'a str>> {
+    let mut callee = call.child_by_field_name("function")?;
+    let mut members = Vec::new();
+    while callee.kind() == "member_expression" {
+        let property = callee.child_by_field_name("property")?;
+        members.push(source.get(property.byte_range())?);
+        callee = callee.child_by_field_name("object")?;
+    }
+    if callee.kind() != "identifier" || source.get(callee.byte_range())? != "test" {
+        return None;
+    }
+    members.reverse();
+    Some(members)
+}
+
+fn playwright_test(call: Node<'_>, source: &str, members: &[&str]) -> Option<TestNode> {
+    let (kind, modifier, literal_title) = match members {
+        [] => (NodeKind::Test, None, false),
+        ["only"] => (NodeKind::Test, Some(Modifier::Only), false),
+        ["skip" | "fixme"] => (NodeKind::Test, Some(Modifier::Skip), true),
+        ["describe"] | ["describe", "serial" | "parallel"] => (NodeKind::Suite, None, false),
+        ["describe", "only"] | ["describe", "serial" | "parallel", "only"] => {
+            (NodeKind::Suite, Some(Modifier::Only), false)
+        }
+        ["describe", "skip" | "fixme"] => (NodeKind::Suite, Some(Modifier::Skip), false),
+        _ => return None,
+    };
+    build_node(
+        call,
+        source,
+        RunnerKind::Playwright,
+        kind,
+        modifier,
+        false,
+        literal_title,
+    )
+}
+
+fn build_node(
+    call: Node<'_>,
+    source: &str,
+    runner: RunnerKind,
+    kind: NodeKind,
+    modifier: Option<Modifier>,
+    dynamic: bool,
+    literal_title: bool,
+) -> Option<TestNode> {
     let arguments = call.child_by_field_name("arguments")?;
     let mut cursor = arguments.walk();
     let name = arguments
         .named_children(&mut cursor)
         .find(|node| !node.is_extra())
         .and_then(|node| string_name(node, source));
+    if literal_title && name.is_none() {
+        return None;
+    }
     let mut children = Vec::new();
     if kind == NodeKind::Suite {
         walk(arguments, source, runner, &mut children);

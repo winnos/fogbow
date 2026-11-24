@@ -101,6 +101,72 @@ fn discover_mocha_tdd_suites_and_tests() {
 }
 
 #[test]
+fn discover_playwright_describe_declarations_and_ignores_controls() {
+    let source = r#"test.describe('math', () => {
+  test.describe.parallel('add', () => {
+    test.beforeEach('setup', () => {});
+    test('adds', async () => { await test.step('step', () => {}); });
+    test.skip('skips', () => {});
+    test.fixme('planned', () => {});
+    test.fixme(true, 'annotation');
+    test.describe.configure({ retries: 0 });
+  });
+});
+test.use({ locale: 'en' });
+test.extend({});
+test.slow();
+test.setTimeout(1000);
+test.info();
+test.afterEach('cleanup', () => {});
+test.beforeAll('setup suite', () => {});
+test.afterAll('cleanup suite', () => {});
+test.only('outside', () => {});"#;
+    let path = Path::new("math.spec.ts");
+    let nodes = list_tests_for(RunnerKind::Playwright, path, source);
+    assert_eq!(nodes.len(), 2);
+    check(&nodes[0], "math", 1, None, false);
+    check(&nodes[1], "outside", 19, Some(Modifier::Only), false);
+    assert_eq!(nodes[0].kind, NodeKind::Suite);
+    let add = &nodes[0].children[0];
+    check(add, "add", 2, None, false);
+    assert_eq!(add.kind, NodeKind::Suite);
+    assert_eq!(add.children.len(), 3);
+    check(&add.children[0], "adds", 4, None, false);
+    check(&add.children[1], "skips", 5, Some(Modifier::Skip), false);
+    check(&add.children[2], "planned", 6, Some(Modifier::Skip), false);
+    let default = list_tests(path, source);
+    assert_eq!(default[0].kind, NodeKind::Test);
+    assert_eq!(default[0].name.as_deref(), Some("math"));
+    assert!(default[0].children.is_empty());
+    assert_eq!(default.len(), 10);
+}
+
+#[test]
+fn discover_playwright_suite_modifiers_match_their_declarations() {
+    let source = r#"test.describe.serial('serial', () => {});
+test.describe.parallel.only('parallel', () => {});
+test.describe.only('only', () => {});
+test.describe.skip('skip', () => {});
+test.describe.fixme('fixme', () => {});
+test.describe.configure({ mode: 'serial' });"#;
+    let nodes = list_tests_for(RunnerKind::Playwright, Path::new("m.spec.ts"), source);
+    assert_eq!(nodes.len(), 5);
+    for (index, (name, modifier)) in [
+        ("serial", None),
+        ("parallel", Some(Modifier::Only)),
+        ("only", Some(Modifier::Only)),
+        ("skip", Some(Modifier::Skip)),
+        ("fixme", Some(Modifier::Skip)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(nodes[index].kind, NodeKind::Suite);
+        check(&nodes[index], name, index as u32 + 1, modifier, false);
+    }
+}
+
+#[test]
 fn marks_only_skip_and_todo() {
     let nodes =
         js("it.only.skip('one', fn); test.skip.only('two', fn); test.concurrent.todo('three');");
