@@ -11,3 +11,5 @@ mod smoke;
 #[path = "http/stream.rs"]
 mod stream;
 mod support;
+#[path = "http/timeout.rs"]
+mod timeout;

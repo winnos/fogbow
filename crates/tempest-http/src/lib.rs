@@ -4,6 +4,7 @@ mod client;
 mod env;
 mod parse;
 mod resolve;
+mod timeout;
 
 pub use client::{
     Canceller, CollectedResponse, EVENT_CAPACITY, Event, Exchange, Head, HttpClient, HttpError,

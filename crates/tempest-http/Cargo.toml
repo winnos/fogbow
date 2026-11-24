@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 url = { version = "=2.5.8", default-features = false, features = ["std"] }
+tower-service = { version = "=0.3.3", default-features = false }
 
 [dev-dependencies]
 hyper = { workspace = true, features = ["server"] }

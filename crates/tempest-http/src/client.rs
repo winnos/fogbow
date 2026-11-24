@@ -24,7 +24,10 @@ use tokio::{
     task::JoinSet,
 };
 
-use crate::ResolvedRequest;
+use crate::{
+    ResolvedRequest,
+    timeout::{PhaseConnector, idle_before, is_connect_timeout, response_head},
+};
 
 pub const EVENT_CAPACITY: usize = 16;
 pub const RETAINED_BODY_CAPACITY: usize = 16 * 1024 * 1024;
@@ -34,6 +37,8 @@ pub enum HttpError {
     Cancelled,
     RuntimeClosed,
     InvalidRequest,
+    ConnectTimedOut,
+    IdleTimedOut,
     Transport(String),
 }
 
@@ -43,6 +48,8 @@ impl fmt::Display for HttpError {
             Self::Cancelled => f.write_str("request cancelled"),
             Self::RuntimeClosed => f.write_str("HTTP runtime closed"),
             Self::InvalidRequest => f.write_str("invalid HTTP request"),
+            Self::ConnectTimedOut => f.write_str("connection timed out"),
+            Self::IdleTimedOut => f.write_str("response idle timeout reached"),
             Self::Transport(error) => f.write_str(error),
         }
     }
@@ -226,7 +233,7 @@ pub(crate) async fn cancellable<T>(
     .await
 }
 
-type ConnectionClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+type ConnectionClient = Client<PhaseConnector<HttpsConnector<HttpConnector>>, Full<Bytes>>;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Protocol {
@@ -264,7 +271,7 @@ impl Transport {
             rustls::crypto::ring::default_provider(),
         ))
         .with_safe_default_protocol_versions()
-        .map_err(transport_error)?
+        .map_err(|error| transport_error(&error))?
         .with_root_certificates(self.roots.clone())
         .with_no_client_auth();
         let connector = HttpsConnectorBuilder::new()
@@ -278,7 +285,8 @@ impl Transport {
         let client = Client::builder(TokioExecutor::new())
             .http2_only(protocol == Protocol::Http2)
             .pool_max_idle_per_host(0)
-            .build(connector);
+            .retry_canceled_requests(false)
+            .build(PhaseConnector(connector));
         self.clients.borrow_mut().insert(protocol, client.clone());
         Ok(client)
     }
@@ -303,7 +311,13 @@ impl Transport {
         for (name, value) in &request.headers {
             outgoing.headers_mut().append(name.clone(), value.clone());
         }
-        let response = client.request(outgoing).await.map_err(transport_error)?;
+        let response = response_head(
+            request.options.connect_timeout,
+            request.options.idle_timeout,
+            client.request(outgoing),
+            |error| transport_error(&error),
+        )
+        .await?;
         let head_at = started.elapsed();
         let (parts, mut incoming) = response.into_parts();
         let head = Head {
@@ -314,8 +328,8 @@ impl Transport {
         emit(Event::Head(head.clone())).await?;
         let mut retained = Vec::new();
         let mut bytes = 0;
-        while let Some(frame) = incoming.frame().await {
-            if let Ok(chunk) = frame.map_err(transport_error)?.into_data() {
+        while let Some(frame) = idle_before(request.options.idle_timeout, incoming.frame()).await? {
+            if let Ok(chunk) = frame.map_err(|error| transport_error(&error))?.into_data() {
                 bytes += chunk.len() as u64;
                 let remaining = RETAINED_BODY_CAPACITY - retained.len();
                 retained.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
@@ -336,13 +350,18 @@ impl Transport {
     }
 }
 
-fn transport_error(error: impl std::error::Error) -> HttpError {
+pub(crate) fn transport_error(error: &(dyn std::error::Error + 'static)) -> HttpError {
     let mut description = error.to_string();
-    let mut source = error.source();
+    let mut source = Some(error);
     while let Some(error) = source {
-        description.push_str(": ");
-        description.push_str(&error.to_string());
+        if is_connect_timeout(error) {
+            return HttpError::ConnectTimedOut;
+        }
         source = error.source();
+        if let Some(next) = source {
+            description.push_str(": ");
+            description.push_str(&next.to_string());
+        }
     }
     HttpError::Transport(description)
 }
