@@ -1153,6 +1153,7 @@ mod tests {
             vec![2..20],
             vec![5..12],
             vec![13..14],
+            vec![14..18],
             vec![21..22],
             vec![15..15],
         ];
@@ -1160,7 +1161,7 @@ mod tests {
 
         let visible = session.paint_ranges(10..16, None);
 
-        assert_eq!(visible.fills, [2..20, 5..12, 13..14]);
+        assert_eq!(visible.fills, [2..20, 5..12, 13..14, 14..18]);
         assert_eq!(visible.active, [2..20]);
     }
 
