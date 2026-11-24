@@ -292,12 +292,13 @@ fn data_csv_and_json_round_trip_a_table() {
         let source = format!("{}.source_data", fixture.main);
         let target = format!("{}.target_data", fixture.other);
         execute(&fixture.session, &format!(
-            "CREATE TABLE {source} (id integer PRIMARY KEY, label text, payload bytea, amount double precision);
+            "CREATE DOMAIN {}.payload_bytes AS bytea;
+             CREATE TABLE {source} (id integer PRIMARY KEY, label text, payload {}.payload_bytes, amount double precision);
              INSERT INTO {source} VALUES
                   (1, '', decode('000a5c', 'hex'), 1.25),
                   (2, NULL, NULL, NULL),
                   (3, 'comma, quote '' and' || chr(10) || 'newline', decode('', 'hex'), -2.5);
-             CREATE TABLE {target} (LIKE {source} INCLUDING ALL);"
+             CREATE TABLE {target} (LIKE {source} INCLUDING ALL);", fixture.main, fixture.main
         ));
 
         let gate = Gate::new(project.app_support.path(), safe_mode.clone());

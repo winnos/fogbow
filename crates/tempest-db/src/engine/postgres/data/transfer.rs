@@ -314,12 +314,12 @@ async fn import_columns(
     oid: u32,
 ) -> Result<Vec<ImportColumn>, TransferError> {
     const BINARY_TYPES: &str = "
-        WITH RECURSIVE binary(oid) AS (
+        WITH RECURSIVE binary_types(oid) AS (
             SELECT 'pg_catalog.bytea'::pg_catalog.regtype::oid
             UNION ALL
-            SELECT t.oid FROM pg_catalog.pg_type t JOIN binary b ON t.typbasetype = b.oid
+            SELECT t.oid FROM pg_catalog.pg_type t JOIN binary_types b ON t.typbasetype = b.oid
         )
-        SELECT oid FROM binary";
+        SELECT oid FROM binary_types";
     let binary_types: HashSet<u32> = transaction
         .query(BINARY_TYPES, &[])
         .await
