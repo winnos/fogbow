@@ -524,7 +524,7 @@ mod tests {
         fn gone(&mut self) -> bool {
             let pid = self.0.unwrap();
             let started = Instant::now();
-            while started.elapsed() < Duration::from_secs(2) {
+            while started.elapsed() < SUCCESS_TIMEOUT {
                 if unsafe { libc::kill(pid, 0) } == -1
                     && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
                 {
