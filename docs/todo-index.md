@@ -29,7 +29,8 @@ report false positives around JavaScript regex literals and shell heredocs.
 The initial scan follows project `.gitignore` rules and skips `.git`,
 `node_modules`, symlinks, files over 1 MiB, files containing NUL bytes and
 invalid UTF-8. A watcher `Changes` batch rescans `Changed` paths and drops
-`Removed` paths. A `Rescan` rebuilds the index. `scan_text` also accepts
+`Removed` paths. A `Rescan`, including one triggered by a directory move
+or removal, rebuilds the index. `scan_text` also accepts
 caller-provided text, with zero-based line and byte-column positions.
 The index stays in memory. Scanning requires no folder trust and makes no
 network requests. [Project index](../crates/tempest-todo/src/index.rs)

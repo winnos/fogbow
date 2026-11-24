@@ -1,6 +1,6 @@
 use ignore::gitignore::Gitignore;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Component, Path, PathBuf},
 };
@@ -10,6 +10,7 @@ pub struct IgnoreMatcher {
     root: PathBuf,
     include_node_modules: bool,
     rules: HashMap<PathBuf, Gitignore>,
+    directories: HashSet<PathBuf>,
 }
 
 impl IgnoreMatcher {
@@ -26,6 +27,7 @@ impl IgnoreMatcher {
             root,
             include_node_modules,
             rules: HashMap::new(),
+            directories: HashSet::new(),
         };
         let mut directories = vec![PathBuf::new()];
         while let Some(relative) = directories.pop() {
@@ -48,11 +50,16 @@ impl IgnoreMatcher {
                 if entry.file_type().is_ok_and(|kind| kind.is_dir())
                     && !matcher.is_ignored(&child, true)
                 {
+                    matcher.directories.insert(child.clone());
                     directories.push(child);
                 }
             }
         }
         Ok(matcher)
+    }
+
+    pub(crate) fn contains_directory(&self, relative: &Path) -> bool {
+        self.directories.contains(relative)
     }
 
     /// Whether a project-relative file or directory is excluded by the walk's ignore rules.

@@ -1,10 +1,10 @@
-use crate::{IgnoreMatcher, WatchError};
+use crate::{IgnoreMatcher, WatchError, index_files};
 use notify::{
     Event, EventKind, RecursiveMode, Watcher,
     event::{CreateKind, ModifyKind, RemoveKind},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -32,7 +32,9 @@ pub struct ProjectChange {
 
 #[derive(Debug)]
 pub enum ProjectEvent {
+    /// Filtered paths. A removed directory represents removal of its subtree.
     Changes(Vec<ProjectChange>),
+    /// Rebuild any project-wide state. Changes in the same batch follow this event.
     Rescan,
 }
 
@@ -156,8 +158,20 @@ fn receive(
 
 #[derive(Default)]
 struct Batch {
-    paths: BTreeMap<PathBuf, bool>,
+    paths: BTreeMap<PathBuf, PathHints>,
     rescan: bool,
+}
+
+#[derive(Default)]
+struct PathHints {
+    directory: bool,
+    symlink: bool,
+    renamed_or_removed: bool,
+}
+
+enum PathKind {
+    File(ChangeKind),
+    Directory(ChangeKind),
 }
 
 impl Batch {
@@ -167,10 +181,15 @@ impl Batch {
         }
         let mut relevant = event.need_rescan();
         self.rescan |= relevant;
-        let known_non_file = matches!(
+        let directory = matches!(
             event.kind,
             EventKind::Create(CreateKind::Folder) | EventKind::Remove(RemoveKind::Folder)
-        ) || event.info() == Some("is: symlink");
+        );
+        let symlink = event.info() == Some("is: symlink");
+        let renamed_or_removed = matches!(
+            event.kind,
+            EventKind::Modify(ModifyKind::Name(_)) | EventKind::Remove(_)
+        );
 
         for path in event.paths {
             let Ok(relative) = path.strip_prefix(root) else {
@@ -183,7 +202,10 @@ impl Batch {
             if !is_gitignore(relative) && matcher.excludes_by_rules(relative, false) {
                 continue;
             }
-            *self.paths.entry(relative.to_owned()).or_default() |= known_non_file;
+            let hints = self.paths.entry(relative.to_owned()).or_default();
+            hints.directory |= directory;
+            hints.symlink |= symlink;
+            hints.renamed_or_removed |= renamed_or_removed;
             relevant = true;
         }
         relevant
@@ -196,31 +218,72 @@ impl Batch {
         publish: &mut impl FnMut(notify::Result<ProjectEvent>),
     ) {
         let mut rescan = self.rescan;
-        let mut changes = Vec::new();
-        for (path, known_non_file) in self.paths {
-            let kind = match file_kind(root, &path, known_non_file) {
-                Ok(Some(kind)) => kind,
+        let mut changes = BTreeMap::new();
+        let mut arrived = BTreeSet::new();
+        for (path, hints) in self.paths {
+            let was_directory = matcher.contains_directory(&path);
+            let kind = match path_kind(root, &path, &hints, was_directory) {
+                Ok(Some(PathKind::File(kind))) => {
+                    rescan |= was_directory || is_gitignore(&path);
+                    kind
+                }
+                Ok(Some(PathKind::Directory(kind))) => {
+                    if matcher.is_ignored(&path, true) {
+                        continue;
+                    }
+                    if kind == ChangeKind::Changed {
+                        if !was_directory || hints.renamed_or_removed {
+                            rescan = true;
+                            arrived.insert(path);
+                        }
+                        continue;
+                    }
+                    rescan = true;
+                    kind
+                }
                 Ok(None) => continue,
                 Err(error) => {
                     publish(Err(WatchError::from(error).add_path(root.join(&path))));
                     continue;
                 }
             };
-            rescan |= is_gitignore(&path);
-            changes.push(ProjectChange { path, kind });
+            changes.insert(path, kind);
         }
         if rescan {
             match IgnoreMatcher::new(root, false) {
                 Ok(next) => {
                     *matcher = next;
-                    changes.retain(|change| !matcher.is_ignored(&change.path, false));
+                    changes.retain(|path, kind| {
+                        *kind == ChangeKind::Removed || !matcher.is_ignored(path, false)
+                    });
                     publish(Ok(ProjectEvent::Rescan));
                 }
                 Err(error) => publish(Err(WatchError::from(error))),
             }
         }
+        if !arrived.is_empty() {
+            match index_files(root) {
+                Ok(files) => {
+                    for file in files {
+                        if file
+                            .ancestors()
+                            .skip(1)
+                            .any(|parent| arrived.contains(parent))
+                        {
+                            changes.insert(file, ChangeKind::Changed);
+                        }
+                    }
+                }
+                Err(error) => publish(Err(WatchError::from(error))),
+            }
+        }
         if !changes.is_empty() {
-            publish(Ok(ProjectEvent::Changes(changes)));
+            publish(Ok(ProjectEvent::Changes(
+                changes
+                    .into_iter()
+                    .map(|(path, kind)| ProjectChange { path, kind })
+                    .collect(),
+            )));
         }
     }
 }
@@ -229,7 +292,12 @@ fn is_gitignore(path: &Path) -> bool {
     path.file_name().is_some_and(|name| name == ".gitignore")
 }
 
-fn file_kind(root: &Path, relative: &Path, known_non_file: bool) -> io::Result<Option<ChangeKind>> {
+fn path_kind(
+    root: &Path,
+    relative: &Path,
+    hints: &PathHints,
+    was_directory: bool,
+) -> io::Result<Option<PathKind>> {
     let mut path = root.to_path_buf();
     let mut components = relative.components().peekable();
     while let Some(component) = components.next() {
@@ -243,12 +311,22 @@ fn file_kind(root: &Path, relative: &Path, known_non_file: bool) -> io::Result<O
                     io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                 ) =>
             {
-                return Ok((!known_non_file).then_some(ChangeKind::Removed));
+                return Ok(if was_directory || hints.directory {
+                    Some(PathKind::Directory(ChangeKind::Removed))
+                } else {
+                    (!hints.symlink).then_some(PathKind::File(ChangeKind::Removed))
+                });
             }
             Err(error) => return Err(error),
         };
         if components.peek().is_none() {
-            return Ok(metadata.is_file().then_some(ChangeKind::Changed));
+            return Ok(if metadata.is_dir() {
+                Some(PathKind::Directory(ChangeKind::Changed))
+            } else {
+                metadata
+                    .is_file()
+                    .then_some(PathKind::File(ChangeKind::Changed))
+            });
         }
         if metadata.is_symlink() {
             return Ok(None);

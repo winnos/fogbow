@@ -302,6 +302,42 @@ fn save_in_an_ignore_rescan_batch_still_runs_the_tool() {
 }
 
 #[test]
+fn moving_a_directory_into_the_project_runs_the_tool_for_included_files() {
+    let project = Project::new();
+    project.rule(r#""args":["$FileName$"],"#);
+    project.tool(r#"printf '%s\n' "$1""#);
+    project.file(".gitignore", "ignored/\n");
+    let outside = project.root.with_file_name("outside");
+    fs::create_dir_all(outside.join("ignored")).unwrap();
+    fs::write(outside.join("a.ts"), "").unwrap();
+    fs::write(outside.join("ignored/b.ts"), "").unwrap();
+    let watchers = Watchers::start(
+        &project.root,
+        &project.trust,
+        project.path_env().as_os_str(),
+    )
+    .unwrap();
+
+    let moved = project.root.join("lib");
+    for _ in 0..2 {
+        fs::rename(&outside, &moved).unwrap();
+        assert!(matches!(
+            receive(&watchers),
+            WatcherEvent::RulesReloaded(Ok(1))
+        ));
+        assert_eq!(started(&watchers), Some(moved.join("a.ts")));
+        assert_eq!(stdout(&watchers), "a.ts\n");
+        assert_quiet(&watchers);
+
+        fs::rename(&moved, &outside).unwrap();
+        assert!(matches!(
+            receive(&watchers),
+            WatcherEvent::RulesReloaded(Ok(1))
+        ));
+    }
+}
+
+#[test]
 fn tool_that_rewrites_its_input_does_not_retrigger() {
     let project = Project::new();
     project.rule(r#""args":["$FilePath$"],"#);

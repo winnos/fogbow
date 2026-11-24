@@ -332,13 +332,23 @@ impl RuleState {
                 || !path
                     .components()
                     .all(|component| matches!(component, Component::Normal(_)))
-                || !self.config.files.is_match(path)
-                || self.config.exclude.is_match(path)
             {
                 continue;
             }
             if change.kind == ChangeKind::Removed {
-                self.fingerprints.remove(path);
+                let removed: Vec<_> = self
+                    .fingerprints
+                    .range(path.clone()..)
+                    .map(|(cached, _)| cached)
+                    .take_while(|cached| cached.starts_with(path))
+                    .cloned()
+                    .collect();
+                for cached in removed {
+                    self.fingerprints.remove(&cached);
+                }
+                continue;
+            }
+            if !self.config.files.is_match(path) || self.config.exclude.is_match(path) {
                 continue;
             }
             if self.fingerprints.get(path).is_some_and(|previous| {

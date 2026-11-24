@@ -1,5 +1,5 @@
-use std::{fs, path::Path};
-use tempest_project::{ChangeKind, ProjectChange, ProjectEvent};
+use std::{fs, path::Path, sync::mpsc, time::Duration};
+use tempest_project::{ChangeKind, ProjectChange, ProjectEvent, ProjectWatcher};
 use tempest_todo::{Patterns, TodoIndex};
 
 fn changed(path: &str) -> ProjectEvent {
@@ -51,4 +51,36 @@ fn changed_file_of_an_unsupported_type_adds_nothing() {
     index.apply(&changed("notes.txt")).unwrap();
     index.apply(&changed("data.json")).unwrap();
     assert!(index.items().is_empty());
+}
+
+#[test]
+fn native_directory_move_reconciles_todo_paths() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().join("project");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/a.ts"), "// TODO: moved").unwrap();
+    let mut index = TodoIndex::scan(&root, Patterns::new(&[]).unwrap()).unwrap();
+    assert_eq!(files(&index), [Path::new("src/a.ts")]);
+
+    let (send, events) = mpsc::channel();
+    let _watcher = ProjectWatcher::new(&root, move |event| {
+        let _ = send.send(event);
+    })
+    .unwrap();
+    let receive = || {
+        events
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap()
+    };
+    assert!(matches!(receive(), ProjectEvent::Changes(paths) if paths.is_empty()));
+
+    fs::rename(root.join("src"), root.join("lib")).unwrap();
+    index.apply(&receive()).unwrap();
+    assert_eq!(files(&index), [Path::new("lib/a.ts")]);
+
+    fs::rename(root.join("lib"), project.path().join("outside")).unwrap();
+    while !index.items().is_empty() {
+        index.apply(&receive()).unwrap();
+    }
 }

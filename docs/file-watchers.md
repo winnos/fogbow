@@ -61,6 +61,8 @@ batch for those changes.
 
 When ignore rules change, the project watcher sends a rescan followed by any
 collected file changes that still pass the refreshed ignore rules.
+Directory moves also trigger a rescan. Files arriving under the new path
+are reported as changes if the project ignore rules include them.
 
 At the end of a run, the engine records the size, modification time and
 SHA-256 content hash of each triggering path and matching path changed during
