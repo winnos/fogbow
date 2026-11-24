@@ -2,10 +2,15 @@ use std::path::Path;
 
 use tree_sitter::{Node, Parser};
 
-use crate::{Modifier, NodeKind, TestNode};
+use crate::{Modifier, NodeKind, RunnerKind, TestNode};
 
 /// List test declarations in the supplied JavaScript or TypeScript text.
 pub fn list_tests(path: &Path, source: &str) -> Vec<TestNode> {
+    list_tests_for(RunnerKind::Jest, path, source)
+}
+
+/// List JavaScript or TypeScript declarations for the selected runner.
+pub fn list_tests_for(runner: RunnerKind, path: &Path, source: &str) -> Vec<TestNode> {
     let Some(language) = tempest_syntax::language_for_path(path) else {
         return Vec::new();
     };
@@ -17,24 +22,24 @@ pub fn list_tests(path: &Path, source: &str) -> Vec<TestNode> {
         return Vec::new();
     };
     let mut tests = Vec::new();
-    walk(tree.root_node(), source, &mut tests);
+    walk(tree.root_node(), source, runner, &mut tests);
     tests
 }
 
-fn walk(node: Node<'_>, source: &str, tests: &mut Vec<TestNode>) {
+fn walk(node: Node<'_>, source: &str, runner: RunnerKind, tests: &mut Vec<TestNode>) {
     if node.kind() == "call_expression"
-        && let Some(test) = test_call(node, source)
+        && let Some(test) = test_call(node, source, runner)
     {
         tests.push(test);
         return;
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        walk(child, source, tests);
+        walk(child, source, runner, tests);
     }
 }
 
-fn test_call(call: Node<'_>, source: &str) -> Option<TestNode> {
+fn test_call(call: Node<'_>, source: &str, runner: RunnerKind) -> Option<TestNode> {
     let mut callee = call.child_by_field_name("function")?;
     let mut dynamic = false;
     let mut modifier = None;
@@ -59,6 +64,8 @@ fn test_call(call: Node<'_>, source: &str) -> Option<TestNode> {
     let kind = match source.get(callee.byte_range())? {
         "describe" | "suite" => NodeKind::Suite,
         "it" | "test" => NodeKind::Test,
+        "context" if runner == RunnerKind::Mocha => NodeKind::Suite,
+        "specify" if runner == RunnerKind::Mocha => NodeKind::Test,
         _ => return None,
     };
     let arguments = call.child_by_field_name("arguments")?;
@@ -69,7 +76,7 @@ fn test_call(call: Node<'_>, source: &str) -> Option<TestNode> {
         .and_then(|node| string_name(node, source));
     let mut children = Vec::new();
     if kind == NodeKind::Suite {
-        walk(arguments, source, &mut children);
+        walk(arguments, source, runner, &mut children);
     }
     Some(TestNode {
         kind,

@@ -13,7 +13,7 @@ use tempest_process::find_executable_in;
 use tempest_project::TrustStore;
 use tempest_test::{
     Modifier, NodeKind, Report, RunnerKind, Scope, Status, TestEvent, TestNode, TestRequest,
-    TestRun, TestTree, TreeNode, detect, list_tests, run,
+    TestRun, TestTree, TreeNode, detect, list_tests, list_tests_for, run,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -679,6 +679,42 @@ fn mocha_project_tree_is_not_modified_by_a_run() {
         MOCHA,
         "mocha_project_tree_is_not_modified_by_a_run",
         check_project_tree,
+    );
+}
+
+#[test]
+fn mocha_source_listing_reconciles_declared_lines_and_dynamic_results() {
+    with_fixture(
+        MOCHA,
+        "mocha_source_listing_reconciles_declared_lines_and_dynamic_results",
+        |fixture, _| {
+            let math = fixture.math();
+            let source = fs::read_to_string(&math).unwrap();
+            let listed = list_tests_for(RunnerKind::Mocha, &math, &source);
+            let mut tree = TestTree::new();
+            tree.set_listed(&math, &listed);
+            let dynamic = node(&tree, &math, &["math", "<dynamic>"]);
+            assert!(dynamic.dynamic);
+            assert_eq!(dynamic.status, Status::Unknown);
+            let events = fixture.run(Scope::All, &mut tree);
+            report(&events, 1);
+            let expected_line = source
+                .lines()
+                .position(|line| line.contains("it('adds two numbers'"))
+                .unwrap() as u32
+                + 1;
+            assert_eq!(node(&tree, &math, PASS).line, Some(expected_line));
+            for title in ["echoes 1", "echoes 2"] {
+                let result = node(&tree, &math, &["math", title]);
+                assert_eq!(result.status, Status::Passed);
+                assert_eq!(result.line, None);
+            }
+            tree.set_listed(&math, &listed);
+            assert!(node(&tree, &math, &["math", "<dynamic>"]).dynamic);
+            for title in ["echoes 1", "echoes 2"] {
+                assert_eq!(node(&tree, &math, &["math", title]).status, Status::Passed);
+            }
+        },
     );
 }
 

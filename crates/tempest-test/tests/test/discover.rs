@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use tempest_test::{Modifier, NodeKind, TestNode, list_tests};
+use tempest_test::{Modifier, NodeKind, RunnerKind, TestNode, list_tests, list_tests_for};
 
 const JEST_MATH: &str = r#"describe('math', () => {
   describe('add', () => {
@@ -72,6 +72,32 @@ fn accepts_test_and_suite_aliases() {
     assert_eq!(nodes[0].kind, NodeKind::Suite);
     assert_eq!(nodes[0].children[0].kind, NodeKind::Test);
     assert_eq!(nodes[0].children[0].name.as_deref(), Some("example"));
+}
+
+#[test]
+fn discover_mocha_bdd_context_and_specify_with_lines() {
+    let source = "context.only('group', () => {\n  specify.skip('example', fn);\n});";
+    let nodes = list_tests_for(RunnerKind::Mocha, Path::new("sample.test.js"), source);
+    assert_eq!(nodes.len(), 1);
+    check(&nodes[0], "group", 1, Some(Modifier::Only), false);
+    assert_eq!(nodes[0].kind, NodeKind::Suite);
+    assert_eq!(nodes[0].children.len(), 1);
+    let test = &nodes[0].children[0];
+    check(test, "example", 2, Some(Modifier::Skip), false);
+    assert_eq!(test.kind, NodeKind::Test);
+    assert!(js(source).is_empty());
+}
+
+#[test]
+fn discover_mocha_tdd_suites_and_tests() {
+    let source = "suite('group', () => {\n  test.only('example', fn);\n});";
+    let nodes = list_tests_for(RunnerKind::Mocha, Path::new("sample.test.js"), source);
+    assert_eq!(nodes.len(), 1);
+    check(&nodes[0], "group", 1, None, false);
+    assert_eq!(nodes[0].kind, NodeKind::Suite);
+    let test = &nodes[0].children[0];
+    check(test, "example", 2, Some(Modifier::Only), false);
+    assert_eq!(test.kind, NodeKind::Test);
 }
 
 #[test]
