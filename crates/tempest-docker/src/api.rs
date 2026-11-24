@@ -169,6 +169,7 @@ pub(crate) fn closed_client() -> DockerError {
 }
 
 #[cfg(test)]
+#[allow(dead_code)] // The integration tests exercise the TCP and TLS cases in this fixture.
 #[path = "../tests/support/engine.rs"]
 mod engine;
 

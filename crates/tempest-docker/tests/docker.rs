@@ -1,4 +1,4 @@
-use tempest_docker::Endpoint;
+use tempest_docker::{Endpoint, TlsFiles};
 
 #[path = "docker/compose.rs"]
 mod compose;
@@ -11,6 +11,9 @@ mod lifecycle;
 
 #[path = "docker/list.rs"]
 mod list;
+
+#[path = "docker/tcp.rs"]
+mod tcp;
 
 #[path = "docker/unix.rs"]
 mod unix;

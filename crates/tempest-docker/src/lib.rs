@@ -7,6 +7,7 @@ mod error;
 mod lifecycle;
 mod list;
 mod model;
+mod tls;
 mod transport;
 
 pub use api::{Docker, DockerEnv};

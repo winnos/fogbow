@@ -7,7 +7,7 @@ use hyper::client::conn::http1::{self, SendRequest};
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::UnixStream;
+use tokio::net::{TcpStream, UnixStream};
 use tokio::task::JoinHandle;
 
 use crate::{DockerError, Endpoint};
@@ -47,20 +47,7 @@ impl Transport {
         };
 
         self.reset();
-        let connection = match &self.endpoint {
-            Endpoint::Unix(path) => {
-                let socket = UnixStream::connect(path)
-                    .await
-                    .map_err(DockerError::Connect)?;
-                Connection::new(socket).await?
-            }
-            _ => {
-                return Err(DockerError::Connect(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "Docker endpoint transport is unavailable",
-                )));
-            }
-        };
+        let connection = self.dial().await?;
         let connection = self.pooled.insert(connection);
         let response = connection
             .send(request)
@@ -69,6 +56,36 @@ impl Transport {
                 SendFailure::Undelivered(_, error) | SendFailure::Sent(error) => error,
             })?;
         collect(response).await
+    }
+
+    async fn dial(&self) -> Result<Connection, DockerError> {
+        match &self.endpoint {
+            Endpoint::Unix(path) => {
+                let socket = UnixStream::connect(path)
+                    .await
+                    .map_err(DockerError::Connect)?;
+                Connection::new(socket).await
+            }
+            Endpoint::Tcp {
+                host,
+                port,
+                tls: Some(files),
+            } => Connection::new(crate::tls::connect(host, *port, files).await?).await,
+            Endpoint::Tcp {
+                host,
+                port,
+                tls: None,
+            } => {
+                let socket = TcpStream::connect((host.as_str(), *port))
+                    .await
+                    .map_err(DockerError::Connect)?;
+                Connection::new(socket).await
+            }
+            _ => Err(DockerError::Connect(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Docker endpoint transport is unavailable",
+            ))),
+        }
     }
 }
 

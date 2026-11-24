@@ -1,26 +1,35 @@
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
-use std::io;
-use std::os::unix::net::{UnixListener as StdListener, UnixStream as StdStream};
-use std::path::PathBuf;
+use std::net::TcpListener as StdTcpListener;
+use std::os::unix::net::{UnixListener as StdUnixListener, UnixStream as StdUnixStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use std::{fs, io};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::server::conn::http1;
 use hyper::{Method, Request, Response, StatusCode, body::Incoming, header, service::service_fn};
 use hyper_util::rt::TokioIo;
+use rcgen::{
+    BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
+    KeyUsagePurpose,
+};
+use rustls::{RootCertStore, ServerConfig, server::WebPkiClientVerifier};
+use rustls_pki_types::PrivatePkcs8KeyDer;
 use tempfile::TempDir;
-use tokio::net::UnixListener;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
+use tokio_rustls::TlsAcceptor;
 
 // The same fixture is compiled in the library's unit tests and the integration binary.
-use crate::Endpoint;
+use crate::{Endpoint, TlsFiles};
 
 pub type TestBody = UnsyncBoxBody<Bytes, Infallible>;
 type Handler = dyn Fn(Request<Incoming>) -> Response<TestBody> + Send + Sync;
@@ -37,12 +46,35 @@ pub struct SeenRequest {
 }
 
 pub struct Engine {
-    path: PathBuf,
-    _directory: TempDir,
+    endpoint: Endpoint,
+    _directory: Option<TempDir>,
     requests: Arc<Mutex<Vec<SeenRequest>>>,
     active: Arc<AtomicUsize>,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
+}
+
+enum Listener {
+    Unix(UnixListener),
+    Tcp(TcpListener, Option<TlsAcceptor>),
+}
+
+enum Accepted {
+    Unix(UnixStream),
+    Tcp(TcpStream, Option<TlsAcceptor>),
+}
+
+impl Listener {
+    fn accept(&self, cx: &mut std::task::Context<'_>) -> Poll<Accepted> {
+        match self {
+            Self::Unix(listener) => listener
+                .poll_accept(cx)
+                .map(|result| Accepted::Unix(result.unwrap().0)),
+            Self::Tcp(listener, tls) => listener
+                .poll_accept(cx)
+                .map(|result| Accepted::Tcp(result.unwrap().0, tls.clone())),
+        }
+    }
 }
 
 impl Engine {
@@ -57,11 +89,53 @@ impl Engine {
         minimum: (u16, u16),
         handler: impl Fn(Request<Incoming>) -> Response<TestBody> + Send + Sync + 'static,
     ) -> Self {
-        let handler: Arc<Handler> = Arc::new(handler);
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("d");
-        let listener = StdListener::bind(&path).unwrap();
+        let listener = StdUnixListener::bind(&path).unwrap();
         listener.set_nonblocking(true).unwrap();
+        Self::start(
+            Endpoint::Unix(path),
+            Some(directory),
+            advertised,
+            minimum,
+            Arc::new(handler),
+            move || Listener::Unix(UnixListener::from_std(listener).unwrap()),
+        )
+    }
+
+    pub fn tcp(
+        tls: Option<ServerConfig>,
+        handler: impl Fn(Request<Incoming>) -> Response<TestBody> + Send + Sync + 'static,
+    ) -> Self {
+        let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoint = Endpoint::Tcp {
+            host: address.ip().to_string(),
+            port: address.port(),
+            tls: None,
+        };
+        Self::start(
+            endpoint,
+            None,
+            "1.47",
+            (1, 41),
+            Arc::new(handler),
+            move || {
+                let tls = tls.map(|config| TlsAcceptor::from(Arc::new(config)));
+                Listener::Tcp(TcpListener::from_std(listener).unwrap(), tls)
+            },
+        )
+    }
+
+    fn start(
+        endpoint: Endpoint,
+        directory: Option<TempDir>,
+        advertised: &'static str,
+        minimum: (u16, u16),
+        handler: Arc<Handler>,
+        listen: impl FnOnce() -> Listener + Send + 'static,
+    ) -> Self {
         let (shutdown, stop) = oneshot::channel();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let active = Arc::new(AtomicUsize::new(0));
@@ -73,7 +147,7 @@ impl Engine {
                 .build()
                 .unwrap()
                 .block_on(async move {
-                    let listener = UnixListener::from_std(listener).unwrap();
+                    let listener = listen();
                     let mut connections = JoinSet::new();
                     tokio::pin!(stop);
                     while let Some(stream) = poll_fn(|cx| {
@@ -83,9 +157,7 @@ impl Engine {
                         while let Poll::Ready(Some(result)) = connections.poll_join_next(cx) {
                             result.unwrap();
                         }
-                        listener
-                            .poll_accept(cx)
-                            .map(|accepted| Some(accepted.unwrap().0))
+                        listener.accept(cx).map(Some)
                     })
                     .await
                     {
@@ -94,7 +166,19 @@ impl Engine {
                         let active = ActiveConnection::new(Arc::clone(&active_connections));
                         connections.spawn(async move {
                             let _active = active;
-                            serve(stream, handler, log, advertised, minimum).await;
+                            match stream {
+                                Accepted::Unix(stream) => {
+                                    serve(stream, handler, log, advertised, minimum).await
+                                }
+                                Accepted::Tcp(stream, None) => {
+                                    serve(stream, handler, log, advertised, minimum).await
+                                }
+                                Accepted::Tcp(stream, Some(tls)) => {
+                                    if let Ok(stream) = tls.accept(stream).await {
+                                        serve(stream, handler, log, advertised, minimum).await;
+                                    }
+                                }
+                            }
                         });
                     }
                     connections.abort_all();
@@ -106,7 +190,7 @@ impl Engine {
                 });
         });
         Self {
-            path,
+            endpoint,
             _directory: directory,
             requests,
             active,
@@ -116,7 +200,7 @@ impl Engine {
     }
 
     pub fn endpoint(&self) -> Endpoint {
-        Endpoint::Unix(self.path.clone())
+        self.endpoint.clone()
     }
 
     pub fn requests(&self) -> Vec<SeenRequest> {
@@ -137,7 +221,7 @@ impl Engine {
 }
 
 async fn serve(
-    stream: tokio::net::UnixStream,
+    stream: impl AsyncRead + AsyncWrite + Unpin,
     handler: Arc<Handler>,
     log: Arc<Mutex<Vec<SeenRequest>>>,
     advertised: &'static str,
@@ -181,10 +265,14 @@ impl Drop for Engine {
         if !thread::panicking() {
             result.unwrap();
             assert_eq!(self.active_connections(), 0);
-            assert_eq!(
-                StdStream::connect(&self.path).unwrap_err().kind(),
-                io::ErrorKind::ConnectionRefused
-            );
+            let error = match &self.endpoint {
+                Endpoint::Unix(path) => StdUnixStream::connect(path).unwrap_err(),
+                Endpoint::Tcp { host, port, .. } => {
+                    std::net::TcpStream::connect((host.as_str(), *port)).unwrap_err()
+                }
+                _ => unreachable!(),
+            };
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
         }
     }
 }
@@ -215,4 +303,51 @@ fn bad_request(message: &'static str) -> Response<TestBody> {
         .status(StatusCode::BAD_REQUEST)
         .body(body(message))
         .unwrap()
+}
+
+pub fn mutual_tls(directory: &Path) -> (ServerConfig, TlsFiles) {
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    params.key_usages.push(KeyUsagePurpose::KeyCertSign);
+    let issuer = CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap();
+    let server_key = KeyPair::generate().unwrap();
+    let client_key = KeyPair::generate().unwrap();
+    let mut server = CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+    server
+        .extended_key_usages
+        .push(ExtendedKeyUsagePurpose::ServerAuth);
+    let server = server.signed_by(&server_key, &issuer).unwrap();
+    let mut client = CertificateParams::default();
+    client
+        .extended_key_usages
+        .push(ExtendedKeyUsagePurpose::ClientAuth);
+    let client = client.signed_by(&client_key, &issuer).unwrap();
+
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut roots = RootCertStore::empty();
+    roots.add(issuer.der().clone()).unwrap();
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+            .build()
+            .unwrap();
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(
+            vec![server.der().clone()],
+            PrivatePkcs8KeyDer::from(server_key.serialize_der()).into(),
+        )
+        .unwrap();
+
+    fs::create_dir_all(directory).unwrap();
+    let files = TlsFiles {
+        ca: directory.join("ca.pem"),
+        cert: directory.join("cert.pem"),
+        key: directory.join("key.pem"),
+    };
+    fs::write(&files.ca, issuer.pem()).unwrap();
+    fs::write(&files.cert, client.pem()).unwrap();
+    fs::write(&files.key, client_key.serialize_pem()).unwrap();
+    (config, files)
 }
