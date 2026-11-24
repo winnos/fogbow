@@ -1,0 +1,6 @@
+.foo-bar {
+  composes: reset from global;
+  padding: 0.5rem;
+}
+:global(.host) .button-icon {}
+:local(.focus-ring) {}

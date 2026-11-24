@@ -32,7 +32,7 @@ fn line_and_file_bookmarks_survive_a_reopen() {
 }
 
 #[test]
-fn store_file_is_named_by_the_root_hash_under_bookmarks_v1() {
+fn store_file_is_named_by_the_root_hash_under_bookmarks_v2() {
     let project = Project::new();
     #[cfg(unix)]
     let mut store = {
@@ -46,7 +46,7 @@ fn store_file_is_named_by_the_root_hash_under_bookmarks_v1() {
 
     let root = project.root.canonicalize().unwrap();
     let hash = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
-    let version_dir = project.support.join("bookmarks/v1");
+    let version_dir = project.support.join("bookmarks/v2");
     assert_eq!(
         project.store_file(),
         version_dir.join(format!("{hash}.json"))
@@ -55,7 +55,13 @@ fn store_file_is_named_by_the_root_hash_under_bookmarks_v1() {
     assert_eq!(hash.len(), 64);
     let snapshot: serde_json::Value =
         serde_json::from_slice(&fs::read(project.store_file()).unwrap()).unwrap();
-    assert_eq!(snapshot["version"], 1);
+    assert_eq!(snapshot["version"], 2);
+    let sets = snapshot["sets"].as_array().unwrap();
+    assert_eq!(sets.len(), 1);
+    assert!(sets[0]["branch"].is_null());
+    for bookmark in sets[0]["bookmarks"].as_array().unwrap() {
+        assert_eq!(bookmark["list"], sets[0]["default_list"]);
+    }
     assert_eq!(snapshot["root"], root.to_str().unwrap());
 }
 
@@ -64,7 +70,7 @@ fn bookmarks_directory_can_be_created_and_reopened() {
     let project = Project::new();
     assert!(!project.support.exists());
     assert!(project.open().bookmarks().is_empty());
-    assert!(project.support.join("bookmarks/v1").is_dir());
+    assert!(project.support.join("bookmarks/v2").is_dir());
     assert!(project.open().bookmarks().is_empty());
 }
 
@@ -93,7 +99,7 @@ fn paths_are_stored_relative_to_the_root() {
     assert_eq!(store.in_file(&absolute)[0].path, Path::new("src/main.ts"));
     let snapshot: serde_json::Value =
         serde_json::from_slice(&fs::read(project.store_file()).unwrap()).unwrap();
-    assert_eq!(snapshot["bookmarks"][0]["path"], "src/main.ts");
+    assert_eq!(snapshot["sets"][0]["bookmarks"][0]["path"], "src/main.ts");
     assert_eq!(project.open().in_file(Path::new("src/main.ts")).len(), 1);
 }
 

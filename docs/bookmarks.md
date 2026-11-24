@@ -12,13 +12,87 @@ clears its mnemonic. The editor UI is a later milestone.
 
 `BookmarkStore::open` takes the caller's application support directory. With
 `~/Library/Application Support/Tempest/` as that directory on macOS, snapshots
-live at `~/Library/Application Support/Tempest/bookmarks/v1/<hash>.json`, where
+live at `~/Library/Application Support/Tempest/bookmarks/v2/<hash>.json`, where
 `<hash>` is the SHA-256 digest of the canonical project root. Each snapshot
-records the root, project-relative bookmark paths, descriptions and anchor
-metadata. It stores hashes of trimmed lines and their immediate neighbours,
+records the root, lists and branch sets, with project-relative bookmark paths,
+descriptions and anchor metadata. It stores hashes of trimmed lines and their immediate neighbours,
 with no source text. Writes are atomic. Each persistent mutation reloads the latest snapshot
 under the write lock before checking conflicts or assigning IDs. The core has no network access and
 requires no folder trust. [Storage implementation](../crates/tempest-bookmarks/src/store.rs)
+
+## Migration
+
+When the v2 snapshot is missing, the store imports matching
+`bookmarks/v1/<hash>.json` data into the base set's `Bookmarks` list. The
+migration preserves bookmark IDs, descriptions, mnemonics and saved anchors.
+An invalid v2 snapshot is quarantined in its own directory, then the store
+tries the same migration. Open and subsequent writes use the same recovery
+path. The new build leaves the v1 snapshot byte-identical, including when it
+cannot parse it. If there is no usable v1 snapshot, the store starts empty.
+
+### Older builds and rollback
+
+Once v2 exists, edits in older builds update only v1 and edits in newer builds
+update only v2. To import the current v1 data again, delete the project's
+`bookmarks/v2/<hash>.json`. This discards any lists, branch sets or changes
+stored only in v2. The next open or persistent mutation re-imports v1. To roll
+back the code, use the older build and drop the feature branch. Older builds
+can still read v1.
+
+## Lists and breakpoints
+
+List names, order and contents are independent in each set. Each set starts
+with a `Bookmarks` list. Use `lists` for display order and
+`in_list` for the bookmarks in a list. The `default_list` receives new
+bookmarks. Use `create_list`, `rename_list` and `set_default_list` to manage
+lists. Names are trimmed and must be unique within a set. A list keeps its
+`ListId` when renamed. `delete_list` deletes the list and its bookmarks.
+Deleting the default or only list returns `DefaultList`. Choose another
+default before deleting the current one.
+
+Use `move_to_list` for a move between lists or a drop within the same list.
+Its optional zero-based index is counted after removal from the original
+position. Omit the index or pass one past the end to append. `move_up` and
+`move_down` move one position within the current list. A move that leaves the
+position unchanged skips the write. `grouped` orders files by their first
+appearance and preserves bookmark order within each file.
+
+Call `views` with the current slice of caller-provided `Breakpoint` values.
+The DAP layer converts its one-based lines to zero-based lines before this
+call. `ListView` returns the bookmark lists followed by one read-only
+breakpoints view, even when there are no breakpoints. It groups breakpoints
+by file, accepts absolute and project-relative paths, and drops paths
+outside the project. Breakpoints have no `BookmarkId` and are never persisted.
+
+## Branch sets
+
+Following named branches is enabled by default. Until the first named branch
+report, the store uses the base set. `active_branch` reports which set is
+active. Use `follow_branches` to read the setting and `set_follow_branches`
+to change it. The setting and active set survive reopen. The store retains every
+saved branch set indefinitely, including sets for deleted branches. Each save
+rewrites every saved set, so projects with hundreds of branches can see larger
+snapshots and slower saves.
+
+| Reported HEAD | Result |
+| --- | --- |
+| First visit to a named branch | `Forked`. Copies the active lists, default and saved bookmarks. List IDs stay the same and bookmarks receive fresh IDs. |
+| Return to a previously visited branch | `Restored`. Selects its saved set with its existing IDs. |
+| Active branch reported again | `Unchanged`. |
+| Detached HEAD | `Unchanged`. The active set stays selected. |
+| Named branch before its first commit | Uses the same rules as any named branch. Its first commit keeps the same set. |
+| Branch following disabled | `Unchanged`. The current set stays selected until following is enabled and a new head is reported. |
+
+The caller obtains a fresh `Head` from repository status through
+`tempest-git` and passes it to `follow_head` immediately after opening the
+store, before handing out any bookmark IDs. Use freshly read heads for later
+updates too. On a `Switch` of `Restored` or `Forked`, reconcile every open
+document with `reconcile(path, text)` and refresh the displayed bookmarks.
+If an edit returns `BookmarkError::ActiveSetChanged`, re-read the store's
+active state, reconcile every open document and let the user retry.
+Switching drops unsaved live positions. The bookmark store itself requires no
+folder trust. Branch following is inactive in untrusted folders because
+`tempest-git` cannot supply a `Head`.
 
 ## Line anchoring
 
