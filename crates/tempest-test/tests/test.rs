@@ -18,6 +18,9 @@ mod real;
 #[cfg(unix)]
 #[path = "test/remote.rs"]
 mod remote;
+#[cfg(unix)]
+#[path = "test/remote_live.rs"]
+mod remote_live;
 #[path = "test/report.rs"]
 mod report;
 #[path = "test/reporter.rs"]
