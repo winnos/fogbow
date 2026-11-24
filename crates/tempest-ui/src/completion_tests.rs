@@ -2177,6 +2177,39 @@ fn no_resolve_provider_accepts_at_once(cx: &mut TestAppContext) {
     h.shutdown();
 }
 
+fn pending_context_menu(cx: &mut TestAppContext, control: bool) {
+    let mut h = Harness::held(cx);
+    let position = h.point_at(0);
+    let button = if control {
+        gpui::MouseButton::Left
+    } else {
+        gpui::MouseButton::Right
+    };
+    let modifiers = gpui::Modifiers {
+        control,
+        ..Default::default()
+    };
+    h.v.simulate_mouse_down(position, button, modifiers);
+    assert_eq!(h.text(), "alpha");
+    assert!(!h.accepting());
+    assert_eq!(h.accepts(), 1);
+    assert!(h.owner.read_with(&h.v, |v, _| v.menu.is_some()));
+    assert_eq!(h.selections(), tempest_text::SelectionSet::caret(0));
+    h.v.simulate_mouse_up(position, button, modifiers);
+    h.advance(301);
+    assert_eq!(h.text(), "alpha");
+    assert_eq!(h.accepts(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn right_click_accepts_before_opening_the_context_menu(cx: &mut TestAppContext) {
+    pending_context_menu(cx, false);
+}
+#[gpui::test]
+fn control_click_accepts_before_opening_the_context_menu(cx: &mut TestAppContext) {
+    pending_context_menu(cx, true);
+}
+
 fn pending_carrier(cx: &mut TestAppContext, cause: &str) {
     let mut h = Harness::held(cx);
     crate::completion::DRAIN_CARRIERS.with(|c| c.borrow_mut().clear());
