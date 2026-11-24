@@ -438,3 +438,60 @@ fn launcher_kills_leftover_group_members_after_normal_exit() {
     wait_until(Duration::from_secs(2), || gone(pids[1]) && gone(-pids[0]));
     node.assert_clean();
 }
+
+#[cfg(target_os = "macos")]
+fn zombie_fixture(node: &Node) -> (PathBuf, PathBuf) {
+    let python = find_executable(OsStr::new("python3"), &env::var_os("PATH").unwrap()).unwrap();
+    let fixture = node.path("zombie_group.py");
+    fs::write(
+        &fixture,
+        include_str!("../../tests/support/zombie_group.py"),
+    )
+    .unwrap();
+    (python, fixture)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn launcher_keeps_the_workload_status_with_a_zombie_only_group() {
+    let node = Node::new();
+    let (python, fixture) = zombie_fixture(&node);
+    let running = node.run(&[
+        python.to_str().unwrap(),
+        fixture.to_str().unwrap(),
+        "workload",
+    ]);
+    let (_, stderr, status) = finished(&running, WAIT);
+    fs::write(node.path("reap-zombie"), []).unwrap();
+    wait_until(WAIT, || node.path("zombie-reaped").exists());
+    assert_eq!(
+        status,
+        ExitStatus::Code(42),
+        "{}",
+        String::from_utf8_lossy(&stderr)
+    );
+    node.assert_clean();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn killer_succeeds_with_a_zombie_only_group() {
+    let node = Node::new();
+    let (python, fixture) = zombie_fixture(&node);
+    let mut spec = node.spec(vec![
+        fixture.into_os_string(),
+        "killer".into(),
+        node.node.clone().into_os_string(),
+        KILLER.into(),
+        node.token.clone().into(),
+    ]);
+    spec.program = python;
+    let killed = output(&spec);
+    assert_eq!(
+        killed.code,
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&killed.stderr)
+    );
+    node.assert_clean();
+}

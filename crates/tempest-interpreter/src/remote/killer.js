@@ -45,7 +45,10 @@ function signalGroup(signal) {
     process.kill(-group, signal);
     return true;
   } catch (error) {
-    if (error.code === 'ESRCH') return false;
+    // Darwin also reports EPERM when only zombies remain in our group.
+    if (error.code === 'ESRCH' || (process.platform === 'darwin' && error.code === 'EPERM')) {
+      return false;
+    }
     throw error;
   }
 }

@@ -50,6 +50,10 @@ def group_signal(pid, sig):
         os.killpg(pid, sig)
     except ProcessLookupError:
         return False
+    except PermissionError:
+        if sys.platform != "darwin":
+            raise
+        return False
     return True
 
 
