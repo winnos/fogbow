@@ -1,11 +1,12 @@
 use std::{fs, path::Path};
 
 use tempest_git::{
-    ApplyOutcome, Availability, LogQuery, LogRefs, OperationContext, OperationId, OperationOutcome,
-    OperationRequest, Selection, available, execute, operations,
+    ApplyOutcome, Availability, LogQuery, LogRefs, MergeMode, OperationContext, OperationId,
+    OperationOutcome, OperationRequest, ParkSelection, Selection, Sequence, SequenceOutcome,
+    available, execute, operations,
 };
 
-use crate::support::Fixture;
+use crate::{sequence::diverged, support::Fixture};
 
 fn enabled(context: &OperationContext) -> Vec<OperationId> {
     operations()
@@ -13,6 +14,34 @@ fn enabled(context: &OperationContext) -> Vec<OperationId> {
         .map(|entry| entry.id)
         .filter(|id| available(*id, context) == Availability::Available)
         .collect()
+}
+
+#[test]
+fn operation_context_keeps_status_branches_and_stashes_when_sequence_is_unreadable() {
+    let f = diverged();
+    fs::write(f.root.join("f"), "stashed\n").unwrap();
+    f.git(&["stash", "push", "-m", "unrelated stash"]);
+    let repo = f.open(&f.root);
+    let started = repo.rebase("other", None, None);
+    assert!(
+        matches!(started, SequenceOutcome::Stopped(_)),
+        "{started:?}"
+    );
+    let readable = repo.operation_context(None).unwrap();
+    let todo = f.root.join(".git/rebase-merge/git-rebase-todo");
+    fs::remove_file(&todo).unwrap();
+    fs::create_dir(&todo).unwrap();
+    assert!(repo.sequence().is_err());
+    let snapshot = repo.operation_context(None).unwrap();
+    assert_eq!(snapshot.sequence, Sequence::Unreadable);
+    assert_eq!(snapshot.status, readable.status);
+    assert_eq!(snapshot.branches, readable.branches);
+    assert_eq!(snapshot.stashes, readable.stashes);
+    let available = enabled(&snapshot);
+    assert!(available.contains(&OperationId::Log));
+    assert!(available.contains(&OperationId::StashApply));
+    assert!(!available.contains(&OperationId::Rebase));
+    assert!(!available.contains(&OperationId::SequenceAbort));
 }
 
 #[test]
@@ -28,13 +57,27 @@ fn operation_availability_uses_only_the_snapshot_on_an_unborn_branch() {
         }))
         .unwrap();
     fs::remove_file(&f.marker).unwrap();
-    assert_eq!(enabled(&context), [OperationId::Stage]);
+    assert_eq!(
+        enabled(&context),
+        [
+            OperationId::Stage,
+            OperationId::ParkRestore,
+            OperationId::ParkDrop,
+            OperationId::ParkImport,
+        ]
+    );
     assert!(!f.marker.exists());
     repo.stage(&[Path::new("file")]).unwrap();
     let context = repo.operation_context(None).unwrap();
     assert_eq!(
         enabled(&context),
-        [OperationId::Commit, OperationId::Unstage]
+        [
+            OperationId::Commit,
+            OperationId::Unstage,
+            OperationId::ParkRestore,
+            OperationId::ParkDrop,
+            OperationId::ParkImport,
+        ]
     );
 }
 
@@ -62,6 +105,13 @@ fn operation_context_enables_branch_stash_and_selection_operations() {
             OperationId::StashApply,
             OperationId::StashPop,
             OperationId::StashDrop,
+            OperationId::Merge,
+            OperationId::Rebase,
+            OperationId::RebaseInteractive,
+            OperationId::CherryPick,
+            OperationId::ParkRestore,
+            OperationId::ParkDrop,
+            OperationId::ParkImport,
             OperationId::Log,
             OperationId::FileHistory,
             OperationId::Blame,
@@ -192,7 +242,7 @@ fn operation_execute_commit_and_stash_requests_change_the_repository() {
     let OperationOutcome::StashSave(Some(entry)) = outcome else {
         panic!("{outcome:?}")
     };
-    assert_eq!(repo.stash_list().unwrap(), [entry.clone()]);
+    assert_eq!(repo.stash_list().unwrap(), std::slice::from_ref(&entry));
     assert_eq!(fs::read(f.root.join(path)).unwrap(), b"committed\n");
     let outcome = execute(&repo, OperationRequest::StashPop { oid: entry.oid }).unwrap();
     let OperationOutcome::StashPop(result) = outcome else {
@@ -492,4 +542,165 @@ fn ignored_file_history_and_blame_return_normal_results() {
         repo.blame(path, &Default::default()),
         Err(tempest_git::GitError::Failed { .. })
     ));
+}
+
+#[test]
+fn sequence_operations_follow_the_snapshot() {
+    let f = Fixture::new();
+    fs::write(f.root.join("f"), "base\n").unwrap();
+    f.commit_all("base");
+    let repo = f.open(&f.root);
+    let mut context = repo.operation_context(None).unwrap();
+    fs::remove_file(&f.marker).unwrap();
+    for (sequence, enabled) in [
+        (Sequence::None, [false, false, false]),
+        (Sequence::Am, [false, false, false]),
+        (
+            Sequence::Merge {
+                head: "side".into(),
+            },
+            [true, true, false],
+        ),
+        (Sequence::CherryPick { head: None }, [true, true, true]),
+        (Sequence::Revert { head: None }, [true, true, true]),
+    ] {
+        context.sequence = sequence;
+        for (id, expected) in [
+            OperationId::SequenceContinue,
+            OperationId::SequenceAbort,
+            OperationId::SequenceSkip,
+        ]
+        .into_iter()
+        .zip(enabled)
+        {
+            assert_eq!(
+                available(id, &context) == Availability::Available,
+                expected,
+                "{id:?} in {:?}",
+                context.sequence
+            );
+        }
+    }
+    assert!(!f.marker.exists());
+}
+
+#[test]
+fn start_operations_are_unavailable_during_a_sequence() {
+    let f = Fixture::new();
+    let file = f.root.join("f");
+    fs::write(&file, "base\n").unwrap();
+    f.commit_all("base");
+    let repo = f.open(&f.root);
+    let mut context = repo.operation_context(None).unwrap();
+    let start = [
+        OperationId::Merge,
+        OperationId::Rebase,
+        OperationId::RebaseInteractive,
+        OperationId::CherryPick,
+    ];
+    for id in start {
+        assert_eq!(available(id, &context), Availability::Available);
+    }
+    for sequence in [Sequence::CherryPick { head: None }, Sequence::Am] {
+        context.sequence = sequence;
+        for id in start {
+            assert!(
+                matches!(available(id, &context), Availability::Unavailable(_)),
+                "{id:?} in {:?}",
+                context.sequence
+            );
+        }
+    }
+}
+
+#[test]
+fn executes_a_merge_request_end_to_end() {
+    let f = Fixture::new();
+    let file = f.root.join("f");
+    fs::write(&file, "base\n").unwrap();
+    f.commit_all("base");
+    f.git(&["switch", "-c", "side"]);
+    fs::write(&file, "side\n").unwrap();
+    f.commit_all("side");
+    f.git(&["switch", "main"]);
+    let repo = f.open(&f.root);
+    let side = String::from_utf8(f.git(&["rev-parse", "side"])).unwrap();
+    assert_eq!(
+        execute(
+            &repo,
+            OperationRequest::Merge {
+                revision: "side".into(),
+                mode: MergeMode::FastForwardOnly
+            }
+        )
+        .unwrap(),
+        OperationOutcome::SequenceCompleted {
+            head: side.trim().into()
+        }
+    );
+    assert_eq!(
+        repo.status().unwrap().head.oid.as_deref(),
+        Some(side.trim())
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"side\n");
+}
+
+#[test]
+fn executes_park_requests_using_the_supplied_store() {
+    let f = Fixture::new();
+    let file = f.root.join("f");
+    fs::write(&file, "base\n").unwrap();
+    f.commit_all("base");
+    let repo = f.open(&f.root);
+    let app_support = f.settings.join("app-support");
+    fs::write(&file, "parked\n").unwrap();
+    let OperationOutcome::ParkSaved(entry) = execute(
+        &repo,
+        OperationRequest::ParkSave {
+            app_support: app_support.clone(),
+            name: "entry".into(),
+            selection: ParkSelection::Paths(vec!["f".into()]),
+        },
+    )
+    .unwrap() else {
+        panic!("expected a parked entry");
+    };
+    assert_eq!(fs::read(&file).unwrap(), b"base\n");
+    assert_eq!(
+        execute(
+            &repo,
+            OperationRequest::ParkRestore {
+                app_support: app_support.clone(),
+                id: entry.id.clone(),
+                remove_when_clean: false,
+            }
+        )
+        .unwrap(),
+        OperationOutcome::ParkRestored
+    );
+    assert_eq!(fs::read(&file).unwrap(), b"parked\n");
+    assert_eq!(
+        execute(
+            &repo,
+            OperationRequest::ParkDrop {
+                app_support: app_support.clone(),
+                id: entry.id,
+            }
+        )
+        .unwrap(),
+        OperationOutcome::ParkDropped
+    );
+    let OperationOutcome::ParkImported(entry) = execute(
+        &repo,
+        OperationRequest::ParkImport {
+            app_support,
+            name: "import".into(),
+            patch: b"--- a/f\n+++ b/f\n@@ -1 +1 @@\n-parked\n+imported\n".to_vec(),
+        },
+    )
+    .unwrap() else {
+        panic!("expected an imported entry");
+    };
+    assert_eq!(entry.name, "import");
+    assert_eq!(fs::read(&file).unwrap(), b"parked\n");
 }

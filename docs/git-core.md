@@ -29,6 +29,22 @@ Pass a current `WorktreeVsIndex` diff to `stage_hunk`, or an `IndexVsHead` diff 
 
 `branches()` lists local names and object IDs and marks the current branch. None is marked under detached HEAD. An unborn branch has no ref to list. `switch(name)` accepts existing local branches and surfaces Git's refusal to overwrite local changes. [Branch API](../crates/tempest-git/src/branch.rs)
 
+## Merge, rebase and cherry-pick
+
+`merge` accepts a revision and a `MergeMode` for default, fast-forward only, no fast-forward or squash. `cherry_pick` takes an ordered list of commits and can record each origin with `-x`. Both require the index and tracked files to match HEAD. `rebase` accepts an upstream and an optional `--onto` and requires a clean index and worktree, including untracked files.
+
+Use `sequence()` to read the current `Sequence` from Git's per-worktree directory after a command stops, including operations started from a terminal. For an in-progress cherry-pick or revert, the sequencer todo can identify the action after a manual commit clears its head marker. A `git am` session is reported as `Sequence::Am` and blocks new sequences. Tempest leaves its controls to Git.
+
+`sequence_continue` advances a supported sequence after conflicts are resolved. For merge it uses `git commit --no-edit`. `sequence_skip` skips a step in a cherry-pick, revert or rebase. `sequence_abort` invokes Git's abort for the current sequence. Git runs with `GIT_EDITOR=true` and Tempest pins the comment character to `#`, disables merge and rebase auto-stash, disables autosquash and update-refs, checks for missing rebase commits, uses full todo commands and reschedules failed exec steps. Continue and skip use the same settings as start. A `SequenceOutcome` reports completion, a stopped sequence or a failure. [Sequence API](../crates/tempest-git/src/sequence.rs)
+
+A squash merge with unmerged entries reports `Sequence::SquashMerge` and can be aborted with `git reset --merge`. After resolving and staging every conflict, commit the staged changes as for a clean squash merge.
+
+`rebase_interactive` validates a `RebasePlan` and runs it through `GIT_SEQUENCE_EDITOR`. Scratch todo and message files live under `<git-dir>/tempest/rebase/` and are cleaned up on completion or abort through Tempest. Supplied reword and squash messages use verbatim cleanup, including lines that start with `#`. Message-only amends use `--no-verify` so pre-commit and commit-msg hooks do not rerun for the unchanged tree. Other hooks, including prepare-commit-msg and post-rewrite, can still run and the user's signing configuration still applies.
+
+Both rebase entry points return `GitError::IgnoredCheckout` when the checkout of the target tree would overwrite an ignored local path.
+
+If an interactive rebase times out mid-plan and Git still has rebase state, the call returns the stopped sequence. Refresh `sequence()`, then use `sequence_abort` to ask Git to restore the original state. A remaining `index.lock` produces `GitError::Locked` with the lock path. Verify that the process owning the lock has exited before clearing a stale lock and retrying abort. [Rebase API](../crates/tempest-git/src/rebase.rs)
+
 ## Conflict views
 
 `conflict_regions(path)` parses complete conflict blocks from the working file, so it reflects manual edits and partial resolutions. `parse_conflict_markers` recognizes merge, diff3 and zdiff3 markers, keeps LF and CRLF in the content, and returns unfinished blocks as common text. Conflict payloads omit the marker lines. For the working file, `conflict-marker-size` comes from Git attributes and defaults to seven.
@@ -57,9 +73,19 @@ Apply, pop and drop take a stash commit ID. Apply returns the conflicting paths 
 
 Drop re-reads the stack before dropping by index and checks Git's reported commit ID afterwards. If a concurrent change caused Git to drop a different entry, Tempest attempts to restore it once and returns `StaleStash` with the dropped ID and restore status. A restored entry moves to `stash@{0}`. To recover a dropped commit after an unsuccessful restore, run `git stash store -m "<message>" <oid>` while the object is still available. [Stash API](../crates/tempest-git/src/stash.rs)
 
+## Parked changes
+
+`ParkStore::open` uses a caller-supplied app-support directory. Entries are shared across worktrees under `<app-support>/parked-changes/<repo-key>/`, where the key is the SHA-256 digest of the canonical Git common directory path. The store uses private directories and one lock for the repository. Each entry includes `meta.json` with version, ID, name, creation time, optional base and branch, and file metadata, plus the Git-compatible `changes.patch`. The patch can include binary changes. Git stash commands leave this store intact.
+
+`ParkStore::save` takes selected paths or selected text hunks in one modified file. It refuses a selected path when staged changes differ from the worktree, then checks that the patch can be reverse-applied before publishing it. After publishing, it reverse-applies the patch, verifies the resulting files and unstages the selected paths. If that reverse apply fails, the entry and patch remain available. Park records the combined worktree changes against HEAD. The original staging assignments are discarded. `ParkStore::list` returns entries newest first and `ParkStore::drop` removes the stored entry and patch.
+
+`ParkStore::restore` checks whether the patch applies directly, then uses Git's three-way apply when needed. A direct restore writes to the worktree. A three-way restore can update the index and leaves unmerged stages for `conflict_three_way` when paths conflict. `RestoreOutcome` reports clean application, conflicting paths or failure. An entry is removed only after a clean restore when removal was requested. `ParkStore::import` checks an external patch against the current worktree and stores it without a base commit. [Parked changes API](../crates/tempest-git/src/park.rs)
+
 ## Operations
 
-`operations()` enumerates the stable IDs and English labels. Obtain a snapshot with `operation_context`, which reads worktree status, local branches, stashes and whether a merge is in progress. Commit is available during a merge even when the index matches HEAD, once all conflicts are resolved. `available` works entirely from that snapshot and spawns no Git process. Pass a typed `OperationRequest` to `execute` for the corresponding outcome.
+`operations()` enumerates the stable IDs and English labels. Obtain a snapshot with `operation_context`, which reads worktree status, local branches, stashes and the current sequence. Commit is available during a merge even when the index matches HEAD, once all conflicts are resolved. `available` works entirely from that snapshot and spawns no Git process. Pass a typed `OperationRequest` to `execute` for the corresponding outcome. Park requests include the app-support path.
+
+When reading the sequence fails with an I/O error, the snapshot still returns status, branches and stashes with `Sequence::Unreadable`. Sequence start and control actions are unavailable until the state can be read.
 
 | ID | Label | Input |
 | --- | --- | --- |
@@ -71,6 +97,17 @@ Drop re-reads the stack before dropping by index and checks Git's reported commi
 | `git.stash.apply` | Apply Stash | Stash |
 | `git.stash.pop` | Pop Stash | Stash |
 | `git.stash.drop` | Drop Stash | Stash |
+| `git.merge` | Merge… | Revision and merge mode |
+| `git.rebase` | Rebase… | Upstream and optional onto revision |
+| `git.rebase.interactive` | Interactive Rebase… | Rebase plan |
+| `git.cherry-pick` | Cherry-Pick… | Commits and whether to record their origins |
+| `git.sequence.continue` | Continue | None |
+| `git.sequence.abort` | Abort | None |
+| `git.sequence.skip` | Skip | None |
+| `git.park.save` | Park Changes… | Name and selection |
+| `git.park.restore` | Unpark | Entry and optional removal |
+| `git.park.drop` | Drop Parked Changes | Entry |
+| `git.park.import` | Import Patch… | Name and patch |
 | `git.log` | Show Log | None |
 | `git.history.file` | Show File History | Path |
 | `git.history.folder` | Show Folder History | Path |

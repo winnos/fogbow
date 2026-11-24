@@ -65,7 +65,18 @@ impl Git {
         mode: Mode,
         timeout: Option<Duration>,
     ) -> Result<Vec<u8>, GitError> {
-        let output = self.invoke_raw(args, stdin, mode, timeout)?;
+        self.invoke_with_env(args, stdin, mode, timeout, &[])
+    }
+
+    pub(crate) fn invoke_with_env(
+        &self,
+        args: &[OsString],
+        stdin: &[u8],
+        mode: Mode,
+        timeout: Option<Duration>,
+        extra: &[(&str, &OsStr)],
+    ) -> Result<Vec<u8>, GitError> {
+        let output = self.invoke_raw_with_env(args, stdin, mode, timeout, extra)?;
         if output.code == Some(0) {
             Ok(output.stdout)
         } else {
@@ -84,7 +95,18 @@ impl Git {
         mode: Mode,
         timeout: Option<Duration>,
     ) -> Result<Collected, GitError> {
-        let spec = self.spec(args, mode);
+        self.invoke_raw_with_env(args, stdin, mode, timeout, &[])
+    }
+
+    fn invoke_raw_with_env(
+        &self,
+        args: &[OsString],
+        stdin: &[u8],
+        mode: Mode,
+        timeout: Option<Duration>,
+        extra: &[(&str, &OsStr)],
+    ) -> Result<Collected, GitError> {
+        let spec = self.spec(args, mode, extra);
         let (default_timeout, termination) = mode.policy();
         let trust = TrustStore::load(&self.trust_directory);
         if !trust.is_trusted(&self.project_root) {
@@ -114,7 +136,7 @@ impl Git {
         Ok(output)
     }
 
-    fn spec(&self, args: &[OsString], mode: Mode) -> Spec {
+    fn spec(&self, args: &[OsString], mode: Mode, extra: &[(&str, &OsStr)]) -> Spec {
         let mut env: Vec<_> = FIXED_ENV
             .iter()
             .map(|&(name, value)| (OsString::from(name), OsString::from(value)))
@@ -125,6 +147,11 @@ impl Git {
         }
         #[cfg(test)]
         env.extend(self.extra_env.iter().cloned());
+        env.extend(
+            extra
+                .iter()
+                .map(|&(name, value)| (name.into(), value.into())),
+        );
 
         let env_remove = env::vars_os()
             .map(|(name, _)| name)
@@ -191,7 +218,7 @@ mod tests {
         let fixture = Fixture::new();
         let repo = open(&fixture, &[]).unwrap();
         let args = ["status"].map(OsString::from);
-        let read = repo.git.spec(&args, Mode::Read);
+        let read = repo.git.spec(&args, Mode::Read, &[]);
         assert_eq!(
             read.args,
             [
@@ -217,7 +244,7 @@ mod tests {
         expected.extend(fixture.environment());
         assert_eq!(read.env, expected);
         expected.remove(4);
-        assert_eq!(repo.git.spec(&args, Mode::Write).env, expected);
+        assert_eq!(repo.git.spec(&args, Mode::Write, &[]).env, expected);
         assert!(matches!(
             Mode::Read.policy(),
             (timeout, Termination::Immediate) if timeout == Duration::from_secs(30)
@@ -303,5 +330,56 @@ mod tests {
             ),
             Err(GitError::TimedOut)
         ));
+    }
+}
+
+#[cfg(test)]
+mod sequence_tests {
+    use super::*;
+    use crate::{
+        GitError, MergeMode, Sequence, SequenceOutcome,
+        test_support::{Fixture, SleepingHook},
+    };
+    use std::fs;
+
+    #[test]
+    fn explicit_environment_survives_the_scrub() {
+        let fixture = Fixture::new();
+        let repo = fixture.open(&fixture.root);
+        let args = ["var", "GIT_EDITOR"].map(OsString::from);
+        let extra = [("GIT_EDITOR", OsStr::new("tempest-test-editor"))];
+        assert!(scrubbed(OsStr::new("GIT_EDITOR")));
+        assert_eq!(
+            repo.git
+                .invoke_with_env(&args, &[], Mode::Read, None, &extra)
+                .unwrap(),
+            b"tempest-test-editor\n"
+        );
+    }
+
+    #[test]
+    fn merge_hook_timeout_kills_its_descendant_and_reports_the_sequence() {
+        let _lock = crate::lock_hook_fixture();
+        let fixture = Fixture::new();
+        fs::write(fixture.root.join("f"), "base\n").unwrap();
+        fixture.commit_all("base");
+        fixture.git(&["switch", "-c", "other"]);
+        fs::write(fixture.root.join("f"), "other\n").unwrap();
+        fixture.commit_all("other");
+        fixture.git(&["switch", "main"]);
+        let repo = fixture.open(&fixture.root);
+        let hook = SleepingHook::install(&fixture, "pre-merge-commit", "");
+        let outcome = repo.merge(
+            "other",
+            MergeMode::NoFastForward,
+            Some(Duration::from_secs(1)),
+        );
+        hook.assert_gone();
+        assert!(
+            matches!(outcome, SequenceOutcome::Failed(GitError::TimedOut)),
+            "{outcome:?}"
+        );
+        assert!(!fixture.root.join(".git/index.lock").exists());
+        assert_eq!(repo.sequence().unwrap(), Sequence::None);
     }
 }

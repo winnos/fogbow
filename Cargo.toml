@@ -14,6 +14,8 @@ members = [
     "crates/tempest-run",
     "crates/tempest-dap",
     "crates/tempest-test",
+    "crates/tempest-audit",
+    "crates/tempest-http",
     "crates/tempest-emmet",
     "crates/tempest-bookmarks",
     "crates/tempest-todo",
@@ -48,3 +50,20 @@ libc = "=0.2.191"
 tempfile = "=3.27.0"
 similar = { version = "=2.7.0", default-features = false }
 sha2 = "=0.10.9"
+hyper = { version = "=1.12.0", default-features = false, features = ["client", "http1", "http2"] }
+hyper-util = { version = "=0.1.21", default-features = false, features = ["client-legacy", "http1", "http2", "tokio"] }
+hyper-rustls = { version = "=0.27.10", default-features = false, features = ["http1", "http2", "ring", "tls12"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = { version = "=0.8.5", default-features = false }
+rustls-pki-types = { version = "=1.16.0", default-features = false }
+http-body-util = { version = "=0.1.5", default-features = false }
+bytes = { version = "=1.12.2", default-features = false }
+aho-corasick = { version = "=1.1.5", default-features = false, features = ["std"] }
+base64 = { version = "=0.23.1", default-features = false, features = ["alloc"] }
+encoding_rs = { version = "=0.8.44", default-features = false, features = ["alloc"] }
+url = { version = "=2.5.8", default-features = false, features = ["std"] }
+tower-service = { version = "=0.3.3", default-features = false }
+shlex = { version = "=2.0.1", default-features = false }
+rquickjs = { version = "=0.14.0", default-features = false }
+tokio-rustls = { version = "=0.26.6", default-features = false }
+rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }

@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "ERR_PNPM_NO_LOCKFILE",
+    "message": "No lockfile found"
+  }
+}

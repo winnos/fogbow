@@ -1,0 +1,43 @@
+{
+  "actions": [],
+  "advisories": {
+    "201": {
+      "id": 201,
+      "module_name": "legacy",
+      "title": "Example issue in legacy",
+      "severity": "high",
+      "url": "https://example.invalid/advisories/201",
+      "vulnerable_versions": "<2.0.0",
+      "patched_versions": ">=2.0.0",
+      "findings": [
+        {
+          "version": "1.0.0",
+          "paths": [
+            "parent>legacy"
+          ],
+          "dev": false,
+          "optional": false,
+          "bundled": false
+        }
+      ],
+      "cves": [
+        "CVE-2099-0001"
+      ]
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 1,
+      "critical": 0,
+      "total": 1
+    },
+    "dependencies": 4,
+    "devDependencies": 0,
+    "optionalDependencies": 0,
+    "totalDependencies": 4
+  },
+  "muted": []
+}
