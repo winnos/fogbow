@@ -67,19 +67,51 @@ fn tsconfig_paths_take_precedence_over_a_bundler_alias() {
     let project = Project::trusted();
     let config = project.file(
         "tsconfig.json",
-        r#"{"compilerOptions":{"paths":{"alias":["src/tsconfig-target"]}}}"#,
+        r#"{"compilerOptions":{"baseUrl":"src","paths":{"alias":["tsconfig-target"]}}}"#,
     );
-    project.file(
+    let vite = project.file(
         "vite.config.js",
         "export default { resolve: { alias: { alias: './src/vite-target' } } };",
     );
-    project.file("src/vite-target.ts", "");
+    let webpack = project.file(
+        "src/webpack.config.js",
+        "module.exports = { resolve: { alias: { alias: './webpack-target' } } };",
+    );
+    let vite_path = project.file("src/vite-target.ts", "");
+    let webpack_path = project.file("src/webpack-target.ts", "");
+    let base_path = project.file("src/alias.ts", "");
     let path = project.file("src/tsconfig-target.ts", "");
     assert_eq!(
         project.resolve("alias").unwrap(),
         Resolution {
-            path,
-            via: Via::TsconfigPaths { config },
+            path: path.clone(),
+            via: Via::TsconfigPaths {
+                config: config.clone(),
+            },
+        }
+    );
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(
+        project.resolve("alias").unwrap(),
+        Resolution {
+            path: vite_path.clone(),
+            via: Via::BundlerAlias { config: vite },
+        }
+    );
+    std::fs::remove_file(vite_path).unwrap();
+    assert_eq!(
+        project.resolve("alias").unwrap(),
+        Resolution {
+            path: webpack_path.clone(),
+            via: Via::BundlerAlias { config: webpack },
+        }
+    );
+    std::fs::remove_file(webpack_path).unwrap();
+    assert_eq!(
+        project.resolve("alias").unwrap(),
+        Resolution {
+            path: base_path,
+            via: Via::BaseUrl { config },
         }
     );
 }

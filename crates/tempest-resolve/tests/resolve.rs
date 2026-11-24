@@ -12,6 +12,10 @@ mod probe;
 mod trust;
 #[path = "resolve/tsconfig.rs"]
 mod tsconfig;
+#[path = "resolve/vite.rs"]
+mod vite;
+#[path = "resolve/webpack.rs"]
+mod webpack;
 
 struct Project {
     _directory: tempfile::TempDir,

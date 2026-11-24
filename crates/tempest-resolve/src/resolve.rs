@@ -1,12 +1,16 @@
 use std::{
-    fmt, io,
+    fmt,
+    fs::File,
+    io::{self, Read},
     ops::Range,
     path::{Component, Path, PathBuf},
 };
 
 use tempest_project::{TrustStore, jsonc::ConfigError};
 
-use crate::tsconfig;
+use crate::{bundler, tsconfig};
+
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 pub struct ResolveRequest<'a> {
     pub project_root: &'a Path,
@@ -37,7 +41,8 @@ pub struct Resolution {
 #[derive(Debug)]
 pub enum ResolveError {
     Untrusted,
-    /// No rule produced an existing file. `unsupported` lists unreadable alias entries.
+    /// No rule produced an existing file. `unsupported` lists alias entries
+    /// that could not be read statically.
     NotFound {
         unsupported: Vec<Unsupported>,
     },
@@ -95,8 +100,45 @@ pub fn resolve(
         .ok_or_else(not_found)?;
 
     let options = tsconfig::discover(&root, directory)?;
-    options
-        .resolve_paths(request.specifier)
+    if let Some(resolution) = options.resolve_paths(request.specifier) {
+        return Ok(resolution);
+    }
+    let mut unsupported = Vec::new();
+    bundler::resolve(&root, directory, request.specifier, &mut unsupported)?
         .or_else(|| options.resolve_base_url(request.specifier))
-        .ok_or_else(not_found)
+        .ok_or(ResolveError::NotFound { unsupported })
+}
+
+pub(crate) fn config_file(root: &Path, path: &Path) -> Result<Option<PathBuf>, ResolveError> {
+    let canonical = match path.canonicalize() {
+        Ok(canonical) => canonical,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(ResolveError::Io(error)),
+    };
+    if !canonical.starts_with(root) {
+        return Ok(None);
+    }
+    let metadata = canonical.metadata().map_err(ResolveError::Io)?;
+    Ok(metadata.is_file().then_some(canonical))
+}
+
+pub(crate) fn read_config(path: &Path) -> Result<String, ResolveError> {
+    let mut source = String::new();
+    File::open(path)
+        .and_then(|file| file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut source))
+        .map_err(ResolveError::Io)?;
+    if source.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(ResolveError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Configuration exceeds 1 MiB: {}", path.display()),
+        )));
+    }
+    Ok(source)
 }

@@ -1,7 +1,5 @@
 use std::{
     collections::HashMap,
-    fs::File,
-    io::{self, Read},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -11,9 +9,9 @@ use tempest_project::jsonc::{self, ConfigError, Ranged, Value};
 use crate::{
     Resolution, ResolveError, Via,
     probe::{append_extension, probe},
+    resolve::{config_file, read_config},
 };
 
-const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 const MAX_CONFIG_FILES: usize = 16;
 
 #[derive(Clone, Default)]
@@ -291,38 +289,4 @@ impl Loader<'_> {
 
 fn string<'a>(value: &'a Value<'_>) -> Option<&'a str> {
     value.as_string_lit().map(|literal| literal.value.as_ref())
-}
-
-fn config_file(root: &Path, path: &Path) -> Result<Option<PathBuf>, ResolveError> {
-    let canonical = match path.canonicalize() {
-        Ok(canonical) => canonical,
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(None);
-        }
-        Err(error) => return Err(ResolveError::Io(error)),
-    };
-    if !canonical.starts_with(root) {
-        return Ok(None);
-    }
-    let metadata = canonical.metadata().map_err(ResolveError::Io)?;
-    Ok(metadata.is_file().then_some(canonical))
-}
-
-fn read_config(path: &Path) -> Result<String, ResolveError> {
-    let mut source = String::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut source))
-        .map_err(ResolveError::Io)?;
-    if source.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(ResolveError::Io(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("Configuration exceeds 1 MiB: {}", path.display()),
-        )));
-    }
-    Ok(source)
 }
