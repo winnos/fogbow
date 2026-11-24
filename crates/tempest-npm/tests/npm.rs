@@ -10,9 +10,11 @@ use std::{
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tempest_npm::{Hint, HintError, HintRequest, NpmHints, Options};
+use tempest_npm::{Hint, HintError, HintRequest, NpmHints, Options, Transport, Update};
 use tempest_project::TrustStore;
 
+#[path = "npm/auth.rs"]
+mod auth;
 #[path = "npm/installed.rs"]
 mod installed;
 #[path = "npm/manifest.rs"]
@@ -23,6 +25,7 @@ mod npmrc;
 mod service;
 #[path = "npm/spec.rs"]
 mod spec;
+mod support;
 
 const DEFAULT_REGISTRY: &str = "https://registry.npmjs.org/";
 
@@ -78,24 +81,39 @@ impl Fixture {
     }
 
     fn service(&self) -> NpmHints {
-        NpmHints::new(Options {
-            cache_dir: self.options.cache_dir.clone(),
-            network: self.options.network,
-            user_npmrc: self.options.user_npmrc.clone(),
-            env: Arc::clone(&self.options.env),
-            clock: Arc::clone(&self.options.clock),
-        })
+        self.service_with(false, Arc::new(support::Fake::new([])))
+    }
+
+    fn service_with(&self, network: bool, transport: Arc<dyn Transport>) -> NpmHints {
+        NpmHints::new(
+            Options {
+                cache_dir: self.options.cache_dir.clone(),
+                network,
+                user_npmrc: self.options.user_npmrc.clone(),
+                env: Arc::clone(&self.options.env),
+                clock: Arc::clone(&self.options.clock),
+            },
+            transport,
+        )
         .unwrap()
     }
 
     fn hints(&self, manifest: &Path) -> Result<Vec<Hint>, HintError> {
-        self.service().hints(
+        self.hints_with(&self.service(), manifest)
+    }
+
+    fn hints_with(&self, service: &NpmHints, manifest: &Path) -> Result<Vec<Hint>, HintError> {
+        service.hints(
             &HintRequest {
                 project_root: &self.root,
                 manifest,
             },
             &self.trust,
         )
+    }
+
+    fn update(&self, service: &NpmHints) -> Update {
+        service.updates().recv_timeout(support::WAIT).unwrap()
     }
 
     fn seed(&self, registry: &str, name: &str, versions: &[&str], tags: &[(&str, &str)]) {

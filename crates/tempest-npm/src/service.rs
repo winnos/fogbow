@@ -1,19 +1,25 @@
 use std::{
+    collections::HashMap,
     fmt, io,
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
     time::SystemTime,
 };
 
 use tempest_project::{TrustStore, jsonc::ConfigError};
 
 use crate::{
-    Installed, Section, SpecKind,
-    cache::Cache,
+    FetchError, Installed, Section, SpecKind, Transport,
+    cache::{Cache, CacheEntry},
     installed,
     manifest::{self, Dependency},
     npmrc::{DEFAULT_REGISTRY, Npmrc},
+    registry::Package,
     spec::{Spec, valid_package_name},
 };
 
@@ -93,30 +99,42 @@ impl std::error::Error for HintError {
     }
 }
 
+#[derive(Debug)]
+pub struct Update {
+    pub name: String,
+    pub result: Result<(), FetchError>,
+}
+
 pub struct NpmHints {
-    cache: Cache,
+    cache: Arc<Cache>,
     user_npmrc: Option<PathBuf>,
     env: Arc<EnvLookup>,
+    workers: Option<Workers>,
+    updates: Receiver<Update>,
 }
 
 impl NpmHints {
-    /// Opens the cache for offline hints. `options.network` must be false.
-    pub fn new(options: Options) -> io::Result<Self> {
-        if options.network {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "This version of npm hints supports offline mode only",
-            ));
-        }
-        let cache = Cache::new(options.cache_dir, options.clock)?;
+    pub fn new(options: Options, transport: Arc<dyn Transport>) -> io::Result<Self> {
+        let cache = Arc::new(Cache::new(options.cache_dir, options.clock)?);
+        let (send, updates) = mpsc::channel();
+        let workers = options
+            .network
+            .then(|| Workers::new(&cache, transport, send))
+            .transpose()?;
         Ok(Self {
             cache,
             user_npmrc: options.user_npmrc,
             env: options.env,
+            workers,
+            updates,
         })
     }
 
-    /// Reads dependency hints from the local filesystem.
+    pub fn updates(&self) -> &Receiver<Update> {
+        &self.updates
+    }
+
+    /// Returns local hints and queues any refreshes without waiting for the network.
     pub fn hints(
         &self,
         request: &HintRequest<'_>,
@@ -129,20 +147,20 @@ impl NpmHints {
             .filter(|dir| dir.starts_with(&root))
             .ok_or(HintError::OutsideProject)?;
         let dependencies = manifest::dependencies(&path)?;
-        let npmrc = Npmrc::load(
+        let npmrc = Arc::new(Npmrc::load(
             &root,
             dir,
             self.user_npmrc.as_deref(),
             self.env.as_ref(),
             trust,
-        );
+        ));
         Ok(dependencies
             .into_iter()
             .map(|dependency| self.hint(dependency, &root, dir, &npmrc))
             .collect())
     }
 
-    fn hint(&self, dependency: Dependency, root: &Path, dir: &Path, npmrc: &Npmrc) -> Hint {
+    fn hint(&self, dependency: Dependency, root: &Path, dir: &Path, npmrc: &Arc<Npmrc>) -> Hint {
         let spec = Spec::parse(&dependency.declared);
         let package = spec.package_name(&dependency.name);
         let mut hint = Hint {
@@ -169,14 +187,168 @@ impl NpmHints {
             let registry = npmrc.registry(package);
             hint.private_registry = registry != DEFAULT_REGISTRY;
             hint.upgrade_fix_allowed = !hint.private_registry;
-            if let Some(entry) = self.cache.read(registry, package) {
+            let (entry, freshness) = self.entry(registry, package, &hint.name, npmrc);
+            hint.freshness = freshness;
+            if let Some(entry) = entry {
                 hint.compatible = selector.compatible(&entry.versions, &entry.dist_tags);
                 hint.latest = entry.dist_tags.get("latest").cloned();
-                hint.freshness = Freshness::Offline {
-                    fetched_at: entry.fetched_at,
-                };
             }
         }
         hint
+    }
+
+    fn entry(
+        &self,
+        registry: &str,
+        name: &str,
+        dependency: &str,
+        npmrc: &Arc<Npmrc>,
+    ) -> (Option<CacheEntry>, Freshness) {
+        let package = Package {
+            registry: registry.to_owned(),
+            name: name.to_owned(),
+        };
+        if let Some(reason) = package.blocked(npmrc) {
+            return (None, Freshness::Unavailable(reason));
+        }
+
+        let Some(workers) = &self.workers else {
+            let entry = self.cache.read(registry, name);
+            let freshness = offline(&entry);
+            return (entry, freshness);
+        };
+
+        // Hold this through the cache read and queue decision. A fetch publishes its
+        // cache entry before clearing Pending, so a concurrent read cannot queue it twice.
+        let mut states = workers.states.lock().expect("npm refresh state");
+        let entry = self.cache.read(registry, name);
+        if entry
+            .as_ref()
+            .is_some_and(|entry| self.cache.is_fresh(entry))
+        {
+            return (entry, Freshness::Fresh);
+        }
+        let freshness = match states.get(&package) {
+            Some(Refresh::Failed(Some(reason))) => {
+                return (entry, Freshness::Unavailable(reason.clone()));
+            }
+            Some(Refresh::Failed(None)) => offline(&entry),
+            Some(Refresh::Pending) => pending(&entry),
+            None => {
+                let refresh = Job {
+                    package,
+                    dependency: dependency.to_owned(),
+                    npmrc: Arc::clone(npmrc),
+                    cached: entry.clone(),
+                };
+                states.insert(refresh.package.clone(), Refresh::Pending);
+                if let Err(error) = workers.send.send(refresh) {
+                    states.remove(&error.0.package);
+                    offline(&entry)
+                } else {
+                    pending(&entry)
+                }
+            }
+        };
+        (entry, freshness)
+    }
+}
+
+fn pending(entry: &Option<CacheEntry>) -> Freshness {
+    if entry.is_some() {
+        Freshness::Stale
+    } else {
+        Freshness::Missing
+    }
+}
+
+fn offline(entry: &Option<CacheEntry>) -> Freshness {
+    entry
+        .as_ref()
+        .map_or(Freshness::Missing, |entry| Freshness::Offline {
+            fetched_at: entry.fetched_at,
+        })
+}
+
+struct Job {
+    package: Package,
+    dependency: String,
+    npmrc: Arc<Npmrc>,
+    cached: Option<CacheEntry>,
+}
+
+enum Refresh {
+    Pending,
+    Failed(Option<Reason>),
+}
+
+struct Workers {
+    states: Arc<Mutex<HashMap<Package, Refresh>>>,
+    send: Sender<Job>,
+}
+
+impl Workers {
+    fn new(
+        cache: &Arc<Cache>,
+        transport: Arc<dyn Transport>,
+        updates: Sender<Update>,
+    ) -> io::Result<Self> {
+        let states = Arc::new(Mutex::new(HashMap::new()));
+        let (send, receive) = mpsc::channel::<Job>();
+        let receive = Arc::new(Mutex::new(receive));
+        for _ in 0..4 {
+            let states = Arc::downgrade(&states);
+            let receive = Arc::clone(&receive);
+            let cache = Arc::clone(cache);
+            let transport = Arc::clone(&transport);
+            let updates = updates.clone();
+            thread::Builder::new()
+                .name("tempest-npm".into())
+                .spawn(move || {
+                    loop {
+                        let job = receive.lock().expect("npm refresh queue").recv();
+                        let Ok(Job {
+                            package,
+                            dependency,
+                            npmrc,
+                            cached,
+                        }) = job
+                        else {
+                            break;
+                        };
+                        if states.strong_count() == 0 {
+                            break;
+                        }
+                        let result = package.fetch(&cache, transport.as_ref(), &npmrc, cached);
+                        let Some(states) = states.upgrade() else {
+                            break;
+                        };
+                        let mut states = states.lock().expect("npm refresh state");
+                        match &result {
+                            Ok(()) => {
+                                states.remove(&package);
+                            }
+                            Err(FetchError::Unavailable(reason)) => {
+                                states.insert(package, Refresh::Failed(Some(reason.clone())));
+                            }
+                            // Keep the failure visible when the caller handles this update.
+                            // Requeuing here would turn every failed update into another request.
+                            Err(_) => {
+                                states.insert(package, Refresh::Failed(None));
+                            }
+                        }
+                        if updates
+                            .send(Update {
+                                name: dependency,
+                                result,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })?;
+        }
+        Ok(Self { states, send })
     }
 }

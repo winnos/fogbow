@@ -1,18 +1,35 @@
-use std::{fs, sync::atomic::Ordering, time::Duration};
+use std::{
+    fs,
+    sync::{Arc, atomic::Ordering, mpsc},
+    time::Duration,
+};
 
-use tempest_npm::{Freshness, Installed, Reason};
+use tempest_npm::{
+    FetchError, Freshness, Installed, Reason, Request, Response, Transport, TransportError,
+};
 
-use super::{DEFAULT_REGISTRY, Fixture};
+use super::{
+    DEFAULT_REGISTRY, Fixture,
+    support::{Fake, Step, WAIT, packument, reply},
+};
 
 #[test]
 fn network_off_never_calls_the_transport() {
     let fixture = Fixture::new();
     fixture.user_npmrc("registry=https://offline.example.test/");
     let manifest = fixture.dependency("pkg", "^1");
-    let hints = fixture.hints(&manifest).unwrap();
+    let fake = Arc::new(Fake::new([]));
+    let service = fixture.service_with(false, fake.clone());
+    let hints = fixture.hints_with(&service, &manifest).unwrap();
     assert_eq!(hints[0].freshness, Freshness::Missing);
     assert_eq!(hints[0].latest, None);
     assert_eq!(fs::read_dir(&fixture.options.cache_dir).unwrap().count(), 0);
+    assert!(fake.seen.lock().unwrap().is_empty());
+    assert_eq!(Arc::strong_count(&fake), 1);
+    assert!(matches!(
+        service.updates().try_recv(),
+        Err(mpsc::TryRecvError::Disconnected)
+    ));
 }
 
 #[test]
@@ -61,6 +78,8 @@ fn traversal_name_reads_nothing_outside_the_root() {
 #[test]
 fn name_with_url_characters_sends_no_request() {
     let fixture = Fixture::new();
+    let fake = Arc::new(Fake::new([]));
+    let service = fixture.service_with(true, fake.clone());
     let too_long = "a".repeat(215);
     for name in [
         "pkg%2fother",
@@ -75,7 +94,7 @@ fn name_with_url_characters_sends_no_request() {
     ] {
         fixture.seed(DEFAULT_REGISTRY, name, &["1.0.0"], &[("latest", "1.0.0")]);
         let manifest = fixture.dependency(name, "*");
-        let hints = fixture.hints(&manifest).unwrap();
+        let hints = fixture.hints_with(&service, &manifest).unwrap();
         assert_eq!(
             hints[0].freshness,
             Freshness::Unavailable(Reason::InvalidName),
@@ -83,4 +102,154 @@ fn name_with_url_characters_sends_no_request() {
         );
         assert_eq!(hints[0].latest, None, "{name}");
     }
+    assert!(fake.seen.lock().unwrap().is_empty());
+    assert!(service.updates().try_recv().is_err());
+}
+
+#[test]
+fn hints_return_while_the_transport_is_blocked() {
+    let fixture = Fixture::new();
+    let manifest = fixture.dependency("pkg", "^1");
+    let (step, gate) = Step::blocked(packument());
+    let service = fixture.service_with(true, Arc::new(Fake::new([step])));
+    let hints = fixture.hints_with(&service, &manifest).unwrap();
+    gate.entered.recv_timeout(WAIT).unwrap();
+    assert_eq!(hints[0].freshness, Freshness::Missing);
+    assert!(service.updates().try_recv().is_err());
+    gate.release.send(()).unwrap();
+    fixture.update(&service).result.unwrap();
+}
+
+#[test]
+fn uncached_package_is_missing_then_filled_after_an_update() {
+    let fixture = Fixture::new();
+    let manifest = fixture.dependency("pkg", "^1");
+    let service = fixture.service_with(true, Arc::new(Fake::new([Step::Reply(packument())])));
+    let hints = fixture.hints_with(&service, &manifest).unwrap();
+    assert_eq!(hints[0].freshness, Freshness::Missing);
+    assert_eq!(hints[0].latest, None);
+    let update = fixture.update(&service);
+    assert_eq!(update.name, "pkg");
+    update.result.unwrap();
+    let hints = fixture.hints_with(&service, &manifest).unwrap();
+    assert_eq!(hints[0].freshness, Freshness::Fresh);
+    assert_eq!(hints[0].latest.as_deref(), Some("2.0.0"));
+}
+
+#[test]
+fn transport_failure_keeps_the_cache_and_reports_offline() {
+    let fixture = Fixture::new();
+    let manifest = fixture.dependency("pkg", "^1");
+    fixture.seed(DEFAULT_REGISTRY, "pkg", &["1.2.3"], &[("latest", "1.2.3")]);
+    let fetched_at = (fixture.options.clock)();
+    fixture.now.fetch_add(3600, Ordering::Relaxed);
+    let service = fixture.service_with(
+        true,
+        Arc::new(Fake::new([Step::Fail(TransportError::Timeout)])),
+    );
+    let hints = fixture.hints_with(&service, &manifest).unwrap();
+    assert_eq!(hints[0].freshness, Freshness::Stale);
+    assert!(matches!(
+        fixture.update(&service).result,
+        Err(FetchError::Transport(TransportError::Timeout))
+    ));
+    let hints = fixture.hints_with(&service, &manifest).unwrap();
+    assert_eq!(hints[0].freshness, Freshness::Offline { fetched_at });
+    assert_eq!(hints[0].latest.as_deref(), Some("1.2.3"));
+    assert_eq!(hints[0].compatible.as_deref(), Some("1.2.3"));
+}
+
+#[test]
+fn in_flight_package_is_not_fetched_twice() {
+    let fixture = Fixture::new();
+    let manifest = fixture.dependency("pkg", "^1");
+    let (step, gate) = Step::blocked(packument());
+    let fake = Arc::new(Fake::new([step]));
+    let service = fixture.service_with(true, fake.clone());
+    fixture.hints_with(&service, &manifest).unwrap();
+    gate.entered.recv_timeout(WAIT).unwrap();
+    for _ in 0..8 {
+        fixture.hints_with(&service, &manifest).unwrap();
+    }
+    gate.release.send(()).unwrap();
+    fixture.update(&service).result.unwrap();
+    assert!(matches!(
+        service.updates().recv_timeout(Duration::from_millis(100)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert_eq!(fake.seen.lock().unwrap().len(), 1);
+}
+
+fn unavailable_after_response(status: u16, reason: Reason) {
+    let fixture = Fixture::new();
+    let manifest = fixture.dependency("pkg", "^1");
+    let service = fixture.service_with(true, Arc::new(Fake::new([Step::Reply(reply(status))])));
+    assert_eq!(
+        fixture.hints_with(&service, &manifest).unwrap()[0].freshness,
+        Freshness::Missing
+    );
+    assert!(
+        matches!(fixture.update(&service).result, Err(FetchError::Unavailable(found)) if found == reason)
+    );
+    assert_eq!(
+        fixture.hints_with(&service, &manifest).unwrap()[0].freshness,
+        Freshness::Unavailable(reason)
+    );
+}
+
+#[test]
+fn not_found_package_is_unavailable() {
+    unavailable_after_response(404, Reason::NotFound);
+}
+
+#[test]
+fn unauthorized_response_is_unavailable() {
+    unavailable_after_response(401, Reason::Unauthorized);
+    unavailable_after_response(403, Reason::Unauthorized);
+}
+
+#[test]
+fn latest_and_compatible_come_from_the_packument() {
+    let fixture = Fixture::new();
+    let manifest = fixture.dependency("alias", "npm:pkg@^1");
+    let fake = Arc::new(Fake::new([Step::Reply(packument())]));
+    let service = fixture.service_with(true, fake.clone());
+    fixture.hints_with(&service, &manifest).unwrap();
+    assert_eq!(fixture.update(&service).name, "alias");
+    let hints = fixture.hints_with(&service, &manifest).unwrap();
+    assert_eq!(hints[0].latest.as_deref(), Some("2.0.0"));
+    assert_eq!(hints[0].compatible.as_deref(), Some("1.8.0"));
+    assert_eq!(
+        fake.seen.lock().unwrap()[0].url,
+        format!("{DEFAULT_REGISTRY}pkg")
+    );
+    let manifest = fixture.dependency("pkg", "beta");
+    let hints = fixture.hints_with(&service, &manifest).unwrap();
+    assert_eq!(hints[0].compatible.as_deref(), Some("2.0.0-beta.1"));
+    assert_eq!(fake.seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn dropping_the_service_stops_the_workers() {
+    struct IdleTransport(mpsc::Sender<()>);
+    impl Transport for IdleTransport {
+        fn get(&self, _: &Request) -> Result<Response, TransportError> {
+            panic!("Idle workers should never request a package");
+        }
+    }
+    impl Drop for IdleTransport {
+        fn drop(&mut self) {
+            self.0.send(()).unwrap();
+        }
+    }
+
+    let fixture = Fixture::new();
+    let (notify, dropped) = mpsc::channel();
+    let transport = Arc::new(IdleTransport(notify));
+    let service = fixture.service_with(true, transport.clone());
+    assert_eq!(Arc::strong_count(&transport), 5);
+    drop(transport);
+    assert!(dropped.try_recv().is_err());
+    drop(service);
+    dropped.recv_timeout(WAIT).unwrap();
 }

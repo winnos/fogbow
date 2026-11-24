@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempest_project::atomic;
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) struct CacheEntry {
     pub(crate) fetched_at: SystemTime,
     pub(crate) etag: Option<String>,
@@ -51,7 +51,6 @@ impl Cache {
             .join(format!("{}.json", name.replace('/', "%2f")))
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "Refresh writes entries in W6b"))]
     pub(crate) fn write(&self, registry: &str, name: &str, entry: &CacheEntry) -> io::Result<()> {
         let path = self.path(registry, name);
         let bucket = path
@@ -61,15 +60,15 @@ impl Cache {
         atomic::write(&path, &serde_json::to_vec(entry)?)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Online freshness is used in W6b")
-    )]
     pub(crate) fn is_fresh(&self, entry: &CacheEntry) -> bool {
-        (self.clock)()
+        self.now()
             .duration_since(entry.fetched_at)
             .unwrap_or_default()
             < Duration::from_secs(3600)
+    }
+
+    pub(crate) fn now(&self) -> SystemTime {
+        (self.clock)()
     }
 }
 

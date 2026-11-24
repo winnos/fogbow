@@ -2,6 +2,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use crate::npmrc::DEFAULT_REGISTRY;
+use crate::{
+    Freshness, HintRequest, NpmHints, Options, Request, Response, Transport, TransportError,
+};
 
 const DEFAULT_BUCKET: &str = "ebf443bbfd931113";
 
@@ -107,4 +110,87 @@ fn corrupt_entry_is_treated_as_missing() {
     cache.write(DEFAULT_REGISTRY, "pkg", &entry()).unwrap();
     fs::write(temp.path().join(DEFAULT_BUCKET).join("pkg.json"), "{broken").unwrap();
     assert_eq!(cache.read(DEFAULT_REGISTRY, "pkg"), None);
+}
+
+#[derive(Default)]
+struct NotModified {
+    validators: std::sync::Mutex<Vec<String>>,
+}
+
+impl Transport for NotModified {
+    fn get(&self, request: &Request) -> Result<Response, TransportError> {
+        self.validators.lock().unwrap().extend(
+            request
+                .headers
+                .iter()
+                .filter(|(key, _)| key.eq_ignore_ascii_case("if-none-match"))
+                .map(|(_, value)| value.as_str().to_owned()),
+        );
+        Ok(Response {
+            status: 304,
+            headers: vec![],
+            body: vec![],
+        })
+    }
+}
+
+fn revalidate_stale() -> (Vec<String>, CacheEntry) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let manifest = root.join("package.json");
+    fs::write(&manifest, r#"{"dependencies":{"pkg":"^1"}}"#).unwrap();
+    let request = HintRequest {
+        project_root: &root,
+        manifest: &manifest,
+    };
+    let trust = tempest_project::TrustStore::load(temp.path().join("trust"));
+    let directory = temp.path().join("registry-cache");
+    let now = Arc::new(AtomicU64::new(3700));
+    let clock =
+        Arc::new(move || SystemTime::UNIX_EPOCH + Duration::from_secs(now.load(Ordering::Relaxed)));
+    let cache = Cache::new(directory.clone(), clock.clone()).unwrap();
+    cache.write(DEFAULT_REGISTRY, "pkg", &entry()).unwrap();
+    let transport = Arc::new(NotModified::default());
+    let service = NpmHints::new(
+        Options {
+            cache_dir: directory,
+            network: true,
+            user_npmrc: None,
+            env: Arc::new(|_| None),
+            clock,
+        },
+        transport.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        service.hints(&request, &trust).unwrap()[0].freshness,
+        Freshness::Stale
+    );
+    service
+        .updates()
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .result
+        .unwrap();
+    assert_eq!(
+        service.hints(&request, &trust).unwrap()[0].freshness,
+        Freshness::Fresh
+    );
+    let validators = transport.validators.lock().unwrap().clone();
+    (validators, cache.read(DEFAULT_REGISTRY, "pkg").unwrap())
+}
+
+#[test]
+fn stale_entry_revalidates_with_if_none_match() {
+    let (validators, _) = revalidate_stale();
+    assert_eq!(validators, ["revision-1"]);
+}
+
+#[test]
+fn not_modified_refreshes_fetched_at_and_keeps_the_versions() {
+    let (_, updated) = revalidate_stale();
+    let mut expected = entry();
+    expected.fetched_at = SystemTime::UNIX_EPOCH + Duration::from_secs(3700);
+    assert_eq!(updated, expected);
 }

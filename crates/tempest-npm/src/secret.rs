@@ -1,16 +1,14 @@
 use std::fmt;
 
-pub(crate) struct Secret(
-    #[expect(
-        dead_code,
-        reason = "The offline core stores credentials for W6b to use"
-    )]
-    String,
-);
+pub(crate) struct Secret(String);
 
 impl Secret {
     pub(crate) fn new(value: String) -> Self {
         Self(value)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
     }
 }
 

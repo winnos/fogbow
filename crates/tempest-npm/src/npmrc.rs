@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
 
 use tempest_project::TrustStore;
 
@@ -11,6 +15,7 @@ pub(crate) struct Npmrc {
     registry: Option<String>,
     scoped_registries: BTreeMap<String, String>,
     tokens: BTreeMap<String, Secret>,
+    unsupported_auth: BTreeSet<String>,
 }
 
 impl Npmrc {
@@ -49,6 +54,28 @@ impl Npmrc {
             .map_or(DEFAULT_REGISTRY, String::as_str)
     }
 
+    pub(crate) fn token(&self, scope: &str) -> Option<&Secret> {
+        self.tokens
+            .iter()
+            .filter(|(key, _)| scope.starts_with(key.as_str()))
+            .max_by_key(|(key, _)| key.len())
+            .map(|(_, token)| token)
+            .filter(|token| !token.as_str().is_empty())
+    }
+
+    pub(crate) fn has_unsupported_auth(&self, scope: &str) -> bool {
+        self.unsupported_auth
+            .iter()
+            .any(|key| scope.starts_with(key))
+    }
+
+    pub(crate) fn contains_token(&self, value: &str) -> bool {
+        self.tokens.values().any(|token| {
+            let token = token.as_str();
+            !token.is_empty() && value.contains(token)
+        })
+    }
+
     fn read(&mut self, file: &Path, env: &dyn Fn(&str) -> Option<String>) {
         let Ok(source) = fs::read_to_string(file) else {
             return;
@@ -73,6 +100,15 @@ impl Npmrc {
             {
                 self.tokens
                     .insert(scope.to_owned(), Secret::new(expand(value, env)));
+            } else if let Some((scope, kind)) = key.rsplit_once(':')
+                && scope.starts_with("//")
+                && scope.ends_with('/')
+                && matches!(
+                    kind,
+                    "_auth" | "username" | "_password" | "certfile" | "keyfile"
+                )
+            {
+                self.unsupported_auth.insert(scope.to_owned());
             }
         }
     }
