@@ -33,6 +33,15 @@ fn untrusted_root_is_refused_before_the_config_is_read() {
 }
 
 #[test]
+fn revoked_trust_is_refused_before_the_config_is_read() {
+    let project = Project::new();
+    fs::write(project.config(), "not valid JSONC").unwrap();
+    fs::write(project.trust.directory().join("trust.json"), "[]").unwrap();
+    assert!(project.trust.is_trusted(&project.root));
+    assert_refused(&project.root, &project.trust);
+}
+
+#[test]
 fn trust_removed_before_a_run_refuses_it_without_disabling() {
     let mut project = Project::new();
     project.rule("");

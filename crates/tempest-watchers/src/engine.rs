@@ -76,7 +76,7 @@ pub struct Watchers {
 impl Watchers {
     /// Creates its own ProjectWatcher and waits for its registration.
     pub fn start(root: &Path, trust: &TrustStore, path_env: &OsStr) -> Result<Self, WatchersError> {
-        let rules = config::read(root, trust)?;
+        let rules = config::read(root, trust.directory())?;
         let root = std::path::absolute(root).map_err(WatchersError::Io)?;
         let (sender, changes) = mpsc::channel();
         let (setup, ready) = mpsc::channel();
@@ -104,7 +104,7 @@ impl Watchers {
         path_env: &OsStr,
         changes: Receiver<ProjectEvent>,
     ) -> Result<Self, WatchersError> {
-        let rules = config::read(root, trust)?;
+        let rules = config::read(root, trust.directory())?;
         let root = std::path::absolute(root).map_err(WatchersError::Io)?;
         Self::launch(root, trust, path_env, changes, rules, None)
     }
@@ -249,7 +249,7 @@ impl Engine {
     }
 
     fn reload(&mut self) {
-        let result = match config::read(&self.root, &TrustStore::load(&self.trust_dir)) {
+        let result = match config::read(&self.root, &self.trust_dir) {
             Ok(configs) => {
                 let mut old: BTreeMap<_, _> = std::mem::take(&mut self.rules)
                     .into_iter()

@@ -2,8 +2,8 @@
 
 `tempest-watchers` runs configured tools through `tempest-process` when files
 change. Rules live in the project at `.tempest/watchers.json`. Folder trust is
-required to read the rules or start the watcher. Immediately before each
-spawn, the engine reloads trust and checks the folder again. Revocation
+required to read the rules or start the watcher. The engine reloads trust
+before each config read and again immediately before each spawn. Revocation
 produces a `Refused` event and leaves the rule eligible for future runs.
 The watcher has no registry or other network client of its own. A launched
 tool runs as a normal process and can use the network. The editor UI is a

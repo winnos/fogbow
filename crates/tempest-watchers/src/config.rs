@@ -56,7 +56,7 @@ impl std::error::Error for WatchersError {
 
 /// Reads `.tempest/watchers.json`. A missing file is an empty list.
 pub fn load_rules(project_root: &Path, trust: &TrustStore) -> Result<Vec<Rule>, WatchersError> {
-    Ok(read(project_root, trust)?
+    Ok(read(project_root, trust.directory())?
         .into_iter()
         .map(|compiled| compiled.rule)
         .collect())
@@ -69,8 +69,8 @@ pub(crate) struct CompiledRule {
     pub(crate) filter: Option<Filter>,
 }
 
-pub(crate) fn read(root: &Path, trust: &TrustStore) -> Result<Vec<CompiledRule>, WatchersError> {
-    if !trust.is_trusted(root) {
+pub(crate) fn read(root: &Path, trust_dir: &Path) -> Result<Vec<CompiledRule>, WatchersError> {
+    if !TrustStore::load(trust_dir).is_trusted(root) {
         return Err(WatchersError::Untrusted);
     }
     let path = root.join(CONFIG_PATH);
