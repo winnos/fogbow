@@ -43,7 +43,11 @@ struct RawAdvisory {
 
 pub(crate) fn parse(stdout: &[u8], out: &mut ReportBuilder<'_>) -> Result<(), OutputError> {
     let value = json_report(stdout)?;
-    parse_v2(value, out)
+    if value.get("auditReportVersion").is_none() && value.get("advisories").is_some() {
+        crate::v1::parse_advisories(value, None, out)
+    } else {
+        parse_v2(value, out)
+    }
 }
 
 fn parse_v2(value: Value, out: &mut ReportBuilder<'_>) -> Result<(), OutputError> {

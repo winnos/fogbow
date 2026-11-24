@@ -6,10 +6,15 @@ mod model;
 mod npm;
 #[cfg(test)]
 mod parser;
+#[cfg(test)]
+mod v1;
 
 #[cfg(test)]
 #[path = "../tests/audit/npm.rs"]
 mod npm_tests;
+#[cfg(test)]
+#[path = "../tests/audit/v1.rs"]
+mod v1_tests;
 
 pub use manifest::{ManifestError, read_declared_dependencies};
 pub use model::{
