@@ -4,6 +4,8 @@ mod composes;
 mod convention;
 #[path = "cssmodules/css.rs"]
 mod css;
+#[path = "cssmodules/fixtures.rs"]
+mod fixtures;
 #[path = "cssmodules/limits.rs"]
 mod limits;
 #[path = "cssmodules/member.rs"]

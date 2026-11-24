@@ -1,0 +1,9 @@
+.panel {
+  composes: box;
+  &-body { padding: 1rem; }
+  @media screen {
+    &--stacked { display: block; }
+  }
+}
+:global .legacy, :local(.foo-bar) {}
+.mixin(@gap) when (@gap > 0) { .hidden {} }
