@@ -191,3 +191,26 @@ fn several_edits_to_one_cell_collapse_to_the_last_value() {
         [text("Second"), Value::Int(1), Value::Int(1)]
     );
 }
+
+#[test]
+fn text_null_and_sql_null_have_different_display_values() {
+    let (mut grid, _) = books();
+    grid.insert(vec![(2, text("NULL")), (3, Value::Null)])
+        .unwrap();
+    let preview = grid.preview(Dialect::Sqlite).unwrap();
+    assert_eq!(
+        preview.statements()[0]
+            .display_parameters()
+            .collect::<Vec<_>>(),
+        ["\"NULL\"", "NULL"]
+    );
+}
+
+#[test]
+fn postgres_preview_equality_accepts_the_same_nan_parameter() {
+    let (mut grid, _) = books();
+    grid.insert(vec![(2, Value::Real(f64::NAN))]).unwrap();
+    let left = grid.preview(Dialect::Postgres).unwrap();
+    let right = grid.preview(Dialect::Postgres).unwrap();
+    assert!(left == right, "unchanged NaN parameters must match");
+}

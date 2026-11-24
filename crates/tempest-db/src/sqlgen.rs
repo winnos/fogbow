@@ -15,10 +15,27 @@ impl Preview {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct PreviewStatement {
     sql: String,
     parameters: Vec<Value>,
+}
+
+impl PartialEq for PreviewStatement {
+    fn eq(&self, other: &Self) -> bool {
+        self.sql == other.sql
+            && self.parameters.len() == other.parameters.len()
+            && self
+                .parameters
+                .iter()
+                .zip(&other.parameters)
+                .all(|(lhs, rhs)| match (lhs, rhs) {
+                    (Value::Real(lhs), Value::Real(rhs)) if lhs.is_nan() => {
+                        lhs.to_bits() == rhs.to_bits()
+                    }
+                    _ => lhs == rhs,
+                })
+    }
 }
 
 impl PreviewStatement {
@@ -36,7 +53,7 @@ impl PreviewStatement {
             Value::Null => "NULL".into(),
             Value::Int(value) => value.to_string(),
             Value::Real(value) => value.to_string(),
-            Value::Text(value) => value.clone(),
+            Value::Text(value) => format!("{value:?}"),
             Value::Bytes(value) => STANDARD.encode(value),
         })
     }
