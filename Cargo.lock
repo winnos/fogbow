@@ -6664,6 +6664,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-interpreter"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "tempest-docker",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "tempest-langlevel"
 version = "0.1.0"
 dependencies = [
