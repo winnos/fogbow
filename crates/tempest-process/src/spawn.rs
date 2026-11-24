@@ -148,7 +148,6 @@ mod tests {
         crate::unix::signal_group(pid, libc::SIGTERM);
         assert!(!crate::unix::observe_exit(pid, libc::WNOHANG).unwrap());
         drop(cleanup.0.take());
-        crate::unix::signal_group(pid, libc::SIGKILL);
         drop(child.stdin);
 
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -161,7 +160,6 @@ mod tests {
                 break;
             }
             if Instant::now() >= deadline {
-                let _ = wait_pid(pid as libc::pid_t, &mut 0, 0);
                 panic!("running child {pid} was not reaped after drop");
             }
             thread::sleep(Duration::from_millis(10));
