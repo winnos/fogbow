@@ -36,6 +36,7 @@ pub struct SessionState {
     pub exit_code: Option<i64>,
     pub threads: Vec<Thread>,
     pub stopped: Option<Stopped>,
+    pub stop_generation: u64,
     pub frames: BTreeMap<i64, Vec<StackFrame>>,
     pub scopes: BTreeMap<i64, Vec<Scope>>,
     pub variables: BTreeMap<i64, Vec<Variable>>,
@@ -54,6 +55,7 @@ impl SessionState {
             exit_code: None,
             threads: Vec::new(),
             stopped: None,
+            stop_generation: 0,
             frames: BTreeMap::new(),
             scopes: BTreeMap::new(),
             variables: BTreeMap::new(),
@@ -201,6 +203,7 @@ impl DebugState {
                 hit_breakpoint_ids,
                 ..
             } => {
+                state.stop_generation += 1;
                 state.clear_inspection();
                 state.stopped = Some(crate::state::Stopped {
                     thread_id: *thread_id,
@@ -257,30 +260,52 @@ impl DebugState {
     }
 
     pub fn set_threads(&mut self, session: SessionId, threads: Vec<Thread>) {
-        if let Some(state) = self.session_mut(session) {
+        if let Some(state) = self.session_mut(session).filter(|state| !state.ended) {
             state.threads = threads;
         }
     }
 
-    fn stopped_session(&mut self, session: SessionId) -> Option<&mut SessionState> {
+    fn stopped_session(
+        &mut self,
+        session: SessionId,
+        generation: u64,
+    ) -> Option<&mut SessionState> {
         self.session_mut(session)
-            .filter(|state| state.stopped.is_some())
+            .filter(|state| state.stopped.is_some() && state.stop_generation == generation)
     }
 
-    pub fn set_frames(&mut self, session: SessionId, thread_id: i64, frames: Vec<StackFrame>) {
-        if let Some(state) = self.stopped_session(session) {
+    pub fn set_frames(
+        &mut self,
+        session: SessionId,
+        generation: u64,
+        thread_id: i64,
+        frames: Vec<StackFrame>,
+    ) {
+        if let Some(state) = self.stopped_session(session, generation) {
             state.frames.insert(thread_id, frames);
         }
     }
 
-    pub fn set_scopes(&mut self, session: SessionId, frame_id: i64, scopes: Vec<Scope>) {
-        if let Some(state) = self.stopped_session(session) {
+    pub fn set_scopes(
+        &mut self,
+        session: SessionId,
+        generation: u64,
+        frame_id: i64,
+        scopes: Vec<Scope>,
+    ) {
+        if let Some(state) = self.stopped_session(session, generation) {
             state.scopes.insert(frame_id, scopes);
         }
     }
 
-    pub fn set_variables(&mut self, session: SessionId, reference: i64, variables: Vec<Variable>) {
-        if let Some(state) = self.stopped_session(session) {
+    pub fn set_variables(
+        &mut self,
+        session: SessionId,
+        generation: u64,
+        reference: i64,
+        variables: Vec<Variable>,
+    ) {
+        if let Some(state) = self.stopped_session(session, generation) {
             state.variables.insert(reference, variables);
         }
     }

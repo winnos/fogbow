@@ -94,7 +94,8 @@ fn child_started_then_ended() {
         thread_id: 2,
         started: true,
     });
-    state.set_frames(CHILD, 2, frames());
+    let generation = state.session(CHILD).unwrap().stop_generation;
+    state.set_frames(CHILD, generation, 2, frames());
     state.apply(&SessionEvent::ChildEnded { session: CHILD });
     assert_eq!(state.sessions.len(), 2);
     let child = state.session(CHILD).unwrap();
@@ -113,9 +114,11 @@ fn child_started_then_ended() {
 fn stopped_then_continued_clears_frames_scopes_and_variables() {
     let mut state = DebugState::new();
     state.apply(&stopped(ROOT));
-    state.set_frames(ROOT, 2, frames());
+    let generation = state.session(ROOT).unwrap().stop_generation;
+    state.set_frames(ROOT, generation, 2, frames());
     state.set_scopes(
         ROOT,
+        generation,
         4,
         vec![Scope {
             name: "local".into(),
@@ -125,6 +128,7 @@ fn stopped_then_continued_clears_frames_scopes_and_variables() {
     );
     state.set_variables(
         ROOT,
+        generation,
         7,
         vec![Variable {
             name: "x".into(),
@@ -220,7 +224,8 @@ fn thread_exit_of_the_stopped_thread_clears_the_stop() {
         started: true,
     });
     state.apply(&stopped(ROOT));
-    state.set_frames(ROOT, 2, frames());
+    let generation = state.session(ROOT).unwrap().stop_generation;
+    state.set_frames(ROOT, generation, 2, frames());
     state.apply(&SessionEvent::Thread {
         session: ROOT,
         thread_id: 2,
@@ -246,8 +251,9 @@ fn output_is_capped_dropping_the_oldest() {
 fn late_frames_after_continue_are_ignored() {
     let mut state = DebugState::new();
     state.apply(&stopped(ROOT));
+    let generation = state.session(ROOT).unwrap().stop_generation;
     state.apply(&continued(2, false));
-    state.set_frames(ROOT, 2, frames());
+    state.set_frames(ROOT, generation, 2, frames());
     assert!(state.session(ROOT).unwrap().frames.is_empty());
 }
 
@@ -293,4 +299,48 @@ fn adapter_exit_reason_is_recorded() {
         reason: reason.clone(),
     });
     assert_eq!(state.ended, Some(reason));
+}
+
+#[test]
+fn late_thread_list_cannot_repopulate_ended_sessions() {
+    let mut state = DebugState::new();
+    state.apply(&child_started());
+    state.apply(&SessionEvent::ChildEnded { session: CHILD });
+    state.set_threads(
+        CHILD,
+        vec![tempest_dap::protocol::Thread {
+            id: 2,
+            name: "late".into(),
+        }],
+    );
+    assert!(state.session(CHILD).unwrap().threads.is_empty());
+
+    state.apply(&SessionEvent::Ended {
+        reason: EndReason::Terminated,
+    });
+    state.set_threads(
+        ROOT,
+        vec![tempest_dap::protocol::Thread {
+            id: 2,
+            name: "late".into(),
+        }],
+    );
+    assert!(state.session(ROOT).unwrap().threads.is_empty());
+}
+
+#[test]
+fn late_inspection_cannot_populate_a_new_stop() {
+    let mut state = DebugState::new();
+    state.apply(&stopped(ROOT));
+    let previous = state.session(ROOT).unwrap().stop_generation;
+    state.apply(&continued(2, true));
+    state.apply(&stopped(ROOT));
+
+    state.set_frames(ROOT, previous, 2, frames());
+    state.set_scopes(ROOT, previous, 4, Vec::new());
+    state.set_variables(ROOT, previous, 7, Vec::new());
+    let root = state.session(ROOT).unwrap();
+    assert!(root.frames.is_empty(), "stale frames were applied");
+    assert!(root.scopes.is_empty(), "stale scopes were applied");
+    assert!(root.variables.is_empty(), "stale variables were applied");
 }

@@ -98,7 +98,9 @@ and variables.
 
 Use `set_threads`, `set_frames`, `set_scopes`, `set_variables` and
 `push_evaluation` to store request results. Frames, scopes and variables are
-stored only for stopped sessions. Output is capped at 10,000 entries per
+stored only for stopped sessions. Capture `SessionState::stop_generation`
+when issuing an inspection request and pass it to the corresponding setter
+with the response. Output is capped at 10,000 entries per
 session, discarding the oldest entries as new ones arrive.
 [State implementation](../crates/tempest-dap/src/state.rs)
 

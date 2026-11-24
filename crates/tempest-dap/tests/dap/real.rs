@@ -174,6 +174,7 @@ impl EventTrace {
 }
 
 fn top_frame(session: &Session, id: SessionId, thread: i64, trace: &mut EventTrace) -> StackFrame {
+    let generation = trace.state.session(id).unwrap().stop_generation;
     let frames = session
         .stack_trace(id, thread)
         .wait(REQUEST_TIMEOUT)
@@ -182,7 +183,7 @@ fn top_frame(session: &Session, id: SessionId, thread: i64, trace: &mut EventTra
         .first()
         .unwrap_or_else(|| panic!("no stack frames; events: {:#?}", trace.seen))
         .clone();
-    trace.state.set_frames(id, thread, frames);
+    trace.state.set_frames(id, generation, thread, frames);
     frame
 }
 
@@ -243,6 +244,7 @@ fn launch_stops_on_a_conditional_breakpoint_and_reads_state() {
             .and_then(|source| source.path)
             .is_some_and(|path| Path::new(&path).ends_with("app.js"))
     );
+    let generation = trace.state.session(child).unwrap().stop_generation;
     let scopes = session
         .scopes(child, frame.id)
         .wait(REQUEST_TIMEOUT)
@@ -251,7 +253,8 @@ fn launch_stops_on_a_conditional_breakpoint_and_reads_state() {
         .first()
         .expect("no scopes at breakpoint")
         .variables_reference;
-    trace.state.set_scopes(child, frame.id, scopes);
+    trace.state.set_scopes(child, generation, frame.id, scopes);
+    let generation = trace.state.session(child).unwrap().stop_generation;
     let variables = session
         .variables(child, reference)
         .wait(REQUEST_TIMEOUT)
@@ -264,7 +267,9 @@ fn launch_stops_on_a_conditional_breakpoint_and_reads_state() {
             "{variables:#?}"
         );
     }
-    trace.state.set_variables(child, reference, variables);
+    trace
+        .state
+        .set_variables(child, generation, reference, variables);
     let expression = "a + b";
     let result = session
         .evaluate(child, Some(frame.id), expression)
