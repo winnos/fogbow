@@ -2181,7 +2181,10 @@ fn pending_carrier(cx: &mut TestAppContext, cause: &str) {
     let mut h = Harness::held(cx);
     crate::completion::DRAIN_CARRIERS.with(|c| c.borrow_mut().clear());
     match cause {
-        "plain" => h.v.simulate_input("!"),
+        "plain" => h.v.update(|w, app| {
+            h.owner
+                .update(app, |v, cx| v.replace_text_in_range(None, "!", w, cx))
+        }),
         "marked" => {
             h.compose("ế");
             assert_eq!(h.text(), "alpha");
