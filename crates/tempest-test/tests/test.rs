@@ -8,5 +8,8 @@ mod discover;
 mod report;
 #[path = "test/reporter.rs"]
 mod reporter;
+#[cfg(unix)]
+#[path = "test/run.rs"]
+mod run;
 #[path = "test/tree.rs"]
 mod tree;
