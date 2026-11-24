@@ -146,7 +146,7 @@ impl gpui::Element for Profiled {
                     frame.hover,
                     now(),
                 );
-                if let Some((paint, bounds, documentation_bounds)) = &frame.completion {
+                if let Some((paint, bounds, documentation_bounds, snippet)) = &frame.completion {
                     let mut paint = paint.clone();
                     paint.visible = paint.visible
                         && bounds.get().width > 0.
@@ -155,7 +155,11 @@ impl gpui::Element for Profiled {
                     if !paint.visible || documentation_bounds.get().width <= 0. {
                         paint.documentation = None;
                     }
-                    m.completion_painted(paint, now());
+                    if let Some(stamp) = snippet {
+                        m.snippet_painted(stamp, now());
+                    } else if m.snippet.is_none() {
+                        m.completion_painted(paint, now());
+                    }
                 }
             });
         }
@@ -169,6 +173,7 @@ struct Session {
     detailed: bool,
 }
 static SESSION: OnceLock<Option<Session>> = OnceLock::new();
+static SNIPPET_MEASUREMENT: OnceLock<bool> = OnceLock::new();
 #[cfg(test)]
 thread_local! { static TEST_SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) }; }
 fn with_session<R>(f: impl FnOnce(&Session) -> R) -> Option<R> {
@@ -185,6 +190,8 @@ fn with_session<R>(f: impl FnOnce(&Session) -> R) -> Option<R> {
         .map(|s| f.take().unwrap()(s))
 }
 pub fn init(_entry: Instant) {
+    SNIPPET_MEASUREMENT
+        .get_or_init(|| std::env::var("TEMPEST_PERF_COMPLETION_PHASE").as_deref() == Ok("snippet"));
     let enabled = std::env::var("TEMPEST_MEASURE").as_deref() == Ok("1");
     if enabled {
         log::set_logger(&DiagnosticLogger).expect("measurement logger");
@@ -678,6 +685,7 @@ type CompletionFrame = (
     crate::state::measurement::CompletionPaint,
     std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
+    Option<crate::state::measurement::SnippetStamp>,
 );
 pub(crate) fn language_frame(element: impl IntoElement, frame: LanguagePaint) -> gpui::AnyElement {
     use gpui::Element as _;
@@ -755,8 +763,83 @@ impl crate::foundation::Foundation {
             },
             self.completion_ui.bounds.clone(),
             self.completion_ui.documentation_bounds.clone(),
+            if SNIPPET_MEASUREMENT.get() == Some(&true) {
+                self.perf_snippet_probe().map(|probe| probe.stamp)
+            } else {
+                None
+            },
         )
     }
+    pub fn arrange_perf_snippet_seed(
+        &mut self,
+        caret: usize,
+        seed: &str,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        use crate::state::measurement::SNIPPET_CARETS;
+        use gpui::EntityInputHandler as _;
+        use tempest_text::{Selection, SelectionSet};
+
+        self.focus_editor(window, cx);
+        self.select_at(caret, false, false, cx);
+        self.replace_text_in_range(None, &"\n".repeat(SNIPPET_CARETS), window, cx);
+        let doc = self
+            .documents
+            .get_mut(self.documents.active.unwrap())
+            .unwrap();
+        doc.selections = SelectionSet {
+            selections: (caret..caret + SNIPPET_CARETS)
+                .map(Selection::caret)
+                .collect(),
+        };
+        doc.selections.normalize();
+        self.notify_selection_changed(cx);
+        self.replace_text_in_range(None, seed, window, cx);
+    }
+
+    pub fn selected_completion_snippet_stops(&self, label: &str) -> Option<usize> {
+        let doc = self.documents.active()?;
+        let list = doc.completion.showing.as_ref()?;
+        let row = list.view.get(list.selected)?;
+        if list.payload[row.item as usize].label != label {
+            return None;
+        }
+        let crate::state::completion::ResolveState::Resolved(answer) =
+            list.resolve.get(&row.item)?
+        else {
+            return None;
+        };
+        let (text, is_snippet) = answer.text.as_ref()?;
+        if !is_snippet {
+            return Some(0);
+        }
+        let insertion = answer.edit_text.as_deref().unwrap_or(text);
+        Some(crate::state::snippet::parse(insertion).stops.len())
+    }
+
+    pub fn perf_snippet_probe(&self) -> Option<crate::state::measurement::SnippetProbe> {
+        use crate::state::measurement::{SnippetProbe, SnippetStamp};
+        let doc = self.documents.active()?;
+        let session = doc.snippet.as_ref()?;
+        let participants = doc.selections.selections.len();
+        if !session.mirror_complete(&doc.selections)
+            || !session.stops.iter().all(|stop| stop.len() == participants)
+        {
+            return None;
+        }
+        Some(SnippetProbe {
+            stamp: SnippetStamp {
+                document: doc.id,
+                version: doc.version,
+                selections: doc.selections.clone(),
+            },
+            participants,
+            stop_count: session.stops.len(),
+            stop: session.current,
+        })
+    }
+
     pub fn completion_state(&self) -> Option<CompletionState> {
         let doc = self.documents.active()?;
         let list = doc.completion.showing.as_ref()?;

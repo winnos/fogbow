@@ -563,7 +563,9 @@ LANGUAGE_PHASE_BUDGETS = {
 LANGUAGE_PROCESS_OVERHEAD = 15
 
 
-def process_limit(scenario):
+def process_limit(scenario, snippet=False):
+    if snippet:
+        return 120
     if scenario == 'perf-lsp':
         return sum(LANGUAGE_PHASE_BUDGETS.values()) + LANGUAGE_PROCESS_OVERHEAD
     return 180 if scenario == 'perf-completion' else 45
@@ -613,7 +615,7 @@ def language_process_overhead(stderr, process_ms):
 
 
 def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=None,
-        *, window=None, fresh_since=None, diagnostic=None):
+        *, window=None, fresh_since=None, diagnostic=None, snippet=False):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
@@ -624,6 +626,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
             settings['TEMPEST_PERF_FILE'] = file
         if memory:
             settings['TEMPEST_PERF_MEMORY_KIND'] = memory
+        if snippet:
+            settings['TEMPEST_PERF_COMPLETION_PHASE'] = 'snippet'
         pauses = None
         if diagnostic:
             settings['TEMPEST_PERF_DIAGNOSTIC'] = '1'
@@ -648,7 +652,7 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
                                            start_new_session=True)
                 context['pid'] = process.pid
                 try:
-                    timeout = process_limit(scenario) + (60 * len(diagnostic.pause) if pauses else 0)
+                    timeout = process_limit(scenario, snippet) + (60 * len(diagnostic.pause) if pauses else 0)
                     guarded_wait(process, log, before, window, timeout, pauses)
                     context['process_end_ns'] = time.time_ns()
                     if pauses:
@@ -939,7 +943,75 @@ def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, 
     return values
 
 
-def compare(limits, values):
+SNIPPET_ROWS = {'snippet_keystroke_p95': 10, 'snippet_accept_ms': 16, 'snippet_tab_ms': 16}
+
+
+def snippet_readings(record):
+    if record is None:
+        return {}
+
+    def valid(value):
+        return (type(value) in (int, float) and 0 <= value <= sys.float_info.max
+                and math.isfinite(value))
+
+    snippet = record.get('snippet')
+    if not isinstance(snippet, dict):
+        raise RuntimeError('missing snippet record')
+    if (snippet.get('session_live') is not True or snippet.get('participant_count') != 100
+            or snippet.get('stop') != 1 or type(snippet.get('stop_count')) is not int
+            or snippet['stop_count'] < 3 or not snippet.get('seed')):
+        raise RuntimeError('snippet requires all 100 participants at the second stop')
+    times, submissions = snippet.get('keystroke_ms'), snippet.get('submissions_ms')
+    if (not isinstance(times, list) or not isinstance(submissions, list)
+            or len(times) != 100 or len(submissions) != 100
+            or not all(map(valid, times + submissions))
+            or any(a >= b for a, b in zip(submissions, submissions[1:]))):
+        raise RuntimeError('snippet requires 100 uniquely matched submissions')
+    accept, tab = snippet.get('accept_ms'), snippet.get('tab_ms')
+    if not valid(accept) or not valid(tab):
+        raise RuntimeError('snippet accept and Tab require matched submissions')
+    return {'snippet_keystroke_p95': sorted(times)[94], 'snippet_accept_ms': accept, 'snippet_tab_ms': tab}
+
+
+def snippet_rows(values, error):
+    rows = []
+    for name, threshold in SNIPPET_ROWS.items():
+        if error:
+            rows.append(f'{name} | informational | n/a | {error}')
+        elif name not in values:
+            rows.append(f'{name} | informational | n/a | NOT MEASURED')
+        else:
+            value = values[name]
+            note = 'above report threshold' if value > threshold else 'report above'
+            rows.append(f'{name} | informational | {value:.3f} ms | informational; {note} {threshold} ms')
+    return rows
+
+
+def run_snippet_invocation(destination, identity, window, refresh_ms):
+    label = destination.name
+    artifact = destination.parent / f'{label}.snippet.json'
+    record, values, status, exit_status = None, {}, None, 0
+    try:
+        with window.unit('snippet invocation', label):
+            record = run('perf-completion', LARGE, destination / 'perf-completion-snippet-1.log',
+                         identity, refresh_ms=refresh_ms, window=window, snippet=True)
+            values = snippet_readings(record)
+    except NotRun as error:
+        status, exit_status = str(error), 2
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
+        lines = str(error).splitlines()
+        reason = next((line.removeprefix('tempest-perf-failed: ') for line in lines
+                       if line.startswith('tempest-perf-failed: ')), lines[0] if lines else type(error).__name__)
+        status, exit_status = f'FAILED ({reason})', 1
+    try:
+        artifact.write_text(json.dumps({**identity, 'label': label, 'record': record,
+                                        'values': values, 'status': status}, indent=2) + '\n')
+    except OSError as error:
+        status, exit_status = f'FAILED ({error})', 1
+    return values, status, exit_status
+
+
+def compare(limits, values, snippet=None):
     rows, missed = [], False
     for name, (limit, unit) in limits.items():
         value = values.get(name)
@@ -985,6 +1057,8 @@ def compare(limits, values):
             rows.append(f'{name}_ms | informational | {values[name + "_ms"]:.3f} ms | {note}')
             rows.append(f'{name}_undo_ms | informational | {values[name + "_undo_ms"]:.3f} ms | informational')
             rows.append(f'{name}_match_count | informational | {values[name + "_match_count"]:g} matches | informational')
+    if snippet is not None:
+        rows.extend(snippet_rows(*snippet))
     return rows, missed
 
 
@@ -1001,6 +1075,7 @@ def arguments():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--diagnostic', action='store_true')
     mode.add_argument('--guard-smoke', action='store_true')
+    mode.add_argument('--snippet-only', action='store_true')
     parser.add_argument('--file')
     parser.add_argument('--memory-kind', choices=['large', 'sample', 'tree-control'])
     parser.add_argument('--pause', choices=['source-tabs', 'closed-tabs', 'closed-tabs-control', 'before-scroll'],
@@ -1048,6 +1123,8 @@ def arguments():
         parser.error('file, memory, pause, tools and profile require --diagnostic')
     if options.guard_smoke and options.scenarios != ['perf-tree']:
         parser.error('--guard-smoke requires perf-tree')
+    if options.snippet_only and options.scenarios != ['perf-completion']:
+        parser.error('--snippet-only requires perf-completion')
     return options
 
 
@@ -1079,8 +1156,15 @@ def main():
             if options.diagnostic and (not smoke.is_file() or
                                        json.loads(smoke.read_text())['monitor_sha256'] != monitor_hash):
                 raise NotRun('monitor', 'the window monitor has no passing native smoke')
-            with window.unit('diagnostic' if options.diagnostic else 'scenario set', label):
+            if options.snippet_only:
                 result = run_set(destination, scenarios, identity, window, options)
+            else:
+                with window.unit('diagnostic' if options.diagnostic else 'scenario set', label):
+                    result = run_set(destination, scenarios, identity, window, options)
+        if options.snippet_only:
+            values, status, exit_status = result
+            print(status or json.dumps(values), file=sys.stderr if status else sys.stdout)
+            return exit_status
         if options.diagnostic:
             diagnostic_path = destination.parent / f'{label}.diagnostic.json'
             diagnostic_path.write_text(json.dumps(result, indent=2) + '\n')
@@ -1122,6 +1206,11 @@ def run_set(destination, scenarios, identity, window, options):
         raise RuntimeError('large fixture commit mismatch')
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture is modified')
+    if options.snippet_only:
+        result = run_snippet_invocation(destination, identity, window, refresh_ms)
+        if command('git', '-C', str(LARGE), 'status', '--porcelain'):
+            raise RuntimeError('large fixture changed during scenario')
+        return result
     large = sample = tree = busy = palette = carets = find = lsp = completion = None
     files = []
     memory = {}
@@ -1165,7 +1254,13 @@ def run_set(destination, scenarios, identity, window, options):
         raise RuntimeError('large fixture changed during scenario')
     limits = {name: (float(value), unit) for name, value, unit in
               (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
-    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion))
+    values = readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (),
+                      busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion)
+    snippet = None
+    if completion is not None:
+        snippet_values, status, _ = run_snippet_invocation(destination, identity, window, refresh_ms)
+        snippet = snippet_values, status
+    rows, missed = compare(limits, values, snippet)
     return table_header(display_name, hz, identity) + '\n'.join(rows) + '\n', missed
 
 

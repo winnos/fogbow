@@ -349,6 +349,23 @@ The `completion_phases` JSON array keeps two independent phases:
 | 1 | At least 100 strokes, one per frame; key to submission of the frame painting that exact document version; popup visible on at least 90% of sampled frames | `completion_keystroke_p95` ≤ 10 ms |
 | 2 | At least 100 strokes; wait for each result before the next stroke; key to submission of the frame painting that exact query revision's ranked view, with a 1 s deadline per stroke | `completion_filter_p95` ≤ 50 ms |
 
+After parsing the gated readings, the runner starts a separate
+`perf-completion` process with `TEMPEST_PERF_COMPLETION_PHASE=snippet` and a
+120 s watchdog. The seed is the prefix `setCachedTyp` at line 1481 of the
+pinned `checker.ts`. The real server resolves `setCachedType` to a snippet
+with two parameter placeholders and a final stop. The driver inserts 100
+lines in the editor, places one caret on each, and accepts the completion
+through the editor. All 100 participants must remain live for 100 alternating
+`a` and Backspace strokes in the first stop and one Tab to the second. Each
+sample ends at submission of the frame that paints its exact document version
+and selections.
+
+The separate `<label>.snippet.json` records the seed, stops, participant
+count and timings. The table reports the keystroke p95 above 10 ms and the
+accept and Tab readings above 16 ms. These rows are informational. A snippet
+failure is visible in the table and leaves the gated verdict intact. Use
+`--snippet-only <label> perf-completion` to run the seed workload by itself.
+
 Superseded filter jobs are allowed in phase 1 and are not misses. Phase 2
 requires both the editor's matching document paint and the successful rank
 adoption's matching revision, then their submitted frame. Each phase retains

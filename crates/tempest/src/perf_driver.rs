@@ -108,7 +108,11 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     return;
                 }
                 if scene == "perf-completion" {
-                    run_completion(view.clone(), cx, deadline).await;
+                    if std::env::var("TEMPEST_PERF_COMPLETION_PHASE").as_deref() == Ok("snippet") {
+                        run_snippet(view.clone(), cx).await;
+                    } else {
+                        run_completion(view.clone(), cx, deadline).await;
+                    }
                     return;
                 }
                 if scene == "perf-find" {
@@ -950,6 +954,179 @@ async fn run_completion(
     )
     .await;
     cx.update(|_, cx| cx.quit()).ok();
+}
+
+const SNIPPET_LABEL: &str = "setCachedType";
+const SNIPPET_PREFIX: &str = "setCachedTyp";
+
+async fn run_snippet(view: Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::state::measurement::{SNIPPET_CARETS, SnippetSampleKind};
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |view| view.language_server_settled() && view.language_server_progress_seen(),
+        "snippet server readiness",
+    )
+    .await;
+    let fixture = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
+    let text = std::fs::read_to_string(fixture.join("src/compiler/checker.ts"))
+        .expect("pinned snippet fixture")
+        .replace("\r\n", "\n");
+    assert_eq!(text.lines().nth(1480), Some(""), "fixed snippet line");
+    let caret = text.split_inclusive('\n').take(1480).map(str::len).sum();
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.arrange_perf_snippet_seed(caret, SNIPPET_PREFIX, window, cx);
+            assert_eq!(view.editor_selection_count(), SNIPPET_CARETS);
+        });
+    })
+    .expect("snippet carets and editor seed");
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if cx
+            .update(|window, cx| {
+                require_foreground(window);
+                window.is_action_available(&tempest_ui::actions::TriggerCompletion, cx)
+            })
+            .unwrap_or(false)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            fail("snippet completion action available");
+        }
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx);
+    })
+    .expect("snippet completion request");
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |view| {
+            view.completion_state().is_some_and(|state| state.visible)
+                && view
+                    .selected_completion_snippet_stops(SNIPPET_LABEL)
+                    .is_some()
+        },
+        "resolved snippet seed selection",
+    )
+    .await;
+    let stop_count = cx
+        .update(|_, cx| {
+            view.read(cx)
+                .selected_completion_snippet_stops(SNIPPET_LABEL)
+                .unwrap()
+        })
+        .expect("resolved snippet stop count");
+    eprintln!(
+        "tempest-perf-snippet-seed label={SNIPPET_LABEL} prefix={SNIPPET_PREFIX} stops={stop_count}"
+    );
+    if stop_count < 3 {
+        fail("snippet seed with two placeholders and a final stop");
+    }
+    measurement::record(|m| m.begin_snippet(SNIPPET_LABEL, stop_count));
+    snippet_frame(&view, cx, "enter", SnippetSampleKind::Accept);
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |_| {
+            measurement::record(|m| {
+                m.snippet
+                    .as_ref()
+                    .is_some_and(|record| record.accept_ms.is_some())
+            })
+            .unwrap_or(false)
+        },
+        "submitted snippet accept",
+    )
+    .await;
+    for key in 0..100 {
+        let stroke = if key % 2 == 0 { "a" } else { "backspace" };
+        snippet_frame(&view, cx, stroke, SnippetSampleKind::Keystroke);
+        language_wait(
+            &view,
+            cx,
+            deadline,
+            |_| {
+                measurement::record(|m| {
+                    m.snippet
+                        .as_ref()
+                        .is_some_and(|record| record.keystroke_ms.len() == key + 1)
+                })
+                .unwrap_or(false)
+            },
+            "submitted snippet key with matching selections",
+        )
+        .await;
+    }
+    snippet_frame(&view, cx, "tab", SnippetSampleKind::Tab);
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |_| {
+            measurement::record(|m| {
+                m.snippet
+                    .as_ref()
+                    .is_some_and(|record| record.stop == 1 && record.tab_ms.is_some())
+            })
+            .unwrap_or(false)
+        },
+        "submitted snippet Tab from the first stop to the second",
+    )
+    .await;
+    cx.update(|_, cx| cx.quit()).ok();
+}
+
+fn snippet_frame(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    key: &'static str,
+    kind: tempest_ui::state::measurement::SnippetSampleKind,
+) {
+    use tempest_ui::state::measurement::{SNIPPET_CARETS, SnippetSampleKind};
+    let view = view.clone();
+    cx.update(|window, _| {
+        window.on_next_frame(move |window, cx| {
+            require_foreground(window);
+            let previous = if matches!(kind, SnippetSampleKind::Accept) {
+                None
+            } else {
+                let probe = view
+                    .read(cx)
+                    .perf_snippet_probe()
+                    .filter(|probe| probe.participants == SNIPPET_CARETS && probe.stop == 0)
+                    .unwrap_or_else(|| fail("live first snippet stop at every caret before input"));
+                Some(probe.stamp.version)
+            };
+            let started = measurement::now();
+            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            let probe = view.read(cx).perf_snippet_probe();
+            if matches!(kind, SnippetSampleKind::Keystroke)
+                && probe
+                    .as_ref()
+                    .is_some_and(|probe| Some(probe.stamp.version) == previous)
+            {
+                fail("snippet key must edit its document");
+            }
+            if !measurement::record(|m| m.stage_snippet_sample(kind, probe, started))
+                .unwrap_or(false)
+            {
+                fail("live snippet session at every caret with the expected stop");
+            }
+        });
+    })
+    .expect("snippet input frame");
 }
 
 #[cfg(test)]

@@ -877,5 +877,68 @@ class PauseTests(unittest.TestCase):
                 perf.pair_pause_samples([pause], {'memory': [candidate]}, pid)
 
 
+class SnippetTests(unittest.TestCase):
+    def test_snippet_readings_are_informational(self):
+        record = {'snippet': {'seed': 'setCachedType', 'participant_count': 100,
+                             'stop_count': 3, 'stop': 1, 'session_live': True,
+                             'keystroke_ms': list(range(1, 101)), 'submissions_ms': list(range(100)),
+                             'accept_ms': 17, 'tab_ms': 16}}
+        values = perf.snippet_readings(record)
+        self.assertEqual(values['snippet_keystroke_p95'], 95)
+        rows, missed = perf.compare({}, {}, (values, None))
+        self.assertFalse(missed)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(sum('above report threshold' in row for row in rows), 2)
+        self.assertEqual(perf.process_limit('perf-completion', snippet=True), 120)
+
+    def test_a_failed_snippet_invocation_leaves_the_gated_rows(self):
+        import json
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            destination = base / 'target/perf/isolated'
+            destination.mkdir(parents=True)
+            (base / 'fixtures/ts-sample').mkdir(parents=True)
+            large = base / 'fixtures/large/TypeScript'
+            large.mkdir(parents=True)
+            (base / 'scripts').mkdir()
+            (base / 'scripts/perf-targets.txt').write_text(
+                'completion_keystroke_p95 10 ms\ncompletion_filter_p95 50 ms\n')
+            display = '        Test Display:\n          UI Looks like: 1440 x 900 @ 100Hz\n          Main Display: Yes'
+
+            def commands(*args):
+                if args[0].endswith('system_profiler'):
+                    return display
+                return perf.PIN if args[-1] == 'HEAD' else ''
+
+            def run(*args, snippet=False, **kwargs):
+                if snippet:
+                    raise RuntimeError('no snippet session')
+                return ComparatorTests().completion_record()
+
+            with patch.object(perf, 'ROOT', base), patch.object(perf, 'LARGE', large), \
+                    patch.object(perf, 'command', side_effect=commands), patch.object(perf, 'run', side_effect=run):
+                with perf.Window('test', 15) as window:
+                    table, missed = perf.run_set(destination, ['perf-completion'],
+                                                {'binary': '/frozen/tempest', 'sha256': '1234'},
+                                               window, SimpleNamespace(snippet_only=False, diagnostic=False,
+                                                                       guard_smoke=False))
+            self.assertFalse(missed)
+            self.assertIn('completion_keystroke_p95 | 10 ms | 2.000 ms | met', table)
+            self.assertIn('completion_filter_p95 | 50 ms | 3.000 ms | met', table)
+            self.assertIn('snippet_keystroke_p95 | informational | n/a | FAILED (no snippet session)', table)
+            evidence = json.loads(destination.with_suffix('.snippet.json').read_text())
+            self.assertEqual(evidence['status'], 'FAILED (no snippet session)')
+
+    def test_missing_snippet_readings_read_not_measured(self):
+        rows, missed = perf.compare({}, {}, (perf.snippet_readings(None), None))
+        self.assertFalse(missed)
+        self.assertTrue(all(row.endswith('n/a | NOT MEASURED') for row in rows), rows)
+        self.assertEqual(len(rows), 3)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -437,8 +437,203 @@ impl Measurement {
         record.complete
     }
 }
+pub const SNIPPET_CARETS: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnippetStamp {
+    pub document: u64,
+    pub version: u64,
+    pub selections: tempest_text::SelectionSet,
+}
+
+pub struct SnippetProbe {
+    pub stamp: SnippetStamp,
+    pub participants: usize,
+    pub stop_count: usize,
+    pub stop: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum SnippetSampleKind {
+    Accept,
+    Keystroke,
+    Tab,
+}
+
+#[derive(Debug)]
+struct PendingSnippetSample {
+    kind: SnippetSampleKind,
+    stamp: SnippetStamp,
+    start: f64,
+    stop: usize,
+    paints: Vec<f64>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct SnippetReadings {
+    pub seed: &'static str,
+    pub participant_count: usize,
+    pub stop_count: usize,
+    pub session_live: bool,
+    pub stop: usize,
+    pub keystroke_ms: Vec<f64>,
+    pub submissions_ms: Vec<f64>,
+    pub accept_ms: Option<f64>,
+    pub tab_ms: Option<f64>,
+}
+
+impl Measurement {
+    pub fn begin_snippet(&mut self, seed: &'static str, stop_count: usize) {
+        self.snippet = Some(SnippetReadings {
+            seed,
+            stop_count,
+            ..SnippetReadings::default()
+        });
+    }
+
+    pub fn stage_snippet_sample(
+        &mut self,
+        kind: SnippetSampleKind,
+        probe: Option<SnippetProbe>,
+        start: f64,
+    ) -> bool {
+        let Some(probe) = probe else {
+            return false;
+        };
+        let Some(readings) = &mut self.snippet else {
+            return false;
+        };
+        let stop = usize::from(matches!(kind, SnippetSampleKind::Tab));
+        if self.snippet_pending.is_some()
+            || probe.participants != SNIPPET_CARETS
+            || probe.stop_count != readings.stop_count
+            || probe.stop != stop
+        {
+            return false;
+        }
+        readings.participant_count = probe.participants;
+        readings.session_live = true;
+        self.snippet_pending = Some(PendingSnippetSample {
+            kind,
+            stamp: probe.stamp,
+            start,
+            stop,
+            paints: Vec::new(),
+        });
+        true
+    }
+
+    pub(crate) fn snippet_painted(&mut self, stamp: &SnippetStamp, at: f64) {
+        if let Some(sample) = &mut self.snippet_pending
+            && sample.stamp == *stamp
+            && sample.start <= at
+        {
+            sample.paints.push(at);
+        }
+    }
+
+    fn snippet_submitted(&mut self, draw_start: f64, submitted: f64) {
+        if !self.snippet_pending.as_ref().is_some_and(|sample| {
+            sample
+                .paints
+                .iter()
+                .any(|at| (draw_start..=submitted).contains(at))
+        }) {
+            return;
+        }
+        let sample = self.snippet_pending.take().expect("painted snippet sample");
+        let record = self.snippet.as_mut().expect("snippet readings");
+        let duration = submitted - sample.start;
+        record.stop = sample.stop;
+        match sample.kind {
+            SnippetSampleKind::Accept => record.accept_ms = Some(duration),
+            SnippetSampleKind::Keystroke => {
+                record.keystroke_ms.push(duration);
+                record.submissions_ms.push(submitted);
+            }
+            SnippetSampleKind::Tab => record.tab_ms = Some(duration),
+        }
+    }
+}
+
+#[cfg(test)]
+mod snippet_measurement_tests {
+    use super::*;
+
+    fn probe(version: u64, head: usize) -> SnippetProbe {
+        SnippetProbe {
+            stamp: SnippetStamp {
+                document: 1,
+                version,
+                selections: tempest_text::SelectionSet::caret(head),
+            },
+            participants: SNIPPET_CARETS,
+            stop_count: 3,
+            stop: 0,
+        }
+    }
+
+    #[test]
+    fn snippet_phase_requires_a_live_session_at_every_caret() {
+        let mut m = Measurement::default();
+        m.begin_snippet("seed", 3);
+        assert!(!m.stage_snippet_sample(SnippetSampleKind::Accept, None, 1.));
+        let mut state = probe(1, 7);
+        state.participants -= 1;
+        assert!(!m.stage_snippet_sample(SnippetSampleKind::Accept, Some(state), 1.));
+        assert!(m.stage_snippet_sample(SnippetSampleKind::Accept, Some(probe(1, 7)), 1.));
+        assert!(m.snippet.unwrap().session_live);
+    }
+
+    #[test]
+    fn snippet_samples_close_only_on_a_matching_version_and_selection() {
+        let mut m = Measurement::default();
+        m.begin_snippet("seed", 3);
+        assert!(m.stage_snippet_sample(SnippetSampleKind::Keystroke, Some(probe(4, 7)), 1.));
+        m.snippet_painted(&probe(3, 7).stamp, 2.);
+        m.snippet_painted(&probe(4, 5).stamp, 2.5);
+        m.submitted(1.5, 3., None, None);
+        assert!(m.snippet.as_ref().unwrap().keystroke_ms.is_empty());
+        m.snippet_painted(&probe(4, 7).stamp, 4.);
+        m.submitted(4.5, 5., None, None);
+        assert!(m.snippet.as_ref().unwrap().keystroke_ms.is_empty());
+        m.snippet_painted(&probe(4, 7).stamp, 6.);
+        m.submitted(5.5, 7., None, None);
+        m.submitted(7.5, 8., None, None);
+        assert_eq!(m.snippet.as_ref().unwrap().keystroke_ms, [6.]);
+        assert_eq!(m.snippet.unwrap().submissions_ms, [7.]);
+    }
+
+    #[test]
+    fn snippet_samples_do_not_enter_the_completion_buckets() {
+        let mut m = Measurement {
+            completion_phase: Some(0),
+            completion_expected: Some((7, 1)),
+            ..Measurement::default()
+        };
+        m.begin_snippet("seed", 3);
+        assert!(m.stage_snippet_sample(SnippetSampleKind::Keystroke, Some(probe(1, 7)), 1.));
+        m.edited(1., (1, 1, 0));
+        m.edit_painted((1, 1, 0), 2.);
+        m.snippet_painted(&probe(1, 7).stamp, 2.);
+        m.submitted(1.5, 3., None, None);
+        assert_eq!(m.snippet.unwrap().keystroke_ms, [2.]);
+        assert!(m.completion_keys.is_empty());
+        assert!(
+            m.completion_phases
+                .iter()
+                .all(|phase| phase.samples.is_empty())
+        );
+        assert!(m.keystroke_samples.is_empty());
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Measurement {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<SnippetReadings>,
+    #[serde(skip)]
+    snippet_pending: Option<PendingSnippetSample>,
     pub completion_phases: [CompletionPhase; 2],
     pub completion_response_ms: Vec<f64>,
     pub completion_show_ms: Vec<f64>,
@@ -717,6 +912,9 @@ impl Measurement {
     }
     pub fn edited(&mut self, start: f64, target: impl Into<Target>) {
         let target = target.into();
+        if self.snippet.is_some() && matches!(target, Target::Document(..)) {
+            return;
+        }
         if let Some(phase) = self.completion_phase {
             if matches!(target, Target::Document(..))
                 && let Some((list, revision)) = self.completion_expected
@@ -921,7 +1119,11 @@ impl Measurement {
         signal: Option<f64>,
         refresh: Option<f64>,
     ) {
-        self.completion_submitted(draw_start, submitted);
+        if self.snippet.is_some() {
+            self.snippet_submitted(draw_start, submitted);
+        } else {
+            self.completion_submitted(draw_start, submitted);
+        }
         self.pending_keys.retain_mut(|key| {
             if key
                 .painted
