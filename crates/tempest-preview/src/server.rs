@@ -1,5 +1,6 @@
 use crate::{
-    PreviewError, port, preferred_port,
+    PreviewError, mime, port, preferred_port,
+    reload::{self, Reload},
     route::{self, Refusal, Target},
 };
 use bytes::Bytes;
@@ -19,7 +20,7 @@ use std::{
     future::{Future, poll_fn},
     io::{self, Read},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
     sync::Arc,
     task::Poll,
     thread::{self, JoinHandle},
@@ -33,6 +34,7 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 pub struct PreviewServer {
     addr: SocketAddr,
+    reload: Reload,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -64,16 +66,26 @@ impl PreviewServer {
             net::TcpListener::from_std(listener).map_err(PreviewError::Io)?
         };
         let (shutdown, stop) = oneshot::channel();
+        let reload = Reload::new();
+        let notifications = reload.clone();
         let root = Arc::<Path>::from(root);
         let thread = thread::Builder::new()
             .name("tempest-preview".into())
-            .spawn(move || runtime.block_on(serve(listener, stop, root, addr.port())))
+            .spawn(move || {
+                runtime.block_on(serve(listener, stop, root, addr.port(), notifications))
+            })
             .map_err(PreviewError::Io)?;
         Ok(Self {
             addr,
+            reload,
             shutdown: Some(shutdown),
             thread: Some(thread),
         })
+    }
+
+    /// Sends a reload event with root-relative paths. An empty slice reloads everything.
+    pub fn notify_reload(&self, paths: &[PathBuf]) {
+        self.reload.notify(paths);
     }
 
     pub fn addr(&self) -> SocketAddr {
@@ -117,6 +129,7 @@ async fn serve(
     stop: oneshot::Receiver<()>,
     root: Arc<Path>,
     port: u16,
+    reload: Reload,
 ) {
     let numeric = format!("127.0.0.1:{port}");
     let localhost = format!("localhost:{port}");
@@ -141,9 +154,16 @@ async fn serve(
         };
         let root = Arc::clone(&root);
         let hosts = Arc::clone(&hosts);
+        let reload = reload.clone();
         connections.spawn(async move {
-            let service =
-                service_fn(move |request| respond(request, Arc::clone(&root), Arc::clone(&hosts)));
+            let service = service_fn(move |request| {
+                respond(
+                    request,
+                    Arc::clone(&root),
+                    Arc::clone(&hosts),
+                    reload.clone(),
+                )
+            });
             let _ = http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service)
                 .await;
@@ -157,8 +177,9 @@ async fn respond(
     request: Request<Incoming>,
     root: Arc<Path>,
     hosts: Arc<[String; 2]>,
+    reload: Reload,
 ) -> Result<Response<Body>, Infallible> {
-    let mut response = handle(request, root, &hosts).await;
+    let mut response = handle(request, root, &hosts, &reload).await;
     response.headers_mut().insert(
         "cross-origin-resource-policy",
         HeaderValue::from_static("same-origin"),
@@ -170,6 +191,7 @@ async fn handle(
     request: Request<Incoming>,
     root: Arc<Path>,
     hosts: &[String; 2],
+    reload: &Reload,
 ) -> Response<Body> {
     let mut host_headers = request.headers().get_all(header::HOST).iter();
     let valid_host = host_headers
@@ -202,7 +224,35 @@ async fn handle(
             .unwrap();
     }
 
-    let target = request.uri().to_string();
+    let uri = request.uri();
+    if uri.scheme().is_none() && uri.authority().is_none() {
+        match uri.path() {
+            reload::EVENTS_PATH => {
+                let body = if head {
+                    full(Bytes::new())
+                } else {
+                    reload.stream().boxed_unsync()
+                };
+                return Response::builder()
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+                    .body(body)
+                    .unwrap();
+            }
+            reload::SCRIPT_PATH => {
+                let body = if head {
+                    Bytes::new()
+                } else {
+                    Bytes::from_static(reload::SCRIPT.as_bytes())
+                };
+                return typed_response(full(body), reload::SCRIPT.len() as u64, mime::JAVASCRIPT);
+            }
+            _ => {}
+        }
+    }
+
+    let target = uri.to_string();
     match tokio::task::spawn_blocking(move || match route::resolve(&root, &target) {
         Ok(Target::Redirect(location)) => Response::builder()
             .status(StatusCode::FOUND)
@@ -211,7 +261,8 @@ async fn handle(
             .body(full(Bytes::new()))
             .unwrap(),
         Ok(Target::File { path, mime }) => match open_file(&path) {
-            Ok((file, length)) => file_response(file, length, mime, head),
+            Ok((file, length)) => file_response(file, length, mime, head)
+                .unwrap_or_else(|_| empty(StatusCode::NOT_FOUND)),
             Err(_) => empty(StatusCode::NOT_FOUND),
         },
         Err(Refusal::BadRequest) => empty(StatusCode::BAD_REQUEST),
@@ -233,12 +284,32 @@ fn open_file(path: &Path) -> io::Result<(File, u64)> {
     Ok((file, metadata.len()))
 }
 
-fn file_response(file: File, length: u64, mime: &'static str, head: bool) -> Response<Body> {
-    let body = if head || length == 0 {
+fn file_response(
+    file: File,
+    length: u64,
+    mime: &'static str,
+    head: bool,
+) -> io::Result<Response<Body>> {
+    let inject = mime == mime::HTML && length <= reload::HTML_LIMIT;
+    let body = if head {
+        full(Bytes::new())
+    } else if inject {
+        full(reload::inject(file, length as usize)?)
+    } else if length == 0 {
         full(Bytes::new())
     } else {
         stream_file(file, length)
     };
+    let length = length
+        + if inject {
+            reload::SCRIPT_TAG.len() as u64
+        } else {
+            0
+        };
+    Ok(typed_response(body, length, mime))
+}
+
+fn typed_response(body: Body, length: u64, mime: &'static str) -> Response<Body> {
     Response::builder()
         .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_LENGTH, length)
@@ -299,8 +370,9 @@ mod tests {
         file.set_len(length).unwrap();
         let runtime = runtime::Builder::new_current_thread().build().unwrap();
         runtime.block_on(async {
-            let mut body =
-                file_response(file, length, "application/octet-stream", false).into_body();
+            let mut body = file_response(file, length, "application/octet-stream", false)
+                .unwrap()
+                .into_body();
             for size in [FILE_CHUNK_SIZE, FILE_CHUNK_SIZE, tail] {
                 let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
                 assert_eq!(frame.len() as u64, size);

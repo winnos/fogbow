@@ -103,3 +103,53 @@ pub fn read_head(reader: &mut impl BufRead) -> (u16, BTreeMap<String, String>) {
     }
     (status, headers)
 }
+
+pub struct Sse {
+    reader: BufReader<TcpStream>,
+}
+
+impl Sse {
+    pub fn open(server: &PreviewServer) -> Self {
+        let addr = server.addr();
+        let mut stream = connect(addr);
+        stream
+            .write_all(request_line(addr, "GET", "/__tempest/reload").as_bytes())
+            .unwrap();
+        let mut reader = BufReader::new(stream);
+        let (status, headers) = read_head(&mut reader);
+        assert_eq!(status, 200);
+        assert_eq!(headers["content-type"], "text/event-stream");
+        assert_eq!(headers["transfer-encoding"], "chunked");
+        assert_eq!(headers["cache-control"], "no-store");
+        assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
+        let mut sse = Self { reader };
+        assert_eq!(sse.read_chunk().unwrap().unwrap(), b": ready\n\n");
+        sse
+    }
+
+    pub fn read_chunk(&mut self) -> io::Result<Option<Vec<u8>>> {
+        let mut size = String::new();
+        if self.reader.read_line(&mut size)? == 0 {
+            return Ok(None);
+        }
+        let size = usize::from_str_radix(size.trim_end(), 16).unwrap();
+        if size == 0 {
+            return Ok(None);
+        }
+        let mut chunk = vec![0; size];
+        self.reader.read_exact(&mut chunk)?;
+        let mut delimiter = [0; 2];
+        self.reader.read_exact(&mut delimiter)?;
+        assert_eq!(&delimiter, b"\r\n");
+        Ok(Some(chunk))
+    }
+
+    pub fn paths(&mut self) -> Vec<String> {
+        let message = self.read_chunk().unwrap().expect("reload event");
+        let json = message
+            .strip_prefix(b"data: ")
+            .and_then(|message| message.strip_suffix(b"\n\n"))
+            .expect("SSE data");
+        serde_json::from_slice(json).unwrap()
+    }
+}

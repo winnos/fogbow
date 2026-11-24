@@ -2,6 +2,7 @@
 
 mod mime;
 mod port;
+mod reload;
 mod route;
 mod server;
 

@@ -29,16 +29,23 @@ pub(crate) fn resolve(canonical_root: &Path, request_target: &str) -> Result<Tar
     let mut joined = canonical_root.to_owned();
     let mut location = String::new();
     let mut hidden = false;
+    let mut reserved = false;
     if path != "/" {
-        for raw in relative.strip_suffix('/').unwrap_or(relative).split('/') {
+        for (index, raw) in relative
+            .strip_suffix('/')
+            .unwrap_or(relative)
+            .split('/')
+            .enumerate()
+        {
             let segment = decode_segment(raw)?;
             hidden |= segment.starts_with('.');
+            reserved |= index == 0 && segment == "__tempest" && relative.contains('/');
             joined.push(segment.as_ref());
             location.push('/');
             location.push_str(&encode_segment(&segment).to_string());
         }
     }
-    if hidden {
+    if hidden || reserved {
         return Err(Refusal::NotFound);
     }
 
