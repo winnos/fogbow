@@ -206,3 +206,47 @@ fn concurrent_opens_migrate_once_and_see_identical_ids() {
     assert_eq!(project.open().bookmarks(), second.bookmarks());
     assert_eq!(fs::read(v2).unwrap(), bytes);
 }
+
+#[test]
+fn v1_bookmarks_land_in_the_default_list_of_the_base_set() {
+    let project = Project::new();
+    install_v1(&project);
+    let store = project.open();
+    let default = store.default_list();
+    assert_eq!(store.lists().len(), 1);
+    assert_eq!(store.lists()[0].id, default);
+    assert_eq!(store.lists()[0].name, "Bookmarks");
+    assert_eq!(store.in_list(default).len(), store.bookmarks().len());
+    assert!(store.follow_branches());
+    assert_eq!(store.active_branch(), None);
+    let entry = store.by_mnemonic(Mnemonic::new('F').unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(entry.id).unwrap(), 1);
+}
+
+#[test]
+fn unusable_v1_snapshots_are_ignored_without_quarantine_or_rewrite() {
+    let project = Project::new();
+    let v1 = install_v1(&project);
+    let valid: serde_json::Value = serde_json::from_slice(&fs::read(&v1).unwrap()).unwrap();
+    let mut other_root = valid.clone();
+    other_root["root"] = serde_json::to_value(project.support.join("elsewhere")).unwrap();
+    let mut other_version = valid;
+    other_version["version"] = 2.into();
+    for snapshot in [other_root, other_version] {
+        let bytes = serde_json::to_vec(&snapshot).unwrap();
+        fs::write(&v1, &bytes).unwrap();
+        let v2 = v2_path(&v1);
+        let _ = fs::remove_file(&v2);
+        let mut store = project.open();
+        assert!(store.bookmarks().is_empty());
+        store.add(file("new.ts")).unwrap();
+        assert_eq!(fs::read(&v1).unwrap(), bytes);
+        assert!(v1.parent().unwrap().read_dir().unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".corrupt-")
+        }));
+    }
+}

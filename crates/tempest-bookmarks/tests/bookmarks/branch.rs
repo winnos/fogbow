@@ -229,3 +229,62 @@ fn active_branch_and_its_bookmarks_survive_reopen() {
     assert_eq!(reopened.active_branch(), Some("feature/topic"));
     assert_eq!(reopened.bookmarks()[0].id, id);
 }
+
+#[test]
+fn deleting_a_list_on_one_branch_keeps_that_list_on_another() {
+    let project = Project::new();
+    let mut store = project.open();
+    let main = head("main");
+    store.follow_head(&main).unwrap();
+    let work = store.create_list("Work").unwrap();
+    let id = store.add(file("main.ts")).unwrap();
+    store.move_to_list(id, work, None).unwrap();
+    assert_eq!(store.follow_head(&head("feature")).unwrap(), Switch::Forked);
+    store.delete_list(work).unwrap();
+    assert!(store.bookmarks().is_empty());
+    assert_eq!(store.lists().len(), 1);
+
+    assert_eq!(store.follow_head(&main).unwrap(), Switch::Restored);
+    assert_eq!(store.lists()[1].id, work);
+    assert_eq!(store.in_list(work)[0].id, id);
+    assert_eq!(project.open().in_list(work)[0].id, id);
+}
+
+#[test]
+fn detached_head_before_any_named_branch_keeps_the_base_set() {
+    let project = Project::new();
+    let mut store = project.open();
+    let base = store.add(file("base.ts")).unwrap();
+    let detached = Head {
+        branch: None,
+        oid: Some("detached".into()),
+    };
+    assert_eq!(store.follow_head(&detached).unwrap(), Switch::Unchanged);
+    assert_eq!(store.active_branch(), None);
+    assert_eq!(store.bookmarks()[0].id, base);
+    let added = store.add(file("detached.ts")).unwrap();
+    assert_eq!(project.open().bookmarks()[1].id, added);
+
+    assert_eq!(store.follow_head(&head("main")).unwrap(), Switch::Forked);
+    assert_eq!(store.bookmarks().len(), 2);
+}
+
+#[test]
+fn reenabling_follow_restores_a_saved_branch_set() {
+    let project = Project::new();
+    let mut store = project.open();
+    let main = head("main");
+    let feature = head("feature");
+    store.follow_head(&main).unwrap();
+    store.follow_head(&feature).unwrap();
+    let feature_id = store.add(file("feature.ts")).unwrap();
+    store.follow_head(&main).unwrap();
+    store.set_follow_branches(false).unwrap();
+    assert_eq!(store.follow_head(&feature).unwrap(), Switch::Unchanged);
+    assert_eq!(store.active_branch(), Some("main"));
+    assert!(store.in_file(Path::new("feature.ts")).is_empty());
+
+    store.set_follow_branches(true).unwrap();
+    assert_eq!(store.follow_head(&feature).unwrap(), Switch::Restored);
+    assert_eq!(store.in_file(Path::new("feature.ts"))[0].id, feature_id);
+}

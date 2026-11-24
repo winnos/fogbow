@@ -91,3 +91,22 @@ fn disabling_follow_ignores_real_branch_switches() {
     assert_eq!(store.active_branch(), Some("main"));
     assert_eq!(store.bookmarks()[0].id, id);
 }
+
+#[test]
+fn a_repository_opened_on_a_detached_head_uses_the_base_set_until_a_branch() {
+    let fixture = Fixture::new();
+    fixture.commit("first");
+    fixture.git(&["switch", "--detach"]);
+    let mut store = store(&fixture);
+    let base = store.add(file("base.ts")).unwrap();
+    let head = fixture.head();
+    assert!(head.branch.is_none());
+    assert_eq!(store.follow_head(&head).unwrap(), Switch::Unchanged);
+    assert_eq!(store.active_branch(), None);
+    assert_eq!(store.bookmarks()[0].id, base);
+
+    fixture.git(&["switch", "main"]);
+    assert_eq!(store.follow_head(&fixture.head()).unwrap(), Switch::Forked);
+    assert_eq!(store.active_branch(), Some("main"));
+    assert_eq!(store.bookmarks()[0].path, Path::new("base.ts"));
+}
