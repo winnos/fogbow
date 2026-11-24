@@ -69,7 +69,11 @@ fn console_pages_a_large_result() {
 fn console_cancels_sleep_and_stays_usable() {
     with_mysql(|project, service, _| {
         let session = service.open(project.root.path(), SOURCE_ID).unwrap();
-        let mut run = session.console().start("SELECT SLEEP(6); SELECT 0;");
+        // A standalone SELECT SLEEP can return a successful row on interruption.
+        // Using it in an expression gives the console the server's interruption error.
+        let mut run = session
+            .console()
+            .start("SELECT 1 WHERE SLEEP(6) = 0; SELECT 0;");
         let canceller = run.canceller();
         let status = thread::scope(|scope| {
             let worker = scope.spawn(move || {
@@ -79,7 +83,6 @@ fn console_cancels_sleep_and_stays_usable() {
             let status = run.next_statement().unwrap().unwrap().status;
             match status {
                 StatementStatus::Rows(result) => {
-                    // MySQL can return a successful row containing 1 when SLEEP is killed.
                     assert!(matches!(
                         result.next_page(1),
                         Err(PageError::Cancelled { .. })

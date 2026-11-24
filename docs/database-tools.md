@@ -91,8 +91,13 @@ values as base64.
 
 - A session has one open result. Advancing to the next statement closes the
   previous result. Closing an unfinished network result attempts an admitted
-  cancellation, and MySQL drains the result after `KILL QUERY`. If admission
-  is refused, the session closes.
+  cancellation for read-only PostgreSQL results and for MySQL results.
+  PostgreSQL drains potentially writing results before advancing. MySQL reads
+  the primary connection after `KILL QUERY` to distinguish an interruption
+  from a statement that completed. The MySQL cancel connection dials the same
+  configured endpoint again. DNS changes or load balancers can route it to a
+  different server, where connection IDs may refer to different sessions.
+  If admission is refused, the session closes.
 - An interrupted SQLite write can roll back its whole transaction. An
   interrupted SELECT can leave the transaction open, as can a statement error.
   Use the reported SQLite transaction state. SQLite grid submit and table

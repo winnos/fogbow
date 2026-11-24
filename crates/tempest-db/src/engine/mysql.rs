@@ -26,6 +26,7 @@ pub(crate) use data::Mysql;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
+const QUERY_INTERRUPTED: u16 = 1317;
 
 type Cursor<'a> = QueryResult<'a, 'static, TextProtocol>;
 
@@ -177,8 +178,9 @@ struct ConsoleState<'a> {
 }
 
 enum Completion<T> {
-    Finished(T),
-    Stopped(StopReason, Option<T>),
+    /// Result and whether the side connection sent KILL QUERY.
+    Finished(mysql_async::Result<T>, bool),
+    Stopped(StopReason, Option<mysql_async::Result<T>>),
 }
 
 impl ConsoleState<'_> {
@@ -223,11 +225,11 @@ impl ConsoleState<'_> {
         }
         self.result_id += 1;
         let metadata = match self
-            .active(&run.signal, data::edit_metadata(conn, &run.sql))
+            .active(&run.signal, false, data::edit_metadata(conn, &run.sql))
             .await
         {
-            Completion::Finished(Ok(metadata)) => metadata,
-            Completion::Finished(Err(error)) => {
+            Completion::Finished(Ok(metadata), _) => metadata,
+            Completion::Finished(Err(error), _) => {
                 self.update_connection(false);
                 let _ = run
                     .reply
@@ -243,9 +245,19 @@ impl ConsoleState<'_> {
                 return self.next_if_open(commands, connected).await;
             }
         };
-        let result = match self.active(&run.signal, conn.query_iter(&run.sql)).await {
-            Completion::Finished(Ok(result)) => result,
-            Completion::Finished(Err(error)) => {
+        if let Some(reason) = self.control.stop(&run.signal) {
+            let _ = run
+                .reply
+                .send((Execution::Stopped(reason), self.transaction));
+            return self.next_if_open(commands, true).await;
+        }
+
+        let (result, cancel_sent) = match self
+            .active(&run.signal, false, conn.query_iter(&run.sql))
+            .await
+        {
+            Completion::Finished(Ok(result), cancel_sent) => (result, cancel_sent),
+            Completion::Finished(Err(error), _) => {
                 let connected = !error.is_fatal();
                 self.update_connection(connected);
                 let _ = run
@@ -268,13 +280,15 @@ impl ConsoleState<'_> {
         };
         if result.columns_ref().is_empty() {
             let affected = result.affected_rows();
-            let (execution, connected) = match self.active(&run.signal, result.drop_result()).await
-            {
-                Completion::Finished(Ok(())) => {
+            let completion = self
+                .active(&run.signal, cancel_sent, result.drop_result())
+                .await;
+            let (execution, connected) = match completion {
+                Completion::Finished(Ok(()), _) => {
                     self.transaction.open = transaction_after(&run.sql, self.transaction.open);
                     (Execution::Affected(affected), true)
                 }
-                Completion::Finished(Err(error)) => {
+                Completion::Finished(Err(error), _) => {
                     let connected = !error.is_fatal();
                     (Execution::Failed(query_error(error)), connected)
                 }
@@ -301,7 +315,7 @@ impl ConsoleState<'_> {
             },
             self.transaction,
         ));
-        self.page(result, &run.signal, commands).await
+        self.page(result, &run.signal, commands, cancel_sent).await
     }
 
     async fn page(
@@ -309,10 +323,13 @@ impl ConsoleState<'_> {
         mut result: Cursor<'_>,
         signal: &RunSignal,
         commands: &mut UnboundedReceiver<Command>,
+        mut cancel_sent: bool,
     ) -> Option<Command> {
         let id = self.result_id;
         loop {
-            let received = {
+            let received = if cancel_sent {
+                Ok(commands.recv().await)
+            } else {
                 match select(
                     pin!(self.control.wait_for_stop(signal)),
                     pin!(commands.recv()),
@@ -324,8 +341,19 @@ impl ConsoleState<'_> {
                 }
             };
             let command = match received {
+                Err(StopReason::Cancelled) => match self.target.interrupt().await {
+                    Ok(()) => {
+                        cancel_sent = true;
+                        continue;
+                    }
+                    Err(refusal) => {
+                        self.update_connection(false);
+                        self.record_page_stop(id, signal, refusal);
+                        return None;
+                    }
+                },
                 Err(reason) => {
-                    let (reason, connected) = self.close_result(result, reason).await;
+                    let (reason, connected) = self.close_result(result, reason, false).await;
                     self.record_page_stop(id, signal, reason);
                     return self.next_if_open(commands, connected).await;
                 }
@@ -337,8 +365,12 @@ impl ConsoleState<'_> {
                     limit,
                     reply,
                 }) if requested == id => {
-                    match self.active(signal, read_page(&mut result, limit)).await {
-                        Completion::Finished(Ok((rows, exhausted))) => {
+                    let completion = self
+                        .active(signal, cancel_sent, read_page(&mut result, limit))
+                        .await;
+                    match completion {
+                        Completion::Finished(Ok((rows, exhausted)), killed) => {
+                            cancel_sent |= killed;
                             let _ = reply.send(Ok(Page {
                                 rows,
                                 exhausted,
@@ -348,7 +380,7 @@ impl ConsoleState<'_> {
                                 return commands.recv().await;
                             }
                         }
-                        Completion::Finished(Err(error)) => {
+                        Completion::Finished(Err(error), _) => {
                             let connected = !error.is_fatal();
                             self.update_connection(connected);
                             signal.record_page_stop(self.transaction);
@@ -375,11 +407,15 @@ impl ConsoleState<'_> {
                 }
                 Some(Command::CloseResult(requested)) if requested != id => {}
                 Some(Command::CloseResult(_)) => {
-                    let (_, connected) = self.close_result(result, StopReason::Cancelled).await;
+                    let (_, connected) = self
+                        .close_result(result, StopReason::Cancelled, cancel_sent)
+                        .await;
                     return self.next_if_open(commands, connected).await;
                 }
                 Some(command @ Command::Run(_)) => {
-                    let (reason, connected) = self.close_result(result, StopReason::Closed).await;
+                    let (reason, connected) = self
+                        .close_result(result, StopReason::Closed, cancel_sent)
+                        .await;
                     if !connected {
                         if let Command::Run(run) = command {
                             let _ = run
@@ -391,33 +427,42 @@ impl ConsoleState<'_> {
                     return Some(command);
                 }
                 Some(Command::Close) | None => {
-                    self.close_result(result, StopReason::Closed).await;
+                    self.close_result(result, StopReason::Closed, cancel_sent)
+                        .await;
                     return None;
                 }
             }
         }
     }
 
-    async fn active<T>(&self, signal: &RunSignal, work: impl Future<Output = T>) -> Completion<T> {
-        let mut work = pin!(work);
-        match select(pin!(self.control.wait_for_stop(signal)), work.as_mut()).await {
-            Either::Left((reason, _)) => match self.target.interrupt().await {
-                Ok(()) => Completion::Stopped(reason, timeout(CANCEL_TIMEOUT, work).await.ok()),
-                Err(refusal) => Completion::Stopped(prefer_safe_mode(reason, refusal), None),
-            },
-            Either::Right((outcome, _)) => match self.control.stop(signal) {
-                None => Completion::Finished(outcome),
-                Some(reason) => match self.target.interrupt().await {
-                    Ok(()) => Completion::Stopped(reason, Some(outcome)),
-                    Err(refusal) => Completion::Stopped(prefer_safe_mode(reason, refusal), None),
-                },
-            },
+    async fn active<T>(
+        &self,
+        signal: &RunSignal,
+        cancel_sent: bool,
+        work: impl Future<Output = mysql_async::Result<T>>,
+    ) -> Completion<T> {
+        if cancel_sent {
+            after_kill(
+                StopReason::Cancelled,
+                timeout(CANCEL_TIMEOUT, work).await.ok(),
+            )
+        } else {
+            active(self.control, signal, work, self.target.interrupt()).await
         }
     }
 
-    async fn close_result(&mut self, result: Cursor<'_>, reason: StopReason) -> (StopReason, bool) {
-        let (reason, connected) = if result.is_empty() {
+    async fn close_result(
+        &mut self,
+        result: Cursor<'_>,
+        reason: StopReason,
+        cancel_sent: bool,
+    ) -> (StopReason, bool) {
+        let (reason, connected) = if matches!(self.control.closing(), Some(StopReason::SafeMode)) {
+            (StopReason::SafeMode, false)
+        } else if result.is_empty() {
             (reason, true)
+        } else if cancel_sent {
+            (reason, drain(result).await)
         } else {
             match self.target.interrupt().await {
                 Ok(()) => (reason, drain(result).await),
@@ -460,6 +505,40 @@ impl ConsoleState<'_> {
             },
             _ => PageError::Session(reason.close_error()),
         }
+    }
+}
+
+async fn active<T>(
+    control: &CancelControl,
+    signal: &RunSignal,
+    work: impl Future<Output = mysql_async::Result<T>>,
+    interrupt: impl Future<Output = Result<(), StopReason>>,
+) -> Completion<T> {
+    let mut work = pin!(work);
+    match select(pin!(control.wait_for_stop(signal)), work.as_mut()).await {
+        Either::Left((reason, _)) => match interrupt.await {
+            Ok(()) => after_kill(reason, timeout(CANCEL_TIMEOUT, work).await.ok()),
+            Err(refusal) => Completion::Stopped(prefer_safe_mode(reason, refusal), None),
+        },
+        Either::Right((outcome, _)) => match control.closing() {
+            Some(reason) => Completion::Stopped(reason, Some(outcome)),
+            None => Completion::Finished(outcome, false),
+        },
+    }
+}
+
+fn after_kill<T>(reason: StopReason, outcome: Option<mysql_async::Result<T>>) -> Completion<T> {
+    match outcome {
+        Some(outcome)
+            if matches!(reason, StopReason::Cancelled)
+                && !matches!(
+                    outcome.as_ref().err().and_then(server_code),
+                    Some(QUERY_INTERRUPTED)
+                ) =>
+        {
+            Completion::Finished(outcome, true)
+        }
+        outcome => Completion::Stopped(reason, outcome),
     }
 }
 
@@ -622,6 +701,59 @@ fn transaction_after(sql: &str, was_open: bool) -> bool {
 mod tests {
     use super::*;
     use crate::EngineKind;
+
+    #[test]
+    fn mysql_kill_before_dispatch_reports_the_completed_query() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let control = std::sync::Arc::new(CancelControl::new(None, crate::SafeMode::default()));
+        let run = control.new_run();
+        run.cancel();
+        let killed = std::cell::Cell::new(false);
+        let outcome = runtime.block_on(active(
+            &control,
+            &run.signal,
+            async {
+                assert!(killed.get(), "the kill must precede query dispatch");
+                mysql_async::Result::Ok(1)
+            },
+            async {
+                killed.set(true);
+                Ok(())
+            },
+        ));
+        assert!(
+            matches!(outcome, Completion::Finished(Ok(1), true)),
+            "a completed query must report its result"
+        );
+    }
+
+    #[test]
+    fn mysql_kill_reports_the_server_interruption_and_other_errors_separately() {
+        let server_error = |code| {
+            mysql_async::Error::Server(mysql_async::ServerError {
+                code,
+                state: String::new(),
+                message: String::new(),
+            })
+        };
+        assert!(matches!(
+            after_kill(
+                StopReason::Cancelled,
+                Some(Err::<(), _>(server_error(1317)))
+            ),
+            Completion::Stopped(StopReason::Cancelled, Some(Err(_)))
+        ));
+        assert!(matches!(
+            after_kill(
+                StopReason::Cancelled,
+                Some(Err::<(), _>(server_error(1064)))
+            ),
+            Completion::Finished(Err(_), true)
+        ));
+    }
 
     #[test]
     fn mysql_submit_requests_found_rows_only_for_its_connection() {
