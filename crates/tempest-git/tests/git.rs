@@ -24,6 +24,8 @@ mod merge;
 mod open;
 #[path = "git/operation.rs"]
 mod operation;
+#[path = "git/park.rs"]
+mod park;
 #[path = "git/rebase.rs"]
 mod rebase;
 #[path = "git/rebase_interactive.rs"]

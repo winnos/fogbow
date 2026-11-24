@@ -13,6 +13,7 @@ mod invoke;
 mod log;
 mod merge;
 mod operation;
+pub mod park;
 mod rebase;
 mod repo;
 mod sequence;
@@ -51,6 +52,7 @@ pub use operation::{
     Availability, OperationContext, OperationId, OperationInfo, OperationInput, OperationOutcome,
     OperationRequest, Selection, available, execute, operations,
 };
+pub use park::{ParkEntry, ParkFile, ParkFileStatus, ParkSelection, ParkStore};
 pub use rebase::{PlanAction, PlanError, PlanStep, RebasePlan};
 pub use repo::Repository;
 pub use sequence::{Sequence, SequenceOutcome, StopReason, TodoLine};
@@ -67,6 +69,7 @@ pub enum GitError {
     OutsideProject,
     TimedOut,
     Dirty,
+    Park(String),
     NoSequence,
     Locked {
         path: PathBuf,
@@ -111,6 +114,7 @@ impl fmt::Display for GitError {
                     paths.len()
                 )
             }
+            Self::Park(reason) => write!(f, "Parked changes: {reason}"),
             Self::Dirty => f.write_str("The index or worktree has changes"),
             Self::TimedOut => f.write_str("Git timed out"),
             Self::Failed { code, stderr } => write!(f, "Git failed ({code:?}): {stderr}"),
