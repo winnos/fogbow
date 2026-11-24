@@ -1,9 +1,11 @@
-use std::{env, ffi::OsStr, fs, os::unix::fs::symlink, path::Path, process::Command};
+use std::{
+    env, ffi::OsStr, fs, os::unix::fs::symlink, path::Path, process::Command, time::Instant,
+};
 
 use tempest_project::TrustStore;
 use tempest_scaffold::{Language::*, Phase, ScaffoldError, ScaffoldEvent, Template::*, start};
 
-use super::{Fixture, assert_exited, wait_for_pid};
+use super::{Fixture, TIMEOUT, assert_exited, read_pid, wait_for_pid};
 
 #[test]
 fn generates_all_template_and_language_pairs_with_exact_arguments() {
@@ -372,6 +374,42 @@ fn cancelling_generation_terminates_its_child() {
     let killer = running.killer();
     assert!(killer.kill());
     assert!(!killer.kill());
+    assert!(matches!(
+        fixture.finish(&running).1,
+        Err(ScaffoldError::Cancelled {
+            phase: Phase::Generate
+        })
+    ));
+    assert_exited(&pid_file);
+}
+
+#[test]
+fn streams_output_while_the_generator_is_still_running() {
+    let fixture = Fixture::new(SLEEPING_CHILD);
+    let running = fixture.start();
+    let deadline = Instant::now() + TIMEOUT;
+    let mut stdout = Vec::new();
+    while stdout != b"generator stdout\n" {
+        match running
+            .events()
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            Ok(ScaffoldEvent::Output {
+                stderr: false,
+                bytes,
+            }) => stdout.extend_from_slice(&bytes),
+            Ok(ScaffoldEvent::Finished(result)) => {
+                panic!("generator finished before its output arrived: {result:?}")
+            }
+            Ok(_) => {}
+            Err(error) => panic!("generator output was not streamed ({error})"),
+        }
+    }
+    let pid_file = fixture.parent.join("sleep.pid");
+    wait_for_pid(&pid_file);
+    let sleeper = read_pid(&pid_file).unwrap();
+    assert_eq!(unsafe { libc::kill(sleeper, 0) }, 0);
+    assert!(running.killer().kill());
     assert!(matches!(
         fixture.finish(&running).1,
         Err(ScaffoldError::Cancelled {
