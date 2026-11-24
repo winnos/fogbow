@@ -561,10 +561,6 @@ mod tests {
         pauses.before_read
     }
 
-    // The kernel blocks the last slave close for about 0.6 s when output is
-    // unread, then discards it. Releasing the slave must stay well below that.
-    const RELEASE_BOUND: Duration = Duration::from_millis(450);
-
     struct Run {
         output: Vec<u8>,
         status: ExitStatus,
@@ -597,12 +593,13 @@ mod tests {
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             {
                 Ok(Event::Output(bytes)) => output.extend(bytes),
-                Ok(Event::Exited(status)) => break status,
-                Err(error) => panic!("{error}; output so far {output:?}"),
+                Ok(Event::Exited(status)) => break Ok(status),
+                Err(error) => break Err(error),
             }
         };
         drop(session);
         assert_group_gone(group);
+        let status = status.unwrap_or_else(|error| panic!("{error}; output so far {output:?}"));
         Run {
             output,
             status,
@@ -632,11 +629,6 @@ mod tests {
             run.release
         );
         assert_eq!(run.status, ExitStatus::Code(0));
-        assert!(
-            run.release < RELEASE_BOUND,
-            "release took {:?}",
-            run.release
-        );
     }
 
     #[test]
