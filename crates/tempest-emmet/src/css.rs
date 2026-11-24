@@ -128,6 +128,12 @@ fn write_values(
                 &input[1..]
             }
             b'#' => {
+                if !matches!(
+                    property,
+                    "color" | "background" | "background-color" | "border" | "text-decoration"
+                ) {
+                    return Err(unknown(offset));
+                }
                 let digits = take_ascii(&input[1..], u8::is_ascii_hexdigit);
                 match digits.len() {
                     1 => {

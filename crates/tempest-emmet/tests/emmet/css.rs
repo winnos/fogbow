@@ -167,3 +167,20 @@ fn every_key_in_the_property_table_expands() {
         assert_eq!(css(key).snippet(), format!("{property}: ${{1}};"), "{key}");
     }
 }
+
+#[test]
+fn hex_values_require_a_property_that_accepts_colour() {
+    for (abbreviation, offset) in [("m#fff", 1), ("bdrs#000", 4), ("p10-#f", 4)] {
+        assert_eq!(
+            expand_as(abbreviation, Syntax::Css).unwrap_err(),
+            EmmetError {
+                kind: ErrorKind::UnknownCssAbbreviation,
+                offset,
+            }
+        );
+    }
+    assert_eq!(
+        css("bd1-#abc+td#ffcc00").text(),
+        "border: 1px #abc;\ntext-decoration: #ffcc00;"
+    );
+}

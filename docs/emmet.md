@@ -67,8 +67,9 @@ of `class` and `for` and self-closes void elements. In JSX, `div.foo` produces
 and line height, opacity, z-index, font weight and flex default to unitless.
 Explicit units include `px`, `em`, `rem`, `ex` and `%`. The shortcuts `e`, `r`,
 `x` and `p` stand for `em`, `rem`, `ex` and `%`. The value `a` expands to `auto`.
-Hex colours accept one, three or six digits, and a single digit is repeated
-three times. Use `-` between values, `+` between declarations and a trailing
+The properties `color`, `background`, `background-color`, `border` and
+`text-decoration` accept hex colours of one, three or six digits. A single
+digit is repeated three times. Use `-` between values, `+` between declarations and a trailing
 `!` for `!important`. A bare property abbreviation gives its value a tab stop.
 [CSS tables and renderer](../crates/tempest-emmet/src/css.rs)
 
