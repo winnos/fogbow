@@ -262,3 +262,56 @@ fn dropping_the_watcher_stops_callbacks() {
         }
     }
 }
+
+#[test]
+fn a_continuous_stream_is_delivered_in_repeated_coalesced_batches() {
+    struct Writer {
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let (_watcher, events) = watched(root);
+    let start = Instant::now();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer_stop = Arc::clone(&stop);
+    let path = root.join("b.txt");
+    let handle = thread::spawn(move || {
+        while !writer_stop.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(6) {
+            let _ = fs::write(&path, b"ongoing change");
+            thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let _writer = Writer {
+        stop,
+        handle: Some(handle),
+    };
+
+    let window = Duration::from_millis(3500);
+    let mut deliveries = 0;
+    while let Some(remaining) = window.checked_sub(start.elapsed()) {
+        let Ok(event) = events.recv_timeout(remaining) else {
+            break;
+        };
+        if matches!(event.unwrap(), ProjectEvent::Changes(changes)
+            if changes.iter().any(|change| change.path == Path::new("b.txt")))
+        {
+            deliveries += 1;
+        }
+    }
+    assert!(
+        (2..=8).contains(&deliveries),
+        "expected 2 to 8 batches for b.txt in 3.5 s, got {deliveries}"
+    );
+}

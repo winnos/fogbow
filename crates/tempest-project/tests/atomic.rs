@@ -40,3 +40,21 @@ fn replaces_a_destination_symlink_and_leaves_its_target_untouched() {
     assert_eq!(fs::read(&target).unwrap(), b"original");
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
 }
+
+#[test]
+fn replaces_a_dangling_destination_symlink_without_creating_its_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("missing.txt");
+    let link = directory.path().join("link.txt");
+    symlink(&target, &link).unwrap();
+
+    atomic::write(&link, b"new").unwrap();
+
+    let metadata = fs::symlink_metadata(&link).unwrap();
+    assert!(metadata.is_file());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read(&link).unwrap(), b"new");
+    assert!(fs::symlink_metadata(&target).is_err());
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+}
