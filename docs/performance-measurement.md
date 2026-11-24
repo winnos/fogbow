@@ -68,6 +68,25 @@ driver records incomplete readiness and the wire trace shows pending
 initialization or work-done progress. A missing action or result is a
 scenario failure, with the overrunning phase named in the failure line.
 
+### Diagnostic pause points
+
+Pass `--pause source-tabs --pause closed-tabs --inspect` on a large
+`perf-memory` diagnostic to sample after the documents are ready and after
+the existing close delay. `--memory-kind tree-control --pause
+closed-tabs-control` expands the same tree and waits 200 ms with no open
+documents. `--pause before-scroll --trace-seconds 30` attaches System Trace
+before the guarded scroll starts. The runner opens a point-specific gate to
+resume the app. Holds have their own 60 s watchdog and extend the scenario
+deadline by the time held.
+
+Each pause carries the app PID, its Mach RSS mark and the sample timestamp.
+The app reports RSS every 500 ms while held. The runner records the start
+and end of each tool, the nearest Mach sample and its time offset from
+the tool, and the drift from the mark. Inspect mode runs `vmmap -summary`,
+`heap -z`, and `footprint -j` in that order. Each retained summary is capped
+at 5 MB. A tool error keeps its output and makes the sample
+`NOT RUN (tool)`.
+
 `TEMPEST_MEASURE=1` enables blocks 1–8 on stderr at normal application quit.
 Unset means no measurement collection, journal polling, or diagnostic logger.
 Coarse shell/startup spans include wall and thread CPU time. For detailed tree

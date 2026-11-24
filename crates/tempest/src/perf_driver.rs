@@ -7,7 +7,8 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
     window
         .spawn(cx, async move |cx| {
             let readiness = (scene == "perf-lsp").then(|| LanguagePhase::Readiness.start());
-            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut deadline = Instant::now() + Duration::from_secs(30);
+            let diagnostics = Diagnostics::from_settings(|name| std::env::var(name).ok());
             let startup = readiness.map_or_else(|| deadline.into(), WaitBudget::Language);
             loop {
                 cx.background_executor()
@@ -214,6 +215,13 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     cx.update(|_, cx| view.update(cx, |view, cx| view.reveal_longest_line(cx)))
                         .ok();
                 }
+                if diagnostics
+                    .as_ref()
+                    .is_some_and(|diagnostics| diagnostics.wants("before-scroll"))
+                {
+                    measure_pause_point("before-scroll", diagnostics.as_ref(), &mut deadline, cx)
+                        .await;
+                }
                 cx.update(|window, cx| {
                     begin_scroll(
                         window,
@@ -281,8 +289,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
             }
             if scene == "perf-memory" {
-                let large = std::env::var("TEMPEST_PERF_MEMORY_KIND").as_deref() == Ok("large");
-                if large {
+                let kind = std::env::var("TEMPEST_PERF_MEMORY_KIND");
+                let large = kind.as_deref() == Ok("large");
+                let tree_control = diagnostics.is_some() && kind.as_deref() == Ok("tree-control");
+                if large || tree_control {
                     for path in ["tests", "tests/baselines", "tests/baselines/reference"] {
                         loop {
                             let ready = cx
@@ -302,7 +312,9 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         }
                     }
                 }
-                let paths: &[&str] = if large {
+                let paths: &[&str] = if tree_control {
+                    &[]
+                } else if large {
                     &[
                         "src/compiler/checker.ts",
                         "src/compiler/types.ts",
@@ -350,11 +362,20 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 cx.background_executor()
                     .timer(Duration::from_millis(200))
                     .await;
-                measurement::memory(if large {
-                    "source-tabs"
+                if large {
+                    measure_pause_point("source-tabs", diagnostics.as_ref(), &mut deadline, cx)
+                        .await;
+                } else if tree_control {
+                    measure_pause_point(
+                        "closed-tabs-control",
+                        diagnostics.as_ref(),
+                        &mut deadline,
+                        cx,
+                    )
+                    .await;
                 } else {
-                    "performance-tabs"
-                });
+                    measurement::memory("performance-tabs");
+                }
                 if large {
                     cx.update(|_, cx| {
                         view.update(cx, |view, cx| {
@@ -373,7 +394,8 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     if !closed {
                         fail("all source tabs closed");
                     }
-                    measurement::memory("closed-tabs");
+                    measure_pause_point("closed-tabs", diagnostics.as_ref(), &mut deadline, cx)
+                        .await;
                 }
             }
             if scene == "perf-tree" {
@@ -422,6 +444,13 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         fail("huge directory rows submission");
                     }
                 }
+                if diagnostics
+                    .as_ref()
+                    .is_some_and(|diagnostics| diagnostics.wants("before-scroll"))
+                {
+                    measure_pause_point("before-scroll", diagnostics.as_ref(), &mut deadline, cx)
+                        .await;
+                }
                 cx.update(|window, cx| begin_scroll(window, view.clone(), None, false, cx))
                     .ok();
                 cx.background_executor()
@@ -436,6 +465,229 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
         })
         .detach();
 }
+struct Diagnostics {
+    gate: std::path::PathBuf,
+    points: String,
+}
+
+impl Diagnostics {
+    fn from_settings(mut get: impl FnMut(&str) -> Option<String>) -> Option<Self> {
+        if get("TEMPEST_MEASURE").as_deref() != Some("1")
+            || get("TEMPEST_PERF_DIAGNOSTIC").as_deref() != Some("1")
+        {
+            return None;
+        }
+        let gate = get("TEMPEST_PERF_GATE").filter(|path| !path.is_empty())?;
+        Some(Self {
+            gate: gate.into(),
+            points: get("TEMPEST_PERF_PAUSE").unwrap_or_default(),
+        })
+    }
+
+    fn wants(&self, point: &str) -> bool {
+        self.points.split(',').any(|requested| requested == point)
+    }
+
+    async fn hold(
+        &self,
+        point: &str,
+        pause: DiagnosticPause,
+        deadline: &mut Instant,
+        cx: &mut gpui::AsyncWindowContext,
+    ) {
+        let mut sample = pause.started + Duration::from_millis(500);
+        loop {
+            let now = Instant::now();
+            let open =
+                std::fs::read_to_string(&self.gate).is_ok_and(|value| value.trim_end() == point);
+            match pause.release(now, open, deadline) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(message) => fail(message),
+            }
+            if now >= sample {
+                measurement::memory("diagnostic-rss-sample");
+                eprintln!(
+                    "{}",
+                    pause_line(
+                        "tempest-perf-pause-sample",
+                        point,
+                        last_rss("diagnostic-rss-sample")
+                    )
+                );
+                sample = now + Duration::from_millis(500);
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(20))
+                .await;
+        }
+    }
+}
+
+struct DiagnosticPause {
+    started: Instant,
+}
+
+impl DiagnosticPause {
+    fn release(
+        &self,
+        now: Instant,
+        gate_open: bool,
+        deadline: &mut Instant,
+    ) -> Result<bool, &'static str> {
+        let elapsed = now - self.started;
+        if elapsed >= Duration::from_secs(60) {
+            return Err("diagnostic pause expired");
+        }
+        if gate_open {
+            *deadline += elapsed;
+        }
+        Ok(gate_open)
+    }
+}
+
+fn last_rss(name: &str) -> f64 {
+    measurement::record(|m| {
+        m.memory
+            .last()
+            .filter(|mark| mark.name == name)
+            .map(|mark| mark.resident_mb)
+    })
+    .flatten()
+    .expect("diagnostic Mach RSS mark")
+}
+
+fn pause_line(prefix: &str, point: &str, rss: f64) -> String {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time")
+        .as_nanos();
+    format!(
+        "{prefix} point={point} pid={} rss_mb={rss:.6} at_ns={at}",
+        std::process::id()
+    )
+}
+
+fn mark_and_announce(
+    point: &str,
+    diagnostics: Option<&Diagnostics>,
+    mark: impl FnOnce(&str),
+    sample: impl FnOnce(&str) -> f64,
+    announce: impl FnOnce(String),
+) -> Option<DiagnosticPause> {
+    mark(point);
+    diagnostics.filter(|diagnostics| diagnostics.wants(point))?;
+    let started = Instant::now();
+    announce(pause_line("tempest-perf-pause", point, sample(point)));
+    Some(DiagnosticPause { started })
+}
+
+async fn measure_pause_point(
+    point: &str,
+    diagnostics: Option<&Diagnostics>,
+    deadline: &mut Instant,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    if let Some(pause) =
+        mark_and_announce(point, diagnostics, measurement::memory, last_rss, |line| {
+            eprintln!("{line}")
+        })
+    {
+        diagnostics
+            .expect("configured diagnostic pause")
+            .hold(point, pause, deadline, cx)
+            .await;
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+
+    fn config() -> Diagnostics {
+        Diagnostics {
+            gate: "/tmp/gate".into(),
+            points: "source-tabs".into(),
+        }
+    }
+
+    #[test]
+    fn diagnostic_pauses_are_off_unless_all_variables_are_set() {
+        let variables = [
+            ("TEMPEST_MEASURE", "1"),
+            ("TEMPEST_PERF_DIAGNOSTIC", "1"),
+            ("TEMPEST_PERF_GATE", "/tmp/gate"),
+        ];
+        for &(missing, _) in &variables {
+            assert!(
+                Diagnostics::from_settings(|name| variables
+                    .iter()
+                    .find(|&&(key, _)| name == key && key != missing)
+                    .map(|&(_, value)| value.into()))
+                .is_none()
+            );
+        }
+        assert!(
+            Diagnostics::from_settings(|name| variables
+                .iter()
+                .find(|&&(key, _)| key == name)
+                .map(|&(_, value)| value.into()))
+            .is_some()
+        );
+    }
+
+    #[test]
+    fn a_pause_comes_after_its_mark_and_announces_pid_and_rss() {
+        let events = std::cell::RefCell::new(Vec::new());
+        let pause = mark_and_announce(
+            "source-tabs",
+            Some(&config()),
+            |name| events.borrow_mut().push(format!("mark {name}")),
+            |_| 127.25,
+            |line| events.borrow_mut().push(line),
+        );
+        assert!(pause.is_some());
+        let events = events.into_inner();
+        assert_eq!(events[0], "mark source-tabs");
+        assert!(
+            events[1].starts_with(&format!(
+                "tempest-perf-pause point=source-tabs pid={} rss_mb=127.250000 at_ns=",
+                std::process::id()
+            )),
+            "{}",
+            events[1]
+        );
+    }
+
+    #[test]
+    fn a_pause_rebases_the_scenario_deadline() {
+        let start = Instant::now();
+        let mut deadline = start + Duration::from_secs(30);
+        let pause = DiagnosticPause {
+            started: start + Duration::from_secs(10),
+        };
+        let now = start + Duration::from_secs(45);
+        assert_eq!(pause.release(now, true, &mut deadline), Ok(true));
+        assert_eq!(deadline - now, Duration::from_secs(20));
+    }
+
+    #[test]
+    fn an_expired_pause_fails_the_diagnostic_run() {
+        let start = Instant::now();
+        let pause = DiagnosticPause { started: start };
+        let mut deadline = start + Duration::from_secs(30);
+        assert_eq!(
+            pause.release(start + Duration::from_secs(59), false, &mut deadline),
+            Ok(false)
+        );
+        assert_eq!(
+            pause.release(start + Duration::from_secs(60), true, &mut deadline),
+            Err("diagnostic pause expired")
+        );
+        assert_eq!(deadline, start + Duration::from_secs(30));
+    }
+}
+
 fn begin_scroll(
     window: &mut Window,
     view: Entity<Foundation>,

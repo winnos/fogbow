@@ -256,7 +256,7 @@ def watch_lines(pipe, ticks):
         ticks.put(None)
 
 
-def guarded_wait(process, log, before, window, timeout):
+def guarded_wait(process, log, before, window, timeout, pauses=None):
     ticks = queue.Queue()
     with log.with_suffix('.monitor.stderr').open('xb') as errors, \
             log.with_suffix('.monitor.jsonl').open('x') as trace:
@@ -302,6 +302,8 @@ def guarded_wait(process, log, before, window, timeout):
                         raise Interrupted('monitor')
                     return
                 window.require(0.001, log.stem)
+                if pauses:
+                    pauses.poll(process.pid)
                 if time.monotonic() >= deadline:
                     raise RuntimeError(f'{log.stem}: process exceeded {timeout:g} s')
         finally:
@@ -333,6 +335,225 @@ def run_pair(run_attempt, destination, stem, window, retry_allowed=True):
                 retry += 1
                 destination = destination.parent / f'{original}-i{retry}'
             destination.mkdir()
+
+
+PAUSE_LINE = re.compile(r'tempest-perf-pause(-sample)? point=([a-z-]+) pid=(\d+) '
+                        r'rss_mb=([0-9.]+) at_ns=(\d+)')
+TOOL_OUTPUT_LIMIT = 5_000_000
+
+
+def pair_pause_samples(pauses, record, pid):
+    for pause in pauses:
+        point = pause['point']
+        marks = [mark['resident_mb'] for mark in record['memory'] if mark['name'] == point]
+        if (pause['pid'] != pid or len(marks) != 1
+                or abs(pause['rss_mb'] - marks[0]) > 0.000001):
+            raise RuntimeError(f'{point}: pause lacks its same-process Mach RSS mark')
+        readings = [(pause['at_ns'], pause['rss_mb']), *pause['rss_samples']]
+        for tool in pause['tools']:
+            for event in ['start', 'end']:
+                at = tool[f'{event}_ns']
+                if at is not None:
+                    closest = min(readings, key=lambda sample: abs(sample[0] - at))
+                    tool[f'{event}_rss_mb'] = closest[1]
+                    tool[f'{event}_rss_at_ns'] = closest[0]
+                    tool[f'{event}_rss_drift_mb'] = closest[1] - pause['rss_mb']
+    return pauses
+
+
+class DiagnosticTool:
+    def __init__(self, name, args, destination, runtime, data=None):
+        self.name = name
+        self.destination = destination
+        self.raw = runtime / f'{name}.stdout'
+        self.data = data
+        self.start_ns = time.time_ns()
+        self.process = None
+        self.error = None
+        try:
+            with self.raw.open('wb') as output:
+                self.process = subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT,
+                                                start_new_session=True)
+        except OSError as error:
+            self.error = str(error)
+
+    def output_size(self, path):
+        return path.stat().st_size if path and path.is_file() else 0
+
+    def bounded_output(self, source, destination):
+        if source and source.is_file():
+            with source.open('rb') as raw:
+                destination.write_bytes(raw.read(TOOL_OUTPUT_LIMIT))
+
+    def started_trace(self):
+        if not self.process or self.process.poll() is not None:
+            return False
+        with self.raw.open('rb') as output:
+            return b'Starting recording' in output.read(4096)
+
+    def result(self, cutoff=False):
+        code = self.process.poll() if self.process else None
+        oversized = max(self.output_size(self.raw), self.output_size(self.data)) > TOOL_OUTPUT_LIMIT
+        if self.process and code is None:
+            if not cutoff and not oversized:
+                return None
+            try:
+                os.killpg(self.process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            self.process.wait()
+        self.bounded_output(self.raw, self.destination)
+        if self.data:
+            self.bounded_output(self.data, self.destination.with_suffix('.json'))
+        error = self.error
+        if oversized:
+            error = 'tool output exceeded 5 MB'
+        elif cutoff and code is None:
+            error = 'tool exceeded its time budget'
+        elif code not in (None, 0):
+            error = f'exit={code}'
+        elif self.data and not self.output_size(self.data):
+            error = 'no JSON output'
+        return {'name': self.name, 'start_ns': self.start_ns, 'end_ns': time.time_ns(),
+                'output': str(self.destination), 'error': error}
+
+
+class DiagnosticPauses:
+    def __init__(self, options, runtime, log):
+        self.options = options
+        self.runtime = Path(runtime)
+        self.gate = self.runtime / 'gate'
+        self.log = log
+        self.pauses = []
+        self.tool = None
+        self.trace = None
+        self.waiting = None
+        self.offset = 0
+        self.pending_lines = b''
+
+    def settings(self):
+        return {'TEMPEST_PERF_GATE': str(self.gate),
+                'TEMPEST_PERF_PAUSE': ','.join(self.options.pause)}
+
+    def release(self):
+        self.waiting['released_ns'] = time.time_ns()
+        temporary = self.gate.with_suffix('.tmp')
+        temporary.write_text(self.waiting['point'] + '\n')
+        temporary.replace(self.gate)
+        self.waiting = None
+
+    def read_messages(self, pid):
+        with self.log.with_suffix('.stderr').open('rb') as stderr:
+            stderr.seek(self.offset)
+            data = self.pending_lines + stderr.read()
+            self.offset = stderr.tell()
+        *lines, self.pending_lines = data.split(b'\n')
+        for line in lines:
+            entry = PAUSE_LINE.fullmatch(line.decode(errors='replace'))
+            if not entry:
+                continue
+            sample, point, owner, rss, at = entry.groups()
+            if point not in self.options.pause or int(owner) != pid:
+                raise RuntimeError(f'{point}: mismatched diagnostic point or process')
+            rss, at = float(rss), int(at)
+            if sample:
+                pause = next((pause for pause in reversed(self.pauses) if pause['point'] == point), None)
+                if not pause:
+                    raise RuntimeError(f'{point}: diagnostic RSS sample preceded its pause')
+                pause['rss_samples'].append((at, rss))
+                continue
+            if self.waiting is not None or any(pause['point'] == point for pause in self.pauses):
+                raise RuntimeError(f'{point}: overlapping or repeated diagnostic pause')
+            self.waiting = {'point': point, 'pid': pid, 'rss_mb': rss, 'at_ns': at,
+                            'rss_samples': [], 'tools': []}
+            self.pauses.append(self.waiting)
+            self.wait_started = time.monotonic()
+
+    def start_tool(self, pid):
+        point = self.waiting['point']
+        base = self.log.with_suffix(f'.{point}')
+        if self.options.trace_seconds and point == 'before-scroll':
+            if shutil.disk_usage('/').free < 20 * 1024 ** 3:
+                raise NotRun('tool', 'less than 20 GiB free before trace')
+            bundle = base.with_suffix(f'.{point}.trace')
+            self.trace = DiagnosticTool(
+                'xctrace', ['/usr/bin/xctrace', 'record', '--template', 'System Trace',
+                           '--attach', str(pid), '--time-limit', f'{self.options.trace_seconds}s',
+                           '--output', str(bundle)], base.with_suffix(f'.{point}.xctrace.log'),
+                self.runtime)
+            self.trace.bundle = bundle
+            self.tool = self.trace
+        elif self.options.inspect:
+            commands = [('vmmap', ['/usr/bin/vmmap', '-summary', str(pid)], None),
+                        ('heap', ['/usr/bin/heap', '-z', str(pid)], None),
+                        ('footprint', ['/usr/bin/footprint', '-j',
+                                       str(self.runtime / 'footprint.json'), str(pid)],
+                         self.runtime / 'footprint.json')]
+            name, args, json_file = commands[len(self.waiting['tools'])]
+            if json_file:
+                json_file.unlink(missing_ok=True)
+            self.tool = DiagnosticTool(name, args, base.with_suffix(f'.{point}.{name}.log'),
+                                       self.runtime, json_file)
+
+    def poll(self, pid):
+        self.read_messages(pid)
+        if self.waiting is None:
+            return
+        if self.tool is None:
+            self.start_tool(pid)
+        if self.tool is None:
+            self.release()
+            return
+        if self.tool is self.trace and self.tool.started_trace():
+            self.trace.attached_ns = time.time_ns()
+            self.trace.pause = self.waiting
+            self.tool = None
+            self.release()
+            return
+        result = self.tool.result(cutoff=time.monotonic() - self.wait_started >= 58)
+        if result is None:
+            return
+        if self.tool is self.trace and result['error'] is None:
+            result['error'] = 'trace ended before attachment was observed'
+        self.waiting['tools'].append(result)
+        self.tool = None
+        if result['error'] or len(self.waiting['tools']) == 3:
+            self.release()
+
+    def finish(self, pid, window):
+        self.read_messages(pid)
+        if self.trace is None or not hasattr(self.trace, 'pause'):
+            return
+        trace = self.trace
+        wait = min(window.remaining(), self.options.trace_seconds + 5)
+        if trace.process and trace.process.poll() is None:
+            try:
+                trace.process.wait(timeout=wait)
+            except subprocess.TimeoutExpired:
+                pass
+        result = trace.result(cutoff=True)
+        result['attached_ns'] = trace.attached_ns
+        result['bundle'] = str(trace.bundle)
+        trace.pause['tools'].append(result)
+        if result['error'] is None:
+            summary = trace.destination.with_suffix('.summary.xml')
+            export = DiagnosticTool('xctrace-export', ['/usr/bin/xctrace', 'export', '--input',
+                                    str(trace.bundle), '--toc'], summary, self.runtime)
+            if export.process:
+                try:
+                    export.process.wait(timeout=min(window.remaining(), 10))
+                except subprocess.TimeoutExpired:
+                    pass
+            trace.pause['tools'].append(export.result(cutoff=True))
+
+    def close(self):
+        for tool in (self.tool, self.trace if self.trace is not self.tool else None):
+            if tool and tool.process and tool.process.poll() is None:
+                terminate_group(tool.process)
+                result = tool.result()
+                pause = self.waiting or getattr(tool, 'pause', None)
+                if pause:
+                    pause['tools'].append(result)
 
 
 LANGUAGE_PHASE_BUDGETS = {
@@ -403,8 +624,12 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
             settings['TEMPEST_PERF_FILE'] = file
         if memory:
             settings['TEMPEST_PERF_MEMORY_KIND'] = memory
+        pauses = None
         if diagnostic:
             settings['TEMPEST_PERF_DIAGNOSTIC'] = '1'
+            if diagnostic.pause:
+                pauses = DiagnosticPauses(diagnostic, runtime, log)
+                settings.update(pauses.settings())
             if diagnostic.profile:
                 settings['TEMPEST_PROFILE'] = '1'
         context = {**identity, 'label': log.parent.name, 'attempt': log.stem,
@@ -423,10 +648,17 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
                                            start_new_session=True)
                 context['pid'] = process.pid
                 try:
-                    guarded_wait(process, log, before, window, process_limit(scenario))
+                    timeout = process_limit(scenario) + (60 * len(diagnostic.pause) if pauses else 0)
+                    guarded_wait(process, log, before, window, timeout, pauses)
+                    context['process_end_ns'] = time.time_ns()
+                    if pauses:
+                        pauses.finish(process.pid, window)
                 finally:
                     terminate_group(process)
-                    context['process_end_ns'] = time.time_ns()
+                    if pauses:
+                        pauses.close()
+                        log.with_suffix('.pauses.json').write_text(json.dumps(pauses.pauses, indent=2) + '\n')
+                    context.setdefault('process_end_ns', time.time_ns())
                     try:
                         context['postflight'] = launch_snapshot()
                     except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
@@ -450,6 +682,16 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
             value = json.loads(lines[0])
             if value['submission_errors']:
                 raise RuntimeError(f'submission failed: {value["submission_errors"]}')
+            if pauses:
+                measured = pair_pause_samples(pauses.pauses, value, process.pid)
+                if {pause['point'] for pause in measured} != set(diagnostic.pause):
+                    raise RuntimeError(f'{scenario}: requested pause point was not reached')
+                log.with_suffix('.pauses.json').write_text(json.dumps(measured, indent=2) + '\n')
+                value['diagnostic_pauses'] = measured
+                errors = [tool for pause in measured for tool in pause['tools'] if tool['error']]
+                if errors:
+                    error = errors[0]
+                    raise NotRun('tool', f'{error["name"]}: {error["error"]}; see {error["output"]}')
             refresh = value['refresh_ms']
             if refresh is None or abs(refresh - refresh_ms) > 0.1:
                 raise RuntimeError(f'{scenario}: window refresh={refresh} ms; main display requires {refresh_ms} ms')
@@ -789,8 +1031,17 @@ def arguments():
             parser.error('--memory-kind requires perf-memory')
         if len(set(options.pause)) != len(options.pause):
             parser.error('duplicate pause point')
-        if options.inspect and not options.pause:
-            parser.error('--inspect requires a pause')
+        points = {
+            ('perf-memory', 'large'): {'source-tabs', 'closed-tabs'},
+            ('perf-memory', 'tree-control'): {'closed-tabs-control'},
+            ('perf-tree', 'large'): {'before-scroll'},
+            ('perf-file', 'large'): {'before-scroll'},
+            ('perf-busy', 'large'): {'before-scroll'},
+        }
+        if not set(options.pause) <= points.get((scenario, options.memory_kind or 'large'), set()):
+            parser.error('pause point is unavailable for this workload')
+        if options.inspect and (scenario != 'perf-memory' or not options.pause):
+            parser.error('--inspect requires a memory pause')
         if options.trace_seconds and 'before-scroll' not in options.pause:
             parser.error('--trace-seconds requires --pause before-scroll')
     elif options.file or options.memory_kind or options.pause or options.inspect or options.trace_seconds or options.profile:
@@ -840,6 +1091,9 @@ def main():
             smoke.write_text(json.dumps({**identity, 'label': label, 'monitor_sha256': monitor_hash}) + '\n')
     except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
         (destination.parent / f'{label}.failed.txt').write_text(f'no table: {error}\n')
+        if options.diagnostic:
+            (destination.parent / f'{label}.diagnostic.json').write_text(
+                json.dumps({'label': label, 'status': str(error)}, indent=2) + '\n')
         raise
     print(table, end='')
     return int(missed)

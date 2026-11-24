@@ -861,5 +861,21 @@ class LanguageProcessTests(unittest.TestCase):
         self.assertIsNone(perf.language_process_overhead('', 10210))
 
 
+class PauseTests(unittest.TestCase):
+    def test_pause_samples_are_paired_with_their_mark(self):
+        mark = {'name': 'source-tabs', 'resident_mb': 110.5}
+        pause = {'point': 'source-tabs', 'pid': 42, 'rss_mb': 110.5, 'at_ns': 100,
+                 'rss_samples': [(200, 111.0), (300, 115.0)],
+                 'tools': [{'name': 'vmmap', 'start_ns': 195, 'end_ns': 290}]}
+        actual, = perf.pair_pause_samples([pause], {'memory': [mark]}, 42)
+        tool, = actual['tools']
+        self.assertEqual(tool['start_rss_drift_mb'], 0.5)
+        self.assertEqual(tool['end_rss_drift_mb'], 4.5)
+        for pid, candidate in [(7, mark), (42, {**mark, 'name': 'closed-tabs'}),
+                               (42, {**mark, 'resident_mb': 109.5})]:
+            with self.assertRaisesRegex(RuntimeError, 'same-process Mach RSS mark'):
+                perf.pair_pause_samples([pause], {'memory': [candidate]}, pid)
+
+
 if __name__ == '__main__':
     unittest.main()
