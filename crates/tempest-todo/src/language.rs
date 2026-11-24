@@ -11,6 +11,7 @@ pub(crate) enum Language {
 pub(crate) struct Code {
     pub line_comment: Option<&'static str>,
     pub block_comments: bool,
+    pub jsx: bool,
     pub quotes: &'static [u8],
     pub templates: bool,
 }
@@ -18,6 +19,7 @@ pub(crate) struct Code {
 pub(crate) const CSS: Code = Code {
     line_comment: None,
     block_comments: true,
+    jsx: false,
     quotes: b"'\"",
     templates: false,
 };
@@ -29,6 +31,7 @@ pub(crate) const JS: Code = Code {
     templates: true,
     ..SCSS
 };
+const JSX: Code = Code { jsx: true, ..JS };
 const JSONC: Code = Code {
     quotes: b"\"",
     ..SCSS
@@ -47,7 +50,8 @@ impl Language {
         }
         let extension = path.extension().and_then(|extension| extension.to_str());
         Some(match extension {
-            Some("js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts") => Self::Code(JS),
+            Some("js" | "mjs" | "cjs" | "ts" | "mts" | "cts") => Self::Code(JS),
+            Some("jsx" | "tsx") => Self::Code(JSX),
             Some("css") => Self::Code(CSS),
             Some("scss" | "less") => Self::Code(SCSS),
             Some("jsonc") => Self::Code(JSONC),

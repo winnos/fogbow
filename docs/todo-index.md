@@ -12,7 +12,7 @@ The editor UI is a later milestone. [Public exports](../crates/tempest-todo/src/
 
 | File types | Comment syntax |
 |---|---|
-| `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` | `//`, `/* … */`. Quoted strings and template text are skipped. Code inside template interpolations is scanned. |
+| `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` | `//`, `/* … */`. Quoted strings, regex literals and template text are skipped. Code inside template interpolations is scanned. |
 | `.css` | `/* … */` |
 | `.scss`, `.less` | `//`, `/* … */` |
 | `.jsonc`, `tsconfig*.json`, `jsconfig*.json` | `//`, `/* … */` |
@@ -20,8 +20,9 @@ The editor UI is a later milestone. [Public exports](../crates/tempest-todo/src/
 | `.md`, `.mdx` | `<!-- … -->` |
 | `.html`, `.vue`, `.svelte`, `.astro` | `<!-- … -->` in markup. `<script>` regions use the JavaScript rules, and `<style>` regions use CSS rules or SCSS/Less rules when `lang` says `scss` or `less`. |
 
-Plain JSON and unlisted types are skipped. The lexer can miss comments or
-report false positives around JavaScript regex literals and shell heredocs.
+Plain JSON and unlisted types are skipped. The JavaScript lexer uses the previous
+significant token to distinguish regex literals from division. Ambiguous syntax
+and shell heredocs can affect comment detection.
 [File types](../crates/tempest-todo/src/language.rs) · [Comment lexer](../crates/tempest-todo/src/lexer.rs)
 
 ## Project scans and updates

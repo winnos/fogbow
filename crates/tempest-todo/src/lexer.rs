@@ -32,26 +32,39 @@ enum Frame {
     Interpolation(usize),
 }
 
+#[derive(Clone, Copy)]
+enum Previous {
+    ExpressionPrefix,
+    Operand,
+    MemberAccess,
+    ControlHead,
+}
+
 fn code(source: &str, start: usize, dialect: Code, emit: &mut impl FnMut(Comment)) {
     let bytes = source.as_bytes();
     let mut position = start;
     let mut frames = Vec::new();
+    let mut previous = Previous::ExpressionPrefix;
+    let mut control_parens = Vec::new();
     while let Some(&byte) = bytes.get(position) {
         if matches!(frames.last(), Some(Frame::Template)) {
             match byte {
                 b'\\' => position += 2,
                 b'`' => {
                     frames.pop();
+                    previous = Previous::Operand;
                     position += 1;
                 }
                 b'$' if bytes.get(position + 1) == Some(&b'{') => {
                     frames.push(Frame::Interpolation(1));
+                    previous = Previous::ExpressionPrefix;
                     position += 2;
                 }
                 _ => position += 1,
             }
         } else if dialect.quotes.contains(&byte) {
             position = quoted_end(bytes, position, dialect.templates);
+            previous = Previous::Operand;
         } else if dialect.templates && byte == b'`' {
             frames.push(Frame::Template);
             position += 1;
@@ -71,6 +84,19 @@ fn code(source: &str, start: usize, dialect: Code, emit: &mut impl FnMut(Comment
             position = end;
         } else if dialect.block_comments && bytes[position..].starts_with(b"/*") {
             position = block(source, position, 2, "*/", Kind::CBlock, emit);
+        } else if dialect.jsx
+            && byte == b'<'
+            && let Some(end) = jsx_close_end(bytes, position)
+        {
+            position = end;
+            previous = Previous::Operand;
+        } else if dialect.templates
+            && byte == b'/'
+            && matches!(previous, Previous::ExpressionPrefix)
+            && let Some(end) = regex_end(bytes, position)
+        {
+            position = end;
+            previous = Previous::Operand;
         } else {
             if let Some(Frame::Interpolation(depth)) = frames.last_mut() {
                 match byte {
@@ -84,9 +110,96 @@ fn code(source: &str, start: usize, dialect: Code, emit: &mut impl FnMut(Comment
                     _ => {}
                 }
             }
-            position += 1;
+            if dialect.templates {
+                position = js_token(bytes, position, &mut previous, &mut control_parens);
+            } else {
+                position += 1;
+            }
         }
     }
+}
+
+// A slash can open a regex where an expression is expected. Control heads also
+// allow a regex as the next statement, unlike ordinary parenthesized expressions.
+fn js_token(
+    bytes: &[u8],
+    start: usize,
+    previous: &mut Previous,
+    control_parens: &mut Vec<bool>,
+) -> usize {
+    let byte = bytes[start];
+    if identifier_byte(byte) {
+        let end = start
+            + bytes[start..]
+                .iter()
+                .take_while(|&&byte| identifier_byte(byte))
+                .count();
+        *previous = match &bytes[start..end] {
+            _ if matches!(previous, Previous::MemberAccess) => Previous::Operand,
+            b"if" | b"for" | b"while" | b"with" | b"switch" | b"catch" => Previous::ControlHead,
+            b"return" | b"throw" | b"case" | b"delete" | b"void" | b"typeof" | b"new" | b"in"
+            | b"instanceof" | b"yield" | b"await" | b"else" | b"do" => Previous::ExpressionPrefix,
+            _ => Previous::Operand,
+        };
+        return end;
+    }
+
+    *previous = match byte {
+        b if b.is_ascii_whitespace() => *previous,
+        b'.' => Previous::MemberAccess,
+        b'(' => {
+            control_parens.push(matches!(previous, Previous::ControlHead));
+            Previous::ExpressionPrefix
+        }
+        b')' if control_parens.pop() == Some(true) => Previous::ExpressionPrefix,
+        b'+' | b'-' if bytes.get(start + 1) == Some(&byte) => return start + 2,
+        b'[' | b'{' | b',' | b';' | b':' | b'?' | b'=' | b'!' | b'+' | b'-' | b'*' | b'/'
+        | b'%' | b'&' | b'|' | b'^' | b'~' | b'<' | b'>' => Previous::ExpressionPrefix,
+        _ => Previous::Operand,
+    };
+    start + 1
+}
+
+fn identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$') || !byte.is_ascii()
+}
+
+fn jsx_close_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let tail = bytes[start..].strip_prefix(b"</")?;
+    let end = tail
+        .iter()
+        .position(|&byte| !identifier_byte(byte) && !matches!(byte, b'.' | b':' | b'-'))?;
+    let head = tail[end..].trim_ascii_start();
+    head.starts_with(b">")
+        .then_some(bytes.len() - head.len() + 1)
+}
+
+fn regex_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut position = start + 1;
+    let mut in_class = false;
+    while let Some(&byte) = bytes.get(position) {
+        match byte {
+            b'\n' | b'\r' => return None,
+            b'\\' => {
+                if matches!(bytes.get(position + 1), None | Some(b'\n' | b'\r')) {
+                    return None;
+                }
+                position += 1;
+            }
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            b'/' if !in_class => {
+                position += 1;
+                while bytes.get(position).is_some_and(u8::is_ascii_alphabetic) {
+                    position += 1;
+                }
+                return Some(position);
+            }
+            _ => {}
+        }
+        position += 1;
+    }
+    None
 }
 
 fn quoted_end(bytes: &[u8], start: usize, single_line: bool) -> usize {
