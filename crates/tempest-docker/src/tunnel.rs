@@ -1,6 +1,5 @@
 use std::ffi::{OsStr, OsString};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::Duration;
 
 use tempest_process::{ChildPid, PipedChild, SpawnStdin, spawn_clean};
@@ -113,11 +112,7 @@ impl Tunnel {
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
-        if let Some(pid) = self.kill_group() {
-            thread::spawn(move || {
-                let _ = pid.wait();
-            });
-        }
+        drop(self.kill_group());
         if let Some(read_stderr) = &self.read_stderr {
             read_stderr.abort();
         }

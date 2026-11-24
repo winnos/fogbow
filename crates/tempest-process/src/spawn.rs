@@ -2,48 +2,115 @@ use std::{
     io,
     os::{fd::OwnedFd, unix::process::ExitStatusExt},
     process::ExitStatus,
+    thread,
 };
 
 use crate::Spec;
 
+/// Selects the child's standard input for [spawn_clean].
+#[must_use]
 #[derive(Clone, Copy)]
 pub enum SpawnStdin {
+    /// Read EOF from the null device.
     Null,
+    /// Create a pipe and return its writer to the caller.
     Piped,
 }
 
+/// The child leader and the owned ends of its standard I/O pipes.
+#[must_use]
 pub struct PipedChild {
+    /// Unreaped leader of the child's process group.
     pub pid: ChildPid,
+    /// Parent's stdin writer, present for [SpawnStdin::Piped].
     pub stdin: Option<OwnedFd>,
+    /// Parent's stdout reader.
     pub stdout: OwnedFd,
+    /// Parent's stderr reader.
     pub stderr: OwnedFd,
 }
 
 /// The unreaped leader of the process group created by [spawn_clean].
+///
+/// Dropping it arranges for the leader to be reaped. Signal the group before
+/// dropping or waiting if the group needs to be terminated.
+#[must_use]
 pub struct ChildPid(libc::pid_t);
 
 impl ChildPid {
+    /// Return the child's PID, which also identifies its process group.
+    #[must_use]
     pub fn id(&self) -> u32 {
         self.0 as u32
     }
 
     /// Reap this child. Signal the group first if it needs to be terminated.
-    pub fn wait(self) -> io::Result<ExitStatus> {
+    pub fn wait(mut self) -> io::Result<ExitStatus> {
         let mut status = 0;
-        loop {
-            if unsafe { libc::waitpid(self.0, &mut status, 0) } == self.0 {
-                return Ok(ExitStatus::from_raw(status));
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
+        wait_pid(self.0, &mut status, 0)?;
+        self.0 = 0;
+        Ok(ExitStatus::from_raw(status))
+    }
+}
+
+impl Drop for ChildPid {
+    fn drop(&mut self) {
+        let pid = self.0;
+        if pid == 0 || !matches!(wait_pid(pid, &mut 0, libc::WNOHANG), Ok(0)) {
+            return;
+        }
+        if thread::Builder::new()
+            .spawn(move || {
+                let _ = wait_pid(pid, &mut 0, 0);
+            })
+            .is_err()
+        {
+            // No thread can take over the wait, so terminate and reap the leader here.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            let _ = wait_pid(pid, &mut 0, 0);
         }
     }
 }
 
+fn wait_pid(
+    pid: libc::pid_t,
+    status: &mut libc::c_int,
+    flags: libc::c_int,
+) -> io::Result<libc::pid_t> {
+    loop {
+        let result = unsafe { libc::waitpid(pid, status, flags) };
+        if result >= 0 {
+            return Ok(result);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_an_exited_child_reaps_it() {
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = ChildPid(child.id() as libc::pid_t);
+        let exited = crate::unix::observe_exit(pid.id(), 0);
+        drop(pid);
+        // The std handle also reaps the child if Drop failed to do so.
+        let wait = child.wait();
+        assert!(exited.unwrap());
+        assert!(matches!(wait, Err(error) if error.raw_os_error() == Some(libc::ECHILD)));
+    }
+}
+
 /// Start a child in its own process group with piped stdout and stderr.
-/// The caller owns the parent pipe ends and must reap the child with [ChildPid::wait].
+///
+/// On macOS with the spawn chdir action available, the child inherits only its
+/// standard I/O descriptors. The caller owns the parent pipe ends and the
+/// leader's reaping handle.
 pub fn spawn_clean(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
     #[cfg(target_os = "macos")]
     if let Some(add_chdir) = apple::add_chdir() {
