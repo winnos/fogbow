@@ -6,7 +6,9 @@ use tempest_ui::{foundation::Foundation, measurement};
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
+            let readiness = (scene == "perf-lsp").then(|| LanguagePhase::Readiness.start());
             let deadline = Instant::now() + Duration::from_secs(30);
+            let startup = readiness.map_or_else(|| deadline.into(), WaitBudget::Language);
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(2))
@@ -38,9 +40,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 if interactive {
                     break;
                 }
-                if Instant::now() >= deadline {
-                    fail("root rows / submitted root frame / handled input");
-                }
+                startup.check("root rows / submitted root frame / handled input");
             }
             measurement::memory("interactive");
             if scene == "perf-file"
@@ -100,12 +100,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         )
                     })
                     .ok();
-                    if Instant::now() >= deadline {
-                        fail("first submitted file text");
-                    }
+                    startup.check("first submitted file text");
                 }
-                if scene == "perf-lsp" {
-                    run_language(view.clone(), cx, deadline).await;
+                if let Some(readiness) = readiness {
+                    run_language(view.clone(), cx, readiness).await;
                     return;
                 }
                 if scene == "perf-completion" {
@@ -1269,13 +1267,104 @@ fn usage_ready(
         && state.range_count >= 1000
         && state.requests >= requests
 }
+#[derive(Clone, Copy, Debug)]
+enum LanguagePhase {
+    Readiness,
+    Signature,
+    Usage,
+    KeptUsage,
+    Structure,
+    WorkspaceSymbol,
+    Hover,
+}
+
+impl LanguagePhase {
+    fn spec(self) -> (&'static str, u64) {
+        match self {
+            Self::Readiness => ("readiness/adoption", 60),
+            Self::Signature => ("signature", 30),
+            Self::Usage => ("usage", 90),
+            Self::KeptUsage => ("kept-usage", 15),
+            Self::Structure => ("structure", 30),
+            Self::WorkspaceSymbol => ("workspace-symbol", 30),
+            Self::Hover => ("hover", 30),
+        }
+    }
+
+    fn begin(self, now: impl FnOnce() -> Instant) -> LanguageBudget {
+        LanguageBudget {
+            phase: self,
+            until: now() + Duration::from_secs(self.spec().1),
+        }
+    }
+
+    fn start(self) -> LanguageBudget {
+        let budget = self.begin(Instant::now);
+        budget.record("begin");
+        budget
+    }
+}
+
+#[derive(Clone, Copy)]
+struct LanguageBudget {
+    phase: LanguagePhase,
+    until: Instant,
+}
+
+impl LanguageBudget {
+    fn overrun(self, now: Instant, waiting: &str) -> Option<String> {
+        (now >= self.until).then(|| format!("phase {}: {waiting}", self.phase.spec().0))
+    }
+
+    fn record(self, event: &str) {
+        eprintln!(
+            "tempest-perf-language-phase {} {event} at_ms={:.6}",
+            self.phase.spec().0,
+            measurement::now()
+        );
+    }
+}
+
+enum WaitBudget {
+    Scenario(Instant),
+    Language(LanguageBudget),
+}
+
+impl From<Instant> for WaitBudget {
+    fn from(until: Instant) -> Self {
+        Self::Scenario(until)
+    }
+}
+
+impl From<LanguageBudget> for WaitBudget {
+    fn from(budget: LanguageBudget) -> Self {
+        Self::Language(budget)
+    }
+}
+
+impl WaitBudget {
+    fn check(&self, waiting: &str) {
+        let now = Instant::now();
+        match self {
+            Self::Scenario(until) if now >= *until => fail(waiting),
+            Self::Language(budget) => {
+                if let Some(overrun) = budget.overrun(now, waiting) {
+                    fail(&overrun);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn language_wait(
     view: &Entity<Foundation>,
     cx: &mut gpui::AsyncWindowContext,
-    deadline: Instant,
+    budget: impl Into<WaitBudget>,
     ready: impl Fn(&Foundation) -> bool,
     waiting: &str,
 ) {
+    let budget = budget.into();
     loop {
         cx.background_executor()
             .timer(Duration::from_millis(2))
@@ -1289,9 +1378,7 @@ async fn language_wait(
         {
             break;
         }
-        if Instant::now() >= deadline {
-            fail(waiting);
-        }
+        budget.check(waiting);
     }
 }
 fn language_keys(
@@ -1347,19 +1434,37 @@ fn hover_sweep(window: &mut Window, view: Entity<Foundation>, index: usize) {
 async fn run_language(
     view: Entity<Foundation>,
     cx: &mut gpui::AsyncWindowContext,
-    deadline: Instant,
+    readiness: LanguageBudget,
 ) {
     use tempest_ui::state::measurement::LanguagePhaseKind;
-    language_wait(
-        &view,
-        cx,
-        deadline,
-        // The server answers null while its project-load progress is open; the
-        // ready state precedes that progress, so settled alone is not enough.
-        |v| v.language_server_settled() && v.language_server_progress_seen(),
-        "NOT RUN: language server did not settle within the scenario limit",
-    )
-    .await;
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        let (settled, progress_seen) = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                let view = view.read(cx);
+                (
+                    view.language_server_settled(),
+                    view.language_server_progress_seen(),
+                )
+            })
+            .expect("language server readiness state");
+        // A connection can appear before the initial project progress begins.
+        let progress_end = settled && progress_seen;
+        if progress_end {
+            break;
+        }
+        if let Some(overrun) = readiness.overrun(Instant::now(), "initial server readiness") {
+            eprintln!(
+                "tempest-perf-language-readiness settled={settled} progress_seen={progress_seen} progress_end={progress_end}"
+            );
+            fail(&overrun);
+        }
+    }
+    readiness.record("end");
+    let phase = LanguagePhase::Signature.start();
     let root = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
     let text = std::fs::read_to_string(root.join("src/compiler/checker.ts"))
         .expect("pinned language fixture")
@@ -1388,9 +1493,7 @@ async fn run_language(
         {
             break;
         }
-        if Instant::now() >= deadline {
-            fail("NOT RUN: signature help action was not available within the scenario limit");
-        }
+        WaitBudget::Language(phase).check("signature help action available");
     }
     cx.update(|window, cx| {
         require_foreground(window);
@@ -1400,13 +1503,13 @@ async fn run_language(
     language_wait(
         &view,
         cx,
-        deadline,
+        phase,
         |v| {
             v.language_feature_state(0)
                 .is_some_and(|s| s.signature_showing)
                 && measurement::record(|m| m.signature_panel_visible).unwrap_or(false)
         },
-        "NOT RUN: signature server did not settle within the scenario limit",
+        "signature answer and popup paint",
     )
     .await;
     cx.update(|window, _| language_keys(window, LanguagePhaseKind::Signature, 0))
@@ -1414,7 +1517,7 @@ async fn run_language(
     language_wait(
         &view,
         cx,
-        deadline,
+        phase,
         |_| measurement::record(|m| m.language_phases[0].samples.len() >= 100).unwrap_or(false),
         "signature submitted frames",
     )
@@ -1423,6 +1526,8 @@ async fn run_language(
     if visible < 90 {
         fail("signature popup visible on fewer than 90 percent of sampled frames");
     }
+    phase.record("end");
+    let phase = LanguagePhase::Usage.start();
     let initial_paints = measurement::record(|m| m.usage_apply_ms.len()).unwrap_or(0);
     cx.update(|window, cx| {
         measurement::record(|m| m.language_phase = None);
@@ -1433,7 +1538,7 @@ async fn run_language(
     language_wait(
         &view,
         cx,
-        deadline,
+        phase,
         |v| {
             v.language_feature_state(positions[1]).is_some_and(|s| {
                 usage_ready(
@@ -1445,7 +1550,7 @@ async fn run_language(
                 )
             })
         },
-        "NOT RUN: first fixed identifier did not settle with at least 1000 ranges",
+        "1000 ranges for the first fixed identifier",
     )
     .await;
     let baseline = cx
@@ -1468,7 +1573,25 @@ async fn run_language(
             })
         })
         .ok();
-        language_wait(&view,cx,deadline,|v|v.language_feature_state(positions[1-target]).is_some_and(|s|usage_ready(&s,positions[target],baseline+key as u64+1,measurement::record(|m|m.usage_apply_ms.len()).unwrap_or(0),applied_before)),"NOT RUN: fixed identifier answer did not settle with at least 1000 ranges within the scenario limit").await;
+        language_wait(
+            &view,
+            cx,
+            phase,
+            |v| {
+                v.language_feature_state(positions[1 - target])
+                    .is_some_and(|s| {
+                        usage_ready(
+                            &s,
+                            positions[target],
+                            baseline + key as u64 + 1,
+                            measurement::record(|m| m.usage_apply_ms.len()).unwrap_or(0),
+                            applied_before,
+                        )
+                    })
+            },
+            "1000 ranges in the fixed identifier answer",
+        )
+        .await;
         cx.update(|_, cx| {
             let state = view
                 .read(cx)
@@ -1486,11 +1609,13 @@ async fn run_language(
     language_wait(
         &view,
         cx,
-        deadline,
+        phase,
         |_| measurement::record(|m| m.language_phases[1].samples.len() >= 100).unwrap_or(false),
         "usage selection submitted frames",
     )
     .await;
+    phase.record("end");
+    let phase = LanguagePhase::KeptUsage.start();
     let kept_requests = cx
         .update(|window, cx| {
             let count = view.read(cx).language_feature_state(0).unwrap().requests;
@@ -1502,7 +1627,7 @@ async fn run_language(
     language_wait(
         &view,
         cx,
-        deadline,
+        phase,
         |_| measurement::record(|m| m.language_phases[2].samples.len() >= 100).unwrap_or(false),
         "kept usage submitted frames",
     )
@@ -1514,7 +1639,9 @@ async fn run_language(
         measurement::record(|m| m.language_phase = None);
     })
     .ok();
-    run_language_symbol_pickers(&view, cx, deadline).await;
+    phase.record("end");
+    run_language_symbol_pickers(&view, cx).await;
+    let phase = LanguagePhase::Hover.start();
     let pointer_supported = cx
         .update(|window, cx| {
             view.update(cx, |v, cx| {
@@ -1527,6 +1654,7 @@ async fn run_language(
         measurement::record(|m| {
             m.hover_not_run_reason=Some("Fewer than 200 visible text glyphs; the driver cannot place a faithful 200-point sweep.".into())
         });
+        phase.record("end");
         cx.update(|_, cx| cx.quit()).ok();
         return;
     }
@@ -1544,7 +1672,7 @@ async fn run_language(
     language_wait(
         &view,
         cx,
-        deadline,
+        phase,
         |_| measurement::record(|m| m.hover_show_ms.is_some()).unwrap_or(false),
         "hover server answer and painted card",
     )
@@ -1563,7 +1691,7 @@ async fn run_language(
     language_wait(
         &view,
         cx,
-        deadline,
+        phase,
         |_| measurement::record(|m| m.hover_show_large_ms.is_some()).unwrap_or(false),
         "large hover painted card",
     )
@@ -1581,12 +1709,13 @@ async fn run_language(
     language_wait(
         &view,
         cx,
-        deadline,
+        phase,
         |_| measurement::record(|m| m.hover_sweep_complete()).unwrap_or(false),
         "200 pointer sweep submissions",
     )
     .await;
     measurement::record(|m| m.hover_sweep = false);
+    phase.record("end");
     cx.update(|_, cx| cx.quit()).ok();
 }
 fn structure_stroke(key: usize) -> &'static str {
@@ -1596,12 +1725,9 @@ fn structure_stroke(key: usize) -> &'static str {
         "backspace"
     }
 }
-async fn run_language_symbol_pickers(
-    view: &Entity<Foundation>,
-    cx: &mut gpui::AsyncWindowContext,
-    deadline: Instant,
-) {
+async fn run_language_symbol_pickers(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
     use tempest_ui::state::measurement::LanguagePhaseKind;
+    let phase = LanguagePhase::Structure.start();
     let started = measurement::now();
     cx.update(|window, cx| {
         require_foreground(window);
@@ -1611,12 +1737,12 @@ async fn run_language_symbol_pickers(
     language_wait(
         view,
         cx,
-        deadline,
+        phase,
         |v| {
             v.symbol_picker_results()
                 .is_some_and(|(count, query)| count > 0 && query.is_empty())
         },
-        "NOT RUN: file structure did not return symbols within the scenario limit",
+        "file structure symbols",
     )
     .await;
     cx.update(|window, cx| {
@@ -1631,7 +1757,7 @@ async fn run_language_symbol_pickers(
     language_wait(
         view,
         cx,
-        deadline,
+        phase,
         |v| {
             v.symbol_picker_results()
                 .is_some_and(|(_, query)| query == "c")
@@ -1649,7 +1775,7 @@ async fn run_language_symbol_pickers(
         language_wait(
             view,
             cx,
-            deadline,
+            phase,
             |_| {
                 measurement::record(|m| m.symbol_phases[0].result_samples.len() > key)
                     .unwrap_or(false)
@@ -1658,6 +1784,8 @@ async fn run_language_symbol_pickers(
         )
         .await;
     }
+    phase.record("end");
+    let phase = LanguagePhase::WorkspaceSymbol.start();
     cx.update(|window, cx| {
         measurement::record(|m| m.language_phase = None);
         window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
@@ -1671,7 +1799,7 @@ async fn run_language_symbol_pickers(
     language_wait(
         view,
         cx,
-        deadline,
+        phase,
         Foundation::picker_ready,
         "workspace symbol picker opens after structure closes",
     )
@@ -1681,12 +1809,12 @@ async fn run_language_symbol_pickers(
     language_wait(
         view,
         cx,
-        deadline,
+        phase,
         |v| {
             v.symbol_picker_results()
                 .is_some_and(|(_, query)| query == "s")
         },
-        "NOT RUN: workspace symbol seed did not settle within the scenario limit",
+        "workspace symbol seed results",
     )
     .await;
     cx.update(|window, _| language_keys(window, LanguagePhaseKind::Symbol, 0))
@@ -1694,7 +1822,7 @@ async fn run_language_symbol_pickers(
     language_wait(
         view,
         cx,
-        deadline,
+        phase,
         |v| {
             v.symbol_picker_results()
                 .is_some_and(|(_, query)| query == "s")
@@ -1712,9 +1840,46 @@ async fn run_language_symbol_pickers(
         window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
     })
     .expect("close workspace symbols");
+    phase.record("end");
 }
 #[cfg(test)]
 mod language_tests {
+    use super::{Duration, Instant, LanguagePhase};
+
+    #[test]
+    fn a_late_phase_leaves_the_next_phase_its_full_budget() {
+        let time = std::cell::Cell::new(Instant::now());
+        let usage = LanguagePhase::Usage.begin(|| time.get());
+        time.set(usage.until);
+        assert!(usage.overrun(time.get(), "requests").is_some());
+        let kept = LanguagePhase::KeptUsage.begin(|| time.get());
+        assert_eq!(kept.until - time.get(), Duration::from_secs(15));
+        assert!(kept.overrun(time.get(), "frames").is_none());
+    }
+
+    #[test]
+    fn an_overrun_names_its_phase() {
+        for (phase, name) in [
+            (LanguagePhase::Readiness, "readiness/adoption"),
+            (LanguagePhase::Signature, "signature"),
+            (LanguagePhase::Usage, "usage"),
+            (LanguagePhase::KeptUsage, "kept-usage"),
+            (LanguagePhase::Structure, "structure"),
+            (LanguagePhase::WorkspaceSymbol, "workspace-symbol"),
+            (LanguagePhase::Hover, "hover"),
+        ] {
+            let budget = phase.begin(Instant::now);
+            assert!(
+                budget
+                    .overrun(budget.until - Duration::from_nanos(1), "endpoint")
+                    .is_none()
+            );
+            assert_eq!(
+                budget.overrun(budget.until, "endpoint").unwrap(),
+                format!("phase {name}: endpoint")
+            );
+        }
+    }
     #[test]
     fn every_gated_structure_key_leaves_a_nonempty_changed_query() {
         let mut query = String::from("c");

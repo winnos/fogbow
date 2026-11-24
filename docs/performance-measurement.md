@@ -50,6 +50,24 @@ fixture setup and environment checks. Optional `--file`, `--memory-kind` and
 contains the raw read record and binary identity. Formal labels are reserved
 for comparator runs.
 
+### Language scenario budgets
+
+`perf-lsp` starts a fresh budget for each phase. Readiness and file adoption
+have 60 s, signature 30 s, usage 90 s, kept usage 15 s, file structure 30 s,
+workspace symbols 30 s, and hover 30 s. The earlier 30 s shared deadline
+expired after about 48 fully answered usage strokes at load1 41.56. The
+usage phase alone includes 100 editor request delays, so it receives the
+largest budget. The runner allows the 285 s phase total plus 15 s for process
+startup, shutdown and reporting. Each attempt records the measured overhead
+using the readiness-start and last-phase endpoints. These are harness
+deadlines. The sample counts, submission endpoints and approved limits stay
+as before.
+
+A readiness timeout produces `NOT RUN (server readiness)` only when the
+driver records incomplete readiness and the wire trace shows pending
+initialization or work-done progress. A missing action or result is a
+scenario failure, with the overrunning phase named in the failure line.
+
 `TEMPEST_MEASURE=1` enables blocks 1–8 on stderr at normal application quit.
 Unset means no measurement collection, journal polling, or diagnostic logger.
 Coarse shell/startup spans include wall and thread CPU time. For detailed tree

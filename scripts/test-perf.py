@@ -823,5 +823,43 @@ class GuardTests(unittest.TestCase):
             self.assertEqual(record['scenario'], 'perf-tree')
 
 
+class LanguageProcessTests(unittest.TestCase):
+    def test_perf_lsp_process_limit_covers_its_phase_budgets_and_overhead(self):
+        import re
+
+        driver = (perf.ROOT / 'crates/tempest/src/perf_driver.rs').read_text()
+        phases = dict((name, int(seconds)) for name, seconds in re.findall(
+            r'Self::\w+ => \("([a-z/-]+)", (\d+)\)', driver))
+        self.assertEqual(len(phases), 7)
+        self.assertEqual(phases, perf.LANGUAGE_PHASE_BUDGETS)
+        self.assertEqual(perf.process_limit('perf-lsp'), sum(phases.values()) + 15)
+
+    def test_readiness_requires_driver_and_trace_evidence(self):
+        import json
+        import tempfile
+
+        marker = 'tempest-perf-language-readiness settled=false progress_seen=true progress_end=false\n'
+        with tempfile.TemporaryDirectory() as root:
+            trace = Path(root) / 'wire.jsonl'
+
+            def write(*kinds):
+                rows = [{'direction': 'Received', 'message': {'method': '$/progress',
+                         'params': {'token': 1, 'value': {'kind': kind}}}} for kind in kinds]
+                trace.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+
+            write('begin')
+            self.assertTrue(perf.language_readiness_delayed(marker, trace))
+            self.assertFalse(perf.language_readiness_delayed('NOT RUN: symbols missing', trace))
+            self.assertFalse(perf.language_readiness_delayed(marker + 'panicked at ...', trace))
+            write('begin', 'end')
+            self.assertFalse(perf.language_readiness_delayed(marker, trace))
+
+    def test_language_process_overhead_excludes_the_phase_span(self):
+        stderr = ('tempest-perf-language-phase readiness/adoption begin at_ms=200.000000\n'
+                  'tempest-perf-language-phase hover end at_ms=10000.000000\n')
+        self.assertEqual(perf.language_process_overhead(stderr, 10210), 410)
+        self.assertIsNone(perf.language_process_overhead('', 10210))
+
+
 if __name__ == '__main__':
     unittest.main()

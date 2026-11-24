@@ -335,6 +335,62 @@ def run_pair(run_attempt, destination, stem, window, retry_allowed=True):
             destination.mkdir()
 
 
+LANGUAGE_PHASE_BUDGETS = {
+    'readiness/adoption': 60, 'signature': 30, 'usage': 90, 'kept-usage': 15,
+    'structure': 30, 'workspace-symbol': 30, 'hover': 30,
+}
+LANGUAGE_PROCESS_OVERHEAD = 15
+
+
+def process_limit(scenario):
+    if scenario == 'perf-lsp':
+        return sum(LANGUAGE_PHASE_BUDGETS.values()) + LANGUAGE_PROCESS_OVERHEAD
+    return 180 if scenario == 'perf-completion' else 45
+
+
+def language_readiness_delayed(stderr, trace):
+    state = re.search(r'^tempest-perf-language-readiness settled=(true|false) '
+                      r'progress_seen=(true|false) progress_end=(true|false)$', stderr, re.M)
+    if (state is None or state[3] != 'false'
+            or 'panicked at' in stderr or 'tempest-lsp-failed:' in stderr
+            or not trace.is_file()):
+        return False
+    pending_initialize = set()
+    active_progress = set()
+    try:
+        with trace.open() as wire:
+            for line in wire:
+                entry = json.loads(line)
+                message = entry.get('message', {})
+                method = message.get('method')
+                if entry.get('direction') == 'Sent' and method == 'initialize':
+                    pending_initialize.add(message['id'])
+                if entry.get('direction') != 'Received':
+                    continue
+                if method is None and 'id' in message:
+                    pending_initialize.discard(message['id'])
+                if method == '$/progress':
+                    params = message['params']
+                    token = params['token']
+                    kind = params['value']['kind']
+                    if kind == 'begin':
+                        active_progress.add(token)
+                    elif kind == 'end':
+                        active_progress.discard(token)
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+    return bool(active_progress or (state[1] == 'false' and pending_initialize))
+
+
+def language_process_overhead(stderr, process_ms):
+    start = re.search(r'^tempest-perf-language-phase readiness/adoption begin at_ms=([0-9.]+)$',
+                      stderr, re.M)
+    end = re.search(r'^tempest-perf-language-phase hover end at_ms=([0-9.]+)$', stderr, re.M)
+    if start and end:
+        return float(start[1]) + max(0, process_ms - float(end[1]))
+    return None
+
+
 def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=None,
         *, window=None, fresh_since=None, diagnostic=None):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
@@ -367,7 +423,7 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
                                            start_new_session=True)
                 context['pid'] = process.pid
                 try:
-                    guarded_wait(process, log, before, window, 180 if scenario == 'perf-completion' else 45)
+                    guarded_wait(process, log, before, window, process_limit(scenario))
                 finally:
                     terminate_group(process)
                     context['process_end_ns'] = time.time_ns()
@@ -377,6 +433,12 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
                         context['postflight_error'] = str(error)
                     stderr = err_path.read_text(errors='replace')
                     log.write_text(out_path.read_text(errors='replace') + stderr)
+            if scenario == 'perf-lsp':
+                context['language_process_overhead_ms'] = language_process_overhead(
+                    stderr, (context['process_end_ns'] - context['process_start_ns']) / 1e6)
+                if process.returncode == 1 and language_readiness_delayed(
+                        stderr, log.with_suffix('.lsp.jsonl')):
+                    raise NotRun('server readiness', f'phase readiness/adoption: see {log}')
             if process.returncode or 'panicked at' in stderr or 'tempest-perf-failed' in stderr:
                 raise RuntimeError(f'{scenario}: exit={process.returncode}\n{stderr}')
             if 'postflight_error' in context:
