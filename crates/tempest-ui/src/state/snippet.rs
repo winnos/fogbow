@@ -200,7 +200,12 @@ fn expand(nodes: &[Node], roots: &[usize]) -> Option<Snippet> {
     while let Some(task) = pending.pop() {
         match task {
             Task::Visit(id, record) => match &nodes[id] {
-                Node::Text(value) => text.push_str(value),
+                Node::Text(value) => {
+                    if value.len() > INPUT_LIMIT - text.len() {
+                        return None;
+                    }
+                    text.push_str(value);
+                }
                 Node::Variable(children) => {
                     pending.extend(children.iter().rev().map(|id| Task::Visit(*id, record)))
                 }
@@ -255,6 +260,24 @@ pub fn parse(input: &str) -> Snippet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn amplified_defaults_over_the_output_limit_are_literal_text() {
+        let input = (1..20)
+            .map(|i| format!("${{{i}:${}${}}}", i + 1, i + 1))
+            .collect::<String>()
+            + "${20:x}";
+        let result = parse(&input);
+        assert_eq!(result.text.len(), input.len(), "the whole input stays literal");
+        assert_eq!(
+            result,
+            Snippet {
+                text: input,
+                stops: vec![]
+            }
+        );
+        let input = format!("${{1:{}}}$1", "ế".repeat(INPUT_LIMIT / 6));
+        assert_eq!(parse(&input).text.len(), INPUT_LIMIT - INPUT_LIMIT % 6);
+    }
     #[test]
     fn tab_stops_and_placeholders_are_parsed() {
         let result = parse("f(${2:arg}, $1, ${3})$0");
