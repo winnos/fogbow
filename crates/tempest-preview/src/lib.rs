@@ -1,6 +1,8 @@
 //! Local project preview server for Tempest.
 
+mod mime;
 mod port;
+mod route;
 
 pub use port::{PORT_WINDOW, preferred_port};
 
