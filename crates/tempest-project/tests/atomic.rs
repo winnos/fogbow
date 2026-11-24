@@ -21,15 +21,22 @@ fn replaces_content_and_preserves_permissions() {
 }
 
 #[test]
-fn writes_to_a_symlink_target_and_preserves_the_link() {
+fn replaces_a_destination_symlink_and_leaves_its_target_untouched() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("target.txt");
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("target.txt");
     let link = directory.path().join("link.txt");
-    fs::write(&path, b"original").unwrap();
-    symlink(&path, &link).unwrap();
+    fs::write(&target, b"original").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+    symlink(&target, &link).unwrap();
 
     atomic::write(&link, b"new").unwrap();
 
-    assert_eq!(fs::read_link(&link).unwrap(), path);
-    assert_eq!(fs::read(&path).unwrap(), b"new");
+    assert!(!link.is_symlink());
+    assert_eq!(fs::read(&link).unwrap(), b"new");
+    let metadata = fs::symlink_metadata(&link).unwrap();
+    assert!(metadata.is_file());
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read(&target).unwrap(), b"original");
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
 }
