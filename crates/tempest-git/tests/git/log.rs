@@ -1,0 +1,218 @@
+use std::fs;
+
+use tempest_git::{EdgeKind, GitError, LogPage, LogQuery, LogRefs};
+
+use crate::support::Fixture;
+
+fn commit(fixture: &Fixture, file: &str, content: &str, time: i64) {
+    fs::write(fixture.root.join(file), content).unwrap();
+    fixture.commit_at(content, 1_700_000_000 + time);
+}
+
+fn page(fixture: &Fixture, refs: LogRefs, limit: usize) -> LogPage {
+    fixture
+        .open(&fixture.root)
+        .log(&LogQuery { refs, limit })
+        .unwrap()
+}
+
+fn subjects(page: &LogPage) -> Vec<&str> {
+    page.rows
+        .iter()
+        .map(|row| row.commit.subject.as_str())
+        .collect()
+}
+
+fn fork(fixture: &Fixture, octopus: bool) {
+    commit(fixture, "base", "root", 1);
+    fixture.git(&["switch", "-c", "side"]);
+    commit(fixture, "side", "side change", 2);
+    fixture.git(&["switch", "main"]);
+    if octopus {
+        fixture.git(&["switch", "-c", "extra"]);
+        commit(fixture, "extra", "extra change", 3);
+        fixture.git(&["switch", "main"]);
+    }
+    commit(fixture, "main", "main change", 4);
+    if octopus {
+        fixture.git(&["merge", "--no-ff", "-m", "merge", "side", "extra"]);
+    } else {
+        fixture.git(&["merge", "--no-ff", "-m", "merge", "side"]);
+    }
+}
+
+#[test]
+fn linear_history_and_head_decoration() {
+    let f = Fixture::new();
+    commit(&f, "file", "first", 1);
+    commit(&f, "file", "second", 2);
+    let page = page(&f, LogRefs::Head, 100);
+    assert_eq!(subjects(&page), ["second", "first"]);
+    assert!(page.cursor.is_none());
+    assert!(page.rows.iter().all(|row| row.lane == 0 && row.width == 1));
+    let tip = &page.rows[0].commit;
+    assert_eq!(tip.parents, [page.rows[1].commit.oid.clone()]);
+    assert_eq!(tip.author_name, "Tempest Test");
+    assert_eq!(tip.author_email, "tempest@example.invalid");
+    assert_eq!(tip.author_time, 1_700_000_002);
+    assert_eq!(tip.refs, ["HEAD", "refs/heads/main"]);
+}
+
+#[test]
+fn fork_and_merge_keep_the_main_and_side_lanes() {
+    let f = Fixture::new();
+    fork(&f, false);
+    let page = page(&f, LogRefs::Head, 10);
+    assert_eq!(
+        subjects(&page),
+        ["merge", "side change", "main change", "root"]
+    );
+    assert_eq!(
+        page.rows.iter().map(|row| row.lane).collect::<Vec<_>>(),
+        [0, 1, 0, 0]
+    );
+    assert_eq!(page.rows[0].edges[1].kind, EdgeKind::MergeParent);
+    assert_eq!(
+        (page.rows[0].edges[1].from, page.rows[0].edges[1].to),
+        (0, 1)
+    );
+}
+
+#[test]
+fn octopus_merge_has_an_edge_to_each_extra_parent() {
+    let f = Fixture::new();
+    fork(&f, true);
+    let page = page(&f, LogRefs::Head, 10);
+    let row = &page.rows[0];
+    assert_eq!(row.commit.parents.len(), 3);
+    assert_eq!(row.width, 3);
+    assert_eq!(
+        row.edges
+            .iter()
+            .filter(|edge| edge.kind == EdgeKind::MergeParent)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn all_includes_other_roots_and_annotated_tags_but_excludes_stashes_and_blob_tags() {
+    let f = Fixture::new();
+    commit(&f, "file", "first root", 1);
+    f.git(&["tag", "-a", "release", "-m", "release"]);
+    f.git(&["tag", "blob", "HEAD:file"]);
+    fs::write(f.root.join("file"), "stashed").unwrap();
+    f.git(&["stash", "push", "-m", "hidden"]);
+    f.git(&["switch", "--orphan", "unrelated"]);
+    commit(&f, "other", "second root", 2);
+    let page = page(&f, LogRefs::All, 10);
+    assert_eq!(subjects(&page), ["second root", "first root"]);
+    assert!(page.rows.iter().all(|row| row.commit.parents.is_empty()));
+    assert!(
+        page.rows[1]
+            .commit
+            .refs
+            .contains(&"refs/tags/release".into())
+    );
+    assert!(
+        page.rows
+            .iter()
+            .all(|row| row.commit.refs.iter().all(|name| name != "refs/stash"))
+    );
+}
+
+#[test]
+fn small_pages_equal_one_big_page_across_a_merge() {
+    let f = Fixture::new();
+    fork(&f, true);
+    let expected = page(&f, LogRefs::Head, 100).rows;
+    let repo = f.open(&f.root);
+    let mut current = repo
+        .log(&LogQuery {
+            refs: LogRefs::Head,
+            limit: 2,
+        })
+        .unwrap();
+    let mut rows = current.rows;
+    while let Some(cursor) = current.cursor {
+        current = repo.log_more(&cursor, 2).unwrap();
+        rows.extend(current.rows);
+    }
+    assert_eq!(rows, expected);
+}
+
+#[test]
+fn moving_the_start_branch_does_not_move_the_cursor() {
+    let f = Fixture::new();
+    commit(&f, "file", "first", 1);
+    commit(&f, "file", "second", 2);
+    let repo = f.open(&f.root);
+    let first = repo
+        .log(&LogQuery {
+            refs: LogRefs::Head,
+            limit: 1,
+        })
+        .unwrap();
+    let cursor = first.cursor.unwrap();
+    let expected = repo.log_more(&cursor, 1).unwrap();
+    commit(&f, "file", "third", 3);
+    assert_eq!(repo.log_more(&cursor, 1).unwrap(), expected);
+}
+
+#[test]
+fn unborn_and_detached_heads() {
+    let f = Fixture::new();
+    let unborn = page(&f, LogRefs::Head, 10);
+    assert!(unborn.rows.is_empty());
+    assert!(unborn.cursor.is_none());
+    commit(&f, "file", "first", 1);
+    f.git(&["switch", "--detach"]);
+    let detached = page(&f, LogRefs::Head, 10);
+    assert_eq!(subjects(&detached), ["first"]);
+    assert!(detached.rows[0].commit.refs.contains(&"HEAD".into()));
+}
+
+#[test]
+fn explicit_ref_queries_peel_tags_and_reject_invalid_names() {
+    let f = Fixture::new();
+    commit(&f, "file", "first", 1);
+    f.git(&["tag", "-a", "point", "-m", "point"]);
+    commit(&f, "file", "second", 2);
+    assert_eq!(
+        subjects(&page(&f, LogRefs::Refs(vec!["point".into()]), 10)),
+        ["first"]
+    );
+    for name in ["-x", "no-such-ref"] {
+        assert!(matches!(
+            f.open(&f.root).log(&LogQuery {
+                refs: LogRefs::Refs(vec![name.into()]),
+                limit: 10
+            }),
+            Err(GitError::Failed { .. })
+        ));
+    }
+}
+
+#[test]
+fn repository_signature_config_is_disabled_and_author_names_are_lossy() {
+    let f = Fixture::new();
+    commit(&f, "file", "first", 1);
+    let tree = f.git(&["rev-parse", "HEAD^{tree}"]);
+    let mut raw = b"tree ".to_vec();
+    raw.extend(tree);
+    raw.extend(b"author Broken \x81 <author@example.invalid> 1700000001 +0000\ncommitter Tempest Test <tempest@example.invalid> 1700000001 +0000\nencoding UTF-8\ngpgsig -----BEGIN PGP SIGNATURE-----\n test signature\n -----END PGP SIGNATURE-----\n\nsigned commit\n");
+    fs::write(f.root.join(".git/raw-commit"), raw).unwrap();
+    let oid = f.git(&["hash-object", "-w", "-t", "commit", ".git/raw-commit"]);
+    f.git(&[
+        "update-ref",
+        "refs/heads/main",
+        std::str::from_utf8(&oid).unwrap().trim(),
+    ]);
+    f.hook("gpg-probe", "printf invoked > .git/gpg-ran; exit 1");
+    f.git(&["config", "gpg.program", ".git/hooks/gpg-probe"]);
+    f.git(&["config", "log.showSignature", "true"]);
+    let result = page(&f, LogRefs::Head, 10);
+    assert_eq!(subjects(&result), ["signed commit"]);
+    assert_eq!(result.rows[0].commit.author_name, "Broken �");
+    assert!(!f.root.join(".git/gpg-ran").exists());
+}
