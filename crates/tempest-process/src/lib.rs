@@ -15,6 +15,8 @@ pub use collect::{Collected, Limits, Termination, collect};
 pub use path::{find_executable, find_executable_in};
 #[cfg(unix)]
 pub use stream::{Event, ExitStatus, Killer, Running, spawn};
+#[cfg(unix)]
+pub use unix::close_inherited_fds_on_exec;
 
 /// Program, arguments and changes to the inherited environment.
 pub struct Spec {
