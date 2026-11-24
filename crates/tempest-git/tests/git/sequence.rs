@@ -150,3 +150,144 @@ fn reports_an_am_session() {
     let repo = fixture.open(&fixture.root);
     assert_eq!(repo.sequence().unwrap(), Sequence::Am);
 }
+
+#[test]
+fn continue_refuses_while_paths_are_unmerged() {
+    use tempest_git::{GitError, MergeMode, SequenceOutcome};
+
+    let fixture = diverged();
+    let repo = fixture.open(&fixture.root);
+    assert!(matches!(
+        repo.merge("other", MergeMode::Default, None),
+        SequenceOutcome::Stopped(_)
+    ));
+    let before = fixture.git(&["status", "--porcelain=v2"]);
+    assert!(matches!(
+        repo.sequence_continue(None),
+        SequenceOutcome::Failed(GitError::UnresolvedConflicts { paths })
+            if paths == [PathBuf::from("f")]
+    ));
+    assert_eq!(fixture.git(&["status", "--porcelain=v2"]), before);
+}
+
+#[test]
+fn continue_completes_a_resolved_merge() {
+    use tempest_git::{MergeMode, SequenceOutcome};
+
+    let fixture = diverged();
+    fixture.git(&["config", "core.editor", "false"]);
+    let repo = fixture.open(&fixture.root);
+    assert!(matches!(
+        repo.merge("other", MergeMode::Default, None),
+        SequenceOutcome::Stopped(_)
+    ));
+    fs::write(fixture.root.join("f"), "resolved\n").unwrap();
+    fixture.git(&["add", "f"]);
+    assert!(matches!(
+        repo.sequence_continue(None),
+        SequenceOutcome::Completed { .. }
+    ));
+    assert_eq!(repo.sequence().unwrap(), Sequence::None);
+    assert_eq!(
+        fixture.git(&["rev-parse", "HEAD^2"]),
+        fixture.git(&["rev-parse", "other"])
+    );
+    assert_eq!(fixture.git(&["show", "HEAD:f"]), b"resolved\n");
+}
+
+#[test]
+fn abort_restores_head_index_and_worktree_after_a_conflicted_merge() {
+    use tempest_git::{GitError, MergeMode, SequenceOutcome};
+
+    let fixture = diverged();
+    let repo = fixture.open(&fixture.root);
+    fs::write(fixture.root.join("untracked"), "untouched\n").unwrap();
+    let status = fixture.git(&["status", "--porcelain=v2"]);
+    let head = fixture.git(&["rev-parse", "HEAD"]);
+    let bytes = fs::read(fixture.root.join("f")).unwrap();
+    assert!(matches!(
+        repo.merge("other", MergeMode::Default, None),
+        SequenceOutcome::Stopped(_)
+    ));
+    assert!(matches!(
+        repo.sequence_skip(None),
+        SequenceOutcome::Failed(GitError::NoSequence)
+    ));
+    repo.sequence_abort().unwrap();
+    assert_eq!(repo.sequence().unwrap(), Sequence::None);
+    assert_eq!(fixture.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fixture.git(&["status", "--porcelain=v2"]), status);
+    assert_eq!(fs::read(fixture.root.join("f")).unwrap(), bytes);
+    assert_eq!(
+        fs::read(fixture.root.join("untracked")).unwrap(),
+        b"untouched\n"
+    );
+}
+
+#[test]
+fn reports_no_sequence_when_nothing_is_in_progress() {
+    use tempest_git::{GitError, SequenceOutcome};
+
+    let fixture = Fixture::new();
+    let repo = fixture.open(&fixture.root);
+    assert!(matches!(
+        repo.sequence_continue(None),
+        SequenceOutcome::Failed(GitError::NoSequence)
+    ));
+    assert!(matches!(repo.sequence_abort(), Err(GitError::NoSequence)));
+    assert!(matches!(
+        repo.sequence_skip(None),
+        SequenceOutcome::Failed(GitError::NoSequence)
+    ));
+}
+
+#[test]
+fn continue_uses_the_pinned_comment_character() {
+    use tempest_git::SequenceOutcome;
+
+    let fixture = diverged();
+    fixture.git(&["reset", "--hard", "HEAD~1"]);
+    fs::write(fixture.root.join("keep"), "keep\n").unwrap();
+    fixture.commit_all("first message");
+    fs::write(fixture.root.join("f"), "ours\n").unwrap();
+    fixture.commit_all("second message");
+    fixture.git(&["config", "core.commentChar", ";"]);
+    fixture.hook(
+        "squash-editor",
+        "sed '2s/^pick /squash /' \"$1\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"",
+    );
+    let initial = fixture.git_output(&[
+        "-c",
+        "sequence.editor=.git/hooks/squash-editor",
+        "-c",
+        "core.commentChar=#",
+        "rebase",
+        "-i",
+        "other",
+    ]);
+    assert_eq!(
+        initial.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&initial.stderr)
+    );
+    let repo = fixture.open(&fixture.root);
+    assert!(matches!(
+        repo.sequence().unwrap(),
+        Sequence::Rebase {
+            reason: StopReason::Conflict { .. },
+            ..
+        }
+    ));
+    fs::write(fixture.root.join("f"), "resolved\n").unwrap();
+    fixture.git(&["add", "f"]);
+    let result = repo.sequence_continue(None);
+    assert!(
+        matches!(result, SequenceOutcome::Completed { .. }),
+        "{result:?}"
+    );
+    assert_eq!(
+        fixture.git(&["log", "-1", "--format=%B"]),
+        b"first message\n\nsecond message\n\n"
+    );
+}

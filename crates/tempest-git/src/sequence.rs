@@ -1,7 +1,8 @@
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use tempest_process::ProcessError;
@@ -197,8 +198,8 @@ impl Repository {
     pub(crate) fn run_sequence(
         &self,
         args: &[&str],
-        timeout: Option<std::time::Duration>,
-        extra: &[(&str, &std::ffi::OsStr)],
+        timeout: Option<Duration>,
+        extra: &[(&str, &OsStr)],
     ) -> SequenceOutcome {
         self.run_sequence_inner(args, timeout, extra)
             .unwrap_or_else(SequenceOutcome::Failed)
@@ -207,22 +208,10 @@ impl Repository {
     fn run_sequence_inner(
         &self,
         args: &[&str],
-        timeout: Option<std::time::Duration>,
-        extra: &[(&str, &std::ffi::OsStr)],
+        timeout: Option<Duration>,
+        extra: &[(&str, &OsStr)],
     ) -> Result<SequenceOutcome, GitError> {
-        let args = SEQUENCE_CONFIG
-            .iter()
-            .chain(args)
-            .map(OsString::from)
-            .collect::<Vec<_>>();
-        let env = [("GIT_EDITOR", std::ffi::OsStr::new("true"))]
-            .into_iter()
-            .chain(extra.iter().copied())
-            .collect::<Vec<_>>();
-        match self
-            .git
-            .invoke_with_env(&args, &[], Mode::Write, timeout, &env)
-        {
+        match self.invoke_sequence(args, timeout, extra) {
             Ok(_) => {
                 let head = self
                     .resolve_commit("HEAD")?
@@ -234,6 +223,76 @@ impl Repository {
                 sequence => Ok(SequenceOutcome::Stopped(sequence)),
             },
             Err(error) => Err(error),
+        }
+    }
+    fn invoke_sequence(
+        &self,
+        args: &[&str],
+        timeout: Option<Duration>,
+        extra: &[(&str, &OsStr)],
+    ) -> Result<Vec<u8>, GitError> {
+        let args = SEQUENCE_CONFIG
+            .iter()
+            .chain(args)
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        let env = [("GIT_EDITOR", OsStr::new("true"))]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .collect::<Vec<_>>();
+        self.git
+            .invoke_with_env(&args, &[], Mode::Write, timeout, &env)
+    }
+
+    pub(crate) fn require_no_sequence(&self) -> Result<(), GitError> {
+        match self.sequence()? {
+            Sequence::None => Ok(()),
+            _ => Err(GitError::SequenceInProgress),
+        }
+    }
+
+    pub fn sequence_continue(&self, timeout: Option<Duration>) -> SequenceOutcome {
+        let prepare = || {
+            let sequence = self.sequence()?;
+            let verb = sequence.verb()?;
+            let paths = conflict_paths(self.status_for(None)?);
+            if !paths.is_empty() {
+                return Err(GitError::UnresolvedConflicts { paths });
+            }
+            Ok(match verb {
+                "merge" => ["commit", "--no-edit"],
+                _ => [verb, "--continue"],
+            })
+        };
+        match prepare() {
+            Ok(args) => self.run_sequence(&args, timeout, &[]),
+            Err(error) => SequenceOutcome::Failed(error),
+        }
+    }
+
+    pub fn sequence_abort(&self) -> Result<(), GitError> {
+        let verb = self.sequence()?.verb()?;
+        self.invoke_sequence(&[verb, "--abort"], None, &[])?;
+        Ok(())
+    }
+
+    pub fn sequence_skip(&self, timeout: Option<Duration>) -> SequenceOutcome {
+        match self.sequence().and_then(|sequence| sequence.verb()) {
+            Ok("merge") => SequenceOutcome::Failed(GitError::NoSequence),
+            Ok(verb) => self.run_sequence(&[verb, "--skip"], timeout, &[]),
+            Err(error) => SequenceOutcome::Failed(error),
+        }
+    }
+}
+
+impl Sequence {
+    fn verb(&self) -> Result<&'static str, GitError> {
+        match self {
+            Self::Merge { .. } => Ok("merge"),
+            Self::CherryPick { .. } => Ok("cherry-pick"),
+            Self::Revert { .. } => Ok("revert"),
+            Self::Rebase { .. } => Ok("rebase"),
+            Self::None | Self::Am => Err(GitError::NoSequence),
         }
     }
 }

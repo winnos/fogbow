@@ -64,6 +64,11 @@ pub enum GitError {
     OutsideProject,
     TimedOut,
     Dirty,
+    NoSequence,
+    SequenceInProgress,
+    UnresolvedConflicts {
+        paths: Vec<PathBuf>,
+    },
     Failed {
         code: Option<i32>,
         stderr: String,
@@ -88,6 +93,15 @@ impl fmt::Display for GitError {
             Self::GitNotFound => f.write_str("Git was not found on PATH"),
             Self::UnsafeDirectory => f.write_str("Git rejected the repository's ownership"),
             Self::OutsideProject => f.write_str("The repository does not contain the project"),
+            Self::NoSequence => f.write_str("No Git sequence supports this action"),
+            Self::SequenceInProgress => f.write_str("A Git sequence is already in progress"),
+            Self::UnresolvedConflicts { paths } => {
+                write!(
+                    f,
+                    "Resolve the conflicts in {} path(s) before continuing",
+                    paths.len()
+                )
+            }
             Self::Dirty => f.write_str("The index or worktree has changes"),
             Self::TimedOut => f.write_str("Git timed out"),
             Self::Failed { code, stderr } => write!(f, "Git failed ({code:?}): {stderr}"),

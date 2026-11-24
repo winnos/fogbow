@@ -12,7 +12,10 @@ pub enum MergeMode {
 
 impl Repository {
     pub fn merge(&self, rev: &str, mode: MergeMode, timeout: Option<Duration>) -> SequenceOutcome {
-        if let Err(error) = self.require_clean(true) {
+        if let Err(error) = self
+            .require_no_sequence()
+            .and_then(|()| self.require_clean(true))
+        {
             return SequenceOutcome::Failed(error);
         }
         let flag = match mode {
