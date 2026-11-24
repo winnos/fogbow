@@ -24,7 +24,7 @@ requires no folder trust. [Storage implementation](../crates/tempest-bookmarks/s
 
 For an open document, `apply_edits` moves in-memory anchors through edits.
 Deleting an anchored row can leave its bookmark at the edit's start as
-`Approximate`. On save or close, `sync` takes the current text, refreshes the
+`Approximate`, including a deletion that starts on the preceding line. On save or close, `sync` takes the current text, refreshes the
 line and neighbour hashes, marks the anchors `Exact` and persists them.
 
 On open or reload, `reconcile` checks the stored line and the recorded

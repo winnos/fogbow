@@ -120,6 +120,7 @@ pub struct BookmarkStore {
     root: PathBuf,
     file: PathBuf,
     data: StoreData,
+    live_end_columns: HashMap<PathBuf, Vec<usize>>,
 }
 
 #[derive(Clone)]
@@ -175,7 +176,12 @@ impl BookmarkStore {
         let file = directory.join(format!("{hash:x}.json"));
         let _lock = lock(&file)?;
         let data = StoreData::load(&file, &root)?;
-        Ok(Self { root, file, data })
+        Ok(Self {
+            root,
+            file,
+            data,
+            live_end_columns: HashMap::new(),
+        })
     }
 
     pub fn add(&mut self, bookmark: NewBookmark<'_>) -> Result<BookmarkId, BookmarkError> {
@@ -184,17 +190,19 @@ impl BookmarkStore {
             Target::File => None,
             Target::Line(row) => {
                 let text = bookmark.text.ok_or(BookmarkError::LineOutOfRange)?;
-                let context = Lines::new(text)
-                    .context(row)
-                    .ok_or(BookmarkError::LineOutOfRange)?;
-                Some(StoredLine {
-                    row,
-                    state: AnchorState::Exact,
-                    context,
-                })
+                let lines = Lines::new(text);
+                let context = lines.context(row).ok_or(BookmarkError::LineOutOfRange)?;
+                Some((
+                    StoredLine {
+                        row,
+                        state: AnchorState::Exact,
+                        context,
+                    },
+                    lines,
+                ))
             }
         };
-        self.update(|data| {
+        let id = self.update(|data| {
             let existing = data
                 .bookmarks
                 .iter()
@@ -216,7 +224,7 @@ impl BookmarkStore {
             data.release_mnemonic(id, bookmark.mnemonic, bookmark.replace)?;
             let new = Bookmark {
                 id,
-                path,
+                path: path.clone(),
                 target: bookmark.target,
                 mnemonic: bookmark.mnemonic,
                 description: bookmark.description.to_owned(),
@@ -227,11 +235,15 @@ impl BookmarkStore {
             } else {
                 data.bookmarks.push(new);
             }
-            if let Some(anchor) = anchor {
-                data.lines.insert(id, anchor);
+            if let Some((anchor, _)) = &anchor {
+                data.lines.insert(id, *anchor);
             }
             Ok(id)
-        })
+        })?;
+        if let Some((_, lines)) = anchor {
+            self.remember_line_ends(path, &lines);
+        }
+        Ok(id)
     }
 
     pub fn remove(&mut self, id: BookmarkId) -> Result<(), BookmarkError> {
@@ -294,14 +306,25 @@ impl BookmarkStore {
         let Ok(path) = self.relative_path(path) else {
             return;
         };
-        for bookmark in &mut self.data.bookmarks {
-            if bookmark.path == path
-                && let Target::Line(row) = &mut bookmark.target
-            {
-                for edit in edits {
-                    track::apply(row, &mut bookmark.state, edit);
+        let mut columns = self.live_end_columns.remove(&path);
+        for edit in edits {
+            let end_column = columns
+                .as_mut()
+                .and_then(|columns| track::update_end_columns(columns, edit));
+            if end_column.is_none() {
+                columns = None;
+            }
+            for bookmark in &mut self.data.bookmarks {
+                if bookmark.path == path
+                    && let Target::Line(row) = &mut bookmark.target
+                {
+                    let context = self.data.lines[&bookmark.id].context;
+                    track::apply(row, &mut bookmark.state, end_column, context, edit);
                 }
             }
+        }
+        if let Some(columns) = columns {
+            self.live_end_columns.insert(path, columns);
         }
     }
 
@@ -327,7 +350,9 @@ impl BookmarkStore {
                 }
             }
             Ok(())
-        })
+        })?;
+        self.remember_line_ends(path, &lines);
+        Ok(())
     }
 
     /// File opened or reloaded from disk: re-anchor against `text` and persist if anything moved.
@@ -362,7 +387,19 @@ impl BookmarkStore {
             self.persist(&data)?;
         }
         self.data = data;
+        self.remember_line_ends(path, &lines);
         Ok(())
+    }
+
+    fn remember_line_ends(&mut self, path: PathBuf, lines: &Lines<'_>) {
+        if self
+            .data
+            .bookmarks
+            .iter()
+            .any(|bookmark| bookmark.path == path && matches!(bookmark.target, Target::Line(_)))
+        {
+            self.live_end_columns.insert(path, lines.end_columns());
+        }
     }
 
     fn update<T>(
@@ -372,6 +409,16 @@ impl BookmarkStore {
         let mut data = self.data.clone();
         let result = change(&mut data)?;
         self.persist(&data)?;
+        if !self.live_end_columns.is_empty() {
+            let anchored_paths: HashSet<_> = data
+                .bookmarks
+                .iter()
+                .filter(|bookmark| matches!(bookmark.target, Target::Line(_)))
+                .map(|bookmark| bookmark.path.as_path())
+                .collect();
+            self.live_end_columns
+                .retain(|path, _| anchored_paths.contains(path.as_path()));
+        }
         self.data = data;
         Ok(result)
     }

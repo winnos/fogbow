@@ -12,6 +12,19 @@ pub(crate) struct Context {
     next: Option<LineHash>,
 }
 
+impl Context {
+    pub(crate) fn matches_line(self, text: &str) -> bool {
+        self.line == line_hash(text)
+    }
+}
+
+fn line_hash(text: &str) -> LineHash {
+    let digest = Sha256::digest(text.trim().as_bytes());
+    let mut hash = [0; 16];
+    hash.copy_from_slice(&digest[..16]);
+    hash
+}
+
 pub(crate) struct Lines<'a>(Vec<(&'a str, OnceCell<LineHash>)>);
 
 impl<'a> Lines<'a> {
@@ -28,14 +41,24 @@ impl<'a> Lines<'a> {
         self.0.len() - 1
     }
 
+    pub(crate) fn end_columns(&self) -> Vec<usize> {
+        self.0
+            .iter()
+            .enumerate()
+            .map(|(row, (text, _))| {
+                // Buffer normalizes CRLF to LF.
+                if row < self.last() {
+                    text.strip_suffix('\r').unwrap_or(text).len()
+                } else {
+                    text.len()
+                }
+            })
+            .collect()
+    }
+
     fn hash(&self, line: usize) -> Option<LineHash> {
         let (text, hash) = self.0.get(line)?;
-        Some(*hash.get_or_init(|| {
-            let digest = Sha256::digest(text.trim().as_bytes());
-            let mut hash = [0; 16];
-            hash.copy_from_slice(&digest[..16]);
-            hash
-        }))
+        Some(*hash.get_or_init(|| line_hash(text)))
     }
 
     pub(crate) fn context(&self, line: usize) -> Option<Context> {

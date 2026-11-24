@@ -138,3 +138,36 @@ fn file_bookmark_ignores_edits() {
     );
     assert_eq!(store.bookmarks(), [original]);
 }
+
+#[test]
+fn backward_line_deletion_marks_the_bookmark_approximate() {
+    assert_track("a\nb", 1, 1..3, "", 0, AnchorState::Approximate);
+    assert_track("a\nbc", 1, 1..3, "", 0, AnchorState::Exact);
+
+    let project = Project::new();
+    project.open().add(line(FILE, 1, "a\nb")).unwrap();
+    let mut reopened = project.open();
+    apply(&mut reopened, "a\nb", vec![Change::new(1..3, "")]);
+    assert_eq!(reopened.bookmarks()[0].state, AnchorState::Approximate);
+
+    let project = Project::new();
+    let mut store = project.open();
+    store.add(line(FILE, 1, "a\nb")).unwrap();
+    let buffer = apply(&mut store, "a\nb", vec![Change::new(3..3, "c")]);
+    let buffer = apply(&mut store, &buffer.to_string(), vec![Change::new(1..4, "")]);
+    assert_eq!(store.bookmarks()[0].state, AnchorState::Approximate);
+
+    store.sync(Path::new(FILE), &buffer.to_string()).unwrap();
+    assert_eq!(project.open().bookmarks()[0].state, AnchorState::Exact);
+}
+
+#[test]
+fn backward_deletion_recognizes_the_entire_line_after_a_join() {
+    let project = Project::new();
+    let mut store = project.open();
+    store.add(line(FILE, 1, "a\nbc\nde")).unwrap();
+    let joined = apply(&mut store, "a\nbc\nde", vec![Change::new(3..5, "")]);
+    assert_eq!(joined.to_string(), "a\nbde");
+    apply(&mut store, &joined.to_string(), vec![Change::new(1..5, "")]);
+    assert_eq!(store.bookmarks()[0].state, AnchorState::Approximate);
+}
