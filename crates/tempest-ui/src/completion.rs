@@ -1079,19 +1079,8 @@ impl Foundation {
         anchor.x -= hang;
         let count = list.view.len();
         let rows = count.max(1).min(s.metric.completion_max_rows as usize);
-        // Only the widest candidate needs a width measurement; rows are shaped by the virtual list.
-        let widest = list
-            .view
-            .iter()
-            .map(|row| &list.payload[row.item as usize])
-            .max_by_key(|p| {
-                p.label.chars().count()
-                    + p.label_detail.as_ref().map_or(0, |v| v.chars().count())
-                    + p.detail
-                        .as_ref()
-                        .or(p.label_description.as_ref())
-                        .map_or(0, |v| v.chars().count())
-            });
+        // The candidate is cached when the ranked view is adopted.
+        let widest = list.widest.map(|item| &list.payload[item as usize]);
         let width = widest
             .map_or(s.metric.completion_width_min, |p| {
                 let label = format!(

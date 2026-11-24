@@ -1683,6 +1683,62 @@ fn the_detail_is_at_most_half_the_widest_list(cx: &mut TestAppContext) {
     h.shutdown();
 }
 #[gpui::test]
+fn unchanged_renders_reuse_the_widest_row_for_each_ranked_view(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    h.items(serde_json::json!(
+        (0..2000)
+            .map(|i| serde_json::json!({
+                "label": format!("{}{i:04}", if i < 1000 { "alpha" } else { "other" }),
+                "detail": if i == 1999 { "long detail".repeat(20) } else { String::new() }
+            }))
+            .collect::<Vec<_>>()
+    ));
+    let before = completion::WIDEST_SCANS.with(|count| count.get());
+    h.open();
+    assert_eq!(
+        completion::WIDEST_SCANS.with(|count| count.get()),
+        before + 2000
+    );
+    assert_eq!(h.list().unwrap().widest, Some(1999));
+    for _ in 0..20 {
+        h.frame();
+    }
+    assert_eq!(
+        completion::WIDEST_SCANS.with(|count| count.get()),
+        before + 2000
+    );
+    h.v.simulate_input("al");
+    h.until(|v| {
+        v.documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .as_ref()
+            .is_some_and(|list| list.query == "al" && list.view.len() == 1000)
+    });
+    assert_eq!(
+        completion::WIDEST_SCANS.with(|count| count.get()),
+        before + 3000
+    );
+    assert!(h.list().unwrap().widest.unwrap() < 1000);
+    for _ in 0..20 {
+        h.frame();
+    }
+    assert_eq!(
+        completion::WIDEST_SCANS.with(|count| count.get()),
+        before + 3000
+    );
+    let old_list = h.list().unwrap().id;
+    h.open();
+    assert_ne!(h.list().unwrap().id, old_list);
+    assert_eq!(
+        completion::WIDEST_SCANS.with(|count| count.get()),
+        before + 4000
+    );
+    h.shutdown();
+}
+#[gpui::test]
 fn only_visible_rows_are_laid_out(cx: &mut TestAppContext) {
     let mut h = Harness::with_resolve(cx, "", true, false);
     let items: Vec<_> = (0..20000)

@@ -283,6 +283,7 @@ pub struct List {
     pub ranges: Arc<[ItemRanges]>,
     pub prepared: Arc<Vec<PreparedCandidate>>,
     pub view: Vec<Row>,
+    pub widest: Option<u32>,
     pub selected: usize,
     pub query: String,
     pub query_revision: u64,
@@ -328,6 +329,7 @@ impl List {
             ranges: ranges.into(),
             prepared,
             view: Vec::new(),
+            widest: None,
             selected: 0,
             query: String::new(),
             query_revision: 0,
@@ -361,7 +363,25 @@ impl List {
             .position(|row| self.payload[row.item as usize].preselect)
             .unwrap_or(0);
         self.view = ranked.rows;
+        self.widest = self.measure_widest_row();
         true
+    }
+    pub(crate) fn measure_widest_row(&self) -> Option<u32> {
+        self.view
+            .iter()
+            .max_by_key(|row| {
+                #[cfg(test)]
+                WIDEST_SCANS.with(|count| count.set(count.get() + 1));
+                let item = &self.payload[row.item as usize];
+                item.label.chars().count()
+                    + item.label_detail.as_ref().map_or(0, |v| v.chars().count())
+                    + item
+                        .detail
+                        .as_ref()
+                        .or(item.label_description.as_ref())
+                        .map_or(0, |v| v.chars().count())
+            })
+            .map(|row| row.item)
     }
 }
 pub struct Ranking {
@@ -574,6 +594,7 @@ impl Completion {
 thread_local! {
     pub(crate) static NOTE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static CLOSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static WIDEST_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 impl super::documents::Document {
     pub fn hold_pending_accept(
