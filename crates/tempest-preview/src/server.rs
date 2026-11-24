@@ -2,6 +2,7 @@ use crate::{
     PreviewError, mime, port, preferred_port,
     reload::{self, Reload},
     route::{self, Refusal, Target},
+    watch::{self, PreviewEvent},
 };
 use bytes::Bytes;
 use futures_util::stream;
@@ -21,11 +22,12 @@ use std::{
     io::{self, Read},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, mpsc::Receiver},
     task::Poll,
     thread::{self, JoinHandle},
     time::Duration,
 };
+use tempest_project::ProjectWatcher;
 use tokio::{net, runtime, sync::oneshot, task::JoinSet};
 use url::Url;
 
@@ -35,6 +37,8 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 pub struct PreviewServer {
     addr: SocketAddr,
     reload: Reload,
+    _watcher: ProjectWatcher,
+    events: Receiver<PreviewEvent>,
     shutdown: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -67,6 +71,7 @@ impl PreviewServer {
         };
         let (shutdown, stop) = oneshot::channel();
         let reload = Reload::new();
+        let (_watcher, events) = watch::start(&root, reload.clone())?;
         let notifications = reload.clone();
         let root = Arc::<Path>::from(root);
         let thread = thread::Builder::new()
@@ -78,6 +83,8 @@ impl PreviewServer {
         Ok(Self {
             addr,
             reload,
+            _watcher,
+            events,
             shutdown: Some(shutdown),
             thread: Some(thread),
         })
@@ -86,6 +93,11 @@ impl PreviewServer {
     /// Sends a reload event with root-relative paths. An empty slice reloads everything.
     pub fn notify_reload(&self, paths: &[PathBuf]) {
         self.reload.notify(paths);
+    }
+
+    /// Reports errors that occur after the filesystem watcher is registered.
+    pub fn events(&self) -> &Receiver<PreviewEvent> {
+        &self.events
     }
 
     pub fn addr(&self) -> SocketAddr {

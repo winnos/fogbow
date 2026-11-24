@@ -5,3 +5,5 @@ mod reload;
 #[path = "preview/serve.rs"]
 mod serve;
 mod support;
+#[path = "preview/watch.rs"]
+mod watch;

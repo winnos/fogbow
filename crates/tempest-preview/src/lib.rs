@@ -5,9 +5,11 @@ mod port;
 mod reload;
 mod route;
 mod server;
+mod watch;
 
 pub use port::{PORT_WINDOW, preferred_port};
 pub use server::PreviewServer;
+pub use watch::PreviewEvent;
 
 use std::{fmt, io};
 

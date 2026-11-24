@@ -127,6 +127,13 @@ impl Sse {
         sse
     }
 
+    pub fn set_read_timeout(&self, timeout: Duration) {
+        self.reader
+            .get_ref()
+            .set_read_timeout(Some(timeout))
+            .unwrap();
+    }
+
     pub fn read_chunk(&mut self) -> io::Result<Option<Vec<u8>>> {
         let mut size = String::new();
         if self.reader.read_line(&mut size)? == 0 {
