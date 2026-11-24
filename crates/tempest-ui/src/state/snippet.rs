@@ -1148,6 +1148,23 @@ mod tests {
     }
 
     #[test]
+    fn snippet_paint_includes_placeholders_that_start_above_the_viewport() {
+        let stops = vec![
+            vec![2..20],
+            vec![5..12],
+            vec![13..14],
+            vec![21..22],
+            vec![15..15],
+        ];
+        let session = SnippetSession::start(stops, &SelectionSet::caret(3)).unwrap();
+
+        let visible = session.paint_ranges(10..16, None);
+
+        assert_eq!(visible.fills, [2..20, 5..12, 13..14]);
+        assert_eq!(visible.active, [2..20]);
+    }
+
+    #[test]
     fn large_mirrors_stop_before_expanding_past_the_output_limit() {
         let input = format!("${{1:{}}}$1$1", "x".repeat(30_000));
         EXPANSION_STEPS.with(|count| count.set(0));
