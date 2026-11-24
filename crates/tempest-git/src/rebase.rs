@@ -304,41 +304,6 @@ fn quote_shell_word(word: &OsStr) -> Vec<u8> {
     quoted
 }
 
-#[cfg(test)]
-mod rebase_plan_tests {
-    use super::*;
-
-    #[test]
-    fn renders_reword_as_pick_then_amend() {
-        let plan = RebasePlan {
-            base: "base".into(),
-            steps: vec![PlanStep {
-                commit: "abc".into(),
-                action: PlanAction::Reword {
-                    message: "#new\n".into(),
-                },
-            }],
-        };
-        let todo = render_todo(&plan, Path::new("/tmp/rebase"));
-        assert_eq!(
-            todo.text,
-            b"pick abc\nexec git commit --amend --only --no-verify --cleanup=verbatim -F '/tmp/rebase/message-0'\n"
-        );
-        assert_eq!(
-            todo.messages,
-            [(PathBuf::from("/tmp/rebase/message-0"), "#new\n".into())]
-        );
-    }
-
-    #[test]
-    fn quotes_message_paths_with_spaces_and_quotes() {
-        assert_eq!(
-            quote_shell_word(OsStr::new("/tmp/the repo's git/message-0")),
-            b"'/tmp/the repo'\\''s git/message-0'"
-        );
-    }
-}
-
 impl Repository {
     pub fn rebase_interactive(
         &self,
@@ -430,4 +395,39 @@ pub(crate) fn remove_rebase_scratch(dir: &Path) -> Result<(), GitError> {
 
 fn rebase_io(error: io::Error) -> GitError {
     GitError::Process(ProcessError::Io(error))
+}
+
+#[cfg(test)]
+mod rebase_plan_tests {
+    use super::*;
+
+    #[test]
+    fn renders_reword_as_pick_then_amend() {
+        let plan = RebasePlan {
+            base: "base".into(),
+            steps: vec![PlanStep {
+                commit: "abc".into(),
+                action: PlanAction::Reword {
+                    message: "#new\n".into(),
+                },
+            }],
+        };
+        let todo = render_todo(&plan, Path::new("/tmp/rebase"));
+        assert_eq!(
+            todo.text,
+            b"pick abc\nexec git commit --amend --only --no-verify --cleanup=verbatim -F '/tmp/rebase/message-0'\n"
+        );
+        assert_eq!(
+            todo.messages,
+            [(PathBuf::from("/tmp/rebase/message-0"), "#new\n".into())]
+        );
+    }
+
+    #[test]
+    fn quotes_message_paths_with_spaces_and_quotes() {
+        assert_eq!(
+            quote_shell_word(OsStr::new("/tmp/the repo's git/message-0")),
+            b"'/tmp/the repo'\\''s git/message-0'"
+        );
+    }
 }

@@ -93,7 +93,7 @@ fn parks_modified_and_untracked_files_and_cleans_the_worktree() {
     assert_eq!(entry.files[0].status, ParkFileStatus::Modified);
     assert_eq!(entry.files[1].path, Path::new("new name"));
     assert_eq!(entry.files[1].status, ParkFileStatus::Added);
-    assert_eq!(store.list().unwrap(), [entry.clone()]);
+    assert_eq!(store.list().unwrap(), std::slice::from_ref(&entry));
     assert!(fixture.git(&["status", "--porcelain=v2"]).is_empty());
     let patch = store_dir(&fixture).join(entry.id).join("changes.patch");
     fixture.git(&[OsStr::new("apply"), patch.as_os_str()]);

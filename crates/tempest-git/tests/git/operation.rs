@@ -242,7 +242,7 @@ fn operation_execute_commit_and_stash_requests_change_the_repository() {
     let OperationOutcome::StashSave(Some(entry)) = outcome else {
         panic!("{outcome:?}")
     };
-    assert_eq!(repo.stash_list().unwrap(), [entry.clone()]);
+    assert_eq!(repo.stash_list().unwrap(), std::slice::from_ref(&entry));
     assert_eq!(fs::read(f.root.join(path)).unwrap(), b"committed\n");
     let outcome = execute(&repo, OperationRequest::StashPop { oid: entry.oid }).unwrap();
     let OperationOutcome::StashPop(result) = outcome else {
