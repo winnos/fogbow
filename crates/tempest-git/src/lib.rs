@@ -24,6 +24,14 @@ extern crate self as tempest_git;
 #[allow(dead_code, reason = "integration tests use additional fixture methods")]
 mod test_support;
 
+#[cfg(test)]
+fn lock_hook_fixture() -> std::sync::MutexGuard<'static, ()> {
+    // The stash fixtures can contend with the one-second commit hook deadline.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 use std::{fmt, path::PathBuf};
 
 pub use blame::{Blame, BlameCommit, BlameLine, BlameMoves, BlameOptions};

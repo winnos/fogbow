@@ -319,6 +319,7 @@ mod tests {
 
     #[test]
     fn stash_drop_at_restores_the_entry_at_a_stale_index_with_its_subject() {
+        let _guard = crate::lock_hook_fixture();
         let (_fixture, repo, expected, other) = stack();
         let records = repo.stash_records().unwrap();
         let result = repo.drop_at(0, &expected.oid, &records);
@@ -339,6 +340,7 @@ mod tests {
 
     #[test]
     fn stash_pop_reports_a_clean_apply_when_the_drop_races() {
+        let _guard = crate::lock_hook_fixture();
         let (fixture, repo, expected, other) = stack();
         let records = repo.stash_records().unwrap();
         let result = repo
@@ -370,6 +372,7 @@ mod tests {
 
     #[test]
     fn stash_failed_restore_reports_the_commit_id_and_attempts_restore_once() {
+        let _guard = crate::lock_hook_fixture();
         let (fixture, repo, expected, other) = stack();
         fixture.hook("reference-transaction", &format!(
             "if test \"$1\" = prepared; then\nwhile read -r old new ref; do\n  if test \"$ref\" = refs/stash && test \"$new\" = {}; then\n    printf attempted >> .git/restore-attempts\n    exit 1\n  fi\ndone\nfi\n",
