@@ -17,6 +17,9 @@ use crate::{
 
 pub const HISTORY_ENTRIES: usize = 50;
 pub const HISTORY_BODY_CAPACITY: usize = 1024 * 1024;
+const HISTORY_ENTRY_CAPACITY: usize = 16 * 1024 * 1024;
+const HISTORY_LIST_CAPACITY: usize = 1024 * 1024;
+const TRUNCATED_HEADER: (&str, &str) = ("[truncated]", "");
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct HistoryEntry {
@@ -144,8 +147,12 @@ impl History {
         let mut body = redactor.bytes(&response.body, HISTORY_BODY_CAPACITY + 1);
         let clipped = body.len() > HISTORY_BODY_CAPACITY;
         body.truncate(HISTORY_BODY_CAPACITY);
-        let entry = entry(&id, request, response, outcome, clipped, &redactor);
-        self.publish(id, &body, &serde_json::to_vec(&entry)?)
+        let entry = entry(&id, request, response, outcome, clipped, &redactor)?;
+        let encoded = serde_json::to_vec(&entry)?;
+        if encoded.len() > HISTORY_ENTRY_CAPACITY {
+            return Err(io::Error::other("history entry exceeds the metadata limit"));
+        }
+        self.publish(id, &body, &encoded)
     }
 
     fn publish(&self, id: String, body: &[u8], entry: &[u8]) -> io::Result<()> {
@@ -243,17 +250,10 @@ fn entry(
     outcome: &HandlerOutcome,
     clipped: bool,
     redactor: &Redactor,
-) -> HistoryEntry {
+) -> io::Result<HistoryEntry> {
     let as_text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
-    let request = HistoryRequest {
-        method: request.method.to_string(),
-        url: as_text(redactor.request(
-            request,
-            SensitiveField::Url,
-            request.url.as_str().as_bytes(),
-            HISTORY_BODY_CAPACITY,
-        )),
-        headers: request
+    let (request_headers, request_headers_clipped) = bounded_headers(
+        request
             .headers
             .iter()
             .enumerate()
@@ -269,8 +269,21 @@ fn entry(
                     ))
                 };
                 (name.to_string(), value)
-            })
-            .collect(),
+            }),
+    )?;
+    let method = request.method.as_str();
+    // HTTP method names are ASCII tokens. The two body-sized text fields can
+    // each expand up to sixfold in JSON and the three lists have their own limits.
+    let method_preview = &method[..method.len().min(1024)];
+    let request = HistoryRequest {
+        method: method_preview.to_owned(),
+        url: as_text(redactor.request(
+            request,
+            SensitiveField::Url,
+            request.url.as_str().as_bytes(),
+            HISTORY_BODY_CAPACITY,
+        )),
+        headers: request_headers,
         body: as_text(redactor.request(
             request,
             SensitiveField::Body,
@@ -279,19 +292,27 @@ fn entry(
         )),
     };
     let head = &response.head;
-    let headers = head
-        .headers
-        .iter()
-        .map(|(name, value)| {
+    let (headers, response_headers_clipped) =
+        bounded_headers(head.headers.iter().map(|(name, value)| {
             let value = if credential(name) {
                 REDACTED.to_owned()
             } else {
                 as_text(redactor.bytes(value.as_bytes(), HISTORY_BODY_CAPACITY))
             };
             (name.to_string(), value)
-        })
-        .collect();
-    HistoryEntry {
+        }))?;
+    let (tests, tests_clipped) = bounded_items(
+        outcome.tests.iter().map(|test| HistoryTest {
+            name: redactor.text(&test.name),
+            passed: test.passed,
+            message: test
+                .message
+                .as_deref()
+                .map(|message| redactor.text(message)),
+        }),
+        HISTORY_LIST_CAPACITY,
+    )?;
+    Ok(HistoryEntry {
         id: id.to_owned(),
         timestamp: SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -307,18 +328,103 @@ fn entry(
         first_head: response.timings.first_head,
         total: response.timings.total,
         bytes: response.bytes,
-        tests: outcome
-            .tests
-            .iter()
-            .map(|test| HistoryTest {
-                name: redactor.text(&test.name),
-                passed: test.passed,
-                message: test
-                    .message
-                    .as_deref()
-                    .map(|message| redactor.text(message)),
-            })
-            .collect(),
-        truncated: response.truncated || response.bytes > HISTORY_BODY_CAPACITY as u64 || clipped,
+        tests,
+        truncated: response.truncated
+            || response.bytes > HISTORY_BODY_CAPACITY as u64
+            || clipped
+            || request_headers_clipped
+            || response_headers_clipped
+            || tests_clipped
+            || method_preview.len() < method.len(),
+    })
+}
+
+fn bounded_headers(
+    headers: impl Iterator<Item = (String, String)>,
+) -> io::Result<(Vec<(String, String)>, bool)> {
+    let reserved = serde_json::to_vec(&TRUNCATED_HEADER)?.len() + 1;
+    let (mut headers, clipped) = bounded_items(headers, HISTORY_LIST_CAPACITY - reserved)?;
+    if clipped {
+        headers.push((TRUNCATED_HEADER.0.to_owned(), TRUNCATED_HEADER.1.to_owned()));
+    }
+    Ok((headers, clipped))
+}
+
+fn bounded_items<T: Serialize>(
+    items: impl Iterator<Item = T>,
+    mut budget: usize,
+) -> io::Result<(Vec<T>, bool)> {
+    let mut kept = Vec::new();
+    for item in items {
+        // Include space for the separator between entries.
+        let cost = serde_json::to_vec(&item)?.len() + 1;
+        if cost > budget {
+            return Ok((kept, true));
+        }
+        budget -= cost;
+        kept.push(item);
+    }
+    Ok((kept, false))
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use hyper::{HeaderMap, Method, StatusCode, Version, header::HeaderValue};
+
+    use super::*;
+    use crate::{Head, Timings};
+
+    #[test]
+    fn history_caps_serialized_headers_and_marks_truncation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = History::open(tmp.path(), tmp.path()).unwrap();
+        let value = HeaderValue::from_str(&"x".repeat(1024)).unwrap();
+        let request = ResolvedRequest {
+            method: Method::GET,
+            url: "http://127.0.0.1/".parse().unwrap(),
+            version: None,
+            headers: vec![("x-detailed".parse().unwrap(), value.clone()); 18_000],
+            body: Bytes::new(),
+            options: Default::default(),
+            tls: Default::default(),
+            sensitive: Vec::new(),
+        };
+        let mut headers = HeaderMap::new();
+        for _ in 0..2000 {
+            headers.append("x-response", value.clone());
+        }
+        let response = CollectedResponse {
+            head: Head {
+                status: StatusCode::OK,
+                version: Version::HTTP_11,
+                headers,
+                insecure: false,
+            },
+            timings: Timings {
+                first_head: Duration::ZERO,
+                total: Duration::ZERO,
+            },
+            body: Bytes::new(),
+            bytes: 0,
+            truncated: false,
+        };
+        store
+            .record(
+                &request,
+                &response,
+                &HandlerOutcome::default(),
+                SecretValues::default(),
+            )
+            .unwrap();
+        let entries = store.entries().unwrap();
+        let entry = &entries[0];
+        let len = fs::metadata(store.entry_file(&entry.id)).unwrap().len();
+        assert!(len <= 16 * 1024 * 1024, "encoded metadata was {len} bytes");
+        assert!(entry.truncated);
+        for headers in [&entry.request.headers, &entry.response.headers] {
+            assert!(headers.len() > 1);
+            assert_eq!(headers.last().unwrap().0, "[truncated]");
+        }
     }
 }

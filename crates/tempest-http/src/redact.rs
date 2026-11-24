@@ -85,7 +85,10 @@ impl SecretValues {
         }
         let mut patterns = self.values.clone();
         for (value, replacement) in self.values {
-            for variant in [encoded(&value), json_escaped(&value)] {
+            let percent = encoded(&value);
+            let plus = percent.replace("%20", "+");
+            let form = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+            for variant in [percent, plus, form, json_escaped(&value)] {
                 patterns
                     .entry(variant)
                     .or_insert_with(|| replacement.clone());

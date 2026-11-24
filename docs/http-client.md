@@ -164,6 +164,8 @@ SHA-256 of the canonical project root. A single lock protects the versioned
 Directories use mode 0700 on Unix. Storage keeps the 50 most recent recorded
 exchanges and up to 1 MiB of each stored response body. `@no-log` and
 exchanges cancelled by the caller leave no history entry.
+Each new metadata file is limited to 16 MiB. Stored header lists have a
+1 MiB budget each and end in a `[truncated]` marker when clipped.
 
 Credential headers (`Authorization`, `Proxy-Authorization`, `Cookie` and
 `Set-Cookie`) are masked with `<redacted>`. Values from private
@@ -171,6 +173,7 @@ environments, session globals and request variables become `{{name}}`
 placeholders. For normalized URLs whose secret spans cannot be mapped
 precisely, history masks the whole URL. History also masks known credential
 and tracked variable values in response bodies, headers and test results.
+This includes form-encoded values that use `+` to represent spaces.
 Handler logs are available in the live outcome only.
 
 ## cURL

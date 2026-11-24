@@ -149,6 +149,32 @@ fn stores_private_values_as_placeholders() {
 }
 
 #[test]
+fn redacts_a_private_value_echoed_as_form_data() {
+    runtime(async {
+        let server = Server::start(None, |_| async {
+            Response::new(body("value=fixture+with+spaces%2B%7E*"))
+        });
+        let f = Fixture::new(false);
+        let environments = tempest_http::Environments::load(f.root.path(), f.app.path()).unwrap();
+        fs::create_dir_all(environments.private_path().parent().unwrap()).unwrap();
+        fs::write(
+            environments.private_path(),
+            r#"{"test":{"private":"fixture with spaces+~*"}}"#,
+        )
+        .unwrap();
+        let result = events(f.run_all(&format!("GET {}", server.url("/")))).await;
+        assert!(matches!(result.last(), Some(RunEvent::Handled(_))));
+        let store = history(&f);
+        let entry = &store.entries().unwrap()[0];
+        assert_eq!(
+            store.body(&entry.id).unwrap().unwrap(),
+            b"value={{private}}"
+        );
+        assert_files_exclude(store.directory(), "fixture+with+spaces%2B%7E*");
+    });
+}
+
+#[test]
 fn redacts_credential_headers() {
     runtime(async {
         let values = [
