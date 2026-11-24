@@ -8,6 +8,8 @@ mod config;
 mod jsx;
 #[path = "langlevel/resolve.rs"]
 mod resolve;
+#[path = "langlevel/write.rs"]
+mod write;
 
 struct Project {
     _temp: tempfile::TempDir,

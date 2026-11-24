@@ -1,6 +1,7 @@
 //! Project JavaScript language levels and folder overrides.
 
 mod config;
+mod write;
 
 use std::{
     fmt, io,
@@ -8,6 +9,8 @@ use std::{
 };
 
 use tempest_project::jsonc::ConfigError;
+
+pub use write::{set_folder_level, set_project_level};
 
 /// Project-relative path to the language-level configuration.
 pub const CONFIG_PATH: &str = ".tempest/language-level.json";
@@ -71,6 +74,7 @@ pub struct Resolution {
 #[derive(Debug)]
 pub enum LangLevelError {
     OutsideProject,
+    InvalidFolder(PathBuf),
     Io(io::Error),
     Config(ConfigError),
 }
@@ -79,6 +83,7 @@ impl fmt::Display for LangLevelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OutsideProject => f.write_str("Path is outside the project"),
+            Self::InvalidFolder(path) => write!(f, "Invalid folder '{}'", path.display()),
             Self::Io(error) => error.fmt(f),
             Self::Config(error) => error.fmt(f),
         }
@@ -88,7 +93,7 @@ impl fmt::Display for LangLevelError {
 impl std::error::Error for LangLevelError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::OutsideProject => None,
+            Self::OutsideProject | Self::InvalidFolder(_) => None,
             Self::Io(error) => Some(error),
             Self::Config(error) => Some(error),
         }
