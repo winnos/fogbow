@@ -12,6 +12,8 @@ The following unmodified crates have narrowly approved exceptions in `deny.toml`
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | https://crates.io/crates/webpki-roots/1.0.12 |
 
 webpki-roots contains only certificate data, and Tempest uses platform roots at runtime.
+The certificate data is distributed with the
+[full CDLA-Permissive-2.0 agreement](docs/licenses/CDLA-Permissive-2.0.md).
 
 The source of option-ext 0.2.0 is available from crates.io, including the
 [complete source archive](https://crates.io/api/v1/crates/option-ext/0.2.0/download).
