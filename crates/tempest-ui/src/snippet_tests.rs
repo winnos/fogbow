@@ -840,3 +840,896 @@ fn final_tab_crosses_both_adjacent_replacements(cx: &mut TestAppContext) {
     assert_eq!(state(&owner, &v).1, Selection::caret(2));
     assert!(!active(&owner, &v));
 }
+
+/// The nesting invariant, checked for every accept shape through real keys.
+///
+/// Let the outer session's current stop be mirror-complete before an accept.
+/// After the accept transaction (main edits, mirrors and additional edits):
+/// - when the accept starts a new session, that session replaces the outer one
+///   and is mirror-complete at its first stop;
+/// - otherwise the outer session is kept, mapped through every edit of the
+///   transaction, at the same `current`, with one caret per participating
+///   insertion and skipped selections kept, and Tab selects its next stop.
+#[cfg(test)]
+mod nesting_invariant {
+    use super::*;
+    use crate::state::completion::{ItemRanges, MainEdit};
+    use std::ops::Range;
+
+    const IMPORT: &str = "import { xval } from './x';\n";
+
+    #[derive(Clone, Copy, Debug)]
+    enum Prep {
+        Selected,
+        Type(&'static str),
+        TypeSkipEmpty(&'static str, usize),
+        TabType(&'static str),
+    }
+
+    #[derive(Clone, Debug)]
+    enum Expect {
+        /// The outer session is kept with these selections and this stop count.
+        Outer {
+            after: Vec<Range<usize>>,
+            stops: usize,
+        },
+        /// The accept starts a new session that replaces the outer one.
+        Inner,
+    }
+
+    #[derive(Clone, Debug)]
+    struct Case {
+        name: &'static str,
+        doc: &'static [u8],
+        caret: usize,
+        outer: &'static str,
+        prep: Prep,
+        label: &'static str,
+        inner: String,
+        snippet: bool,
+        tsx: bool,
+        /// Additional edits, in the coordinates just before the accept.
+        import: Option<usize>,
+        /// A server main range, in the coordinates just before the accept.
+        main: Option<Range<usize>>,
+        active_after: Option<Vec<Range<usize>>>,
+        text: String,
+        expect: Expect,
+    }
+
+    fn doc_order(s: &SelectionSet) -> Vec<Range<usize>> {
+        let mut r: Vec<_> = s.selections.iter().map(|s| s.range()).collect();
+        r.sort_by_key(|r| (r.start, r.end));
+        r
+    }
+
+    fn show(
+        owner: &Entity<Foundation>,
+        v: &mut VisualTestContext,
+        case: Option<&Case>,
+        label: &str,
+        text: &str,
+        snippet: bool,
+    ) {
+        v.update(|_, app| {
+            owner.update(app, |view, cx| {
+                let doc = view
+                    .documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap();
+                let range = doc.selections.selections[0].range();
+                let start = completion::word_start(
+                    doc.buffer.as_ref().unwrap(),
+                    doc.selections.selections[0].head,
+                )
+                .filter(|_| range.is_empty())
+                .unwrap_or(range.start);
+                let mut item = completion::tests::payload(label);
+                item.insert = text.into();
+                item.snippet = snippet;
+                item.filter_text = doc
+                    .buffer
+                    .as_ref()
+                    .unwrap()
+                    .slice(start..doc.selections.selections[0].head)
+                    .unwrap()
+                    .to_string();
+                completion::tests::showing(doc, vec![item], start);
+                let version = doc.version;
+                let list = doc.completion.showing.as_mut().unwrap();
+                assert!(list.apply_ranked(list.rank(|| false).unwrap()));
+                if let Some(case) = case {
+                    if let Some(main) = &case.main {
+                        list.ranges = vec![ItemRanges {
+                            version,
+                            main: MainEdit::Range(main.clone()),
+                            additional: Additional::Valid(vec![]),
+                        }]
+                        .into();
+                    }
+                    if let Some(at) = case.import {
+                        let identity = AcceptItem::from_list(list, 0).unwrap().identity;
+                        list.resolve.insert(
+                            0,
+                            ResolveState::Resolved(ResolvedAnswer {
+                                version,
+                                identity,
+                                text: None,
+                                detail: None,
+                                documentation: None,
+                                edit_text: None,
+                                edit_range: None,
+                                additional: Additional::Valid(vec![(at..at, IMPORT.into())]),
+                            }),
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    /// Runs one row and returns the invariant violations it found.
+    fn run(cx: &mut TestAppContext, case: &Case, key: &str) -> Result<String, String> {
+        let (_temp, owner, mut v) = setup(cx, case.doc);
+        owner.update(&mut v, |view, _| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            if case.tsx {
+                doc.path = doc.path.with_extension("tsx");
+            }
+            doc.selections = SelectionSet::caret(case.caret);
+        });
+        show(&owner, &mut v, None, "f", case.outer, true);
+        v.simulate_keystrokes("tab");
+        if !active(&owner, &v) {
+            return Err("the outer session did not start".into());
+        }
+        match case.prep {
+            Prep::Selected => {}
+            Prep::Type(t) => v.simulate_keystrokes(t),
+            Prep::TabType(t) => {
+                v.simulate_keystrokes("tab");
+                v.simulate_keystrokes(t);
+            }
+            Prep::TypeSkipEmpty(t, to) => {
+                v.simulate_keystrokes(t);
+                owner.update(&mut v, |view, _| {
+                    let doc = view
+                        .documents
+                        .get_mut(view.documents.active.unwrap())
+                        .unwrap();
+                    doc.selections.selections[1] = Selection::caret(to);
+                });
+            }
+        }
+        let (before_stops, before_cur) = owner.read_with(&v, |view, _| {
+            let doc = view.documents.active().unwrap();
+            let s = doc.snippet.as_ref().expect("outer alive before the accept");
+            assert!(
+                s.mirror_complete(&doc.selections),
+                "{}: prep broke mirrors",
+                case.name
+            );
+            (s.stops.len(), s.current)
+        });
+        show(
+            &owner,
+            &mut v,
+            Some(case),
+            case.label,
+            &case.inner,
+            case.snippet,
+        );
+        v.simulate_keystrokes(key);
+        v.run_until_parked();
+        let (text, after, session) = owner.read_with(&v, |view, _| {
+            let doc = view.documents.active().unwrap();
+            (
+                doc.buffer.as_ref().unwrap().serialize(),
+                doc.selections.clone(),
+                doc.snippet.as_ref().map(|s| {
+                    (
+                        s.stops.clone(),
+                        s.current,
+                        s.mirror_complete(&doc.selections),
+                    )
+                }),
+            )
+        });
+        let got = doc_order(&after);
+        let observed = format!(
+            "text={text:?} after={got:?} session={:?}",
+            session.as_ref().map(|(s, c, mc)| (s.len(), *c, *mc))
+        );
+        let mut errors = Vec::new();
+        if text != case.text {
+            errors.push(format!("text {text:?}, expected {:?}", case.text));
+        }
+        let inner_stops = if case.snippet {
+            crate::state::snippet::parse(&case.inner).stops.len()
+        } else {
+            0
+        };
+        match (&case.expect, &session) {
+            (_, None) => errors.push("no session after the accept".into()),
+            (_, Some((_, _, false))) => errors.push("session is not mirror-complete".into()),
+            (Expect::Inner, Some((stops, current, _))) => {
+                if stops.len() != inner_stops || *current != 0 {
+                    errors.push(format!(
+                        "expected the inner session ({inner_stops} stops at 0), got {} stops at {current}",
+                        stops.len()
+                    ));
+                }
+                let mut first = stops[0].clone();
+                first.sort_by_key(|r| (r.start, r.end));
+                if got != first {
+                    errors.push(format!(
+                        "selections {got:?} are not the inner first stop {first:?}"
+                    ));
+                }
+            }
+            (
+                Expect::Outer {
+                    after: expected,
+                    stops: count,
+                },
+                Some((stops, current, _)),
+            ) => {
+                if stops.len() != *count || *current != before_cur {
+                    errors.push(format!(
+                        "expected the outer session ({count} stops at {before_cur}, {before_stops} before), got {} stops at {current}",
+                        stops.len()
+                    ));
+                }
+                if &got != expected {
+                    errors.push(format!("selections {got:?}, expected {expected:?}"));
+                }
+                if let Some(ranges) = &case.active_after
+                    && &stops[*current] != ranges
+                {
+                    errors.push(format!(
+                        "active ranges {:?}, expected {ranges:?}",
+                        stops[*current]
+                    ));
+                }
+            }
+        }
+        let mut tab = String::from("-");
+        if errors.is_empty()
+            && let Some((stops, current, _)) = &session
+            && current + 1 < stops.len()
+        {
+            let mut next = stops[current + 1].clone();
+            next.sort_by_key(|r| (r.start, r.end));
+            v.simulate_keystrokes("tab");
+            let after_tab = owner.read_with(&v, |view, _| {
+                doc_order(&view.documents.active().unwrap().selections)
+            });
+            tab = format!("{after_tab:?}");
+            if after_tab != next {
+                errors.push(format!(
+                    "Tab selected {after_tab:?}, expected the next stop {next:?}"
+                ));
+            }
+        }
+        if errors.is_empty() {
+            Ok(format!("{observed} tab={tab}"))
+        } else {
+            Err(format!("{} | {observed}", errors.join("; ")))
+        }
+    }
+
+    fn cases() -> Vec<Case> {
+        let o1 = "f(${1:a}, ${2:b})$0";
+        let o2 = "f(${1:a}, $1, ${2:b})$0";
+        let o3 = "f(${1:a}, ${2:b}); g($1)$0";
+        let oe = "f($1, $1, ${2:b})$0";
+        let on = "f(${1:a${2:c}}, ${3:b})$0";
+        let ow = "f${1:a}, ${2:b}$0";
+        let ot = "<${1:a} ${2:b} />$0";
+        let over2 = format!("${{1:x}}{}$0", "$1".repeat(500));
+        let over1 = format!("${{1:x}}{}$0", "$1".repeat(1000));
+        let x501 = "x".repeat(501);
+        let x1001 = "x".repeat(1001);
+        let out = |after: Vec<Range<usize>>| Expect::Outer { after, stops: 3 };
+        let c = |name, outer, prep, inner: &str, snippet, text: &str, expect| Case {
+            name,
+            doc: b"",
+            caret: 0,
+            outer,
+            prep,
+            label: "x",
+            inner: inner.into(),
+            snippet,
+            tsx: false,
+            import: None,
+            main: None,
+            active_after: None,
+            text: text.into(),
+            expect,
+        };
+        use Prep::*;
+        let mut cases = vec![
+            c(
+                "01 1m-sel plain",
+                o1,
+                Selected,
+                "alpha",
+                false,
+                "f(alpha, b)",
+                out(vec![7..7]),
+            ),
+            c(
+                "02 1m-sel no-stop g()",
+                o1,
+                Selected,
+                "g()",
+                true,
+                "f(g(), b)",
+                out(vec![5..5]),
+            ),
+            c(
+                "03 1m-sel $0-only",
+                o1,
+                Selected,
+                "g($0)",
+                true,
+                "f(g(), b)",
+                out(vec![4..4]),
+            ),
+            c(
+                "04 1m-sel repeated $0",
+                o1,
+                Selected,
+                "g($0, $0)",
+                true,
+                "f(g(, ), b)",
+                out(vec![4..4]),
+            ),
+            c(
+                "05 1m-sel repeated inner placeholder",
+                o1,
+                Selected,
+                "now(${1:v}, $1)$0",
+                true,
+                "f(now(v, v), b)",
+                Expect::Inner,
+            ),
+            c(
+                "06 1m-sel nested inner",
+                o1,
+                Selected,
+                "g(${1:p ${2:q}})$0",
+                true,
+                "f(g(p q), b)",
+                Expect::Inner,
+            ),
+            c(
+                "07 1m-sel inner multi-stop",
+                o1,
+                Selected,
+                "g(${1:c}, ${2:d})$0",
+                true,
+                "f(g(c, d), b)",
+                Expect::Inner,
+            ),
+            c(
+                "08 1m-sel over-cap",
+                o1,
+                Selected,
+                &over1,
+                true,
+                &format!("f({x1001}, b)"),
+                out(vec![1003..1003]),
+            ),
+            c(
+                "09 1m-sel first stop merges",
+                o1,
+                Selected,
+                "g($1$1, ${2:y})$0",
+                true,
+                "f(g(, y), b)",
+                out(vec![8..8]),
+            ),
+            c(
+                "10 1m-sel merges to two",
+                o1,
+                Selected,
+                "g($1$1, $1)$0",
+                true,
+                "f(g(, ), b)",
+                out(vec![7..7]),
+            ),
+            c(
+                "11 1m-sel $0 inside a placeholder",
+                o1,
+                Selected,
+                "g(${1:x$0y})",
+                true,
+                "f(g(xy), b)",
+                Expect::Inner,
+            ),
+            c(
+                "12 1m-typed plain",
+                o1,
+                Type("x"),
+                "xval",
+                false,
+                "f(xval, b)",
+                out(vec![6..6]),
+            ),
+            c(
+                "13 1m-typed repeated $0",
+                o1,
+                Type("x"),
+                "g($0, $0)",
+                true,
+                "f(g(, ), b)",
+                out(vec![4..4]),
+            ),
+            c(
+                "14 2m-typed plain",
+                o2,
+                Type("x"),
+                "xval",
+                false,
+                "f(xval, xval, b)",
+                out(vec![6..6, 12..12]),
+            ),
+            c(
+                "15 2m-typed no-stop",
+                o2,
+                Type("x"),
+                "g()",
+                true,
+                "f(g(), g(), b)",
+                out(vec![5..5, 10..10]),
+            ),
+            c(
+                "16 2m-typed $0-only",
+                o2,
+                Type("x"),
+                "g($0)",
+                true,
+                "f(g(), g(), b)",
+                out(vec![4..4, 9..9]),
+            ),
+            c(
+                "17 2m-typed repeated $0",
+                o2,
+                Type("x"),
+                "g($0, $0)",
+                true,
+                "f(g(, ), g(, ), b)",
+                out(vec![4..4, 11..11]),
+            ),
+            c(
+                "18 2m-typed repeated inner placeholder",
+                o2,
+                Type("x"),
+                "now(${1:v}, $1)$0",
+                true,
+                "f(now(v, v), now(v, v), b)",
+                Expect::Inner,
+            ),
+            c(
+                "19 2m-typed nested",
+                o2,
+                Type("x"),
+                "g(${1:p ${2:q}})$0",
+                true,
+                "f(g(p q), g(p q), b)",
+                Expect::Inner,
+            ),
+            c(
+                "20 2m-typed multi-stop",
+                o2,
+                Type("x"),
+                "g(${1:c}, ${2:d})$0",
+                true,
+                "f(g(c, d), g(c, d), b)",
+                Expect::Inner,
+            ),
+            c(
+                "21 2m-typed over-cap",
+                o2,
+                Type("x"),
+                &over2,
+                true,
+                &format!("f({x501}, {x501}, b)"),
+                out(vec![503..503, 1006..1006]),
+            ),
+            c(
+                "22 2m-typed first stop merges",
+                o2,
+                Type("x"),
+                "g($1$1, ${2:y})$0",
+                true,
+                "f(g(, y), g(, y), b)",
+                out(vec![8..8, 16..16]),
+            ),
+            c(
+                "23 2m-typed merges to two",
+                o2,
+                Type("x"),
+                "g($1$1, $1)$0",
+                true,
+                "f(g(, ), g(, ), b)",
+                out(vec![7..7, 14..14]),
+            ),
+            c(
+                "24 skip non-empty plain",
+                o3,
+                Selected,
+                "alpha",
+                false,
+                "f(alpha, b); g(a)",
+                out(vec![7..7, 15..16]),
+            ),
+            c(
+                "25 skip non-empty repeated inner placeholder",
+                o3,
+                Selected,
+                "now(${1:value}, $1)$0",
+                true,
+                "f(now(value, value), b); g(a)",
+                out(vec![19..19, 27..28]),
+            ),
+            c(
+                "26 skip non-empty repeated $0",
+                o3,
+                Selected,
+                "g($0, $0)",
+                true,
+                "f(g(, ), b); g(a)",
+                out(vec![4..4, 15..16]),
+            ),
+            c(
+                "27 skip non-empty multi-stop",
+                o3,
+                Selected,
+                "g(${1:c}, ${2:d})$0",
+                true,
+                "f(g(c, d), b); g(a)",
+                out(vec![9..9, 17..18]),
+            ),
+            c(
+                "28 skip non-empty nested",
+                o3,
+                Selected,
+                "g(${1:p ${2:q}})$0",
+                true,
+                "f(g(p q), b); g(a)",
+                out(vec![8..8, 16..17]),
+            ),
+            c(
+                "29 skip non-empty over-cap",
+                o3,
+                Selected,
+                &over1,
+                true,
+                &format!("f({x1001}, b); g(a)"),
+                out(vec![1003..1003, 1011..1012]),
+            ),
+            c(
+                "30 skip empty repeated inner placeholder",
+                o3,
+                TypeSkipEmpty("x", 11),
+                "now(${1:v}, $1)$0",
+                true,
+                "f(now(v, v), b); g(x)",
+                out(vec![11..11, 19..19]),
+            ),
+            c(
+                "31 skip empty repeated $0",
+                o3,
+                TypeSkipEmpty("x", 11),
+                "g($0, $0)",
+                true,
+                "f(g(, ), b); g(x)",
+                out(vec![4..4, 15..15]),
+            ),
+            c(
+                "32 skip empty plain",
+                o3,
+                TypeSkipEmpty("x", 11),
+                "xval",
+                false,
+                "f(xval, b); g(x)",
+                out(vec![6..6, 14..14]),
+            ),
+            c(
+                "33 empty mirrors $0-only",
+                oe,
+                Type(""),
+                "g($0)",
+                true,
+                "f(g(), g(), b)",
+                out(vec![4..4, 9..9]),
+            ),
+            c(
+                "34 empty mirrors repeated inner placeholder",
+                oe,
+                Type(""),
+                "now(${1:v}, $1)$0",
+                true,
+                "f(now(v, v), now(v, v), b)",
+                Expect::Inner,
+            ),
+            c(
+                "35 outer nested stop replaced",
+                on,
+                Selected,
+                "alpha",
+                false,
+                "f(alpha, b)",
+                out(vec![7..7]),
+            ),
+            c(
+                "36 current stop > 0, repeated $0",
+                o1,
+                TabType("x"),
+                "g($0, $0)",
+                true,
+                "f(a, g(, ))",
+                out(vec![7..7]),
+            ),
+            c(
+                "37 word starts left of the mirror",
+                ow,
+                Type("x"),
+                "fxval",
+                false,
+                "fxval, b",
+                out(vec![5..5]),
+            ),
+        ];
+        let jsx = |name, prep| Case {
+            name,
+            doc: b"",
+            caret: 0,
+            outer: ot,
+            prep,
+            label: "Comp",
+            inner: "Comp(${1:p})$0".into(),
+            snippet: true,
+            tsx: true,
+            import: None,
+            main: None,
+            active_after: None,
+            text: "<Comp b />".into(),
+            expect: out(vec![5..5]),
+        };
+        cases.push(jsx("38 JSX tag name, selected", Selected));
+        cases.push(jsx("39 JSX tag name, typed", Type("C")));
+        // Additional edits above and below the session, and the edges a
+        // main edit can cross. The session sits on line 1 of "\n\n".
+        let i = |name, outer, prep, inner: &str, snippet, at, text: String, expect| Case {
+            name,
+            doc: b"\n\n",
+            caret: 1,
+            outer,
+            prep,
+            label: "x",
+            inner: inner.into(),
+            snippet,
+            tsx: false,
+            import: Some(at),
+            main: None,
+            active_after: None,
+            text,
+            expect,
+        };
+        cases.extend([
+            i(
+                "40 import above, $0-only",
+                o2,
+                Type("x"),
+                "xval($0)",
+                true,
+                0,
+                format!("{IMPORT}\nf(xval(), xval(), b)\n"),
+                out(vec![36..36, 44..44]),
+            ),
+            i(
+                "41 import below, $0-only",
+                o2,
+                Type("x"),
+                "xval($0)",
+                true,
+                12,
+                format!("\nf(xval(), xval(), b)\n{IMPORT}"),
+                out(vec![8..8, 16..16]),
+            ),
+            i(
+                "42 import above, new session",
+                o2,
+                Type("x"),
+                "xval(${1:v})$0",
+                true,
+                0,
+                format!("{IMPORT}\nf(xval(v), xval(v), b)\n"),
+                Expect::Inner,
+            ),
+            i(
+                "43 import below, new session",
+                o2,
+                Type("x"),
+                "xval(${1:v})$0",
+                true,
+                12,
+                format!("\nf(xval(v), xval(v), b)\n{IMPORT}"),
+                Expect::Inner,
+            ),
+            i(
+                "44 import above, skipped non-empty",
+                o3,
+                Selected,
+                "xval(${1:value}, $1)$0",
+                true,
+                0,
+                format!("{IMPORT}\nf(xval(value, value), b); g(a)\n"),
+                out(vec![49..49, 57..58]),
+            ),
+            i(
+                "45 import below, skipped non-empty",
+                o3,
+                Selected,
+                "xval(${1:value}, $1)$0",
+                true,
+                15,
+                format!("\nf(xval(value, value), b); g(a)\n{IMPORT}"),
+                out(vec![21..21, 29..30]),
+            ),
+            i(
+                "46 import above, plain item",
+                o1,
+                Type("x"),
+                "xval",
+                false,
+                0,
+                format!("{IMPORT}\nf(xval, b)\n"),
+                out(vec![35..35]),
+            ),
+            i(
+                "47 import below, repeated $0",
+                o1,
+                Type("x"),
+                "xval($0, $0)",
+                true,
+                9,
+                format!("\nf(xval(, ), b)\n{IMPORT}"),
+                out(vec![8..8]),
+            ),
+            i(
+                "48 import above, current stop > 0",
+                o1,
+                TabType("x"),
+                "xval($0)",
+                true,
+                0,
+                format!("{IMPORT}\nf(a, xval())\n"),
+                out(vec![39..39]),
+            ),
+            i(
+                "49 import above, over-cap",
+                o1,
+                Selected,
+                &over1,
+                true,
+                0,
+                format!("{IMPORT}\nf({x1001}, b)\n"),
+                out(vec![1032..1032]),
+            ),
+        ]);
+        cases.push(c(
+            "50 word left of the mirror, snippet",
+            ow,
+            Type("x"),
+            "fxval($0)",
+            true,
+            "fxval(), b",
+            out(vec![6..6]),
+        ));
+        let mut server = c(
+            "51 server range crosses the mirror end",
+            o1,
+            Type("x"),
+            "xval",
+            false,
+            "f(xval b)",
+            out(vec![6..6]),
+        );
+        server.main = Some(2..4);
+        server.active_after = Some(vec![2..6]);
+        cases.push(server);
+        let mut server = c(
+            "52 server range crosses the mirror start",
+            o1,
+            Type("x"),
+            "(xval",
+            false,
+            "f(xval, b)",
+            out(vec![6..6]),
+        );
+        server.main = Some(1..3);
+        server.active_after = Some(vec![1..6]);
+        cases.push(server);
+        let mut edge = i(
+            "53 import at the start of a mirror",
+            "${1:ax}, ${2:b}$0",
+            Selected,
+            "xval",
+            false,
+            1,
+            format!("\n{IMPORT}axval, b\n"),
+            out(vec![34..34]),
+        );
+        edge.main = Some(2..3);
+        edge.active_after = Some(vec![29..34]);
+        cases.push(edge);
+
+        for (name, at, caret, mirror, text) in [
+            (
+                "54 import at the end of a skipped mirror",
+                13,
+                15,
+                14..15,
+                format!("\nf(xval b); g(x{IMPORT})\n"),
+            ),
+            (
+                "55 import at the start of a skipped mirror",
+                12,
+                42,
+                42..43,
+                format!("\nf(xval b); g({IMPORT}x)\n"),
+            ),
+        ] {
+            let mut edge = i(
+                name,
+                o3,
+                TypeSkipEmpty("x", at),
+                "xval",
+                false,
+                at,
+                text,
+                out(vec![7..7, caret..caret]),
+            );
+            edge.main = Some(3..5);
+            edge.active_after = Some(vec![3..7, mirror]);
+            cases.push(edge);
+        }
+        cases
+    }
+
+    fn table(cx: &mut TestAppContext, key: &str) {
+        let mut failures = Vec::new();
+        for case in cases() {
+            match run(cx, &case, key) {
+                Ok(observed) => eprintln!("ROW PASS | {key} | {} | {observed}", case.name),
+                Err(error) => {
+                    eprintln!("ROW FAIL | {key} | {} | {error}", case.name);
+                    failures.push(case.name);
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{key}: {} rows break the nesting invariant: {failures:#?}",
+            failures.len()
+        );
+    }
+
+    #[gpui::test]
+    fn every_accept_shape_keeps_the_nesting_invariant_on_tab(cx: &mut TestAppContext) {
+        table(cx, "tab");
+    }
+
+    #[gpui::test]
+    fn every_accept_shape_keeps_the_nesting_invariant_on_enter(cx: &mut TestAppContext) {
+        table(cx, "enter");
+    }
+}

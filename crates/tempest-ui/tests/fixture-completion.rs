@@ -521,7 +521,6 @@ async fn accept_tsx_completion(
         documents::Documents,
         lsp::{Answer, Query},
         requests::{Anchor, Current},
-        snippet::SnippetSession,
     };
     let (reply, incoming) = tokio::sync::oneshot::channel();
     fixture.session.send(Command::Request {
@@ -582,9 +581,6 @@ async fn accept_tsx_completion(
     let accepted = doc.drain_pending_accept(Duration::ZERO).unwrap();
     assert!(!accepted.unresolved);
     assert!(accepted.warnings.is_empty(), "{:?}", accepted.warnings);
-    doc.snippet = accepted
-        .stops
-        .and_then(|stops| SnippetSession::start(stops, &doc.selections));
     doc
 }
 

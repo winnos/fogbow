@@ -64,6 +64,7 @@ pub enum Refusal {
 }
 pub struct AcceptPlan {
     pub transaction: Transaction,
+    pub edit_participants: Vec<Option<usize>>,
     pub selections_after: SelectionSet,
     pub stops: Option<Vec<Vec<Range<usize>>>>,
     pub pair_positions: Vec<usize>,
@@ -135,9 +136,9 @@ fn map_position(byte: usize, changes: &[Change], right: bool) -> Option<usize> {
     }
     byte.checked_add_signed(delta)
 }
-fn map_selection(selection: Selection, changes: &[Change]) -> Option<Selection> {
+fn map_selection(selection: Selection, changes: &[Change], caret_right: bool) -> Option<Selection> {
     let range = selection.range();
-    let start = map_position(range.start, changes, true)?;
+    let start = map_position(range.start, changes, !range.is_empty() || caret_right)?;
     let end = if selection.is_empty() {
         start
     } else {
@@ -294,7 +295,7 @@ pub fn plan(
         old_cursor = change.range.end;
         new_cursor = start + change.text().len();
     }
-    let changes: Vec<_> = changes.into_iter().map(|(change, _)| change).collect();
+    let (changes, edit_participants): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
     let mut stops = parsed
         .as_ref()
         .filter(|parsed| !parsed.stops.is_empty())
@@ -356,15 +357,26 @@ pub fn plan(
                 .iter()
                 .map(|(index, _)| Selection::caret(starts[*index].unwrap() + final_caret)),
         );
-        for (_, &selection) in selections
-            .selections
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| starts[*index].is_none())
-        {
-            selections_after
-                .selections
-                .push(map_selection(selection, &changes).ok_or(Refusal::InvalidRange)?);
+        if participants.len() < selections.selections.len() {
+            let mut mirrors = doc
+                .snippet
+                .as_ref()
+                .filter(|session| session.mirror_complete(selections))
+                .into_iter()
+                .flat_map(|session| session.active_ranges_in_document_order());
+            for (index, selection) in selections.in_document_order() {
+                let mirror = mirrors.next();
+                if starts[index].is_some() {
+                    continue;
+                }
+                // A retained caret at the end of a nonempty mirror stays
+                // before an insertion at the edge, just as a selection end does.
+                let caret_right =
+                    !mirror.is_some_and(|range| !range.is_empty() && selection.head == range.end);
+                selections_after.selections.push(
+                    map_selection(selection, &changes, caret_right).ok_or(Refusal::InvalidRange)?,
+                );
+            }
         }
         selections_after.normalize();
     }
@@ -411,6 +423,7 @@ pub fn plan(
     }
     Ok(AcceptPlan {
         transaction,
+        edit_participants,
         selections_after,
         stops,
         pair_positions,
@@ -710,7 +723,6 @@ mod tests {
         assert_eq!(doc.selections.selections[1], Selection::caret(17));
         assert_eq!(doc.completion.accept_logs, 1);
         assert_eq!(accepted.warnings, [Warning::SkippedCaret]);
-        assert!(accepted.stops.is_none());
         assert!(doc.snippet.is_none());
     }
     #[test]
@@ -732,11 +744,25 @@ mod tests {
             doc.selections.selections,
             [Selection::caret(1000), Selection::caret(1004)]
         );
-        assert!(accepted.stops.is_none());
         assert!(doc.snippet.is_none());
         assert_eq!(doc.completion.accept_logs, 1);
         assert_eq!(accepted.warnings, [Warning::SkippedCaret]);
     }
+    #[test]
+    fn a_snippet_with_merged_first_stop_selections_places_the_final_caret() {
+        use super::super::completion::ResolveState;
+
+        let mut doc = document("fo");
+        let item = accept_item(&mut doc, "$1$1x$0", true);
+        doc.hold_pending_accept(item, ResolveState::NotRequested, Duration::ZERO, true)
+            .unwrap();
+        doc.drain_pending_accept(Duration::ZERO).unwrap();
+
+        assert_eq!(text(&doc), "x");
+        assert_eq!(doc.selections, SelectionSet::caret(1));
+        assert!(doc.snippet.is_none());
+    }
+
     #[test]
     fn a_refused_snippet_places_one_caret_per_participating_insertion() {
         for (snippet, primary, secondary) in

@@ -5,9 +5,10 @@ pub use super::lsp::{
     MainEdit, ResolvedAnswer,
 };
 use super::{
-    documents::DocumentId,
+    documents::{DocumentEdit, DocumentId},
     fuzzy::{self, PreparedCandidate},
     requests::{CompletionSlots, Current, Ticket},
+    snippet::SnippetSession,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -268,7 +269,6 @@ pub struct Accepted {
     pub id: u64,
     pub identity: ItemIdentity,
     pub records: Vec<AppliedTransaction>,
-    pub stops: Option<Vec<Vec<Range<usize>>>>,
     pub warnings: Vec<completion_accept::Warning>,
     pub unresolved: bool,
 }
@@ -703,13 +703,22 @@ impl super::documents::Document {
                 return None;
             }
         };
-        let records = match self.apply(&plan.transaction, tempest_text::EditKind::Isolated, now) {
+        let records = match self.apply(
+            DocumentEdit::Accept(&plan.transaction, &plan.edit_participants),
+            tempest_text::EditKind::Isolated,
+            now,
+        ) {
             Ok(records) => records,
             Err(_) => {
                 self.log_accept_failure("completion accept transaction refused");
                 return None;
             }
         };
+        if let Some(stops) = plan.stops
+            && let Some(session) = SnippetSession::start(stops, &self.selections)
+        {
+            self.snippet = Some(session);
+        }
         self.pairs.inserted(&self.selections, plan.pair_positions);
         for &warning in &plan.warnings {
             self.log_accept_failure(warning.message());
@@ -718,7 +727,6 @@ impl super::documents::Document {
             id: pending.id,
             identity: pending.identity,
             records,
-            stops: plan.stops,
             warnings: plan.warnings,
             unresolved,
         })
@@ -1294,7 +1302,12 @@ mod pending_tests {
         assert_eq!(doc.version, version);
         let accepted = doc.drain_pending_accept(Duration::ZERO).unwrap();
         assert!(!accepted.unresolved);
-        assert!(accepted.stops.is_some());
+        assert!(
+            doc.snippet
+                .as_ref()
+                .unwrap()
+                .mirror_complete(&doc.selections)
+        );
         assert_eq!(accepted.records.len(), 1);
         assert_eq!(
             doc.buffer.as_ref().unwrap().to_string(),

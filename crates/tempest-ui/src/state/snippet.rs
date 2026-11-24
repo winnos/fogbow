@@ -27,6 +27,13 @@ pub struct Snippet {
     pub stops: Vec<Stop>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum EditOrigin<'a> {
+    User,
+    // The participant's selection index for each edit. Additional edits have none.
+    Accept(&'a [Option<usize>]),
+}
+
 /// Local placeholder state; the last stop is always the final caret stop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SnippetSession {
@@ -61,16 +68,18 @@ impl SnippetSession {
             .sort_by_key(|&index| (ranges[index].start, ranges[index].end));
     }
 
-    pub fn mirror_complete(&self, selections: &SelectionSet) -> bool {
+    pub(crate) fn active_ranges_in_document_order(&self) -> impl Iterator<Item = &Range<usize>> {
         let ranges = &self.stops[self.current];
-        if ranges.len() != selections.selections.len() {
+        self.active_order.iter().map(|&index| &ranges[index])
+    }
+
+    pub fn mirror_complete(&self, selections: &SelectionSet) -> bool {
+        if self.active_order.len() != selections.selections.len() {
             return false;
         }
-        self.active_order
-            .iter()
+        self.active_ranges_in_document_order()
             .zip(selections.in_document_order())
-            .all(|(&index, (_, selection))| {
-                let range = &ranges[index];
+            .all(|(range, (_, selection))| {
                 let selected = selection.range();
                 range.start <= selected.start && selected.end <= range.end
             })
@@ -139,28 +148,51 @@ impl SnippetSession {
         Some(last)
     }
 
-    pub fn edited(&mut self, records: &[AppliedTransaction]) -> bool {
+    pub(crate) fn edited(
+        &mut self,
+        records: &[AppliedTransaction],
+        origin: EditOrigin<'_>,
+    ) -> bool {
         for record in records.iter().filter(|record| !record.edits.is_empty()) {
             // Applied edits are sequential. Recover shared pre-edit coordinates
             // so each range can be tested and mapped once against the batch.
             let active = &self.stops[self.current];
             let mut sweep = ActiveRangeSweep::new(active, &self.active_order);
-            let caret_owners: BTreeMap<_, _> = self
+            let mut caret_owners = BTreeMap::new();
+            let mut selection_owners = Vec::new();
+            if matches!(origin, EditOrigin::Accept(_)) {
+                selection_owners.resize(active.len(), 0);
+            }
+            for (&ordinal, (index, selection)) in self
                 .active_order
                 .iter()
                 .zip(record.selections_before.in_document_order())
-                .filter_map(|(&ordinal, (_, selection))| {
-                    selection.is_empty().then_some((selection.head, ordinal))
-                })
-                .collect();
+            {
+                match origin {
+                    EditOrigin::Accept(_) => selection_owners[index] = ordinal,
+                    EditOrigin::User if selection.is_empty() => {
+                        caret_owners.insert(selection.head, ordinal);
+                    }
+                    EditOrigin::User => {}
+                }
+            }
             let mut delta = 0isize;
             let mut edits = Vec::with_capacity(record.edits.len());
-            for edit in &record.edits {
+            for (index, edit) in record.edits.iter().enumerate() {
                 let old = edit.old_range.start.checked_add_signed(-delta).unwrap()
                     ..edit.old_range.end.checked_add_signed(-delta).unwrap();
                 let new = edit.new_range.clone();
-                if !sweep.edit(&old, &new, caret_owners.get(&old.start).copied()) {
-                    return false;
+                match origin {
+                    EditOrigin::Accept(participants) => {
+                        let owner =
+                            participants[index].map(|selection| selection_owners[selection]);
+                        sweep.accept(&old, &new, owner);
+                    }
+                    EditOrigin::User => {
+                        if !sweep.edit(&old, &new, caret_owners.get(&old.start).copied()) {
+                            return false;
+                        }
+                    }
                 }
                 delta = new.end as isize - old.end as isize;
                 edits.push(MappedEdit {
@@ -313,11 +345,15 @@ impl<'a> ActiveRangeSweep<'a> {
     }
 
     fn finish_cursor_ranges(&mut self) {
-        for ordinal in std::mem::take(&mut self.starts_at_cursor) {
-            self.mapped[ordinal].start = self.cursor;
-        }
+        self.finish_starts();
         for ordinal in std::mem::take(&mut self.empty) {
             self.mapped[ordinal] = self.cursor..self.cursor;
+        }
+    }
+
+    fn finish_starts(&mut self) {
+        for ordinal in std::mem::take(&mut self.starts_at_cursor) {
+            self.mapped[ordinal].start = self.cursor;
         }
     }
 
@@ -329,18 +365,18 @@ impl<'a> ActiveRangeSweep<'a> {
         }
         // The gap before this edit contains only untouched bytes.
         let map = |byte| new - (old - byte);
-        self.open_through(old, map);
+        self.open_through(old, |_, range| map(range.start));
         self.close_through(old, |_, byte| map(byte));
     }
 
-    fn open_through(&mut self, through: usize, map: impl Fn(usize) -> usize) {
+    fn open_through(&mut self, through: usize, map: impl Fn(usize, &Range<usize>) -> usize) {
         while let Some(&ordinal) = self.starts.as_slice().first() {
             let range = &self.original[ordinal];
             if range.start > through {
                 break;
             }
             self.starts.next();
-            let start = map(range.start);
+            let start = map(ordinal, range);
             if range.is_empty() {
                 self.mapped[ordinal] = start..start;
                 if start == self.cursor {
@@ -426,7 +462,7 @@ impl<'a> ActiveRangeSweep<'a> {
         }
         self.cursor = new.end;
         if !old.is_empty() {
-            self.open_through(old.end, |_| new.end);
+            self.open_through(old.end, |_, _| new.end);
             self.close_through(
                 old.end,
                 |ordinal, _| {
@@ -435,6 +471,45 @@ impl<'a> ActiveRangeSweep<'a> {
             );
         }
         true
+    }
+
+    fn accept(&mut self, old: &Range<usize>, new: &Range<usize>, owner: Option<usize>) {
+        self.advance(old.start, new.start);
+        let inserts_text = new.start < new.end;
+        if inserts_text {
+            if !old.is_empty() {
+                // Every nonempty range starting here overlaps the replacement.
+                self.finish_starts();
+            } else if let Some(owner) = owner
+                && self.starts_at_cursor.remove(&owner)
+            {
+                self.mapped[owner].start = new.start;
+            }
+            let owns_ending = owner.filter(|ordinal| self.ending.contains(ordinal));
+            self.ending.clear();
+            if let Some(owner) = owns_ending {
+                self.mapped[owner].end = new.end;
+                self.ending.insert(owner);
+            }
+        }
+        self.cursor = new.end;
+        if !old.is_empty() {
+            self.open_through(old.end, |ordinal, range| {
+                if !range.is_empty() && (range.start < old.end || owner == Some(ordinal)) {
+                    new.start
+                } else {
+                    new.end
+                }
+            });
+            self.close_through(old.end, |_, _| new.end);
+        }
+        if inserts_text
+            && let Some(owner) = owner
+            && self.empty.remove(&owner)
+        {
+            self.mapped[owner] = new.clone();
+            self.ending.insert(owner);
+        }
     }
 }
 
@@ -819,20 +894,26 @@ mod tests {
 
     // Reference mapper from before batching. Keep the sequential coordinates
     // and affinity decisions independent of the production sweep.
-    fn map_per_edit(session: &mut SnippetSession, record: &AppliedTransaction) -> bool {
+    fn map_per_edit(
+        session: &mut SnippetSession,
+        record: &AppliedTransaction,
+        origin: EditOrigin<'_>,
+    ) -> bool {
         let mut active_order: Vec<_> = session.stops[session.current].iter().enumerate().collect();
         active_order.sort_by_key(|(_, range)| (range.start, range.end));
+        let mut selection_owners = vec![0; active_order.len()];
         // A caret at a shared edge belongs to the mirror paired with it in
         // document order. Subsequent edits still refer back to that caret.
         let caret_owners: Vec<_> = active_order
             .into_iter()
             .zip(record.selections_before.in_document_order())
-            .filter_map(|((index, _), (_, selection))| {
-                selection.is_empty().then_some((selection.head, index))
+            .filter_map(|((ordinal, _), (index, selection))| {
+                selection_owners[index] = ordinal;
+                selection.is_empty().then_some((selection.head, ordinal))
             })
             .collect();
         let mut shift = 0isize;
-        for edit in &record.edits {
+        for (edit_index, edit) in record.edits.iter().enumerate() {
             let old = &edit.old_range;
             let contains = |range: &Range<usize>| range.start <= old.start && old.end <= range.end;
             let active = &session.stops[session.current];
@@ -847,8 +928,17 @@ mod tests {
                 })
                 .flatten()
                 .filter(|&index| contains(&active[index]));
-            let Some(owner) = caret_owner.or_else(|| active.iter().position(contains)) else {
-                return false;
+            let owner = match origin {
+                EditOrigin::Accept(participants) => {
+                    participants[edit_index].map(|index| selection_owners[index])
+                }
+                EditOrigin::User => {
+                    let owner = caret_owner.or_else(|| active.iter().position(contains));
+                    if owner.is_none() {
+                        return false;
+                    }
+                    owner
+                }
             };
             let delta = edit.new_range.len() as isize - old.len() as isize;
             shift += delta;
@@ -884,10 +974,20 @@ mod tests {
                     }
                 };
                 for (range_index, range) in ranges.iter_mut().enumerate() {
-                    let owns_edit = active && range_index == owner;
+                    let owns_edit = active && owner == Some(range_index);
                     let empty = Range::is_empty(range);
-                    range.start = map(range.start, !owns_edit);
-                    range.end = map(range.end, owns_edit || empty);
+                    if active && matches!(origin, EditOrigin::Accept(_)) && owns_edit {
+                        range.start = map(range.start, true).min(edit.new_range.start);
+                        range.end = map(range.end, false).max(edit.new_range.end);
+                    } else {
+                        let widens = owns_edit
+                            || active
+                                && matches!(origin, EditOrigin::Accept(_))
+                                && !empty
+                                && intersects(range);
+                        range.start = map(range.start, !widens);
+                        range.end = map(range.end, widens || empty);
+                    }
                 }
                 true
             });
@@ -924,6 +1024,43 @@ mod tests {
         edits
     }
 
+    fn seeded_accept_edits(
+        seed: &mut u64,
+        end: usize,
+        selections: &SelectionSet,
+    ) -> (Vec<Change>, Vec<Option<usize>>) {
+        use crate::state::lsp::edits_conflict;
+
+        let mut changes: Vec<Change> = Vec::new();
+        let mut participants = Vec::new();
+        let mut used = vec![false; selections.selections.len()];
+        for edit in seeded_dense_edits(seed, &(0..end)) {
+            if changes
+                .last()
+                .is_some_and(|previous| edits_conflict(&previous.range, &edit.range))
+            {
+                continue;
+            }
+            let participant = selections
+                .selections
+                .iter()
+                .enumerate()
+                .find_map(|(index, s)| {
+                    (!used[index]
+                        && edit.range.start <= s.head
+                        && s.head <= edit.range.end
+                        && seeded_choice(seed, 2) == 0)
+                        .then_some(index)
+                });
+            if let Some(index) = participant {
+                used[index] = true;
+            }
+            changes.push(edit);
+            participants.push(participant);
+        }
+        (changes, participants)
+    }
+
     #[test]
     fn batched_snippet_mapping_matches_the_sequential_mapper() {
         let mut seed = 0x6137_AA12_E29B_075C;
@@ -931,7 +1068,8 @@ mod tests {
         let mut status_mismatches = 0;
         let mut first = None;
         let mut first_validity = None;
-        for case in 0..100_000 {
+        for case in 0..200_000 {
+            let accept = case >= 100_000;
             // Preserve the original seeded corpus before adding denser edits.
             let dense = case >= 25_000;
             let mut s = 0;
@@ -975,6 +1113,13 @@ mod tests {
                     range.end += seeded_choice(&mut seed, (s - range.end).min(3) + 1);
                 }
             }
+            if accept && case % 3 != 0 {
+                for (range, (_, selection)) in stored.iter_mut().zip(selected.in_document_order()) {
+                    if seeded_choice(&mut seed, 4) == 0 {
+                        *range = selection.range();
+                    }
+                }
+            }
             if dense {
                 let primary = stored.remove(primary);
                 stored.insert(0, primary);
@@ -983,23 +1128,28 @@ mod tests {
             stops.extend(other);
             stops.push(vec![final_byte..final_byte]);
             let original = SnippetSession::start(stops, &selected).unwrap();
-            let changes: Vec<_> = active
-                .iter()
-                .flat_map(|r| {
-                    if dense {
-                        return seeded_dense_edits(&mut seed, r);
-                    }
-                    let start = r.start + seeded_choice(&mut seed, r.len() + 1);
-                    let end = start + seeded_choice(&mut seed, r.end - start + 1);
-                    let n = seeded_choice(&mut seed, 4);
-                    let mut edits = vec![Change::new(start..end, "xxx"[..n].to_string())];
-                    if seeded_choice(&mut seed, 5) == 0 {
-                        let point = end + seeded_choice(&mut seed, r.end - end + 1);
-                        edits.push(Change::new(point..point, "z"));
-                    }
-                    edits
-                })
-                .collect();
+            let (changes, participants) = if accept {
+                seeded_accept_edits(&mut seed, s, &selected)
+            } else {
+                let changes = active
+                    .iter()
+                    .flat_map(|r| {
+                        if dense {
+                            return seeded_dense_edits(&mut seed, r);
+                        }
+                        let start = r.start + seeded_choice(&mut seed, r.len() + 1);
+                        let end = start + seeded_choice(&mut seed, r.end - start + 1);
+                        let n = seeded_choice(&mut seed, 4);
+                        let mut edits = vec![Change::new(start..end, "xxx"[..n].to_string())];
+                        if seeded_choice(&mut seed, 5) == 0 {
+                            let point = end + seeded_choice(&mut seed, r.end - end + 1);
+                            edits.push(Change::new(point..point, "z"));
+                        }
+                        edits
+                    })
+                    .collect();
+                (changes, Vec::new())
+            };
             let mut buffer = Buffer::new(&"a".repeat(s));
             let record =
                 Transaction::new(changes.clone(), selected.clone(), SelectionSet::caret(0))
@@ -1007,13 +1157,18 @@ mod tests {
                     .unwrap();
             let mut old = original.clone();
             let mut new = original.clone();
-            let a = map_per_edit(&mut old, &record);
-            let b = new.edited(&[record]);
+            let origin = if accept {
+                EditOrigin::Accept(&participants)
+            } else {
+                EditOrigin::User
+            };
+            let a = map_per_edit(&mut old, &record, origin);
+            let b = new.edited(&[record], origin);
             if a != b {
                 status_mismatches += 1;
                 first_validity.get_or_insert_with(|| {
                     format!(
-                        "case={case} initial={:?} changes={changes:?} old={a}/{:?} new={b}/{:?}",
+                        "case={case} initial={:?} changes={changes:?} participants={participants:?} old={a}/{:?} new={b}/{:?}",
                         original.stops, old.stops, new.stops
                     )
                 });
@@ -1022,14 +1177,14 @@ mod tests {
                 mismatches += 1;
                 first.get_or_insert_with(|| {
                     format!(
-                        "case={case} initial={:?} changes={changes:?} old={:?} new={:?}",
+                        "case={case} initial={:?} changes={changes:?} participants={participants:?} old={:?} new={:?}",
                         original.stops, old.stops, new.stops
                     )
                 });
             }
         }
         eprintln!(
-            "100,000 batches: {mismatches} range differences, {status_mismatches} success/refusal differences"
+            "100,000 user and 100,000 accept batches: {mismatches} range differences, {status_mismatches} success/refusal differences"
         );
         eprintln!("first range difference: {first:?}");
         eprintln!("first validity difference: {first_validity:?}");
@@ -1062,7 +1217,7 @@ mod tests {
         )
         .apply(&mut buffer, &mut selections)
         .unwrap();
-        assert!(session.edited(&[record]));
+        assert!(session.edited(&[record], EditOrigin::User));
         assert_eq!(session.stops, [vec![1..3, 0..2], vec![3..3]]);
         assert!(session.mirror_complete(&selections));
 
@@ -1073,7 +1228,7 @@ mod tests {
         )
         .apply(&mut buffer, &mut selections)
         .unwrap();
-        assert!(session.edited(&[record]));
+        assert!(session.edited(&[record], EditOrigin::User));
         assert_eq!(session.stops, [vec![1..4, 0..1], vec![4..4]]);
     }
 
@@ -1116,7 +1271,7 @@ mod tests {
                 .apply(&mut buffer, &mut selections)
                 .unwrap();
             RANGE_MAP_VISITS.with(|count| count.set(0));
-            assert!(session.edited(&[record]));
+            assert!(session.edited(&[record], EditOrigin::User));
             let visits = RANGE_MAP_VISITS.with(|count| count.get());
             eprintln!("carets={participants}, range visits={visits}");
             assert_eq!(visits, 3 * participants);

@@ -3703,3 +3703,320 @@ fn a_snippet_accept_with_a_skipped_caret_keeps_that_caret_and_its_text(cx: &mut 
     assert!(carets.contains(&(6..6)) && carets.contains(&(16..16)));
     h.shutdown();
 }
+
+/// The nesting invariant on every input path that applies an accept: a click
+/// on a row, Tab, Enter, the resolve reply, the resolve timeout, the flush
+/// carrier and the key-down carrier. Imports are real `additionalTextEdits`
+/// from the fake server's resolve reply.
+#[cfg(test)]
+mod nesting_invariant_paths {
+    use super::*;
+    use std::ops::Range;
+
+    const IMPORT: &str = "import { xval } from './x';\n";
+
+    struct Row {
+        name: &'static str,
+        outer: &'static str,
+        typed: &'static str,
+        label: &'static str,
+        inner: &'static str,
+        snippet: bool,
+        /// The line of the import in the text before the accept.
+        import: Option<u32>,
+        /// The text of the next stop after the accept: the outer's or the inner's.
+        next: &'static str,
+        inner_session: bool,
+    }
+
+    fn doc_order(s: &tempest_text::SelectionSet) -> Vec<Range<usize>> {
+        let mut r: Vec<_> = s.selections.iter().map(|s| s.range()).collect();
+        r.sort_by_key(|r| (r.start, r.end));
+        r
+    }
+
+    type Session = (Vec<Vec<Range<usize>>>, usize, bool);
+
+    fn session(h: &Harness) -> Option<Session> {
+        h.owner.read_with(&h.v, |v, _| {
+            let d = v.documents.active().unwrap();
+            d.snippet
+                .as_ref()
+                .map(|s| (s.stops.clone(), s.current, s.mirror_complete(&d.selections)))
+        })
+    }
+
+    fn selected_text(h: &Harness) -> String {
+        let text = h.text();
+        let primary = h.selections().selections[0].range();
+        text[primary].to_string()
+    }
+
+    fn run(cx: &mut TestAppContext, row: &Row, path: &str) -> Result<String, String> {
+        let mut h = Harness::new(cx, "\nf\n", true);
+        h.caret(2);
+        h.items(serde_json::json!([{"label":"f","insertText":row.outer,"insertTextFormat":2}]));
+        h.open();
+        h.resolved(0);
+        h.v.simulate_keystrokes("tab");
+        h.frame();
+        if session(&h).is_none() {
+            h.shutdown();
+            return Err("the outer session did not start".into());
+        }
+        if !row.typed.is_empty() {
+            h.v.simulate_keystrokes(row.typed);
+            h.frame();
+        }
+        let before = h.selections().selections.len();
+        let (before_stops, before_cur, complete) =
+            session(&h).expect("outer alive before the accept");
+        assert!(complete, "{}: prep broke mirrors", row.name);
+        let mut item =
+            serde_json::json!({"label":row.label,"filterText":row.label,"insertText":row.inner});
+        if row.snippet {
+            item["insertTextFormat"] = serde_json::json!(2);
+        }
+        h.items(serde_json::json!([item]));
+        let mut resolve = serde_json::json!({});
+        if let Some(line) = row.import {
+            resolve["additionalTextEdits"] = serde_json::json!([{
+                "range":{"start":{"line":line,"character":0},"end":{"line":line,"character":0}},
+                "newText":IMPORT
+            }]);
+        }
+        h.resolve_answer(resolve);
+        let resolves = h.resolves();
+        h.resolve_mode(match path {
+            "reply" | "flush" | "keytab" => "hold",
+            "timeout" => "timeout",
+            _ => "normal",
+        });
+        h.open();
+        match path {
+            "click" => {
+                h.resolved(0);
+                let bounds = h.v.debug_bounds("completion-row-0").unwrap();
+                h.v.simulate_click(bounds.center(), Default::default());
+                h.frame();
+            }
+            "tab" | "enter" => {
+                h.resolved(0);
+                h.v.simulate_keystrokes(path);
+                h.frame();
+            }
+            _ => {
+                h.wait_messages("completionItem/resolve", resolves + 1);
+                h.v.simulate_keystrokes("tab");
+                h.frame();
+                if !h.accepting() {
+                    h.shutdown();
+                    return Err("the accept did not wait for its resolve".into());
+                }
+                match path {
+                    "reply" => h.release(),
+                    "timeout" => h.advance(5000),
+                    "flush" => h
+                        .owner
+                        .update(&mut h.v, |v, cx| v.flush_pending_command(cx)),
+                    "keytab" => h.v.simulate_keystrokes("tab"),
+                    _ => unreachable!(),
+                }
+                h.until(|v| v.documents.active().unwrap().completion.pending.is_none());
+                h.frame();
+            }
+        }
+        let text = h.text();
+        let after = h.selections();
+        let s = session(&h);
+        let observed = format!(
+            "text={text:?} after={:?} session={:?}",
+            doc_order(&after),
+            s.as_ref().map(|(st, c, mc)| (st.len(), *c, *mc))
+        );
+        let mut errors = Vec::new();
+        let resolved = matches!(path, "click" | "tab" | "enter" | "reply");
+        if row.import.is_some() && resolved != text.contains(IMPORT) {
+            errors.push(format!(
+                "import applied: {}, expected {resolved}",
+                text.contains(IMPORT)
+            ));
+        }
+        match &s {
+            None => errors.push("no session after the accept".into()),
+            Some((_, _, false)) => errors.push("session is not mirror-complete".into()),
+            Some((stops, current, _)) if path == "keytab" => {
+                // The key that drained the accept then moved to the next stop.
+                let mut next = stops[*current].clone();
+                next.sort_by_key(|r| (r.start, r.end));
+                if *current != before_cur + 1
+                    || doc_order(&after) != next
+                    || selected_text(&h) != row.next
+                {
+                    errors.push(format!(
+                        "the draining Tab did not reach the next stop {:?} (current {current})",
+                        row.next
+                    ));
+                }
+            }
+            Some((stops, current, _)) => {
+                let expected_current = if row.inner_session { 0 } else { before_cur };
+                if *current != expected_current
+                    || (!row.inner_session
+                        && (stops.len() != before_stops.len() || after.selections.len() != before))
+                {
+                    errors.push(format!(
+                        "expected the {} session, got {} stops at {current} with {} selections",
+                        if row.inner_session { "inner" } else { "outer" },
+                        stops.len(),
+                        after.selections.len()
+                    ));
+                }
+                let next = stops.get(current + 1).cloned();
+                h.v.simulate_keystrokes("tab");
+                h.frame();
+                let mut next = next.unwrap_or_default();
+                next.sort_by_key(|r| (r.start, r.end));
+                if doc_order(&h.selections()) != next || selected_text(&h) != row.next {
+                    errors.push(format!(
+                        "Tab selected {:?} ({:?}), expected the next stop {:?}",
+                        doc_order(&h.selections()),
+                        selected_text(&h),
+                        row.next
+                    ));
+                }
+            }
+        }
+        h.shutdown();
+        if errors.is_empty() {
+            Ok(observed)
+        } else {
+            Err(format!("{} | {observed}", errors.join("; ")))
+        }
+    }
+
+    fn rows() -> Vec<Row> {
+        let o2 = "f(${1:a}, $1, ${2:b})$0";
+        let o3 = "f(${1:a}, ${2:b}); g($1)$0";
+        let ow = "f${1:a}, ${2:b}$0";
+        let r = |name, outer, typed, inner, import, next, inner_session| Row {
+            name,
+            outer,
+            typed,
+            label: "xval",
+            inner,
+            snippet: true,
+            import,
+            next,
+            inner_session,
+        };
+        vec![
+            r(
+                "P1 no import, $0 after a call",
+                o2,
+                "x",
+                "xval()$0",
+                None,
+                "b",
+                false,
+            ),
+            r(
+                "P2 no import, repeated $0",
+                o2,
+                "x",
+                "xval($0, $0)",
+                None,
+                "b",
+                false,
+            ),
+            r(
+                "P3 no import, new session",
+                o2,
+                "x",
+                "xval(${1:v}, $1, ${2:w})$0",
+                None,
+                "w",
+                true,
+            ),
+            r(
+                "P4 no import, skipped non-empty",
+                o3,
+                "",
+                "xval(${1:value}, $1)$0",
+                None,
+                "b",
+                false,
+            ),
+            r(
+                "P5 import above, $0-only",
+                o2,
+                "x",
+                "xval($0)",
+                Some(0),
+                "b",
+                false,
+            ),
+            r(
+                "P6 import below, $0-only",
+                o2,
+                "x",
+                "xval($0)",
+                Some(2),
+                "b",
+                false,
+            ),
+            r(
+                "P7 import above, new session",
+                o2,
+                "x",
+                "xval(${1:v}, ${2:w})$0",
+                Some(0),
+                "w",
+                true,
+            ),
+            r(
+                "P8 import above, skipped non-empty",
+                o3,
+                "",
+                "xval(${1:value}, $1)$0",
+                Some(0),
+                "b",
+                false,
+            ),
+            Row {
+                name: "P9 import below, plain item",
+                snippet: false,
+                ..r("", o2, "x", "xval", Some(2), "b", false)
+            },
+            Row {
+                name: "P10 word starts left of the mirror",
+                label: "fxval",
+                snippet: false,
+                ..r("", ow, "x", "fxval", None, "b", false)
+            },
+        ]
+    }
+
+    #[gpui::test]
+    fn every_accept_path_keeps_the_nesting_invariant(cx: &mut TestAppContext) {
+        let mut failures = Vec::new();
+        for path in [
+            "click", "tab", "enter", "reply", "timeout", "flush", "keytab",
+        ] {
+            for row in rows() {
+                match run(cx, &row, path) {
+                    Ok(observed) => eprintln!("PATH PASS | {path} | {} | {observed}", row.name),
+                    Err(error) => {
+                        eprintln!("PATH FAIL | {path} | {} | {error}", row.name);
+                        failures.push(format!("{path}: {}", row.name));
+                    }
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "{} rows break the nesting invariant: {failures:#?}",
+            failures.len()
+        );
+    }
+}

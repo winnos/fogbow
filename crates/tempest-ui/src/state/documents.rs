@@ -1,4 +1,5 @@
 //! Document ownership, canonical identity, and the single transaction boundary.
+use super::snippet::EditOrigin;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -10,6 +11,7 @@ use tempest_text::{AppliedTransaction, Buffer, EditKind, SelectionSet, Transacti
 pub type DocumentId = u64;
 pub enum DocumentEdit<'a> {
     Transaction(&'a Transaction),
+    Accept(&'a Transaction, &'a [Option<usize>]),
     Undo,
     Redo,
 }
@@ -110,7 +112,8 @@ impl Document {
         }
         let buffer = self.buffer.as_mut().ok_or("The file is still loading")?;
         let edit = edit.into();
-        if !matches!(edit, DocumentEdit::Transaction(_))
+        let replay = matches!(edit, DocumentEdit::Undo | DocumentEdit::Redo);
+        if replay
             || self
                 .snippet
                 .as_ref()
@@ -119,11 +122,15 @@ impl Document {
             self.snippet = None;
         }
         self.pairs.observe(&self.selections);
-        if !matches!(edit, DocumentEdit::Transaction(_)) {
+        if replay {
             self.pairs.clear();
         }
+        let origin = match edit {
+            DocumentEdit::Accept(_, participants) => EditOrigin::Accept(participants),
+            _ => EditOrigin::User,
+        };
         let records = match edit {
-            DocumentEdit::Transaction(tx) => self
+            DocumentEdit::Transaction(tx) | DocumentEdit::Accept(tx, _) => self
                 .history
                 .apply(tx, buffer, &mut self.selections, kind, now)
                 .map(|record| vec![record]),
@@ -143,7 +150,7 @@ impl Document {
             if self
                 .snippet
                 .as_mut()
-                .is_some_and(|session| !session.edited(&records))
+                .is_some_and(|session| !session.edited(&records, origin))
             {
                 self.snippet = None;
             }
