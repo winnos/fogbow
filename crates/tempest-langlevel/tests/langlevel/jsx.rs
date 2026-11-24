@@ -25,7 +25,7 @@ fn jsx_and_tsx_upgrade_project_and_folder_es5_1() {
 fn other_extensions_keep_es5_1() {
     let project = Project::new();
     project.write_config(r#"{"level":"es5.1"}"#);
-    for file in ["component.js", "component.ts", "component.JSX"] {
+    for file in ["component.js", "component.ts", "component.JS"] {
         let resolution = project.resolve(file);
         assert_eq!(resolution.configured, Level::Es5_1);
         assert_eq!(resolution.effective, Level::Es5_1);
@@ -91,5 +91,22 @@ fn nearest_folder_decides_whether_jsx_is_upgraded() {
             },
             "{file}"
         );
+    }
+}
+
+#[test]
+fn jsx_extensions_upgrade_case_insensitively() {
+    let project = Project::new();
+    project.write_config(r#"{"level":"es5.1"}"#);
+    for file in [
+        "component.JSX",
+        "component.TSX",
+        "component.JsX",
+        "component.tSX",
+    ] {
+        let resolution = project.resolve(file);
+        assert_eq!(resolution.configured, Level::Es5_1, "{file}");
+        assert_eq!(resolution.effective, Level::Es6, "{file}");
+        assert!(resolution.jsx_upgraded, "{file}");
     }
 }

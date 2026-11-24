@@ -40,8 +40,8 @@ when the configuration file changes. Call `resolve` with an absolute
 document path. Its `Resolution` gives the `configured` level, the
 `effective` level and the setting's `source`.
 
-Documents opened with the `.jsx` or `.tsx` extension upgrade from ES5.1 to
-ES6+. The result keeps `configured` at `Level::Es5_1`, sets `effective` to
+Documents opened with a `.jsx` or `.tsx` extension, matched
+case-insensitively, upgrade from ES5.1 to ES6+. The result keeps `configured` at `Level::Es5_1`, sets `effective` to
 `Level::Es6` and sets `jsx_upgraded` so the caller can show an informational
 note. A caller that detects JSX in the content of a `.js` document can
 call `Level::with_jsx` on the configured level. It returns the effective

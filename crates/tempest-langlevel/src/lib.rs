@@ -140,9 +140,14 @@ impl LanguageLevels {
                 None => (Level::Latest, Source::Default),
             },
         };
-        let (effective, jsx_upgraded) = match file.extension().and_then(|ext| ext.to_str()) {
-            Some("jsx" | "tsx") => configured.with_jsx(),
-            _ => (configured, false),
+        let is_jsx = file
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("jsx") || ext.eq_ignore_ascii_case("tsx"));
+        let (effective, jsx_upgraded) = if is_jsx {
+            configured.with_jsx()
+        } else {
+            (configured, false)
         };
         Ok(Resolution {
             configured,
