@@ -120,6 +120,9 @@ impl Foundation {
         if !id.spec().enabled(&self.action_context(), true) {
             return;
         }
+        if self.completion_action(id, window, cx) {
+            return;
+        }
         if matches!(id, ActionId::ExpandSelection | ActionId::ShrinkSelection) {
             self.flush_pending_command(cx);
         } else {

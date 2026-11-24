@@ -1044,6 +1044,7 @@ impl Foundation {
             let capabilities = &connection.capabilities;
             context.can_hover = capabilities.hover;
             context.can_signature = capabilities.signature_help.is_some();
+            context.can_complete = capabilities.completion.is_some();
             context.can_type_definition = capabilities.type_definition;
             context.can_implementation = capabilities.implementation;
             context.can_document_symbols = capabilities.document_symbol;
@@ -1547,6 +1548,10 @@ impl Render for Foundation {
                     ) {
                         this.respond_dialog(choice, cx);
                     }
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.completion_key(event, window, cx) {
                     cx.stop_propagation();
                     return;
                 }

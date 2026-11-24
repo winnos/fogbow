@@ -21,6 +21,7 @@ fn ready() -> ActionContext {
         server_connected: true,
         can_hover: true,
         can_signature: true,
+        can_complete: true,
         can_type_definition: true,
         can_implementation: true,
         can_document_symbols: true,
@@ -239,6 +240,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
 fn enabled_rule_table() {
     use ActionId::*;
     let live: HashSet<_> = [
+        TriggerCompletion,
         NextProblem,
         PreviousProblem,
         Replace,
@@ -369,6 +371,15 @@ fn enabled_rule_table() {
     .collect();
     let cases: Vec<(ActionContext, HashSet<ActionId>)> = vec![
         (ready(), live.clone()),
+        (
+            ActionContext {
+                can_complete: false,
+                ..ready()
+            },
+            live.difference(&[TriggerCompletion].into_iter().collect())
+                .copied()
+                .collect(),
+        ),
         (ActionContext::default(), always),
         (
             ActionContext {
@@ -384,6 +395,7 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    TriggerCompletion,
                     ReindentLines,
                     ToggleBlockComment,
                     ToggleComment,
@@ -419,6 +431,7 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    TriggerCompletion,
                     ReindentLines,
                     ToggleBlockComment,
                     ToggleComment,
@@ -511,6 +524,7 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    TriggerCompletion,
                     GoToDefinition,
                     GoToTypeDefinition,
                     GoToImplementation,
@@ -572,6 +586,7 @@ fn enabled_rule_table() {
             },
             live.difference(
                 &[
+                    TriggerCompletion,
                     GoToDefinition,
                     GoToTypeDefinition,
                     GoToImplementation,
@@ -800,6 +815,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RestartLanguageServer,
         ShowHover,
         SignatureHelp,
+        TriggerCompletion,
         GoToFile,
         GoToLine,
         FileStructure,

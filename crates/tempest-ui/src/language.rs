@@ -20,6 +20,7 @@ language_actions! {
     RestartLanguageServer => restart_language_server,
     ShowHover => show_hover,
     SignatureHelp => signature_help,
+    TriggerCompletion => trigger_completion,
     GoToTypeDefinition => go_to_type_definition,
     GoToImplementation => go_to_implementation,
     NextProblem => next_problem,

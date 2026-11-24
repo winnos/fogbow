@@ -2687,3 +2687,376 @@ fn no_caret_is_lost_after_accept(cx: &mut TestAppContext) {
     assert_eq!(h.selections().selections.len(), 3);
     h.shutdown();
 }
+
+fn key_completion(cx: &mut TestAppContext) -> Harness {
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.caret(1);
+    h.open();
+    h
+}
+#[gpui::test]
+fn enter_inserts_exactly_the_completion_and_no_newline(cx: &mut TestAppContext) {
+    let mut h = key_completion(cx);
+    h.v.simulate_keystrokes("enter");
+    assert_eq!(h.text(), "alpha");
+    assert_eq!(
+        h.selections().selections,
+        vec![tempest_text::Selection::caret(5)]
+    );
+    assert_eq!(h.accepts(), 1);
+    assert!(!h.shown());
+    h.shutdown();
+}
+#[gpui::test]
+fn tab_inserts_exactly_the_completion_with_no_indent_or_focus_cycling(cx: &mut TestAppContext) {
+    let mut h = key_completion(cx);
+    h.v.simulate_keystrokes("tab");
+    assert_eq!(h.text(), "alpha");
+    assert_eq!(h.accepts(), 1);
+    h.v.update(|w, app| {
+        h.owner.read_with(app, |v, _| {
+            assert!(v.editor_focused());
+            assert!(v.focus_handle.is_focused(w));
+        })
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn up_and_down_change_only_the_selected_row(cx: &mut TestAppContext) {
+    let mut h = key_completion(cx);
+    let before = h.selections();
+    let version = h
+        .owner
+        .read_with(&h.v, |v, _| v.documents.active().unwrap().version);
+    let count = h.list().unwrap().view.len();
+    assert!(count > 1);
+    h.v.simulate_keystrokes("up");
+    assert_eq!(h.list().unwrap().selected, count - 1);
+    h.v.simulate_keystrokes("down");
+    assert_eq!(h.list().unwrap().selected, 0);
+    h.v.simulate_keystrokes("down");
+    assert_eq!(h.list().unwrap().selected, 1);
+    assert_eq!(h.text(), "a");
+    assert_eq!(h.selections(), before);
+    assert_eq!(
+        h.owner
+            .read_with(&h.v, |v, _| v.documents.active().unwrap().version),
+        version
+    );
+    assert_eq!(h.accepts(), 0);
+    h.shutdown();
+}
+#[gpui::test]
+fn page_keys_move_by_one_page(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.items(serde_json::json!(
+        (0..25)
+            .map(|n| serde_json::json!({"label":format!("a{n:02}")}))
+            .collect::<Vec<_>>()
+    ));
+    h.caret(1);
+    h.open();
+    let before = h.selections();
+    let page = h.v.read(|app| {
+        app.global::<ThemeAdapter>()
+            .scales
+            .metric
+            .completion_max_rows as usize
+    });
+    h.v.simulate_keystrokes("pagedown");
+    assert_eq!(h.list().unwrap().selected, page);
+    h.v.simulate_keystrokes("pageup");
+    assert_eq!(h.list().unwrap().selected, 0);
+    assert_eq!(h.text(), "a");
+    assert_eq!(h.selections(), before);
+    h.shutdown();
+}
+fn key_completion_with_find(cx: &mut TestAppContext) -> Harness {
+    let mut h = Harness::with_resolve(cx, "a\na\na", true, false);
+    h.owner.update(&mut h.v, |v, cx| {
+        v.documents
+            .active
+            .and_then(|id| v.documents.get_mut(id))
+            .unwrap()
+            .selections = tempest_text::SelectionSet {
+            selections: vec![
+                tempest_text::Selection::caret(3),
+                tempest_text::Selection::caret(1),
+                tempest_text::Selection::caret(5),
+            ],
+        };
+        cx.notify();
+    });
+    h.v.update(|w, app| {
+        h.owner.update(app, |v, cx| {
+            v.open_find(w, cx);
+            v.focus_editor(w, cx);
+        })
+    });
+    h.open();
+    h
+}
+#[gpui::test]
+fn escape_with_three_carets_and_the_find_bar_closes_only_completion(cx: &mut TestAppContext) {
+    let mut h = key_completion_with_find(cx);
+    let before = h.selections();
+    h.v.simulate_keystrokes("escape");
+    assert!(!h.shown());
+    assert!(h.owner.read_with(&h.v, |v, _| v.find_open()));
+    assert_eq!(h.selections(), before);
+    assert_eq!(h.text(), "a\na\na");
+    assert_eq!(h.accepts(), 0);
+    h.shutdown();
+}
+#[gpui::test]
+fn a_second_escape_follows_the_existing_order(cx: &mut TestAppContext) {
+    let mut h = key_completion_with_find(cx);
+    let before = h.selections();
+    h.v.simulate_keystrokes("escape");
+    assert!(!h.shown());
+    assert!(h.owner.read_with(&h.v, |v, _| v.find_open()));
+    h.v.simulate_keystrokes("escape");
+    assert!(!h.owner.read_with(&h.v, |v, _| v.find_open()));
+    assert_eq!(h.selections(), before);
+    h.v.simulate_keystrokes("escape");
+    assert_eq!(h.selections().selections, vec![before.selections[0]]);
+    h.shutdown();
+    let mut h = key_completion(cx);
+    h.signature();
+    h.v.simulate_keystrokes("escape");
+    assert!(!h.shown());
+    assert!(
+        h.owner
+            .read_with(&h.v, |v, _| v.signature.showing.is_some())
+    );
+    h.v.simulate_keystrokes("escape");
+    assert!(
+        h.owner
+            .read_with(&h.v, |v, _| v.signature.showing.is_none())
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn shift_up_cmd_up_and_cmd_enter_keep_their_meaning(cx: &mut TestAppContext) {
+    for key in ["shift-up", "cmd-up", "cmd-enter"] {
+        let mut h = Harness::with_resolve(cx, "a\na\na", true, false);
+        h.caret(3);
+        h.open();
+        h.v.simulate_keystrokes(key);
+        match key {
+            "shift-up" => assert_eq!(
+                h.selections().selections,
+                vec![tempest_text::Selection { anchor: 3, head: 1 }]
+            ),
+            "cmd-up" => assert_eq!(
+                h.selections().selections,
+                vec![tempest_text::Selection::caret(0)]
+            ),
+            _ => assert_eq!(h.text(), "a\na\n\na"),
+        }
+        assert_eq!(h.accepts(), 0);
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn printable_keys_are_never_consumed(cx: &mut TestAppContext) {
+    let mut h = key_completion(cx);
+    h.v.simulate_keystrokes("l p");
+    h.frame();
+    assert_eq!(h.text(), "alp");
+    assert_eq!(h.list().unwrap().query, "alp");
+    assert_eq!(h.accepts(), 0);
+    h.shutdown();
+}
+#[gpui::test]
+fn a_rebound_insert_newline_moves_accept_with_it(cx: &mut TestAppContext) {
+    let mut h = key_completion(cx);
+    h.v.update(|_, app| {
+        app.clear_key_bindings();
+        crate::actions::install_keymap(
+            crate::state::keymap::load(
+                &Default::default(),
+                Some(r#"[{"key":"cmd-j","action":"InsertNewline"},{"key":"enter","action":null}]"#),
+            ),
+            |_| {},
+            app,
+        );
+    });
+    h.v.simulate_keystrokes("cmd-j");
+    assert_eq!(h.text(), "alpha");
+    assert_eq!(h.accepts(), 1);
+    h.undo();
+    h.open();
+    h.v.simulate_keystrokes("enter");
+    assert_eq!(h.text(), "a\n");
+    assert_eq!(h.accepts(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn keys_during_a_composition_go_to_the_input_method(cx: &mut TestAppContext) {
+    for key in ["enter->ế", "tab->ế"] {
+        let mut h = key_completion(cx);
+        let list = h.list().unwrap();
+        h.compose("ế");
+        h.v.simulate_keystrokes("up down escape");
+        assert!(h.owner.read_with(&h.v, |v, _| v.composition().is_some()));
+        assert_eq!(h.list().unwrap().view, list.view);
+        assert_eq!(h.list().unwrap().selected, list.selected);
+        h.v.simulate_keystrokes(key);
+        h.frame();
+        assert_eq!(h.text(), "aế");
+        assert!(h.owner.read_with(&h.v, |v, _| v.composition().is_none()));
+        assert_eq!(h.accepts(), 0);
+        h.shutdown();
+    }
+    let mut h = key_completion(cx);
+    h.v.simulate_keystrokes("enter");
+    assert_eq!(h.text(), "alpha");
+    assert_eq!(h.accepts(), 1);
+    h.shutdown();
+}
+fn empty_completion(cx: &mut TestAppContext, text: &str) -> Harness {
+    let mut h = Harness::with_resolve(cx, text, true, false);
+    h.answer(false, &[]);
+    h.caret(text.len());
+    h.v.simulate_keystrokes("ctrl-space");
+    h.until(|v| v.documents.active().unwrap().completion.showing.is_some());
+    assert!(h.list().unwrap().payload.is_empty());
+    h
+}
+#[gpui::test]
+fn the_no_suggestions_row_never_intercepts_keys(cx: &mut TestAppContext) {
+    for (text, key, expected, caret) in [
+        ("a", "enter", "a\n", 2),
+        ("ab\ncd", "up", "ab\ncd", 2),
+        ("a", "x", "ax", 2),
+        ("a", "up", "a", 1),
+    ] {
+        let mut h = empty_completion(cx, text);
+        h.v.simulate_keystrokes(key);
+        h.frame();
+        assert_eq!(h.text(), expected);
+        assert_eq!(
+            h.selections().selections,
+            vec![tempest_text::Selection::caret(caret)]
+        );
+        assert!(!h.shown());
+        assert_eq!(h.accepts(), 0);
+        h.shutdown();
+    }
+    let mut h = empty_completion(cx, "a");
+    let indent = h.owner.read_with(&h.v, |v, _| v.settings.tab_size);
+    h.v.simulate_keystrokes("tab");
+    h.frame();
+    assert_eq!(h.text(), format!("a{}", " ".repeat(indent as usize)));
+    assert!(!h.shown());
+    assert_eq!(h.accepts(), 0);
+    h.shutdown();
+}
+#[gpui::test]
+fn ctrl_space_is_bound_to_trigger_completion(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.owner
+        .update(&mut h.v, |v, _| v.settings.completion_auto = false);
+    h.caret(1);
+    let spec = ActionId::TriggerCompletion.spec();
+    assert_eq!(spec.title, "Trigger Completion");
+    assert!(spec.palette_listable);
+    assert_eq!(spec.shortcut.unwrap().keystroke(), "ctrl-space");
+    h.v.simulate_keystrokes("ctrl-space");
+    h.ready();
+    assert!(h.list().unwrap().manual);
+    assert_eq!(h.requests(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn trigger_completion_runs_a_pending_syntax_command_first(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "f(a)", true, false);
+    h.caret(1);
+    h.pending();
+    h.v.simulate_keystrokes("ctrl-space");
+    h.wait_messages("textDocument/completion", 1);
+    assert_eq!(h.selections().selections[0].head, 3);
+    assert_eq!(
+        h.fixture
+            .messages()
+            .iter()
+            .find(|m| m["method"] == "textDocument/completion")
+            .unwrap()["params"]["position"]["character"],
+        3
+    );
+    assert!(h.owner.read_with(&h.v, |v, _| {
+        v.documents
+            .active()
+            .unwrap()
+            .syntax
+            .pending_command
+            .is_none()
+    }));
+    h.shutdown();
+}
+#[gpui::test]
+fn trigger_completion_is_disabled_without_the_capability_read_only_large_or_marked(
+    cx: &mut TestAppContext,
+) {
+    for mode in ["capability", "read-only", "large", "marked"] {
+        let mut h = Harness::with_resolve(cx, "a", mode != "capability", false);
+        h.caret(1);
+        h.owner.update(&mut h.v, |v, cx| {
+            let doc = v
+                .documents
+                .active
+                .and_then(|id| v.documents.get_mut(id))
+                .unwrap();
+            if mode == "read-only" {
+                doc.read_only_reason = Some("test read only".into());
+            }
+            if mode == "large" {
+                doc.mode = crate::state::file_policy::FileMode::Large {
+                    size_bytes: 21_000_000,
+                };
+            }
+            cx.notify();
+        });
+        if mode == "marked" {
+            h.compose("ế");
+        }
+        h.frame();
+        assert!(!h.owner.read_with(&h.v, |v, _| {
+            crate::state::actions::ActionId::TriggerCompletion
+                .spec()
+                .enabled(&v.action_context(), true)
+        }));
+        h.v.simulate_keystrokes("ctrl-space");
+        h.frame();
+        h.no_request();
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn clicking_a_row_accepts_it(cx: &mut TestAppContext) {
+    let mut h = key_completion(cx);
+    let row = h.v.debug_bounds("completion-row-0").unwrap();
+    h.v.simulate_click(row.center(), Default::default());
+    h.frame();
+    assert_eq!(h.text(), "alpha");
+    assert_eq!(h.accepts(), 1);
+    assert!(!h.shown());
+    h.shutdown();
+}
+#[gpui::test]
+fn clicking_a_row_during_a_composition_commits_and_closes_without_accepting(
+    cx: &mut TestAppContext,
+) {
+    let mut h = key_completion(cx);
+    h.compose("ế");
+    let row = h.v.debug_bounds("completion-row-0").unwrap();
+    h.v.simulate_click(row.center(), Default::default());
+    h.frame();
+    assert_eq!(h.text(), "aế");
+    assert_eq!(h.accepts(), 0);
+    assert!(h.owner.read_with(&h.v, |v, _| v.composition().is_none()));
+    assert!(!h.shown());
+    h.shutdown();
+}

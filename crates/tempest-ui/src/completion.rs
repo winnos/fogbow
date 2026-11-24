@@ -37,6 +37,7 @@ pub(crate) struct Controller {
     accept_timer: Option<Task<()>>,
     pub(crate) accepted: u64,
     pub(crate) unresolved_accepts: u64,
+    dismiss_empty: bool,
     seen: Option<Current>,
     delay: Option<u32>,
     epoch: Option<Instant>,
@@ -83,6 +84,7 @@ impl Controller {
         self.documentation_task = None;
         self.bounds.set(Rect::default());
         self.documentation_bounds.set(Rect::default());
+        self.dismiss_empty = false;
     }
 }
 
@@ -147,6 +149,19 @@ impl Foundation {
     }
 
     pub(crate) fn sync_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.completion_ui.dismiss_empty)
+            && let Some(id) = self.documents.active
+            && self.documents.get(id).is_some_and(|doc| {
+                doc.completion
+                    .showing
+                    .as_ref()
+                    .is_some_and(|list| list.payload.is_empty())
+            })
+        {
+            let note = self.documents.get_mut(id).unwrap().completion.note.take();
+            self.close_completion();
+            self.documents.get_mut(id).unwrap().completion.note = note;
+        }
         let current = self.signature_current();
         let owner_changed = self.completion_ui.seen.as_ref().is_some_and(|seen| {
             current.as_ref().is_none_or(|now| {
@@ -883,6 +898,124 @@ impl Foundation {
 }
 #[cfg(test)]
 thread_local! { pub(crate) static DRAIN_CARRIERS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+impl Foundation {
+    fn completion_rows(&self) -> usize {
+        self.documents
+            .active()
+            .and_then(|doc| doc.completion.showing.as_ref())
+            .map_or(0, |list| list.view.len())
+    }
+    fn note_empty_completion_key(&mut self, cx: &mut Context<Self>) {
+        if self.documents.active().is_some_and(|doc| {
+            doc.completion
+                .showing
+                .as_ref()
+                .is_some_and(|list| list.manual && list.payload.is_empty())
+        }) {
+            self.completion_ui.dismiss_empty = true;
+            cx.notify();
+        }
+    }
+    fn move_completion_row(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.flush_pending_command(cx);
+        if let Some(list) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            .and_then(|doc| doc.completion.showing.as_mut())
+            && !list.view.is_empty()
+        {
+            list.selected =
+                (list.selected as isize + delta).rem_euclid(list.view.len() as isize) as usize;
+            self.completion_ui
+                .scroll
+                .scroll_to_item(list.selected, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+    pub(crate) fn completion_action(
+        &mut self,
+        id: crate::state::actions::ActionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::actions::ActionId;
+        if !self.editor_focused() || self.composition().is_some() {
+            return false;
+        }
+        self.note_empty_completion_key(cx);
+        if self.completion_rows() > 0 {
+            match id {
+                ActionId::InsertNewline | ActionId::Indent => {
+                    self.accept_completion(window, cx);
+                    true
+                }
+                ActionId::MoveUp => {
+                    self.move_completion_row(-1, cx);
+                    true
+                }
+                ActionId::MoveDown => {
+                    self.move_completion_row(1, cx);
+                    true
+                }
+                ActionId::CollapseSelections => {
+                    self.flush_pending_command(cx);
+                    self.close_completion();
+                    cx.notify();
+                    true
+                }
+                _ => false,
+            }
+        } else if id == ActionId::CollapseSelections {
+            // The binding must follow the same Escape order as the unbound key.
+            self.flush_pending_command(cx);
+            if self.diagnostic_hover_visible() || self.signature.showing.is_some() {
+                self.diagnostic_hover.hide();
+                self.close_signature();
+                cx.notify();
+                true
+            } else if self.find_open() {
+                self.close_find(window, cx);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+    pub(crate) fn completion_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.editor_focused() || self.composition().is_some() {
+            return false;
+        }
+        self.note_empty_completion_key(cx);
+        if self.completion_rows() == 0 || event.keystroke.modifiers != Modifiers::default() {
+            return false;
+        }
+        let page = cx
+            .global::<ThemeAdapter>()
+            .scales
+            .metric
+            .completion_max_rows as isize;
+        match event.keystroke.key.as_str() {
+            "pageup" => self.move_completion_row(-page, cx),
+            "pagedown" => self.move_completion_row(page, cx),
+            "escape" => {
+                self.flush_pending_command(cx);
+                self.close_completion();
+                cx.notify();
+            }
+            _ => return false,
+        }
+        true
+    }
+}
 impl Foundation {
     fn sync_completion_documentation(&mut self, cx: &mut Context<Self>) {
         let key = self
@@ -1024,6 +1157,7 @@ impl Foundation {
                         .h(length(s.metric.completion_row_height))
                         .pl(length(s.metric.completion_kind_icon + s.space.step_1_5))
                         .text_size(length(s.typography.ui_md.size))
+                        .font_family(a.ui_family())
                         .text_color(color(c.text_muted))
                         .child("No suggestions"),
                 )
@@ -1158,7 +1292,10 @@ impl Foundation {
         #[cfg(test)]
         ROW_LAYOUTS.with(|layouts| layouts.borrow_mut().push((row, label.layout().clone())));
         div()
-            .id(("completion-row", row))
+            .id((
+                SharedString::from(format!("completion-row-{}", list.id)),
+                row,
+            ))
             .debug_selector(move || format!("completion-row-{row}"))
             .flex()
             .items_center()
@@ -1168,7 +1305,15 @@ impl Foundation {
             .when(selected, |el| el.bg(color(c.fill_selected)))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
+                    if this.composition().is_some() {
+                        this.commit_composition();
+                        window.notify_text_input_changed(&this.focus_handle);
+                        this.close_completion();
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                     if let Some(list) = this
                         .documents
                         .active
@@ -1181,6 +1326,9 @@ impl Foundation {
                     cx.notify();
                 }),
             )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.accept_completion(window, cx);
+            }))
             .child(
                 svg()
                     .path(format!("icons/{glyph}.svg"))

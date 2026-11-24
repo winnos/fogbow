@@ -277,6 +277,7 @@ closed with Escape or a selection.
 | `GoToTypeDefinition` | Go to Type Definition | `shift-cmd-f12` | Built |
 | `GoToImplementation` | Go to Implementation | `cmd-f12` | Built |
 | `SignatureHelp` | Signature Help | `shift-cmd-space` | Built |
+| `TriggerCompletion` | Trigger Completion | `ctrl-space` | Built |
 | `ShowHover` | Show Hover | `f1` | Built |
 | `RestartLanguageServer` | Restart Language Server | `Unbound` | Built |
 | `GoToFile` | Go to File… | `cmd-p` | Built |
