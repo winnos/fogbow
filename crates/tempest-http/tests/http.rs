@@ -13,3 +13,5 @@ mod stream;
 mod support;
 #[path = "http/timeout.rs"]
 mod timeout;
+#[path = "http/tls.rs"]
+mod tls;

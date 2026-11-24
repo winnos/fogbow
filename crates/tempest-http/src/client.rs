@@ -4,8 +4,8 @@ use std::{
     fmt,
     future::{Future, poll_fn},
     io,
+    path::PathBuf,
     rc::Rc,
-    sync::Arc,
     task::Poll,
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -27,6 +27,7 @@ use tokio::{
 use crate::{
     ResolvedRequest,
     timeout::{PhaseConnector, idle_before, is_connect_timeout, response_head},
+    tls::NativeRoots,
 };
 
 pub const EVENT_CAPACITY: usize = 16;
@@ -39,6 +40,8 @@ pub enum HttpError {
     InvalidRequest,
     ConnectTimedOut,
     IdleTimedOut,
+    TlsFile { path: PathBuf, message: String },
+    TlsConfiguration(String),
     Transport(String),
 }
 
@@ -50,6 +53,8 @@ impl fmt::Display for HttpError {
             Self::InvalidRequest => f.write_str("invalid HTTP request"),
             Self::ConnectTimedOut => f.write_str("connection timed out"),
             Self::IdleTimedOut => f.write_str("response idle timeout reached"),
+            Self::TlsFile { path, message } => write!(f, "TLS file {}: {message}", path.display()),
+            Self::TlsConfiguration(error) => write!(f, "TLS configuration: {error}"),
             Self::Transport(error) => f.write_str(error),
         }
     }
@@ -62,6 +67,7 @@ pub struct Head {
     pub status: StatusCode,
     pub version: Version,
     pub headers: HeaderMap,
+    pub insecure: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -72,6 +78,7 @@ pub struct Timings {
 
 #[derive(Debug)]
 pub enum Event {
+    Warning(String),
     Head(Head),
     Body(Bytes),
     Finished { timings: Timings, bytes: u64 },
@@ -243,37 +250,34 @@ enum Protocol {
 }
 
 pub(crate) struct Transport {
-    roots: rustls::RootCertStore,
-    clients: RefCell<HashMap<Protocol, ConnectionClient>>,
+    roots: NativeRoots,
+    clients: RefCell<HashMap<(Protocol, crate::TlsOptions), ConnectionClient>>,
 }
 
 impl Transport {
     fn new() -> Self {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
         Self {
-            roots,
+            roots: NativeRoots::load(),
             clients: RefCell::default(),
         }
     }
 
-    fn client(&self, version: Option<Version>) -> Result<ConnectionClient, HttpError> {
+    fn client(
+        &self,
+        version: Option<Version>,
+        tls: &crate::TlsOptions,
+    ) -> Result<ConnectionClient, HttpError> {
         let protocol = match version {
             None => Protocol::Automatic,
             Some(Version::HTTP_11) => Protocol::Http1,
             Some(Version::HTTP_2) => Protocol::Http2,
             _ => return Err(HttpError::InvalidRequest),
         };
-        if let Some(client) = self.clients.borrow().get(&protocol) {
+        let key = (protocol, tls.clone());
+        if let Some(client) = self.clients.borrow().get(&key) {
             return Ok(client.clone());
         }
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(|error| transport_error(&error))?
-        .with_root_certificates(self.roots.clone())
-        .with_no_client_auth();
+        let config = self.roots.config(tls)?;
         let connector = HttpsConnectorBuilder::new()
             .with_tls_config(config)
             .https_or_http();
@@ -287,7 +291,7 @@ impl Transport {
             .pool_max_idle_per_host(0)
             .retry_canceled_requests(false)
             .build(PhaseConnector(connector));
-        self.clients.borrow_mut().insert(protocol, client.clone());
+        self.clients.borrow_mut().insert(key, client.clone());
         Ok(client)
     }
 
@@ -301,7 +305,10 @@ impl Transport {
         Fut: Future<Output = Result<(), HttpError>>,
     {
         let started = Instant::now();
-        let client = self.client(request.version)?;
+        if let Some(warning) = &self.roots.warning {
+            emit(Event::Warning(warning.clone())).await?;
+        }
+        let client = self.client(request.version, &request.tls)?;
         let mut outgoing = Request::builder()
             .method(request.method.clone())
             .uri(request.url.as_str())
@@ -324,6 +331,7 @@ impl Transport {
             status: parts.status,
             version: parts.version,
             headers: parts.headers,
+            insecure: !request.tls.verify,
         };
         emit(Event::Head(head.clone())).await?;
         let mut retained = Vec::new();

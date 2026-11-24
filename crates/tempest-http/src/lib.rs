@@ -5,6 +5,7 @@ mod env;
 mod parse;
 mod resolve;
 mod timeout;
+mod tls;
 
 pub use client::{
     Canceller, CollectedResponse, EVENT_CAPACITY, Event, Exchange, Head, HttpClient, HttpError,
