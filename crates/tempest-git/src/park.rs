@@ -16,7 +16,10 @@ use tempest_diff::{FileChange, FileDiff, PatchBase, emit_hunks, parse_unified};
 use tempest_process::ProcessError;
 use tempest_project::atomic;
 
-use crate::{DiffTarget, Entry, GitError, Repository, invoke::Mode, path_from_bytes};
+use crate::{
+    DiffTarget, Entry, GitError, Repository, invoke::Mode, path_from_bytes,
+    sequence::conflict_paths,
+};
 
 const STORE_VERSION: u8 = 1;
 const ID_PREFIX: &str = "entry-";
@@ -67,6 +70,13 @@ pub enum ParkFileStatus {
     Deleted,
     Renamed,
     ModeOnly,
+}
+
+#[derive(Debug)]
+pub enum RestoreOutcome {
+    Clean,
+    Conflicted { paths: Vec<PathBuf> },
+    Failed(GitError),
 }
 
 pub struct ParkStore<'a> {
@@ -131,10 +141,9 @@ impl<'a> ParkStore<'a> {
         )?;
 
         // The published entry is the recovery copy if either mutation fails.
-        self.revert(
-            capture.reverse_patch.as_deref().unwrap_or(&capture.patch),
-            &capture.worktree_paths,
-        )?;
+        let reverse = capture.reverse_patch.as_deref().unwrap_or(&capture.patch);
+        self.apply(&["--reverse", "--check"], reverse, Mode::Read)?;
+        self.apply_worktree(&["--reverse"], reverse, &capture.worktree_paths)?;
         self.repository.unstage(
             &capture
                 .index_paths
@@ -167,6 +176,69 @@ impl<'a> ParkStore<'a> {
     pub fn drop(&self, id: &str) -> Result<(), GitError> {
         let _lock = self.lock()?;
         self.remove(id)
+    }
+
+    /// Bring back a patch. Removal is optional and comes after a clean apply.
+    pub fn restore(&self, id: &str, remove_when_clean: bool) -> RestoreOutcome {
+        self.restore_inner(id, remove_when_clean)
+            .unwrap_or_else(RestoreOutcome::Failed)
+    }
+
+    fn restore_inner(&self, id: &str, remove_when_clean: bool) -> Result<RestoreOutcome, GitError> {
+        let _lock = self.lock()?;
+        let entry = self.read_entry(id)?;
+        let patch = fs::read(self.entry_dir(id)?.join("changes.patch")).map_err(store_io)?;
+        let paths = if let Some(diffs) = external_git_diff(&patch) {
+            patch_paths(&diffs)?
+        } else {
+            entry.files.into_iter().map(|file| file.path).collect()
+        };
+        match self.apply(&["--check"], &patch, Mode::Read) {
+            Ok(_) => self.apply_worktree(&[], &patch, &paths)?,
+            Err(GitError::Failed { .. }) => {
+                // Dry-run every path before Git may update the index or the
+                // worktree. Git's check succeeds for a valid conflicted merge.
+                self.apply(&["--check", "--3way"], &patch, Mode::Read)?;
+                let result = self.apply(&["--3way"], &patch, Mode::Write);
+                if matches!(result, Err(GitError::Failed { .. })) {
+                    let conflicts: Vec<_> = conflict_paths(self.repository.status_for(None)?)
+                        .into_iter()
+                        .filter(|path| paths.contains(path))
+                        .collect();
+                    if !conflicts.is_empty() {
+                        return Ok(RestoreOutcome::Conflicted { paths: conflicts });
+                    }
+                }
+                result?;
+            }
+            Err(error) => return Err(error),
+        }
+        if remove_when_clean {
+            self.remove(id)?;
+        }
+        Ok(RestoreOutcome::Clean)
+    }
+
+    /// Store an external patch after Git checks that it applies to this worktree.
+    pub fn import(&self, name: &str, patch: &[u8]) -> Result<ParkEntry, GitError> {
+        let _lock = self.lock()?;
+        let summary = self.apply(&["--check", "--stat", "--summary"], patch, Mode::Read)?;
+        let files = if let Some(diffs) = external_git_diff(patch) {
+            patch_paths(&diffs)?;
+            diffs.iter().map(file_info).collect::<Result<Vec<_>, _>>()?
+        } else {
+            let stat = self.apply(&["--numstat", "-z"], patch, Mode::Read)?;
+            let stat = stat
+                .strip_suffix(b"\0")
+                .ok_or_else(|| GitError::Parse("apply numstat has no file records".into()))?;
+            stat.split(|&byte| byte == 0)
+                .map(|record| imported_file(record, &summary))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        if files.is_empty() {
+            return Err(GitError::Park("patch has no files".into()));
+        }
+        self.publish(name, None, None, files, patch)
     }
 
     fn capture_paths(
@@ -270,8 +342,12 @@ impl<'a> ParkStore<'a> {
         })
     }
 
-    fn revert(&self, patch: &[u8], paths: &BTreeSet<PathBuf>) -> Result<(), GitError> {
-        self.apply(&["--reverse", "--check"], patch, Mode::Read)?;
+    fn apply_worktree(
+        &self,
+        flags: &[&str],
+        patch: &[u8],
+        paths: &BTreeSet<PathBuf>,
+    ) -> Result<(), GitError> {
         let worktree = self.repository.worktree();
         let snapshot = |root: &Path| {
             paths
@@ -289,31 +365,28 @@ impl<'a> ParkStore<'a> {
                 file.write(&scratch.path().join(path))?;
             }
         }
-        // Reversing an isolated copy gives the expected result even for
+        // Applying to an isolated copy gives the expected result even for
         // selected hunks, where the rest of the file must stay modified.
-        let args = [
+        let mut args = vec![
             "-C".into(),
             scratch.path().as_os_str().into(),
             "--git-dir".into(),
             self.repository.git_dir()?.into_os_string(),
             "--work-tree".into(),
             scratch.path().as_os_str().into(),
-            "apply".into(),
-            "--whitespace=nowarn".into(),
-            "--reverse".into(),
-            "-".into(),
         ];
+        args.extend(apply_args(flags));
         self.repository.git.invoke(&args, patch, Mode::Read, None)?;
         let expected = snapshot(scratch.path())?;
-        let applied = self.apply(&["--reverse"], patch, Mode::Write);
+        let applied = self.apply(flags, patch, Mode::Write);
         let after = snapshot(worktree);
         let result = applied.and_then(|_| match &after {
             Ok(after) if *after == expected => Ok(()),
             Ok(_) => Err(GitError::Park(
-                "reverse apply left parked changes in the worktree".into(),
+                "patch application left unexpected worktree contents".into(),
             )),
             Err(error) => Err(GitError::Park(format!(
-                "cannot verify reverse apply: {error}"
+                "cannot verify patch application: {error}"
             ))),
         });
         if let Err(error) = result {
@@ -340,7 +413,7 @@ impl<'a> ParkStore<'a> {
             return match rollback() {
                 Ok(()) => Err(error),
                 Err(rollback) => Err(GitError::Park(format!(
-                    "{error}; could not roll back reverse apply: {rollback}"
+                    "{error}; could not roll back patch application: {rollback}"
                 ))),
             };
         }
@@ -441,14 +514,17 @@ impl<'a> ParkStore<'a> {
     }
 
     fn apply(&self, flags: &[&str], patch: &[u8], mode: Mode) -> Result<Vec<u8>, GitError> {
-        let args = ["apply", "--whitespace=nowarn"]
-            .into_iter()
-            .chain(flags.iter().copied())
-            .chain(["-"])
-            .map(OsString::from)
-            .collect::<Vec<_>>();
+        let args = apply_args(flags).collect::<Vec<_>>();
         self.repository.git.invoke(&args, patch, mode, None)
     }
+}
+
+fn apply_args<'a>(flags: &'a [&'a str]) -> impl Iterator<Item = OsString> + 'a {
+    ["apply", "--whitespace=nowarn"]
+        .into_iter()
+        .chain(flags.iter().copied())
+        .chain(["-"])
+        .map(OsString::from)
 }
 
 fn diff_args() -> Vec<OsString> {
@@ -461,6 +537,46 @@ fn diff_args() -> Vec<OsString> {
 
 fn parse_patch(patch: &[u8]) -> Result<Vec<FileDiff>, GitError> {
     parse_unified(patch).map_err(|error| GitError::Parse(error.to_string()))
+}
+
+fn external_git_diff(patch: &[u8]) -> Option<Vec<FileDiff>> {
+    const PREFIX: &[u8] = b"diff --git ";
+    let diff = if patch.starts_with(PREFIX) {
+        patch
+    } else {
+        let start = patch
+            .windows(PREFIX.len() + 1)
+            .position(|window| window == b"\ndiff --git ")?;
+        &patch[start + 1..]
+    };
+    let end = diff.windows(5).position(|window| window == b"\n-- \n");
+    parse_patch(end.map_or(diff, |end| &diff[..=end])).ok()
+}
+
+fn imported_file(record: &[u8], summary: &[u8]) -> Result<ParkFile, GitError> {
+    let mut fields = record.splitn(3, |&byte| byte == b'\t');
+    let (Some(added), Some(_), Some(path)) = (fields.next(), fields.next(), fields.next()) else {
+        return Err(GitError::Parse("invalid apply numstat record".into()));
+    };
+    let status = summary
+        .split(|&byte| byte == b'\n')
+        .find_map(|line| {
+            if line.strip_prefix(b" create ") == Some(path) {
+                Some(ParkFileStatus::Added)
+            } else if line.strip_prefix(b" delete ") == Some(path) {
+                Some(ParkFileStatus::Deleted)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(ParkFileStatus::Modified);
+    let path = parse_path(path.to_vec())?;
+    validate_path(&path)?;
+    Ok(ParkFile {
+        path,
+        status,
+        binary: added == b"-",
+    })
 }
 
 fn patch_paths(files: &[FileDiff]) -> Result<BTreeSet<PathBuf>, GitError> {

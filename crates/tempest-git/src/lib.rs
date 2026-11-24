@@ -52,7 +52,7 @@ pub use operation::{
     Availability, OperationContext, OperationId, OperationInfo, OperationInput, OperationOutcome,
     OperationRequest, Selection, available, execute, operations,
 };
-pub use park::{ParkEntry, ParkFile, ParkFileStatus, ParkSelection, ParkStore};
+pub use park::{ParkEntry, ParkFile, ParkFileStatus, ParkSelection, ParkStore, RestoreOutcome};
 pub use rebase::{PlanAction, PlanError, PlanStep, RebasePlan};
 pub use repo::Repository;
 pub use sequence::{Sequence, SequenceOutcome, StopReason, TodoLine};

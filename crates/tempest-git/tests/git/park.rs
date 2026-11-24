@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use tempest_git::{ParkFileStatus, ParkSelection, ParkStore};
+use tempest_git::{Entry, ParkFileStatus, ParkSelection, ParkStore, RestoreOutcome, ThreeWay};
 
 use crate::support::Fixture;
 
@@ -223,4 +223,184 @@ fn survives_git_stash_clear() {
     fixture.git(&["stash", "clear"]);
     assert!(fixture.git(&["stash", "list"]).is_empty());
     assert_eq!(store.list().unwrap(), [entry]);
+}
+
+#[test]
+fn restores_cleanly_and_removes_the_entry_when_asked() {
+    let fixture = fixture();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    fs::write(fixture.root.join("f"), "changed\n").unwrap();
+    fs::write(fixture.root.join("new"), b"binary\0bytes").unwrap();
+    let entry = store.save("restore", paths(&["f", "new"])).unwrap();
+    assert!(matches!(
+        store.restore(&entry.id, true),
+        RestoreOutcome::Clean
+    ));
+    assert_eq!(fs::read(fixture.root.join("f")).unwrap(), b"changed\n");
+    assert_eq!(
+        fs::read(fixture.root.join("new")).unwrap(),
+        b"binary\0bytes"
+    );
+    assert!(fixture.git(&["diff", "--cached"]).is_empty());
+    assert!(!store_dir(&fixture).join(entry.id).exists());
+}
+
+#[test]
+fn keeps_the_entry_after_a_clean_restore_by_default() {
+    let fixture = fixture();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    fs::write(fixture.root.join("f"), "changed\n").unwrap();
+    let entry = store.save("keep", paths(&["f"])).unwrap();
+    assert!(matches!(
+        store.restore(&entry.id, false),
+        RestoreOutcome::Clean
+    ));
+    assert_eq!(fs::read(fixture.root.join("f")).unwrap(), b"changed\n");
+    assert_eq!(store.list().unwrap(), [entry]);
+}
+
+fn diverged(fixture: &Fixture, store: &ParkStore<'_>) -> String {
+    fs::write(fixture.root.join("f"), "parked\n").unwrap();
+    let entry = store.save("diverged", paths(&["f"])).unwrap();
+    fs::write(fixture.root.join("f"), "current\n").unwrap();
+    fixture.commit_all("diverge");
+    entry.id
+}
+
+#[test]
+fn restore_over_diverged_content_reports_conflicted_paths() {
+    let fixture = fixture();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    let id = diverged(&fixture, &store);
+    let outcome = store.restore(&id, true);
+    assert!(
+        matches!(outcome, RestoreOutcome::Conflicted { ref paths } if paths == &[Path::new("f")]),
+        "{outcome:?}"
+    );
+    assert_eq!(store.list().unwrap()[0].id, id);
+}
+
+#[test]
+fn conflicted_restore_exposes_three_way_stages() {
+    let fixture = fixture();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    let id = diverged(&fixture, &store);
+    assert!(matches!(
+        store.restore(&id, false),
+        RestoreOutcome::Conflicted { .. }
+    ));
+    let status = repo.status().unwrap();
+    let [entry @ Entry::Conflicted { stages, .. }] = status.entries.as_slice() else {
+        panic!("expected one unmerged index path, got {:?}", status.entries);
+    };
+    for (name, expected) in [
+        (":1:f", b"base\n".as_slice()),
+        (":2:f", b"current\n"),
+        (":3:f", b"parked\n"),
+    ] {
+        assert_eq!(fixture.git(&["show", name]), expected);
+    }
+    assert!(stages.iter().all(Option::is_some));
+    assert!(matches!(
+        repo.conflict_three_way(entry).unwrap(),
+        ThreeWay::Regions(_)
+    ));
+}
+
+#[test]
+fn removes_the_entry_after_a_clean_three_way_restore() {
+    let fixture = fixture();
+    let file = fixture.root.join("f");
+    fs::write(&file, "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    fixture.commit_all("lines");
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    fs::write(&file, "parked\ntwo\nthree\nfour\nfive\n").unwrap();
+    let entry = store.save("merge", paths(&["f"])).unwrap();
+    fs::write(&file, "one\ntwo\ncurrent\nfour\nfive\n").unwrap();
+    fixture.commit_all("diverge in the context of the patch");
+    let patch = store_dir(&fixture).join(&entry.id).join("changes.patch");
+    assert!(
+        !fixture
+            .git_output(&[
+                OsStr::new("apply"),
+                OsStr::new("--check"),
+                patch.as_os_str()
+            ])
+            .status
+            .success()
+    );
+    assert!(matches!(
+        store.restore(&entry.id, true),
+        RestoreOutcome::Clean
+    ));
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        b"parked\ntwo\ncurrent\nfour\nfive\n"
+    );
+    assert!(store.list().unwrap().is_empty());
+}
+
+#[test]
+fn failed_restore_changes_nothing() {
+    let fixture = fixture();
+    fs::write(fixture.root.join("f"), "parked\n").unwrap();
+    fs::write(fixture.root.join("second"), "another change\n").unwrap();
+    fixture.git(&["add", "-N", "second"]);
+    let patch = String::from_utf8(fixture.git(&["diff", "--binary", "--full-index"])).unwrap();
+    let base = String::from_utf8(fixture.git(&["rev-parse", "HEAD:f"])).unwrap();
+    let patch = patch.replace(base.trim(), &"1".repeat(base.trim().len()));
+    fixture.git(&["reset", "--hard", "HEAD"]);
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    let entry = store.import("missing base blob", patch.as_bytes()).unwrap();
+    fs::write(fixture.root.join("f"), "incompatible\n").unwrap();
+    fixture.commit_all("diverge");
+    let index = fs::read(fixture.root.join(".git/index")).unwrap();
+    let outcome = store.restore(&entry.id, true);
+    assert!(matches!(outcome, RestoreOutcome::Failed(_)), "{outcome:?}");
+    assert_eq!(fs::read(fixture.root.join("f")).unwrap(), b"incompatible\n");
+    assert!(!fixture.root.join("second").exists());
+    assert_eq!(fs::read(fixture.root.join(".git/index")).unwrap(), index);
+    assert_eq!(store.list().unwrap(), [entry]);
+}
+
+#[test]
+fn imports_an_external_patch_and_restores_it() {
+    let fixture = fixture();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    let patch = b"--- a/f\n+++ b/f\n@@ -1 +1 @@\n-base\n+imported\n";
+    let entry = store.import("external", patch).unwrap();
+    assert_eq!(entry.base, None);
+    assert_eq!(entry.files[0].path, Path::new("f"));
+    assert_eq!(entry.files[0].status, ParkFileStatus::Modified);
+    assert_eq!(fs::read(fixture.root.join("f")).unwrap(), b"base\n");
+    assert_eq!(
+        fs::read(store_dir(&fixture).join(&entry.id).join("changes.patch")).unwrap(),
+        patch
+    );
+    assert!(matches!(
+        store.restore(&entry.id, false),
+        RestoreOutcome::Clean
+    ));
+    assert_eq!(fs::read(fixture.root.join("f")).unwrap(), b"imported\n");
+}
+
+#[test]
+fn rejects_a_malformed_patch() {
+    let fixture = fixture();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    assert!(
+        store
+            .import("malformed", b"diff --git a/f b/f\n@@ -1 +1 @@\n")
+            .is_err()
+    );
+    assert!(store.list().unwrap().is_empty());
+    assert_eq!(fs::read(fixture.root.join("f")).unwrap(), b"base\n");
 }
