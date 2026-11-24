@@ -1,7 +1,9 @@
 use std::{fs, path::PathBuf};
 
 use serde_json::json;
-use tempest_test::{BranchHits, Coverage, FileCoverage, LineHits, LineState, parse_istanbul};
+use tempest_test::{
+    BranchHits, Coverage, FileCoverage, LineHits, LineState, parse_istanbul, parse_lcov,
+};
 
 #[test]
 fn coverage_states_support_lines_and_branches_independently() {
@@ -129,4 +131,58 @@ fn istanbul_coverage_deduplicates_paths_and_filters_outside_the_project() {
     assert_eq!(merged.files[0].lines[0].hits, 10);
     assert_eq!(merged.files[0].branches[0].hits, Some(10));
     assert_eq!(merged.files[0].branches[1].hits, None);
+}
+
+#[test]
+fn lcov_coverage_reads_crlf_optional_checksums_and_unknown_branches() {
+    let dir = tempfile::tempdir().unwrap();
+    let trace = b"TN:sample\r\nSF:src/shape.js\r\nFN:1,name\r\nDA:3,0\r\nDA:2,7,checksum\r\nBRDA:2,1,0,7\r\nBRDA:2,1,1,-\r\nend_of_record\r\n";
+    let result = parse_lcov(trace, dir.path(), dir.path());
+    assert!(result.complete);
+    assert_eq!(result.files.len(), 1);
+    let file = &result.files[0];
+    assert_eq!(
+        file.path,
+        dir.path().canonicalize().unwrap().join("src/shape.js")
+    );
+    assert_eq!(
+        file.lines,
+        [LineHits { line: 2, hits: 7 }, LineHits { line: 3, hits: 0 }]
+    );
+    assert_eq!(
+        file.branches,
+        [
+            BranchHits {
+                line: 2,
+                block: 1,
+                branch: 0,
+                hits: Some(7)
+            },
+            BranchHits {
+                line: 2,
+                block: 1,
+                branch: 1,
+                hits: None
+            },
+        ]
+    );
+    assert_eq!(file.line_state(2), Some(LineState::Partial));
+}
+
+#[test]
+fn lcov_coverage_keeps_good_records_and_drops_the_malformed_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let trace = b"SF:a.js\nDA:1,2\nend_of_record\nSF:broken.js\nDA:1,3\nBRDA:2,0,0,bad\nend_of_record\nSF:z.js\nDA:1,4\nend_of_record\nSF:unterminated.js\nDA:1,2\n";
+    let result = parse_lcov(trace, dir.path(), dir.path());
+    assert!(!result.complete);
+    assert_eq!(
+        result
+            .files
+            .iter()
+            .map(|file| file.path.file_name().unwrap().to_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["a.js", "z.js"]
+    );
+    assert_eq!(result.files[0].lines[0].hits, 2);
+    assert_eq!(result.files[1].lines[0].hits, 4);
 }

@@ -15,7 +15,7 @@ use tempest_project::TrustStore;
 use tempest_test::{
     Coverage, LineState, Modifier, NodeKind, Report, RunnerKind, Scope, Status, TestEvent,
     TestNode, TestRequest, TestRun, TestTree, TreeNode, detect, list_tests, list_tests_for,
-    parse_istanbul, run,
+    parse_istanbul, parse_lcov, run,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -1156,6 +1156,41 @@ fn jest_generated_istanbul_coverage_has_all_three_line_states() {
                 shape_states(&coverage, &fixture.root, "module.exports"),
                 SHAPE_STATES
             );
+        },
+    );
+}
+
+#[test]
+fn jest_generated_lcov_coverage_matches_istanbul_line_states() {
+    with_fixture(
+        JEST,
+        "jest_generated_lcov_coverage_matches_istanbul_line_states",
+        |fixture, _| {
+            let json = generate_jest_coverage(fixture, "json");
+            let lcov = generate_jest_coverage(fixture, "lcov");
+            let json = parse_istanbul(
+                &fs::read(json.path().join("coverage-final.json")).unwrap(),
+                &fixture.root,
+                &fixture.root,
+            )
+            .unwrap();
+            let lcov = parse_lcov(
+                &fs::read(lcov.path().join("lcov.info")).unwrap(),
+                &fixture.root,
+                &fixture.root,
+            );
+            assert!(json.complete && lcov.complete);
+            assert_eq!(
+                shape_states(&lcov, &fixture.root, "module.exports"),
+                SHAPE_STATES
+            );
+            let shape = fixture.root.join("src/shape.js");
+            let json = json.files.iter().find(|file| file.path == shape).unwrap();
+            let lcov = lcov.files.iter().find(|file| file.path == shape).unwrap();
+            let lines = fs::read_to_string(shape).unwrap().lines().count() as u32;
+            for line in 1..=lines {
+                assert_eq!(lcov.line_state(line), json.line_state(line), "line {line}");
+            }
         },
     );
 }

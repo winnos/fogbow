@@ -242,3 +242,114 @@ fn coverage_path(path: &str, base: &Path, root: &Path) -> Option<PathBuf> {
     let resolved = resolve_path(&base.join(path), 40).ok()?;
     resolved.starts_with(root).then_some(resolved)
 }
+
+struct LcovRecord<'a> {
+    path: &'a str,
+    lines: Vec<LineHits>,
+    branches: Vec<BranchHits>,
+    valid: bool,
+}
+
+/// Parse line and branch counts, keeping intact records when another record is malformed.
+pub fn parse_lcov(bytes: &[u8], base: &Path, project_root: &Path) -> Coverage {
+    let mut result = Coverage {
+        files: Vec::new(),
+        complete: false,
+    };
+    if bytes.len() as u64 > MAX_COVERAGE_BYTES {
+        return result;
+    }
+    let Ok(root) = project_root.canonicalize() else {
+        return result;
+    };
+    result.complete = true;
+    let mut record: Option<LcovRecord<'_>> = None;
+    for line in bytes.split(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() {
+            continue;
+        }
+        if line == b"end_of_record" {
+            if let Some(record) = record.take().filter(|record| record.valid) {
+                if let Some(path) = coverage_path(record.path, base, &root) {
+                    result.files.push(FileCoverage {
+                        path,
+                        lines: record.lines,
+                        branches: record.branches,
+                    });
+                }
+            } else {
+                result.complete = false;
+            }
+            continue;
+        }
+        let Some((key, value)) = std::str::from_utf8(line)
+            .ok()
+            .and_then(|line| line.split_once(':'))
+        else {
+            result.complete = false;
+            if let Some(record) = &mut record {
+                record.valid = false;
+            }
+            continue;
+        };
+        match key {
+            "SF" => {
+                result.complete &= record.is_none();
+                record = Some(LcovRecord {
+                    path: value,
+                    lines: Vec::new(),
+                    branches: Vec::new(),
+                    valid: !value.is_empty(),
+                });
+            }
+            "DA" | "BRDA" => {
+                if let Some(record) = &mut record {
+                    record.read_count(key, value);
+                } else {
+                    result.complete = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    result.complete &= record.is_none();
+    result.files = merge_files(result.files);
+    result
+}
+
+impl LcovRecord<'_> {
+    fn read_count(&mut self, key: &str, value: &str) {
+        let mut fields = value.split(',');
+        let valid = if key == "DA" {
+            read_line_hits(&mut fields).map(|hits| self.lines.push(hits))
+        } else {
+            read_branch_hits(&mut fields).map(|hits| self.branches.push(hits))
+        };
+        self.valid &= valid.is_some();
+    }
+}
+
+fn read_line_hits<'a>(fields: &mut impl Iterator<Item = &'a str>) -> Option<LineHits> {
+    let line = fields.next()?.parse().ok().filter(|&line| line > 0)?;
+    let hits = fields.next()?.parse().ok()?;
+    let _checksum = fields.next();
+    fields.next().is_none().then_some(LineHits { line, hits })
+}
+
+fn read_branch_hits<'a>(fields: &mut impl Iterator<Item = &'a str>) -> Option<BranchHits> {
+    let line = fields.next()?.parse().ok().filter(|&line| line > 0)?;
+    let block = fields.next()?.parse().ok()?;
+    let branch = fields.next()?.parse().ok()?;
+    let hits = match fields.next()? {
+        "-" => None,
+        hits => Some(hits.parse().ok()?),
+    };
+    fields.next().is_none().then_some(BranchHits {
+        line,
+        block,
+        branch,
+        hits,
+    })
+}
