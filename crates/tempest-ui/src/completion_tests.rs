@@ -3270,14 +3270,22 @@ fn escape_closes_signature_help_before_ending_the_snippet_session(cx: &mut TestA
 fn escape_closes_hover_before_ending_a_mirrored_snippet_session(cx: &mut TestAppContext) {
     use crate::state::{diagnostics::Target, hover::WordKey};
     let mut h = Harness::with_resolve(cx, "f\nf", true, false);
-    let diagnostic = h.owner.read_with(&h.v, |view, _| {
-        view.documents.active().unwrap().diagnostics.entries[0].clone()
-    });
     h.caret(1);
     h.v.simulate_keystrokes("alt-cmd-down");
     h.items(serde_json::json!([{"label":"f","insertText":"f(${1:a})$0","insertTextFormat":2}]));
     h.open();
     h.v.simulate_keystrokes("tab");
+    // Accepting replaces the diagnosed word. Wait for the diagnostic on the
+    // accepted document before showing hover, which validates its target.
+    h.until(|view| {
+        !view
+            .documents
+            .active()
+            .unwrap()
+            .diagnostics
+            .entries
+            .is_empty()
+    });
     h.owner.update(&mut h.v, |view, cx| {
         let doc = view.documents.active().unwrap();
         let word = WordKey {
@@ -3289,7 +3297,7 @@ fn escape_closes_hover_before_ending_a_mirrored_snippet_session(cx: &mut TestApp
         let target = Target {
             document: doc.id,
             version: doc.version,
-            diagnostic,
+            diagnostic: doc.diagnostics.entries[0].clone(),
             related: vec![],
             bounds: Default::default(),
         };
