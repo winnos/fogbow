@@ -24,6 +24,32 @@ child. Clear inherited `TEMPEST_PERF_*` variables other than the binary
 selector, `TEMPEST_PROFILE`, `Malloc*`, `DYLD_*`, `MIMALLOC_*`,
 `MALLOC_CONF`, and `_RJEM_*` before using either runner.
 
+## Native run guard
+
+For a bounded diagnostic session, pass `--window <name> --budget-min <n>` to
+every invocation. The shared ledger in `target/perf/windows/` starts at the
+first preflight. A unit needs 1.5 times the longest completed unit of that
+kind, or five minutes when there is no prior duration. Waiting and retries
+use the same window. Every launch rechecks the main display, foreground
+window, thermals, disk, load1 below 30, and at least 45 seconds of physical
+idle. Load is sampled again after two minutes when high. The IOKit and
+CoreGraphics HID readings must agree within two seconds.
+
+The window-state helper streams a tick every 250 ms. A decrease in HID idle,
+focus loss after activation, occlusion, or a missing or stalled stream
+invalidates an attempt. The runner terminates its process group, preserves
+the output, and retries the entire warm/read pair under a new label after
+a fresh idle period, within the window. It does not ask for focus.
+Run `--guard-smoke <label> perf-tree` before the first diagnostic invocation
+with a new monitor. A passing pair records the monitor digest; a trip blocks
+that smoke. A target miss still appears in the smoke's comparator table.
+
+`--diagnostic <label> <scenario>` runs a warm/read pair with the same guard,
+fixture setup and environment checks. Optional `--file`, `--memory-kind` and
+`--profile` select a workload and detailed profiling. The diagnostic JSON
+contains the raw read record and binary identity. Formal labels are reserved
+for comparator runs.
+
 `TEMPEST_MEASURE=1` enables blocks 1–8 on stderr at normal application quit.
 Unset means no measurement collection, journal polling, or diagnostic logger.
 Coarse shell/startup spans include wall and thread CPU time. For detailed tree
@@ -262,12 +288,12 @@ use the clean large fixture with Don't Save for `checker.ts`.
 Measurement-enabled directory reads additionally retain `phases_ms` in the order
 read/enumeration/allocation, file-type queries, sorting. The nonmeasurement path
 uses the same entry/sort behavior without clock probes. The timing probes are
-included in the readings, not subtracted. Per-frame `window_focus` and two-second
-machine snapshots preserve foreground and covered-window context. The Swift
+included in the readings, not subtracted. Per-frame `window_focus` and guarded
+monitor ticks preserve foreground and covered-window context. The Swift
 metadata helper emits no window titles or screen content; its overlap percentage
 is the union of higher normal-window bounding rectangles, an approximation of
-occlusion rather than a pixel visibility guarantee. Load, kernel `ucomm` process
-names, thermal state, and every warm/read attempt are retained. Other workloads
+occlusion rather than a pixel visibility guarantee. Load, thermal state and
+every warm/read attempt are retained. Other workloads
 are not stopped automatically and a missed limit remains a miss.
 
 `perf-completion` opens `src/compiler/checker.ts` in the clean large TypeScript

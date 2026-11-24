@@ -11,6 +11,10 @@ import threading
 import re
 import math
 import hashlib
+import argparse
+import fcntl
+import queue
+import signal
 from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -72,78 +76,330 @@ def main_display(text):
     raise RuntimeError('main display is unavailable')
 
 
-def machine_snapshot(pid=None):
-    # ucomm is the kernel accounting name; comm can contain rewritten argv.
-    result = {'at_ns': time.time_ns(),
-            'load': command('/usr/sbin/sysctl', '-n', 'vm.loadavg'),
-            'processes': command('/bin/ps', '-axo', 'pid,ppid,pcpu,ucomm')}
-    if pid:
-        result['window'] = json.loads(command(str(ROOT/'target/perf-window-state'),str(pid)))
-    return result
+class NotRun(RuntimeError):
+    def __init__(self, reason, detail):
+        self.reason = reason
+        super().__init__(f'NOT RUN ({reason}): {detail}')
 
 
-def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=None):
+class Interrupted(RuntimeError):
+    def __init__(self, reason):
+        super().__init__(f'INVALID ({reason})')
+
+
+class Window:
+    def __init__(self, name, minutes):
+        self.path = ROOT / 'target/perf/windows' / f'{name}.jsonl'
+        self.seconds = minutes * 60
+        self.start = None
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger = self.path.open('a+')
+        try:
+            fcntl.flock(self.ledger, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.ledger.seek(0)
+            self.events = [json.loads(line) for line in self.ledger]
+            if self.events:
+                opening = next((row for row in self.events if row["event"] == "open"), None)
+                if opening is None:
+                    return self
+                if opening['seconds'] != self.seconds:
+                    raise RuntimeError('measurement window budget differs from its ledger')
+                self.start = opening['monotonic']
+        except BaseException:
+            self.ledger.close()
+            raise
+        return self
+
+    def __exit__(self, *_):
+        self.ledger.close()
+
+    def record(self, event, **data):
+        row = {'event': event, 'at_ns': time.time_ns(), 'monotonic': time.monotonic(), **data}
+        self.events.append(row)
+        self.ledger.write(json.dumps(row) + '\n')
+        self.ledger.flush()
+        return row
+
+    def open(self):
+        if self.start is None:
+            self.start = self.record('open', seconds=self.seconds)['monotonic']
+
+    def remaining(self):
+        if self.start is None:
+            return self.seconds
+        elapsed = time.monotonic() - self.start
+        return max(0, self.seconds - elapsed) if elapsed >= 0 else 0
+
+    def require(self, seconds, unit):
+        if self.remaining() < seconds:
+            self.record('not-run', unit=unit, reason='budget', expected_seconds=seconds)
+            raise NotRun('budget', f'{unit} requires {seconds:g} s')
+
+    def check_unit(self, kind):
+        durations = [row['seconds'] for row in self.events
+                     if row['event'] == 'complete' and row['kind'] == kind]
+        self.require(1.5 * max(durations) if durations else 300, kind)
+
+    @contextmanager
+    def unit(self, kind, label):
+        self.check_unit(kind)
+        started = time.monotonic()
+        try:
+            yield
+        except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
+            self.record('incomplete', kind=kind, label=label, status=str(error))
+            raise
+        else:
+            self.record('complete', kind=kind, label=label, seconds=time.monotonic() - started)
+
+    def wait(self, seconds, reason):
+        if self.remaining() < seconds:
+            self.record('not-run', reason=reason)
+            raise NotRun(reason, 'no time to complete preflight before window expires')
+        threading.Event().wait(seconds)
+
+
+def window_state(*args):
+    return json.loads(command(str(ROOT / 'target/perf-window-state'), *map(str, args)))
+
+
+def load_average():
+    raw = command('/usr/sbin/sysctl', '-n', 'vm.loadavg')
+    return float(raw.strip('{} ').split()[0]), raw
+
+
+def hid_idle_ns():
+    raw = command('/usr/sbin/ioreg', '-c', 'IOHIDSystem')
+    match = re.search(r'"HIDIdleTime"\s*=\s*(\d+)', raw)
+    if not match:
+        raise RuntimeError('IOHIDSystem has no HIDIdleTime')
+    return int(match[1])
+
+
+def launch_snapshot():
+    displays = command('/usr/sbin/system_profiler', 'SPDisplaysDataType')
+    display, hz = main_display(displays)
+    thermal = command('/usr/bin/pmset', '-g', 'therm')
+    disk = command('/bin/df', '-h', '/')
+    idle = hid_idle_ns()
+    monitor = window_state('--preflight')
+    load1, load = load_average()
+    return {'at_ns': time.time_ns(), 'load1': load1, 'load': load,
+            'hid_idle_ns': idle, 'monitor': monitor, 'display': display, 'hz': hz,
+            'displays': displays, 'thermal': thermal, 'disk': disk}
+
+
+def preflight(window, context, fresh_since=None):
+    window.open()
+    while True:
+        window.require(0.001, context['attempt'])
+        try:
+            state = launch_snapshot()
+            context.setdefault('preflight', []).append(state)
+            if abs(state['hid_idle_ns'] - state['monitor']['hid_idle_ns']) > 2_000_000_000:
+                raise RuntimeError('HID idle sources differ by more than 2 s')
+        except (OSError, subprocess.SubprocessError, RuntimeError, ValueError, KeyError) as error:
+            raise NotRun('monitor', str(error)) from error
+        if state['load1'] >= 30:
+            window.wait(120, 'load')
+            continue
+        fresh = 45 - (time.monotonic() - fresh_since) if fresh_since is not None else 0
+        idle_remaining = 45 - min(state['hid_idle_ns'], state['monitor']['hid_idle_ns']) / 1e9
+        wait = max(fresh, idle_remaining)
+        if wait > 0:
+            window.wait(wait, 'idle')
+            continue
+        window.require(0.001, context['attempt'])
+        return state
+
+
+def trip(previous, current, pid, active):
+    if current is None:
+        return 'monitor'
+    if current['hid_idle_ns'] < previous['hid_idle_ns']:
+        return 'hid'
+    if active or current['frontmost_pid'] == pid:
+        if current['frontmost_pid'] != pid:
+            return 'focus'
+        if not current['onscreen'] or current['higher_window_bounds_overlap_percent'] > 0:
+            return 'occlusion'
+    return None
+
+
+def terminate_group(process):
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    stop = time.monotonic() + 5
+    while time.monotonic() < stop:
+        process.poll()
+        try:
+            os.killpg(process.pid, 0)
+        except ProcessLookupError:
+            return
+        threading.Event().wait(0.05)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
+def watch_lines(pipe, ticks):
+    try:
+        for line in pipe:
+            ticks.put(line)
+    finally:
+        ticks.put(None)
+
+
+def guarded_wait(process, log, before, window, timeout):
+    ticks = queue.Queue()
+    with log.with_suffix('.monitor.stderr').open('xb') as errors, \
+            log.with_suffix('.monitor.jsonl').open('x') as trace:
+        try:
+            probe = subprocess.Popen([str(ROOT / 'target/perf-window-state'), '--watch',
+                                      str(process.pid), '250'], stdout=subprocess.PIPE,
+                                     stderr=errors, text=True, start_new_session=True)
+        except OSError as error:
+            raise Interrupted('monitor') from error
+        observer = threading.Thread(target=watch_lines, args=(probe.stdout, ticks))
+        observer.start()
+        previous = before['monitor']
+        active = False
+        last = time.monotonic()
+        deadline = last + timeout
+        try:
+            while True:
+                try:
+                    line = ticks.get(timeout=0.05)
+                except queue.Empty:
+                    if time.monotonic() - last > 1:
+                        raise Interrupted('monitor') from None
+                else:
+                    if line is None:
+                        raise Interrupted('monitor')
+                    trace.write(line)
+                    trace.flush()
+                    try:
+                        current = json.loads(line)
+                        reason = trip(previous, current, process.pid, active)
+                        if reason:
+                            # An ordinary process exit can remove its window between ticks.
+                            if reason in {'focus', 'occlusion'} and process.poll() is not None:
+                                return
+                            raise Interrupted(reason)
+                        active |= current['frontmost_pid'] == process.pid
+                        previous = current
+                        last = time.monotonic()
+                    except (ValueError, KeyError, TypeError) as error:
+                        raise Interrupted('monitor') from error
+                if process.poll() is not None:
+                    if not active:
+                        raise Interrupted('monitor')
+                    return
+                window.require(0.001, log.stem)
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f'{log.stem}: process exceeded {timeout:g} s')
+        finally:
+            terminate_group(probe)
+            observer.join()
+            probe.stdout.close()
+
+
+def run_pair(run_attempt, destination, stem, window, retry_allowed=True):
+    original = destination.name
+    retry = 0
+    fresh_since = None
+    while True:
+        try:
+            for attempt in [1, 2]:
+                record = run_attempt(destination / f'{stem}-{attempt}.log', fresh_since)
+                fresh_since = None
+            return record
+        except Interrupted as error:
+            window.record('invalid', label=destination.name, set_label=original,
+                          scenario=stem, status=str(error))
+            fresh_since = time.monotonic()
+            if not retry_allowed:
+                raise
+            window.check_unit('warm/read retry')
+            retry += 1
+            destination = destination.parent / f'{original}-i{retry}'
+            while destination.exists():
+                retry += 1
+                destination = destination.parent / f'{original}-i{retry}'
+            destination.mkdir()
+
+
+def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=None,
+        *, window=None, fresh_since=None, diagnostic=None):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
-               'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
-               'PATH': str(ROOT/'fixtures/ts-sample/node_modules/.bin') + os.pathsep + os.environ.get('PATH',''),
-               'TEMPEST_LSP_LOG': str(log.with_suffix('.lsp.jsonl'))}
+                    'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
+                    'PATH': str(ROOT/'fixtures/ts-sample/node_modules/.bin') + os.pathsep + os.environ.get('PATH',''),
+                    'TEMPEST_LSP_LOG': str(log.with_suffix('.lsp.jsonl'))}
         if file:
             settings['TEMPEST_PERF_FILE'] = file
         if memory:
             settings['TEMPEST_PERF_MEMORY_KIND'] = memory
-        context = {**identity, 'attempt': log.stem,
-                   'inherited_names': inherited_names(), 'settings': settings,
-                   'thermal_before': command('/usr/bin/pmset', '-g', 'therm'),
-                   'top_before': command('/usr/bin/top', '-l', '1', '-n', '15', '-o', 'cpu',
-                                         '-stats', 'pid,cpu,time,threads,state'),
-                   'samples': [machine_snapshot()]}
-        finished = threading.Event()
-        def monitor():
-            try:
-                while not finished.is_set():
-                    context['samples'].append(machine_snapshot(context.get('pid')))
-                    finished.wait(2)
-            except (OSError, subprocess.SubprocessError) as error:
-                context['monitor_error'] = str(error)
-        settings['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
-        context['process_start_ns'] = int(settings['TEMPEST_PROCESS_START_NS'])
+        if diagnostic:
+            settings['TEMPEST_PERF_DIAGNOSTIC'] = '1'
+            if diagnostic.profile:
+                settings['TEMPEST_PROFILE'] = '1'
+        context = {**identity, 'label': log.parent.name, 'attempt': log.stem,
+                   'inherited_names': inherited_names(), 'settings': settings}
+        machine_path = log.with_suffix('.machine.json')
         out_path, err_path = log.with_suffix('.stdout'), log.with_suffix('.stderr')
-        with out_path.open('xb') as out, err_path.open('xb') as err:
-            process = subprocess.Popen([identity['binary'], str(fixture)],
-                                       env={**os.environ, **settings}, stdout=out, stderr=err)
-            context['pid'] = process.pid
-            observer = threading.Thread(target=monitor)
-            observer.start()
-            try:
-                process.wait(timeout=180 if scenario == 'perf-completion' else 45)
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    process.wait()
-                finished.set()
-                observer.join()
-                stderr = err_path.read_text(errors='replace')
-                log.write_text(out_path.read_text(errors='replace') + stderr)
-                context['samples'].append(machine_snapshot(context.get('pid')))
-                context['thermal_after'] = command('/usr/bin/pmset', '-g', 'therm')
-                log.with_suffix('.machine.json').write_text(json.dumps(context, indent=2) + '\n')
-        if 'monitor_error' in context:
-            raise RuntimeError(f'machine load monitoring failed: {context["monitor_error"]}')
-        if process.returncode or 'panicked at' in stderr or 'tempest-perf-failed' in stderr:
-            raise RuntimeError(f'{scenario}: exit={process.returncode}\n{stderr}')
-        lines = [line.removeprefix('tempest-measure-json ') for line in stderr.splitlines()
-                 if line.startswith('tempest-measure-json ')]
-        if len(lines) != 1:
-            raise RuntimeError(f'{scenario}: expected exactly one measurement record; see {log}')
-        value = json.loads(lines[0])
-        if value['submission_errors']:
-            raise RuntimeError(f'submission failed: {value["submission_errors"]}')
-        refresh = value['refresh_ms']
-        if refresh is None or refresh_ms is None or abs(refresh - refresh_ms) > 0.1:
-            raise RuntimeError(f'{scenario}: window refresh={refresh} ms; main display requires {refresh_ms} ms')
-        return value
+        try:
+            before = preflight(window, context, fresh_since)
+            if refresh_ms is not None and abs(1000 / before['hz'] - refresh_ms) > 0.1:
+                raise NotRun('monitor', 'main display cadence changed before launch')
+            settings['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
+            context['process_start_ns'] = int(settings['TEMPEST_PROCESS_START_NS'])
+            with out_path.open('xb') as out, err_path.open('xb') as err:
+                process = subprocess.Popen([identity['binary'], str(fixture)],
+                                           env={**os.environ, **settings}, stdout=out, stderr=err,
+                                           start_new_session=True)
+                context['pid'] = process.pid
+                try:
+                    guarded_wait(process, log, before, window, 180 if scenario == 'perf-completion' else 45)
+                finally:
+                    terminate_group(process)
+                    context['process_end_ns'] = time.time_ns()
+                    try:
+                        context['postflight'] = launch_snapshot()
+                    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
+                        context['postflight_error'] = str(error)
+                    stderr = err_path.read_text(errors='replace')
+                    log.write_text(out_path.read_text(errors='replace') + stderr)
+            if process.returncode or 'panicked at' in stderr or 'tempest-perf-failed' in stderr:
+                raise RuntimeError(f'{scenario}: exit={process.returncode}\n{stderr}')
+            if 'postflight_error' in context:
+                raise Interrupted('monitor')
+            lines = [line.removeprefix('tempest-measure-json ') for line in stderr.splitlines()
+                     if line.startswith('tempest-measure-json ')]
+            if len(lines) != 1:
+                raise RuntimeError(f'{scenario}: expected exactly one measurement record; see {log}')
+            value = json.loads(lines[0])
+            if value['submission_errors']:
+                raise RuntimeError(f'submission failed: {value["submission_errors"]}')
+            refresh = value['refresh_ms']
+            if refresh is None or abs(refresh - refresh_ms) > 0.1:
+                raise RuntimeError(f'{scenario}: window refresh={refresh} ms; main display requires {refresh_ms} ms')
+        except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
+            context['status'] = str(error)
+            raise
+        else:
+            context['status'] = 'complete'
+            log.with_suffix('.record.json').write_text(json.dumps(value, indent=2) + '\n')
+            return value
+        finally:
+            machine_path.write_text(json.dumps(context, indent=2) + '\n')
 
 
 def completion_readings(record):
@@ -428,20 +684,98 @@ def compare(limits, values):
     return rows, missed
 
 
+SCENARIOS = ('perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy',
+             'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp', 'perf-completion')
+
+
+def arguments():
+    parser = argparse.ArgumentParser(prog='scripts/perf.sh')
+    parser.add_argument('label')
+    parser.add_argument('scenarios', nargs='*', metavar='scenario')
+    parser.add_argument('--window')
+    parser.add_argument('--budget-min', type=float)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--diagnostic', action='store_true')
+    mode.add_argument('--guard-smoke', action='store_true')
+    parser.add_argument('--file')
+    parser.add_argument('--memory-kind', choices=['large', 'sample', 'tree-control'])
+    parser.add_argument('--pause', choices=['source-tabs', 'closed-tabs', 'closed-tabs-control', 'before-scroll'],
+                        action='append', default=[])
+    parser.add_argument('--inspect', action='store_true')
+    parser.add_argument('--trace-seconds', type=int, choices=range(1, 31), metavar='1..30')
+    parser.add_argument('--profile', action='store_true')
+    options = parser.parse_intermixed_args()
+    for label in (options.label, options.window or options.label):
+        if not re.fullmatch(r'[A-Za-z0-9_.-]+', label) or label in {'.', '..'}:
+            parser.error('invalid label or window name')
+    if not set(options.scenarios) <= set(SCENARIOS):
+        parser.error('invalid scenario')
+    if bool(options.window) != (options.budget_min is not None):
+        parser.error('--window and --budget-min must be supplied together')
+    if options.budget_min is not None and not (0 < options.budget_min <= 90):
+        parser.error('--budget-min must be greater than zero and at most 90')
+    if options.diagnostic:
+        if re.fullmatch(r'final-.*|pr.*-[abc]|prp-[abc].*', options.label):
+            parser.error('diagnostic labels cannot be formal labels')
+        if len(options.scenarios) != 1:
+            parser.error('diagnostic mode requires one scenario')
+        scenario = options.scenarios[0]
+        if options.file and (scenario != 'perf-file' or Path(options.file).is_absolute()
+                             or '..' in Path(options.file).parts):
+            parser.error('--file requires a relative perf-file path')
+        if options.memory_kind and scenario != 'perf-memory':
+            parser.error('--memory-kind requires perf-memory')
+        if len(set(options.pause)) != len(options.pause):
+            parser.error('duplicate pause point')
+        if options.inspect and not options.pause:
+            parser.error('--inspect requires a pause')
+        if options.trace_seconds and 'before-scroll' not in options.pause:
+            parser.error('--trace-seconds requires --pause before-scroll')
+    elif options.file or options.memory_kind or options.pause or options.inspect or options.trace_seconds or options.profile:
+        parser.error('file, memory, pause, tools and profile require --diagnostic')
+    if options.guard_smoke and options.scenarios != ['perf-tree']:
+        parser.error('--guard-smoke requires perf-tree')
+    return options
+
+
+def ensure_monitor():
+    helper = ROOT / 'target/perf-window-state'
+    source = ROOT / 'scripts/perf-window-state.swift'
+    if not helper.exists() or helper.stat().st_mtime < source.stat().st_mtime:
+        try:
+            subprocess.run(['/usr/bin/swiftc', str(source), '-o', str(helper)], check=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise NotRun('monitor', str(error)) from error
+    return helper
+
+
 def main():
-    if len(sys.argv) < 2:
-        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion]')
-    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp', 'perf-completion']
-    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp', 'perf-completion'}:
-        raise SystemExit('invalid label or scenario')
+    options = arguments()
+    label = options.label
+    scenarios = options.scenarios or SCENARIOS
     destination = ROOT / 'target/perf' / label
     destination.mkdir(parents=True)
     table_path = destination.parent / f'{label}.txt'
     try:
         inherited_names()
-        with frozen_binary('TEMPEST_PERF_BINARY') as identity:
-            table, missed = run_set(destination, scenarios, identity)
+        with frozen_binary('TEMPEST_PERF_BINARY') as identity, \
+                Window(options.window or label, options.budget_min or 60) as window:
+            helper = ensure_monitor()
+            smoke = helper.with_name('perf-window-state-smoke.json')
+            monitor_hash = binary_digest(helper)
+            if options.diagnostic and (not smoke.is_file() or
+                                       json.loads(smoke.read_text())['monitor_sha256'] != monitor_hash):
+                raise NotRun('monitor', 'the window monitor has no passing native smoke')
+            with window.unit('diagnostic' if options.diagnostic else 'scenario set', label):
+                result = run_set(destination, scenarios, identity, window, options)
+        if options.diagnostic:
+            diagnostic_path = destination.parent / f'{label}.diagnostic.json'
+            diagnostic_path.write_text(json.dumps(result, indent=2) + '\n')
+            return 0
+        table, missed = result
         table_path.write_text(table)
+        if options.guard_smoke:
+            smoke.write_text(json.dumps({**identity, 'label': label, 'monitor_sha256': monitor_hash}) + '\n')
     except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
         (destination.parent / f'{label}.failed.txt').write_text(f'no table: {error}\n')
         raise
@@ -449,39 +783,57 @@ def main():
     return int(missed)
 
 
-def run_set(destination, scenarios, identity):
+def run_diagnostic(destination, fixture, identity, window, options, refresh_ms):
+    scenario, = options.scenarios
+    file = (options.file or 'src/compiler/checker.ts') if scenario == 'perf-file' else None
+    memory = (options.memory_kind or 'large') if scenario == 'perf-memory' else None
+    path = fixture if memory == 'sample' or (file and file.startswith('perf/')) else LARGE
+    record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory, refresh_ms,
+                                             window=window, fresh_since=fresh, diagnostic=options),
+                      destination, scenario, window)
+    return {**identity, 'scenario': scenario, 'file': file, 'memory_kind': memory,
+            'record': record}
+
+
+def run_set(destination, scenarios, identity, window, options):
     display = command('/usr/sbin/system_profiler', 'SPDisplaysDataType')
     (destination / 'displays.txt').write_text(display + '\n')
     display_name, hz = main_display(display)
     refresh_ms = 1000 / hz
-    if not (ROOT/'target/perf-window-state').exists() or (ROOT/'target/perf-window-state').stat().st_mtime < (ROOT/'scripts/perf-window-state.swift').stat().st_mtime:
-        subprocess.run(['/usr/bin/swiftc',str(ROOT/'scripts/perf-window-state.swift'),'-o',str(ROOT/'target/perf-window-state')],check=True)
+    if not LARGE.is_dir():
+        raise NotRun('fixture', f'large fixture is missing: {LARGE}')
     if command('git', '-C', str(LARGE), 'rev-parse', 'HEAD') != PIN:
         raise RuntimeError('large fixture commit mismatch')
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture is modified')
-    limits = {name: (float(value), unit) for name, value, unit in
-              (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
     large = sample = tree = busy = palette = carets = find = lsp = completion = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
         fixture = Path(copy, 'ts-sample')
         shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
+        if options.diagnostic:
+            diagnostic = run_diagnostic(destination, fixture, identity, window, options, refresh_ms)
+            if command('git', '-C', str(LARGE), 'status', '--porcelain'):
+                raise RuntimeError('large fixture changed during scenario')
+            return diagnostic
         for scenario in scenarios:
             if scenario == 'perf-file':
                 for name, path, file in [('checker', LARGE, 'src/compiler/checker.ts'),
                                          ('typescript', fixture, 'perf/typescript.js'),
                                          ('minified', fixture, 'perf/min.js'),
                                          ('huge', fixture, 'perf/huge.js')]:
-                    for attempt in [1, 2]:
-                        result = run(scenario, path, destination / f'{scenario}-{name}-{attempt}.log', identity, file, refresh_ms=refresh_ms)
+                    result = run_pair(lambda log, fresh: run(scenario, path, log, identity, file,
+                                                               refresh_ms=refresh_ms, window=window,
+                                                               fresh_since=fresh),
+                                      destination, f'{scenario}-{name}', window)
                     files.append((name, result))
                 continue
             for kind, path in [('large', LARGE), *([('sample', fixture)] if scenario in ['perf-open', 'perf-memory'] else [])]:
-                for attempt in [1, 2]:
-                    result = run(scenario, path, destination / f'{scenario}-{kind}-{attempt}.log', identity,
-                                 memory=kind if scenario == 'perf-memory' else None, refresh_ms=refresh_ms)
+                result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
+                                                         memory=kind if scenario == 'perf-memory' else None,
+                                                         refresh_ms=refresh_ms, window=window, fresh_since=fresh),
+                                  destination, f'{scenario}-{kind}', window, retry_allowed=not options.guard_smoke)
                 if scenario == 'perf-open':
                     if kind == 'large': large = result
                     else: sample = result
@@ -495,6 +847,8 @@ def run_set(destination, scenarios, identity):
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
+    limits = {name: (float(value), unit) for name, value, unit in
+              (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
     rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion))
     return table_header(display_name, hz, identity) + '\n'.join(rows) + '\n', missed
 
@@ -508,5 +862,8 @@ def table_header(display, hz, identity):
 if __name__ == '__main__':
     try:
         sys.exit(main())
+    except NotRun as error:
+        print(error, file=sys.stderr)
+        sys.exit(2)
     except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
         raise SystemExit(str(error))

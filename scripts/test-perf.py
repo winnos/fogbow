@@ -547,6 +547,10 @@ class FrozenBinaryTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(perf, 'ROOT', self.root))
         self.env = self.enterContext(patch.dict(os.environ, {}, clear=True))
+        state = {'hz': 100}
+        self.enterContext(patch.object(perf, 'preflight', return_value=state))
+        self.enterContext(patch.object(perf, 'launch_snapshot', return_value=state))
+        self.enterContext(patch.object(perf, 'guarded_wait', side_effect=lambda process, *_: process.wait()))
 
     def test_default_binary_is_the_release_build(self):
         release = self.root / 'target/release/tempest'
@@ -571,7 +575,6 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10}' >&
 """)
         log = self.root / 'scenario.log'
         with self.patch.object(perf, 'command', return_value='snapshot'), \
-                self.patch.object(perf, 'machine_snapshot', return_value={}), \
                 perf.frozen_binary('TEMPEST_PERF_BINARY') as identity:
             perf.run('perf-tree', script, log, identity, refresh_ms=10)
         self.assertEqual(log.with_suffix('.stdout').read_text(), 'launched\n')
@@ -611,8 +614,8 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10}' >&
         script.write_text("printf 'stdout\n'; printf 'stderr\n' >&2; exit 3\n")
         with self.patch.object(sys, 'argv', ['perf.py', 'failed']), \
                 self.patch.object(perf, 'command', return_value='snapshot'), \
-                self.patch.object(perf, 'machine_snapshot', return_value={}), \
-                self.patch.object(perf, 'run_set', side_effect=lambda destination, scenarios, identity:
+                self.patch.object(perf, 'ensure_monitor', return_value=Path('/bin/sh')), \
+                self.patch.object(perf, 'run_set', side_effect=lambda destination, scenarios, identity, window, options:
                                   perf.run('perf-tree', script, destination / 'attempt.log', identity)):
             with self.assertRaisesRegex(RuntimeError, 'exit=3'):
                 perf.main()
@@ -663,6 +666,161 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10}' >&
         self.assertEqual(metadata['binary'], str(Path('/bin/sh').resolve()))
         self.assertEqual(metadata['sha256'], perf.binary_digest(Path('/bin/sh')))
         self.assertEqual(metadata['pixels'], [2880, 1800])
+
+
+class GuardTests(unittest.TestCase):
+    @staticmethod
+    def tick(idle=50_000_000_000, front=42, onscreen=True, overlap=0):
+        return {'hid_idle_ns': idle, 'frontmost_pid': front, 'onscreen': onscreen,
+                'higher_window_bounds_overlap_percent': overlap}
+
+    def test_trip_on_hid_return(self):
+        previous = self.tick()
+        self.assertEqual(perf.trip(previous, self.tick(idle=0), 42, True), 'hid')
+
+    def test_trip_on_focus_loss_after_activation(self):
+        self.assertEqual(perf.trip(self.tick(), self.tick(front=7), 42, True), 'focus')
+
+    def test_no_focus_trip_before_activation(self):
+        previous = self.tick(front=7)
+        self.assertIsNone(perf.trip(previous, self.tick(front=7, onscreen=False), 42, False))
+
+    def test_trip_on_occlusion(self):
+        for state in [self.tick(overlap=1), self.tick(onscreen=False)]:
+            self.assertEqual(perf.trip(self.tick(), state, 42, True), 'occlusion')
+
+    def test_trip_on_monitor_stall(self):
+        import tempfile
+        from unittest.mock import MagicMock, patch
+        from itertools import count
+
+        process = MagicMock(pid=42)
+        process.poll.return_value = None
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(perf.subprocess, 'Popen'), patch.object(perf, 'watch_lines'), \
+                patch.object(perf, 'terminate_group'), \
+                patch.object(perf.time, 'monotonic', side_effect=count(step=0.6)):
+            with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(monitor\)'):
+                perf.guarded_wait(process, Path(root) / 'attempt.log', {'monitor': self.tick()},
+                                  MagicMock(), 45)
+
+    def test_tripped_attempt_is_invalid_and_kept(self):
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        with tempfile.TemporaryDirectory() as root:
+            log = Path(root) / 'attempt.log'
+            process = MagicMock(pid=42)
+            process.poll.return_value = None
+            before = {'monitor': self.tick(), 'hz': 100}
+            window = MagicMock()
+
+            def launch(args, **options):
+                options['stdout'].write(b'prior stdout')
+                options['stderr'].write(b'prior stderr')
+                options['stdout'].flush()
+                options['stderr'].flush()
+                self.assertTrue(options['start_new_session'])
+                return process
+
+            with patch.dict(os.environ, {}, clear=True), patch.object(perf, 'preflight', return_value=before), \
+                    patch.object(perf, 'launch_snapshot', return_value=before), \
+                    patch.object(perf.subprocess, 'Popen', side_effect=launch), \
+                    patch.object(perf, 'guarded_wait', side_effect=perf.Interrupted('hid')), \
+                    patch.object(perf, 'terminate_group') as terminate:
+                with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(hid\)'):
+                    perf.run('perf-tree', root, log, {'binary': '/tempest'}, refresh_ms=10, window=window)
+                terminate.assert_called_once_with(process)
+            self.assertEqual(log.with_suffix('.stdout').read_bytes(), b'prior stdout')
+            self.assertEqual(log.with_suffix('.stderr').read_bytes(), b'prior stderr')
+            self.assertIn('INVALID (hid)', log.with_suffix('.machine.json').read_text())
+
+    def test_relaunch_waits_for_a_fresh_idle_window_without_activation(self):
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        with tempfile.TemporaryDirectory() as root:
+            destination = Path(root) / 'capture'
+            destination.mkdir()
+            window = MagicMock()
+            events = []
+            state = {'load1': 20, 'hid_idle_ns': 50_000_000_000, 'monitor': self.tick()}
+            clock = [100.0]
+
+            def wait(seconds, reason):
+                events.append(('wait', seconds, reason))
+                clock[0] += seconds
+            window.wait.side_effect = wait
+
+            def launch(log, fresh_since):
+                perf.preflight(window, {'attempt': log.stem}, fresh_since)
+                events.append(('launch', log.parent.name, log.stem))
+                if log.parent == destination and log.stem.endswith('-2'):
+                    raise perf.Interrupted('focus')
+                return log.stem
+
+            with patch.object(perf.time, 'monotonic', side_effect=lambda: clock[0]), \
+                    patch.object(perf, 'launch_snapshot', return_value=state), \
+                    patch.object(perf.subprocess, 'Popen') as commands:
+                self.assertEqual(perf.run_pair(launch, destination, 'tree', window), 'tree-2')
+                commands.assert_not_called()
+            self.assertEqual(events, [('launch', 'capture', 'tree-1'), ('launch', 'capture', 'tree-2'),
+                                      ('wait', 45, 'idle'),
+                                      ('launch', 'capture-i1', 'tree-1'), ('launch', 'capture-i1', 'tree-2')])
+
+    def test_budget_refuses_a_unit_that_does_not_fit(self):
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root, patch.object(perf, 'ROOT', Path(root)), \
+                patch.object(perf.time, 'monotonic', return_value=100):
+            with perf.Window('window', 15) as window:
+                window.open()
+                window.record('complete', kind='trace', seconds=400)
+            with perf.Window('window', 15) as window, patch.object(perf.time, 'monotonic', return_value=401):
+                with self.assertRaisesRegex(perf.NotRun, r'NOT RUN \(budget\).*600 s'):
+                    window.check_unit('trace')
+
+    def test_diagnostic_mode_writes_no_comparator_table(self):
+        import json
+        import os
+        import sys
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as root:
+            base = Path(root)
+            helper = base / 'perf-window-state'
+            helper.write_bytes(b'monitor binary')
+            helper.with_name('perf-window-state-smoke.json').write_text(
+                json.dumps({'monitor_sha256': perf.binary_digest(helper)}))
+            (base / 'fixtures/ts-sample').mkdir(parents=True)
+            display = '        Display:\n          UI Looks like: 1440 x 900 @ 100Hz\n          Main Display: Yes\n'
+
+            large = base / 'fixtures/large/TypeScript'
+            large.mkdir(parents=True)
+
+            def command(*args):
+                if args[0].endswith('system_profiler'):
+                    return display
+                return perf.PIN if args[-1] == 'HEAD' else ''
+
+            with patch.dict(os.environ, TEMPEST_PERF_BINARY='/bin/sh', clear=True), \
+                    patch.object(sys, 'argv', ['perf.py', '--diagnostic', 'audit', 'perf-tree']), \
+                    patch.object(perf, 'ROOT', base), patch.object(perf, 'LARGE', large), \
+                    patch.object(perf, 'command', side_effect=command), \
+                    patch.object(perf, 'ensure_monitor', return_value=helper), \
+                    patch.object(perf, 'run', return_value={'sample': 1}) as launch, \
+                    patch.object(perf, 'compare') as compare:
+                self.assertEqual(perf.main(), 0)
+                compare.assert_not_called()
+                self.assertEqual(launch.call_count, 2)
+                self.assertTrue(all(call.kwargs['diagnostic'].diagnostic for call in launch.call_args_list))
+            self.assertFalse((base / 'target/perf/audit.txt').exists())
+            record = json.loads((base / 'target/perf/audit.diagnostic.json').read_text())
+            self.assertEqual(record['record'], {'sample': 1})
+            self.assertEqual(record['scenario'], 'perf-tree')
 
 
 if __name__ == '__main__':
