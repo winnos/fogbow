@@ -78,7 +78,7 @@ pub fn detect(project_root: &Path, package_dir: &Path) -> Result<Option<Runner>,
     let (root, package_dir) = canonical_package(project_root, package_dir)?;
     let resolved = {
         let dirs = ancestry(&root, &package_dir);
-        let find_bin = |kind| dirs.clone().find_map(|dir| binary(dir, kind));
+        let find_bin = |kind: RunnerKind| dirs.clone().find_map(|dir| binary(dir, kind.name()));
         match dirs
             .clone()
             .find_map(|dir| declaration(dir).into_iter().next())
@@ -106,7 +106,7 @@ pub fn detect_all(project_root: &Path, package_dir: &Path) -> Result<Vec<Runner>
         .iter()
         .copied()
         .filter_map(|kind| {
-            let bin = dirs.clone().find_map(|dir| binary(dir, kind));
+            let bin = dirs.clone().find_map(|dir| binary(dir, kind.name()));
             (bin.is_some() || declared.contains(&kind)).then(|| Runner {
                 kind,
                 bin,
@@ -175,8 +175,8 @@ fn read_manifest(dir: &Path) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn binary(dir: &Path, kind: RunnerKind) -> Option<PathBuf> {
-    let path = dir.join("node_modules/.bin").join(kind.name());
+pub(crate) fn binary(dir: &Path, name: &str) -> Option<PathBuf> {
+    let path = dir.join("node_modules/.bin").join(name);
     let metadata = fs::metadata(&path).ok()?;
     (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0).then_some(path)
 }

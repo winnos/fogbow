@@ -481,6 +481,114 @@ fn vitest_coverage_requires_a_provider_inside_the_project() {
 }
 
 #[test]
+fn mocha_coverage_prefers_c8_and_falls_back_to_executable_nyc() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"mocha":"12"}}"#,
+    )
+    .unwrap();
+    let mocha = fixture.bin.with_file_name("mocha");
+    executable(&mocha, RUNNER);
+    let hoisted = fixture.project.join("node_modules/.bin");
+    fs::create_dir_all(&hoisted).unwrap();
+    let c8 = hoisted.join("c8");
+    let nyc = fixture.bin.with_file_name("nyc");
+    let wrapper = |name: &str| {
+        format!(
+            r#"#!/bin/sh
+set -eu
+scratch=$(cd ../.. && pwd -P)
+printf '%s\n' '{name}' "$@" > "$scratch/wrapper"
+shift 3
+exec "$@"
+"#
+        )
+    };
+    executable(&c8, &wrapper("c8"));
+    executable(&nyc, &wrapper("nyc"));
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    for (name, flag) in [("c8", "--temp-directory="), ("nyc", "--temp-dir=")] {
+        let run = run(&request, &fixture.trust).unwrap();
+        let events = until_completed(&run);
+        assert!(matches!(
+            events.last(),
+            Some(TestEvent::Completed { code: Some(0), .. })
+        ));
+        let invocation = fixture.read("wrapper");
+        let [
+            tool,
+            reporter,
+            directory,
+            raw,
+            program,
+            child_flag,
+            child_reporter,
+        ] = invocation.lines().collect::<Vec<_>>().try_into().unwrap();
+        assert_eq!(tool, name);
+        assert_eq!(reporter, "--reporter=json");
+        let dir = directory.strip_prefix("--report-dir=").unwrap();
+        assert!(dir.ends_with("/coverage-0"));
+        assert!(!Path::new(dir).starts_with(&fixture.project));
+        assert_eq!(raw, format!("{flag}{dir}/raw"));
+        assert_eq!(Path::new(program), mocha);
+        assert_eq!(child_flag, "--reporter");
+        assert!(child_reporter.ends_with("/mocha-reporter.cjs"));
+        fs::set_permissions(&c8, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+}
+
+#[test]
+fn mocha_coverage_ignores_tools_above_the_project_root() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"mocha":"12"}}"#,
+    )
+    .unwrap();
+    executable(&fixture.bin.with_file_name("mocha"), RUNNER);
+    let outside = fixture.scratch.join("node_modules/.bin");
+    fs::create_dir_all(&outside).unwrap();
+    executable(&outside.join("c8"), "#!/bin/sh\nexit 42\n");
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CoverageUnavailable(RunnerKind::Mocha))
+    ));
+    assert!(!fixture.scratch.join("args").exists());
+}
+
+#[test]
+fn playwright_coverage_is_unavailable_without_starting_preflight_or_tests() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"@playwright/test":"1.65.0"}}"#,
+    )
+    .unwrap();
+    executable(&fixture.bin.with_file_name("playwright"), RUNNER);
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::File(fixture.file.clone()))
+    };
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CoverageUnavailable(RunnerKind::Playwright))
+    ));
+    assert!(!fixture.scratch.join("preflights").exists());
+    assert!(!fixture.scratch.join("args").exists());
+}
+
+#[test]
 fn reports_node_missing_from_the_supplied_path() {
     let mut fixture = Fixture::new();
     fixture.approve();

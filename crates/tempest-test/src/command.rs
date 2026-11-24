@@ -225,6 +225,42 @@ pub(crate) fn playwright_arguments(reporter: &Path) -> Vec<OsString> {
     vec!["test".into(), path_option("--reporter=", reporter)]
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum MochaCoverage {
+    C8,
+    Nyc,
+}
+
+impl MochaCoverage {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::C8 => "c8",
+            Self::Nyc => "nyc",
+        }
+    }
+
+    pub(crate) fn wrap(
+        self,
+        mocha: &Path,
+        directory: &Path,
+        args: impl IntoIterator<Item = OsString>,
+    ) -> Vec<OsString> {
+        let raw_option = match self {
+            Self::C8 => "--temp-directory=",
+            Self::Nyc => "--temp-dir=",
+        };
+        [
+            "--reporter=json".into(),
+            path_option("--report-dir=", directory),
+            path_option(raw_option, &directory.join("raw")),
+            mocha.as_os_str().to_owned(),
+        ]
+        .into_iter()
+        .chain(args)
+        .collect()
+    }
+}
+
 fn regex_literal(pattern: &mut String, literal: &str) {
     for ch in literal.chars() {
         if r"\^$.|?*+()[]{}".contains(ch) {

@@ -1188,6 +1188,11 @@ fn check_coverage_run(fixture: &Prepared, sample: Sample) {
     report(&events, 1);
     let coverage = run_coverage(&events);
     assert!(coverage.complete, "{events:?}");
+    assert!(
+        events[..events.len() - 2]
+            .iter()
+            .any(|event| matches!(event, TestEvent::Finished { .. }))
+    );
     let covered_marker = if sample.kind == RunnerKind::Vitest {
         "const positive"
     } else {
@@ -1235,6 +1240,15 @@ fn vitest_runs_with_coverage_and_preserves_the_result_tree() {
     with_fixture(
         VITEST,
         "vitest_runs_with_coverage_and_preserves_the_result_tree",
+        check_coverage_run,
+    );
+}
+
+#[test]
+fn mocha_runs_with_c8_coverage_and_preserves_the_result_tree() {
+    with_fixture(
+        MOCHA,
+        "mocha_runs_with_c8_coverage_and_preserves_the_result_tree",
         check_coverage_run,
     );
 }

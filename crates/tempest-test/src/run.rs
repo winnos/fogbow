@@ -21,10 +21,10 @@ use tempest_project::TrustStore;
 use crate::{
     Coverage, DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope,
     StreamSplitter, TestEvent, TestReport,
-    command::{Invocation, invocations, playwright_arguments},
+    command::{Invocation, MochaCoverage, invocations, playwright_arguments},
     coverage::MAX_COVERAGE_BYTES,
     detect,
-    detect::ancestry,
+    detect::{ancestry, binary},
     detect_all, parse_istanbul, parse_report, reporter_source,
 };
 
@@ -153,12 +153,18 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         DetectError::Io(error) => TestError::Io(error),
     })?
     .ok_or(TestError::NoRunner)?;
-    if request.coverage {
-        require_coverage(runner.kind, &runner.package_dir, &root)?;
-    }
+    let wrapper = if request.coverage {
+        coverage_wrapper(runner.kind, &runner.package_dir, &root)?
+    } else {
+        None
+    };
     let program = runner
         .bin
         .ok_or(TestError::RunnerNotInstalled(runner.kind))?;
+    let (program, mocha) = match wrapper {
+        Some((wrapper, tool)) => (tool, Some((wrapper, program))),
+        None => (program, None),
+    };
     if find_executable_in(OsStr::new("node"), request.path_env, &runner.package_dir).is_none() {
         return Err(TestError::NodeNotFound);
     }
@@ -219,12 +225,26 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         spec.args.push("--list".into());
         set_report_path(&mut spec, &job.output.with_file_name("preflight.json"));
     } else {
-        prepare_invocation(&mut spec, &job, runner.kind, &reporter, None)?;
+        prepare_invocation(
+            &mut spec,
+            &job,
+            runner.kind,
+            &reporter,
+            None,
+            mocha.as_ref(),
+        )?;
     }
     let mut running = match spawn_checked(&spec, &trust_directory, &root) {
         Err(TestError::Process(_)) if preflight => {
             preflight = false;
-            prepare_invocation(&mut spec, &job, runner.kind, &reporter, None)?;
+            prepare_invocation(
+                &mut spec,
+                &job,
+                runner.kind,
+                &reporter,
+                None,
+                mocha.as_ref(),
+            )?;
             spawn_checked(&spec, &trust_directory, &root)?
         }
         result => result?,
@@ -325,6 +345,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 runner.kind,
                 &reporter,
                 playwright_root.as_deref(),
+                mocha.as_ref(),
             )
             .map_err(TestError::Io)
             .and_then(|()| spawn_checked(&spec, &trust_directory, &root))
@@ -373,6 +394,7 @@ fn prepare_invocation(
     kind: RunnerKind,
     reporter: &Path,
     playwright_root: Option<&Path>,
+    mocha: Option<&(MochaCoverage, PathBuf)>,
 ) -> io::Result<()> {
     let list = if kind == RunnerKind::Playwright {
         playwright_root
@@ -396,13 +418,31 @@ fn prepare_invocation(
         list.as_deref(),
         job.coverage.as_deref(),
     );
+    if let (Some((wrapper, program)), Some(directory)) = (mocha, &job.coverage) {
+        spec.args = wrapper.wrap(program, directory, std::mem::take(&mut spec.args));
+    }
     if matches!(kind, RunnerKind::Mocha | RunnerKind::Playwright) {
         set_report_path(spec, &job.output);
     }
     Ok(())
 }
 
-fn require_coverage(kind: RunnerKind, package: &Path, root: &Path) -> Result<(), TestError> {
+fn coverage_wrapper(
+    kind: RunnerKind,
+    package: &Path,
+    root: &Path,
+) -> Result<Option<(MochaCoverage, PathBuf)>, TestError> {
+    if kind == RunnerKind::Mocha {
+        return [MochaCoverage::C8, MochaCoverage::Nyc]
+            .into_iter()
+            .find_map(|tool| {
+                ancestry(root, package)
+                    .find_map(|directory| binary(directory, tool.name()))
+                    .map(|program| (tool, program))
+            })
+            .map(Some)
+            .ok_or(TestError::CoverageUnavailable(kind));
+    }
     let available = match kind {
         RunnerKind::Jest => true,
         RunnerKind::Vitest => ancestry(root, package).any(|directory| {
@@ -416,7 +456,7 @@ fn require_coverage(kind: RunnerKind, package: &Path, root: &Path) -> Result<(),
         RunnerKind::Mocha | RunnerKind::Playwright => false,
     };
     if available {
-        Ok(())
+        Ok(None)
     } else {
         Err(TestError::CoverageUnavailable(kind))
     }
