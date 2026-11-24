@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, SyncSender},
     },
     thread,
 };
@@ -18,6 +18,8 @@ use tempest_process::{
 use tempest_project::TrustStore;
 
 use crate::{Language, Summary, Template, TemplateInfo, catalogue, catalogue::generator};
+
+const EVENT_CAPACITY: usize = 64;
 
 pub struct ScaffoldRequest<'a> {
     pub template: Template,
@@ -120,6 +122,7 @@ pub struct Scaffold {
 }
 
 impl Scaffold {
+    /// Read regularly to let the child continue writing when the queue fills.
     pub fn events(&self) -> &Receiver<ScaffoldEvent> {
         &self.events
     }
@@ -183,12 +186,16 @@ impl ScaffoldKiller {
         &self,
         spec: &Spec,
         trust_dir: &Path,
-        sender: &Sender<ScaffoldEvent>,
+        sender: &SyncSender<ScaffoldEvent>,
     ) -> Result<Running, ScaffoldError> {
-        // Publish the new killer under the same lock as the cancellation check.
-        let mut state = self.state.lock().unwrap();
         let phase = Phase::Install;
-        if matches!(*state, State::Cancelled) || sender.send(ScaffoldEvent::Phase(phase)).is_err() {
+        let cancelled = matches!(*self.state.lock().unwrap(), State::Cancelled);
+        if cancelled || sender.send(ScaffoldEvent::Phase(phase)).is_err() {
+            return Err(ScaffoldError::Cancelled { phase });
+        }
+        // Recheck cancellation after sending, which may wait for the caller to drain events.
+        let mut state = self.state.lock().unwrap();
+        if matches!(*state, State::Cancelled) {
             return Err(ScaffoldError::Cancelled { phase });
         }
         if !TrustStore::load(trust_dir).is_trusted(&spec.cwd) {
@@ -298,7 +305,7 @@ pub fn start(request: &ScaffoldRequest<'_>, trust: &TrustStore) -> Result<Scaffo
     };
     let reservation = reserve_target(&target, target_exists)?;
     let running = spawn(&spec).map_err(ScaffoldError::Process)?;
-    let (sender, events) = mpsc::channel();
+    let (sender, events) = mpsc::sync_channel(EVENT_CAPACITY);
     let killer = ScaffoldKiller {
         state: Arc::new(Mutex::new(State::Running(Some(running.killer())))),
     };
@@ -353,7 +360,7 @@ fn complete(
     info: &TemplateInfo,
     trust_dir: &Path,
     killer: &ScaffoldKiller,
-    sender: &Sender<ScaffoldEvent>,
+    sender: &SyncSender<ScaffoldEvent>,
 ) -> Result<Summary, ScaffoldError> {
     let _ = sender.send(ScaffoldEvent::Phase(Phase::Generate));
     let generated = forward(generator, Phase::Generate, sender);
@@ -437,7 +444,7 @@ fn trusted_prefix<'a>(
 fn forward(
     running: Running,
     phase: Phase,
-    sender: &Sender<ScaffoldEvent>,
+    sender: &SyncSender<ScaffoldEvent>,
 ) -> Result<(), ScaffoldError> {
     for event in running.events() {
         let (stderr, bytes) = match event {

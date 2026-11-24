@@ -1,5 +1,12 @@
 use std::{
-    env, ffi::OsStr, fs, os::unix::fs::symlink, path::Path, process::Command, time::Instant,
+    env,
+    ffi::OsStr,
+    fs,
+    os::unix::fs::symlink,
+    path::Path,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
 };
 
 use tempest_project::TrustStore;
@@ -641,6 +648,40 @@ fn streams_output_while_the_generator_is_still_running() {
         })
     ));
     assert_exited(&pid_file);
+}
+
+#[test]
+fn backs_up_generator_output_when_events_are_not_read() {
+    let fixture = Fixture::new(
+        r#"
+printf '%s\n' "$$" > flooding.pid
+i=0
+while [ "$i" -lt 512 ]; do
+    printf '%08192d' 0
+    i=$((i + 1))
+done
+printf 'done\n' > flood-complete
+"#,
+    );
+    let running = fixture.start();
+    let pid_file = fixture.parent.join("flooding.pid");
+    wait_for_pid(&pid_file);
+    thread::sleep(Duration::from_secs(1));
+    let finished_writing = fixture.parent.join("flood-complete").exists();
+    let cancelled = running.killer().kill();
+    let (_, result) = fixture.finish(&running);
+    assert_exited(&pid_file);
+    assert!(
+        !finished_writing,
+        "generator wrote 4 MiB while nobody read events"
+    );
+    assert!(cancelled);
+    assert!(matches!(
+        result,
+        Err(ScaffoldError::Cancelled {
+            phase: Phase::Generate
+        })
+    ));
 }
 
 #[test]
