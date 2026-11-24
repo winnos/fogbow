@@ -1,0 +1,452 @@
+use std::{
+    env,
+    ffi::OsStr,
+    fmt::{self, Write as _},
+    fs::{self, File, Permissions},
+    io::{self, Read},
+    os::unix::fs::PermissionsExt,
+    path::{Component, Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
+    thread,
+};
+
+use tempest_process::{
+    Event, ExitStatus, Killer, ProcessError, Running, Spec, find_executable_in, spawn,
+};
+use tempest_project::TrustStore;
+
+use crate::{
+    DetectError, FileReport, MARKER_ENV, Report, RunnerKind, Scope, StreamSplitter, TestEvent,
+    TestReport,
+    command::{Invocation, invocations},
+    detect, parse_report, reporter_source,
+};
+
+const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
+
+pub struct TestRequest<'a> {
+    pub project_root: &'a Path,
+    pub package_dir: &'a Path,
+    pub scope: Scope,
+    pub path_env: &'a OsStr,
+}
+
+#[derive(Debug)]
+pub enum TestError {
+    Untrusted,
+    OutsideProject,
+    EmptyFailedSelection,
+    NoRunner,
+    RunnerNotInstalled(RunnerKind),
+    NodeNotFound,
+    Io(io::Error),
+    Process(ProcessError),
+}
+
+impl fmt::Display for TestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Untrusted => f.write_str("Project is not trusted"),
+            Self::OutsideProject => f.write_str("Test scope or package is outside the project"),
+            Self::EmptyFailedSelection => f.write_str("No failed tests selected"),
+            Self::NoRunner => f.write_str("No Jest or Vitest runner found"),
+            Self::RunnerNotInstalled(kind) => write!(f, "{} is not installed", kind.name()),
+            Self::NodeNotFound => f.write_str("Node is not on PATH"),
+            Self::Io(error) => error.fmt(f),
+            Self::Process(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for TestError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Process(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for TestError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+enum RunState {
+    Running(Killer),
+    Cancelled,
+    Finished,
+}
+
+/// Cancel the current process and any remaining invocations in a test run.
+#[derive(Clone)]
+pub struct TestKiller {
+    state: Arc<Mutex<RunState>>,
+}
+
+impl TestKiller {
+    /// Returns whether this call accepted cancellation of an active run.
+    pub fn kill(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let RunState::Running(killer) = &*state else {
+            return false;
+        };
+        killer.kill();
+        *state = RunState::Cancelled;
+        true
+    }
+}
+
+pub struct TestRun {
+    events: Receiver<TestEvent>,
+    killer: TestKiller,
+}
+
+impl TestRun {
+    pub fn events(&self) -> &Receiver<TestEvent> {
+        &self.events
+    }
+
+    pub fn killer(&self) -> TestKiller {
+        self.killer.clone()
+    }
+}
+
+impl Drop for TestRun {
+    fn drop(&mut self) {
+        self.killer.kill();
+    }
+}
+
+/// Start the currently detected runner for a trusted package.
+pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, TestError> {
+    let root = request
+        .project_root
+        .canonicalize()
+        .map_err(|_| TestError::Untrusted)?;
+    let trust_directory = trust.directory().to_owned();
+    require_trust(&trust_directory, &root)?;
+    if matches!(&request.scope, Scope::Failed(tests) if tests.is_empty()) {
+        return Err(TestError::EmptyFailedSelection);
+    }
+    let runner = detect(&root, request.package_dir)
+        .map_err(|error| match error {
+            DetectError::OutsideProject => TestError::OutsideProject,
+            DetectError::Io(error) => TestError::Io(error),
+        })?
+        .ok_or(TestError::NoRunner)?;
+    let program = runner
+        .bin
+        .ok_or(TestError::RunnerNotInstalled(runner.kind))?;
+    if find_executable_in(OsStr::new("node"), request.path_env, &runner.package_dir).is_none() {
+        return Err(TestError::NodeNotFound);
+    }
+    let scope = scoped_paths(request.scope.clone(), &runner.package_dir, &root)?;
+    let temp_root = env::temp_dir().canonicalize()?;
+    if temp_root.starts_with(&root) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "System temp directory is inside the project",
+        )
+        .into());
+    }
+    let directory = tempfile::Builder::new()
+        .prefix("tempest-test-")
+        .permissions(Permissions::from_mode(0o700))
+        .tempdir_in(temp_root)?;
+    let (filename, source) = reporter_source(runner.kind);
+    let reporter = directory.path().join(filename);
+    fs::write(&reporter, source)?;
+    let marker = new_marker()?;
+    let report_directory = directory.path().to_owned();
+    let mut jobs = invocations(&scope)
+        .into_iter()
+        .enumerate()
+        .map(move |(index, invocation)| {
+            let filename = if index == 0 {
+                "result.json".into()
+            } else {
+                format!("result-{index}.json")
+            };
+            (invocation, report_directory.join(filename))
+        });
+    let (mut invocation, mut output) = jobs.next().expect("validated nonempty scope");
+    let mut aggregate = Some(Report {
+        files: Vec::new(),
+        partial: matches!(scope, Scope::Test { .. } | Scope::Failed(_)),
+        all_files: matches!(scope, Scope::All),
+    });
+    let mut spec = Spec {
+        program,
+        args: invocation.arguments(runner.kind, &reporter, &output),
+        cwd: runner.package_dir,
+        env: vec![
+            ("PATH".into(), request.path_env.to_owned()),
+            (MARKER_ENV.into(), marker.clone().into()),
+        ],
+        env_remove: Vec::new(),
+    };
+    require_trust(&trust_directory, &root)?;
+    let mut running = spawn(&spec).map_err(TestError::Process)?;
+    let state = Arc::new(Mutex::new(RunState::Running(running.killer())));
+    let killer = TestKiller {
+        state: Arc::clone(&state),
+    };
+    let (sender, events) = mpsc::channel();
+    thread::spawn(move || {
+        let mut code = Some(0);
+        let mut signal = None;
+        loop {
+            let Some(status) = pump(&running, &sender, &marker, &invocation) else {
+                *state.lock().unwrap() = RunState::Finished;
+                aggregate = None;
+                code = None;
+                break;
+            };
+            match status {
+                ExitStatus::Code(status) if code == Some(0) => code = Some(status),
+                ExitStatus::Code(_) => {}
+                ExitStatus::Signal(status) => {
+                    code = None;
+                    signal = Some(status);
+                }
+            }
+            match (&mut aggregate, read_report(&output, &invocation)) {
+                (Some(report), Some(files)) => report.files.extend(files),
+                _ => aggregate = None,
+            }
+
+            let mut state = state.lock().unwrap();
+            let Some(next) = jobs.next() else {
+                *state = RunState::Finished;
+                break;
+            };
+            if signal.is_some() || matches!(*state, RunState::Cancelled) {
+                aggregate = None;
+                code = None;
+                *state = RunState::Finished;
+                break;
+            }
+
+            (invocation, output) = next;
+            spec.args = invocation.arguments(runner.kind, &reporter, &output);
+            match require_trust(&trust_directory, &root)
+                .and_then(|()| spawn(&spec).map_err(TestError::Process))
+            {
+                Ok(next) => {
+                    *state = RunState::Running(next.killer());
+                    running = next;
+                }
+                Err(error) => {
+                    *state = RunState::Finished;
+                    aggregate = None;
+                    code = None;
+                    let _ = sender.send(TestEvent::Output {
+                        stderr: true,
+                        bytes: format!("{error}\n").into_bytes(),
+                    });
+                    break;
+                }
+            }
+        }
+        let _ = sender.send(TestEvent::Completed {
+            report: aggregate,
+            code,
+            signal,
+        });
+        drop(directory);
+    });
+    Ok(TestRun { events, killer })
+}
+
+fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
+    if TrustStore::load(directory).is_trusted(root) {
+        Ok(())
+    } else {
+        Err(TestError::Untrusted)
+    }
+}
+
+fn scoped_paths(mut scope: Scope, package: &Path, root: &Path) -> Result<Scope, TestError> {
+    let resolve = |path: &mut PathBuf| -> Result<(), TestError> {
+        let resolved = resolve_path(&package.join(&*path), 40)?;
+        if !resolved.starts_with(root) {
+            return Err(TestError::OutsideProject);
+        }
+        *path = resolved;
+        Ok(())
+    };
+    match &mut scope {
+        Scope::All => {}
+        Scope::File(file) | Scope::Test { file, .. } => resolve(file)?,
+        Scope::Failed(tests) => {
+            for (file, _) in tests {
+                resolve(file)?;
+            }
+        }
+    }
+    Ok(scope)
+}
+
+fn resolve_path(path: &Path, links_left: u8) -> io::Result<PathBuf> {
+    match path.canonicalize() {
+        Ok(path) => return Ok(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    // A scope can name a missing test file. Still resolve symlinks in its path,
+    // including a dangling symlink whose target is outside the project.
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                resolved.push(name);
+                match resolved.canonicalize() {
+                    Ok(path) => resolved = path,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        match fs::read_link(&resolved) {
+                            Ok(target) if links_left > 0 => {
+                                resolved.pop();
+                                resolved = resolve_path(&resolved.join(target), links_left - 1)?;
+                            }
+                            Ok(_) => {
+                                return Err(io::Error::other("Too many symlinks in test scope"));
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+fn new_marker() -> io::Result<String> {
+    let mut random = [0; 16];
+    File::open("/dev/urandom")?.read_exact(&mut random)?;
+    let mut marker = String::from("@@tempest:");
+    for byte in random {
+        write!(marker, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    marker.push_str("@@");
+    Ok(marker)
+}
+
+fn pump(
+    running: &Running,
+    sender: &Sender<TestEvent>,
+    marker: &str,
+    invocation: &Invocation,
+) -> Option<ExitStatus> {
+    let mut splitter = StreamSplitter::new(marker);
+    for event in running.events() {
+        let (events, exit) = match event {
+            Event::Stdout(bytes) => (splitter.push(&bytes), None),
+            Event::Stderr(bytes) => (
+                vec![TestEvent::Output {
+                    stderr: true,
+                    bytes,
+                }],
+                None,
+            ),
+            Event::Exited(status) => (splitter.finish(), Some(status)),
+        };
+        for mut event in events {
+            if normalize_event(&mut event, invocation) && sender.send(event).is_err() {
+                return None;
+            }
+        }
+        if exit.is_some() {
+            return exit;
+        }
+    }
+    None
+}
+
+fn normalize_event(event: &mut TestEvent, invocation: &Invocation) -> bool {
+    match event {
+        TestEvent::Started { file, names } => {
+            canonicalize(file);
+            invocation.includes(file, names)
+        }
+        TestEvent::Finished { file, test } => {
+            canonicalize(file);
+            normalize_locations(file, test);
+            invocation.includes(file, &test.names)
+        }
+        TestEvent::FileFinished { file, .. } => {
+            canonicalize(file);
+            invocation.includes_file(file)
+        }
+        _ => true,
+    }
+}
+
+fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>> {
+    let metadata = fs::metadata(output).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(output)
+        .ok()?
+        .take(MAX_REPORT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > MAX_REPORT_BYTES {
+        return None;
+    }
+    let mut report = parse_report(&bytes).ok()?;
+    report.files.retain_mut(|file| {
+        canonicalize(&mut file.path);
+        if !invocation.includes_file(&file.path) {
+            return false;
+        }
+        let load_failed = file.failed && file.tests.is_empty();
+        file.tests.retain_mut(|test| {
+            normalize_locations(&file.path, test);
+            invocation.includes(&file.path, &test.names)
+        });
+        invocation.names.is_empty() || load_failed || !file.tests.is_empty()
+    });
+    Some(report.files)
+}
+
+fn canonicalize(file: &mut PathBuf) {
+    if let Ok(canonical) = file.canonicalize() {
+        *file = canonical;
+    }
+}
+
+fn normalize_locations(file: &Path, test: &mut TestReport) {
+    for failure in &mut test.failures {
+        if let Some(location) = &mut failure.location {
+            // The report parser only returns locations within the test file.
+            location.file = file.to_owned();
+        }
+    }
+}
+
+impl Invocation {
+    fn includes_file(&self, file: &Path) -> bool {
+        self.file.as_deref().is_none_or(|path| path == file)
+    }
+
+    fn includes(&self, file: &Path, names: &[String]) -> bool {
+        self.includes_file(file)
+            && (self.names.is_empty() || self.names.iter().any(|chain| chain == names))
+    }
+}

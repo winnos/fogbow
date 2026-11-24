@@ -1,0 +1,818 @@
+use std::{
+    env,
+    ffi::OsString,
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::mpsc::RecvTimeoutError,
+    thread,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+use tempest_project::TrustStore;
+use tempest_test::{
+    NodeKind, RunnerKind, Scope, Status, TestError, TestEvent, TestNode, TestRequest, TestRun,
+    TestTree, run,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(8);
+
+const RUNNER: &str = r#"#!/bin/sh
+set -eu
+scratch=$(cd "$(dirname "$0")/../../../.." && pwd -P)
+printf '%s\n' "$@" > "$scratch/args"
+pwd -P > "$scratch/cwd"
+printf '%s' "$PATH" > "$scratch/path"
+for arg do
+    case "$arg" in
+        --outputFile=*|--outputFile.json=*) output=${arg#*=} ;;
+        --reporters=*|--reporter=*.mjs) test -f "${arg#*=}" ;;
+    esac
+done
+if [ -f "$scratch/records" ]; then
+    while IFS= read -r record; do
+        printf '%s%s\n' "$TEMPEST_TEST_MARKER" "$record"
+    done < "$scratch/records"
+fi
+if [ -f "$scratch/body" ]; then
+    . "$scratch/body"
+fi
+if [ -f "$scratch/report" ]; then
+    cat "$scratch/report" > "$output"
+fi
+exit 0
+"#;
+
+const WAIT_FOR_GATE: &str = "while [ ! -f \"$scratch/gate\" ]; do /bin/sleep 0.02; done\n";
+
+struct Fixture {
+    _temporary: tempfile::TempDir,
+    scratch: PathBuf,
+    project: PathBuf,
+    package: PathBuf,
+    file: PathBuf,
+    bin: PathBuf,
+    path: OsString,
+    trust: TrustStore,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temporary = tempfile::tempdir().unwrap();
+        let scratch = temporary.path().canonicalize().unwrap();
+        let project = scratch.join("project");
+        let package = project.join("member");
+        let file = package.join("math.test.js");
+        let shims = package.join("node_modules/.bin");
+        let tools = scratch.join("bin");
+        fs::create_dir_all(&shims).unwrap();
+        fs::create_dir(&tools).unwrap();
+        fs::write(
+            package.join("package.json"),
+            r#"{"devDependencies":{"jest":"30"}}"#,
+        )
+        .unwrap();
+        fs::write(&file, "test('selected', () => {});").unwrap();
+        let bin = shims.join("jest");
+        executable(&bin, RUNNER);
+        executable(&tools.join("node"), "#!/bin/sh\nexit 0\n");
+        let path =
+            env::join_paths([tools.as_path(), Path::new("/bin"), Path::new("/usr/bin")]).unwrap();
+        let trust = TrustStore::load(scratch.join("support"));
+        Self {
+            _temporary: temporary,
+            scratch,
+            project,
+            package,
+            file,
+            bin,
+            path,
+            trust,
+        }
+    }
+
+    fn approve(&mut self) {
+        self.trust.trust(&self.project).unwrap();
+    }
+
+    fn request(&self, scope: Scope) -> TestRequest<'_> {
+        TestRequest {
+            project_root: &self.project,
+            package_dir: &self.package,
+            scope,
+            path_env: &self.path,
+        }
+    }
+
+    fn start(&self, scope: Scope) -> TestRun {
+        run(&self.request(scope), &self.trust).unwrap()
+    }
+
+    fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+        fs::write(self.scratch.join(name), text).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.scratch.join(name)).unwrap()
+    }
+
+    fn records(&self, records: &[Value]) {
+        let mut lines = String::new();
+        for record in records {
+            lines.push_str(&record.to_string());
+            lines.push('\n');
+        }
+        self.write("records", lines);
+    }
+
+    fn report(&self, files: &[Value]) {
+        self.write("report", json!({ "testResults": files }).to_string());
+    }
+}
+
+fn executable(path: &Path, script: &str) {
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn report_file(path: &Path, status: &str, tests: &[(&str, &str)]) -> Value {
+    let tests: Vec<_> = tests
+        .iter()
+        .map(|(title, status)| {
+            json!({
+                "title": title, "status": status, "location": { "line": 4, "column": 1 },
+            })
+        })
+        .collect();
+    json!({ "name": path, "status": status, "assertionResults": tests })
+}
+
+fn result_record(path: &Path, name: &str) -> Value {
+    json!({ "event": "result", "file": path, "names": [name], "status": "passed", "line": 4, "messages": [] })
+}
+
+fn until_completed(run: &TestRun) -> Vec<TestEvent> {
+    let mut events = Vec::new();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let event = run
+            .events()
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|error| panic!("Expected Completed: {error}. Events: {events:?}"));
+        let completed = matches!(event, TestEvent::Completed { .. });
+        events.push(event);
+        if completed {
+            return events;
+        }
+    }
+}
+
+#[test]
+fn refuses_an_untrusted_project() {
+    let fixture = Fixture::new();
+    let result = run(&fixture.request(Scope::All), &fixture.trust);
+    if let Ok(running) = &result {
+        until_completed(running);
+    }
+    assert!(!fixture.scratch.join("args").exists());
+    assert!(matches!(result, Err(TestError::Untrusted)));
+}
+
+#[test]
+fn refuses_after_revocation_while_a_stale_store_still_approves() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(fixture.trust.directory().join("trust.json"), "[]").unwrap();
+    assert!(fixture.trust.is_trusted(&fixture.project));
+    let result = run(&fixture.request(Scope::All), &fixture.trust);
+    if let Ok(running) = &result {
+        until_completed(running);
+    }
+    assert!(!fixture.scratch.join("args").exists());
+    assert!(matches!(result, Err(TestError::Untrusted)));
+}
+
+#[test]
+fn reports_a_project_without_a_runner() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::remove_file(fixture.package.join("package.json")).unwrap();
+    fs::remove_file(&fixture.bin).unwrap();
+    assert!(matches!(
+        run(&fixture.request(Scope::All), &fixture.trust),
+        Err(TestError::NoRunner)
+    ));
+}
+
+#[test]
+fn reports_a_declared_runner_that_is_not_installed() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::remove_file(&fixture.bin).unwrap();
+    assert!(matches!(
+        run(&fixture.request(Scope::All), &fixture.trust),
+        Err(TestError::RunnerNotInstalled(RunnerKind::Jest))
+    ));
+}
+
+#[test]
+fn reports_node_missing_from_the_supplied_path() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let empty = fixture.scratch.join("empty");
+    let request = TestRequest {
+        path_env: empty.as_os_str(),
+        ..fixture.request(Scope::All)
+    };
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::NodeNotFound)
+    ));
+}
+
+#[test]
+fn refuses_a_test_file_outside_the_project() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let outside = fixture.scratch.join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, fixture.package.join("outside-link")).unwrap();
+    symlink(outside.join("missing"), fixture.package.join("dangling")).unwrap();
+    for path in [
+        outside.join("absent.test.js"),
+        "outside-link/absent.test.js".into(),
+        "dangling".into(),
+    ] {
+        let result = run(&fixture.request(Scope::File(path)), &fixture.trust);
+        assert!(matches!(result, Err(TestError::OutsideProject)));
+    }
+    assert!(!fixture.scratch.join("args").exists());
+}
+
+#[test]
+fn streams_marker_records_before_the_process_exits() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.records(&[result_record(&fixture.file, "early")]);
+    fixture.write("body", WAIT_FOR_GATE);
+    let running = fixture.start(Scope::All);
+    let first = running.events().recv_timeout(TIMEOUT).unwrap();
+    assert!(
+        matches!(first, TestEvent::Finished { file, test } if file == fixture.file && test.names == ["early"])
+    );
+    fixture.write("gate", "");
+    assert!(matches!(
+        until_completed(&running).last(),
+        Some(TestEvent::Completed { code: Some(0), .. })
+    ));
+}
+
+#[test]
+fn passes_other_stdout_and_stderr_through_as_output() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.write("body", "printf 'out\\ntrailing'\nprintf 'err\\n' >&2\n");
+    let events = until_completed(&fixture.start(Scope::All));
+    let collect = |from_stderr| -> Vec<u8> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                TestEvent::Output { stderr, bytes } if *stderr == from_stderr => {
+                    Some(bytes.as_slice())
+                }
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect()
+    };
+    assert_eq!(collect(false), b"out\ntrailing");
+    assert_eq!(collect(true), b"err\n");
+}
+
+#[test]
+fn completes_with_the_parsed_report_and_the_exit_code() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.report(&[report_file(
+        &fixture.file,
+        "failed",
+        &[("selected", "failed")],
+    )]);
+    fixture.write("body", "cat \"$scratch/report\" > \"$output\"\nexit 1\n");
+    let events = until_completed(&fixture.start(Scope::All));
+    let Some(TestEvent::Completed {
+        code: Some(1),
+        signal: None,
+        report: Some(report),
+    }) = events.last()
+    else {
+        panic!("Expected a failed run with a report: {events:?}");
+    };
+    assert!(!report.partial);
+    assert_eq!(report.files[0].path, fixture.file);
+    assert!(report.files[0].failed);
+    assert_eq!(report.files[0].tests[0].status, Status::Failed);
+}
+
+#[test]
+fn completes_without_a_report_when_the_runner_wrote_none() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let events = until_completed(&fixture.start(Scope::All));
+    assert!(matches!(
+        events.as_slice(),
+        [TestEvent::Completed {
+            code: Some(0),
+            signal: None,
+            report: None
+        }]
+    ));
+}
+
+#[test]
+fn the_reporter_and_output_paths_are_outside_the_project_and_removed_afterwards() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.write("body", format!("echo ready\n{WAIT_FOR_GATE}"));
+    fixture.report(&[report_file(&fixture.file, "passed", &[])]);
+    let running = fixture.start(Scope::All);
+    assert!(matches!(
+        running.events().recv_timeout(TIMEOUT),
+        Ok(TestEvent::Output { .. })
+    ));
+    let args = fixture.read("args");
+    let reporter = Path::new(
+        args.lines()
+            .find_map(|arg| arg.strip_prefix("--reporters="))
+            .unwrap(),
+    );
+    let output = Path::new(
+        args.lines()
+            .find_map(|arg| arg.strip_prefix("--outputFile="))
+            .unwrap(),
+    );
+    assert_eq!(reporter.file_name().unwrap(), "jest-reporter.cjs");
+    assert_eq!(output.file_name().unwrap(), "result.json");
+    let directory = reporter.parent().unwrap();
+    assert!(directory.is_absolute());
+    assert!(!directory.starts_with(&fixture.project));
+    assert_eq!(output.parent(), Some(directory));
+    assert_eq!(
+        fs::metadata(directory).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert!(reporter.is_file());
+    fixture.write("gate", "");
+    until_completed(&running);
+    assert_eq!(
+        running.events().recv_timeout(TIMEOUT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+    assert!(!directory.exists());
+}
+
+#[test]
+fn the_runner_starts_in_the_package_directory_with_the_supplied_path() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let events = until_completed(&fixture.start(Scope::File("math.test.js".into())));
+    assert!(matches!(
+        events.last(),
+        Some(TestEvent::Completed { code: Some(0), .. })
+    ));
+    assert_eq!(Path::new(fixture.read("cwd").trim_end()), fixture.package);
+    assert_eq!(
+        fixture.read("path").as_bytes(),
+        fixture.path.as_encoded_bytes()
+    );
+    assert_eq!(
+        Path::new(fixture.read("args").lines().last().unwrap()),
+        fixture.file
+    );
+}
+
+#[test]
+fn a_single_test_run_drops_events_and_report_entries_for_other_tests() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let other_file = fixture.package.join("other.test.js");
+    fixture.records(&[
+        json!({ "event": "start", "file": fixture.file, "names": ["ignored"] }),
+        result_record(&fixture.file, "ignored"),
+        result_record(&fixture.file, "selected"),
+        json!({ "event": "file", "file": other_file, "failed": false, "message": null }),
+    ]);
+    fixture.report(&[
+        report_file(&other_file, "passed", &[("selected", "passed")]),
+        report_file(
+            &fixture.file,
+            "passed",
+            &[("ignored", "pending"), ("selected", "passed")],
+        ),
+    ]);
+    let running = fixture.start(Scope::Test {
+        file: fixture.file.clone(),
+        names: vec!["selected".into()],
+    });
+    let events = until_completed(&running);
+    let [
+        TestEvent::Finished { file, test },
+        TestEvent::Completed {
+            report: Some(report),
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("Expected only the selected test and the report: {events:?}");
+    };
+    assert_eq!(file, &fixture.file);
+    assert_eq!(test.names, ["selected"]);
+    assert!(report.partial);
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(report.files[0].tests.len(), 1);
+    assert_eq!(report.files[0].tests[0].names, ["selected"]);
+}
+
+const LOG_FAILED_INVOCATION: &str = r#"
+file=
+filter=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        *.test.js) file=$1 ;;
+        -t) shift; filter=$1 ;;
+    esac
+    shift
+done
+printf '%s|%s\n' "$file" "$filter" >> "$scratch/invocations"
+"#;
+
+#[test]
+fn a_failed_rerun_keeps_whole_file_selections() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let broken = fixture.package.join("broken.test.js");
+    fixture.write("body", LOG_FAILED_INVOCATION);
+    fixture.records(&[
+        result_record(&fixture.file, "selected"),
+        result_record(&fixture.file, "ignored"),
+    ]);
+    fixture.report(&[
+        report_file(&broken, "failed", &[]),
+        report_file(
+            &fixture.file,
+            "passed",
+            &[("ignored", "passed"), ("selected", "passed")],
+        ),
+    ]);
+    let events = until_completed(&fixture.start(Scope::Failed(vec![
+        (broken.clone(), Vec::new()),
+        (fixture.file.clone(), vec!["selected".into()]),
+    ])));
+    let [
+        TestEvent::Finished { test, .. },
+        TestEvent::Completed {
+            report: Some(report),
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("Expected a selected result and a partial report: {events:?}");
+    };
+    assert_eq!(test.names, ["selected"]);
+    assert!(report.partial);
+    assert_eq!(report.files.len(), 2);
+    assert_eq!(report.files[0].path, broken);
+    assert!(report.files[0].tests.is_empty());
+    assert!(report.files[0].failed);
+    assert_eq!(report.files[1].tests.len(), 1);
+    assert_eq!(report.files[1].tests[0].names, ["selected"]);
+    let commands = fixture.read("invocations");
+    let paths: Vec<_> = commands.lines().collect();
+    assert_eq!(
+        paths,
+        [
+            format!("{}|", broken.display()),
+            format!("{}|^selected$", fixture.file.display()),
+        ]
+    );
+}
+
+#[test]
+fn a_symlinked_project_root_yields_one_file_node() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let alias = fixture.scratch.join("alias");
+    symlink(&fixture.project, &alias).unwrap();
+    let aliased_package = alias.join("member");
+    let aliased_file = aliased_package.join("math.test.js");
+    fixture.records(&[
+        json!({ "event": "start", "file": aliased_file, "names": ["selected"] }),
+        result_record(&aliased_file, "selected"),
+        json!({ "event": "file", "file": aliased_file, "failed": false, "message": null }),
+    ]);
+    fixture.report(&[report_file(
+        &aliased_file,
+        "passed",
+        &[("selected", "passed")],
+    )]);
+    let request = TestRequest {
+        project_root: &alias,
+        package_dir: &aliased_package,
+        ..fixture.request(Scope::Test {
+            file: aliased_file.clone(),
+            names: vec!["selected".into()],
+        })
+    };
+    let running = run(&request, &fixture.trust).unwrap();
+    let mut tree = TestTree::new();
+    tree.set_listed(
+        &fixture.file,
+        &[TestNode {
+            kind: NodeKind::Test,
+            name: Some("selected".into()),
+            dynamic: false,
+            modifier: None,
+            line: 1,
+            children: Vec::new(),
+        }],
+    );
+    let events = until_completed(&running);
+    assert!(matches!(events.as_slice(), [
+        TestEvent::Started { file: started, .. },
+        TestEvent::Finished { file: finished, .. },
+        TestEvent::FileFinished { file, .. },
+        TestEvent::Completed { report: Some(report), .. },
+    ] if started == &fixture.file && finished == &fixture.file && file == &fixture.file
+        && report.files[0].path == fixture.file));
+    for event in &events {
+        tree.apply(event);
+        assert_eq!(tree.files.len(), 1);
+    }
+    assert_eq!(tree.files[0].children[0].status, Status::Passed);
+    assert!(tree.complete);
+}
+
+#[test]
+fn killing_the_run_completes_with_a_signal() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.write("body", "echo ready\nexec /bin/sleep 30\n");
+    let running = fixture.start(Scope::All);
+    assert!(matches!(
+        running.events().recv_timeout(TIMEOUT),
+        Ok(TestEvent::Output { .. })
+    ));
+    assert!(running.killer().kill());
+    assert!(matches!(
+        until_completed(&running).last(),
+        Some(TestEvent::Completed {
+            code: None,
+            signal: Some(_),
+            ..
+        })
+    ));
+}
+
+fn pid_exists(pid: u32) -> bool {
+    Command::new("/bin/kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn dropping_the_run_kills_the_runner() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.write(
+        "body",
+        "echo \"$$\" > \"$scratch/pid\"\necho ready\nexec /bin/sleep 30\n",
+    );
+    let running = fixture.start(Scope::All);
+    assert_eq!(
+        running.events().recv_timeout(TIMEOUT).unwrap(),
+        TestEvent::Output {
+            stderr: false,
+            bytes: b"ready\n".to_vec(),
+        }
+    );
+    let pid = fixture.read("pid").trim().parse().unwrap();
+    assert!(pid_exists(pid));
+    drop(running);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pid_exists(pid) {
+        assert!(
+            Instant::now() < deadline,
+            "runner process {pid} survived TestRun drop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_named_run_keeps_the_selected_files_load_failure() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let mut failure = report_file(&fixture.file, "failed", &[]);
+    failure["message"] = json!("could not load test file");
+    fixture.report(&[
+        failure,
+        report_file(&fixture.package.join("unselected.test.js"), "failed", &[]),
+    ]);
+    let events = until_completed(&fixture.start(Scope::Test {
+        file: fixture.file.clone(),
+        names: vec!["selected".into()],
+    }));
+    let Some(TestEvent::Completed {
+        report: Some(report),
+        ..
+    }) = events.last()
+    else {
+        panic!("Expected a report: {events:?}");
+    };
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(report.files[0].path, fixture.file);
+    assert!(report.files[0].failed);
+    assert_eq!(
+        report.files[0].message.as_deref(),
+        Some("could not load test file")
+    );
+}
+
+#[test]
+fn a_single_file_vitest_run_drops_neighbouring_files() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"vitest":"5"}}"#,
+    )
+    .unwrap();
+    fs::rename(&fixture.bin, fixture.bin.with_file_name("vitest")).unwrap();
+    let neighbour = fixture.package.join("math.test.js-neighbour.test.js");
+    fixture.records(&[
+        result_record(&neighbour, "unselected"),
+        json!({"event": "file", "file": neighbour, "failed": true, "message": "ignore"}),
+        result_record(&fixture.file, "selected"),
+    ]);
+    fixture.report(&[
+        report_file(&neighbour, "failed", &[("unselected", "failed")]),
+        report_file(&fixture.file, "passed", &[("selected", "passed")]),
+    ]);
+    let events = until_completed(&fixture.start(Scope::File(fixture.file.clone())));
+    let [
+        TestEvent::Finished { file, .. },
+        TestEvent::Completed {
+            report: Some(report),
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("Expected only the selected file and its report: {events:?}");
+    };
+    assert_eq!(file, &fixture.file);
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(report.files[0].path, fixture.file);
+    assert!(!report.partial);
+    assert!(!report.all_files);
+}
+
+#[test]
+fn a_failed_rerun_pairs_each_files_names_with_that_file() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let other = fixture.package.join("other.test.js");
+    fixture.write(
+        "body",
+        format!(
+            r#"{LOG_FAILED_INVOCATION}
+case "$file" in
+    */math.test.js) cat "$scratch/report" > "$output"; exit 7 ;;
+esac
+"#
+        ),
+    );
+    fixture.records(&[
+        result_record(&fixture.file, "first"),
+        result_record(&fixture.file, "second"),
+        result_record(&other, "first"),
+        result_record(&other, "second"),
+    ]);
+    fixture.report(&[
+        report_file(
+            &fixture.file,
+            "passed",
+            &[("first", "passed"), ("second", "passed")],
+        ),
+        report_file(
+            &other,
+            "passed",
+            &[("first", "passed"), ("second", "passed")],
+        ),
+    ]);
+    let run = fixture.start(Scope::Failed(vec![
+        (fixture.file.clone(), vec!["first".into()]),
+        (other.clone(), vec!["second".into()]),
+    ]));
+    let events = until_completed(&run);
+    assert_eq!(
+        fixture.read("invocations").lines().collect::<Vec<_>>(),
+        [
+            format!("{}|^first$", fixture.file.display()),
+            format!("{}|^second$", other.display())
+        ]
+    );
+    let [
+        TestEvent::Finished {
+            file: first_file,
+            test: first_test,
+        },
+        TestEvent::Finished {
+            file: second_file,
+            test: second_test,
+        },
+        TestEvent::Completed {
+            report: Some(report),
+            code: Some(7),
+            signal: None,
+        },
+    ] = events.as_slice()
+    else {
+        panic!("Expected two selected results and one aggregated completion: {events:?}");
+    };
+    assert_eq!(first_file, &fixture.file);
+    assert_eq!(first_test.names, ["first"]);
+    assert_eq!(second_file, &other);
+    assert_eq!(second_test.names, ["second"]);
+    assert!(report.partial);
+    assert_eq!(report.files.len(), 2);
+    assert_eq!(report.files[0].path, fixture.file);
+    assert_eq!(report.files[0].tests, std::slice::from_ref(first_test));
+    assert_eq!(report.files[1].path, other);
+    assert_eq!(report.files[1].tests, std::slice::from_ref(second_test));
+    assert_eq!(
+        run.events().recv_timeout(TIMEOUT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn an_empty_failed_rerun_does_not_spawn_a_runner() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let result = run(&fixture.request(Scope::Failed(Vec::new())), &fixture.trust);
+    if let Ok(running) = &result {
+        until_completed(running);
+    }
+    assert!(
+        !fixture.scratch.join("args").exists(),
+        "empty selection started the runner"
+    );
+    assert!(matches!(result, Err(TestError::EmptyFailedSelection)));
+}
+
+#[test]
+fn cancelling_a_failed_rerun_prevents_later_invocations() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.write(
+        "body",
+        format!("{LOG_FAILED_INVOCATION}\necho ready\nexec /bin/sleep 30\n"),
+    );
+    let other = fixture.package.join("other.test.js");
+    let run = fixture.start(Scope::Failed(vec![
+        (fixture.file.clone(), vec!["first".into()]),
+        (other, vec!["second".into()]),
+    ]));
+    assert_eq!(
+        run.events().recv_timeout(TIMEOUT).unwrap(),
+        TestEvent::Output {
+            stderr: false,
+            bytes: b"ready\n".to_vec(),
+        }
+    );
+    assert!(run.killer().kill());
+    assert!(!run.killer().kill());
+    assert!(matches!(
+        until_completed(&run).last(),
+        Some(TestEvent::Completed {
+            report: None,
+            code: None,
+            signal: Some(_),
+        })
+    ));
+    assert_eq!(
+        fixture.read("invocations"),
+        format!("{}|^first$\n", fixture.file.display())
+    );
+    assert_eq!(
+        run.events().recv_timeout(TIMEOUT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+}

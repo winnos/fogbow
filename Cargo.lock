@@ -6324,6 +6324,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-dap"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
+]
+
+[[package]]
 name = "tempest-diff"
 version = "0.1.0"
 dependencies = [
@@ -6422,6 +6433,19 @@ dependencies = [
  "tree-sitter-javascript",
  "tree-sitter-json",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "tempest-test"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempest-process",
+ "tempest-project",
+ "tempest-syntax",
+ "tempfile",
+ "tree-sitter",
 ]
 
 [[package]]

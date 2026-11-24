@@ -12,6 +12,8 @@ members = [
     "crates/tempest-git",
     "crates/tempest-history",
     "crates/tempest-run",
+    "crates/tempest-dap",
+    "crates/tempest-test",
 ]
 resolver = "3"
 

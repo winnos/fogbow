@@ -1,0 +1,153 @@
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
+
+use tempest_test::{DetectError, RunnerKind, detect};
+
+fn manifest(dir: &Path, contents: &str) {
+    fs::write(dir.join("package.json"), contents).unwrap();
+}
+
+fn binary(dir: &Path, name: &str, mode: u32) -> PathBuf {
+    let bin = dir.join("node_modules/.bin");
+    fs::create_dir_all(&bin).unwrap();
+    let path = bin.join(name);
+    fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    path
+}
+
+#[test]
+fn detects_jest_from_dev_dependencies() {
+    let project = tempfile::tempdir().unwrap();
+    manifest(project.path(), r#"{"devDependencies":{"jest":"30"}}"#);
+    assert_eq!(
+        detect(project.path(), project.path())
+            .unwrap()
+            .unwrap()
+            .kind,
+        RunnerKind::Jest
+    );
+}
+
+#[test]
+fn detects_vitest_from_dependencies() {
+    let project = tempfile::tempdir().unwrap();
+    manifest(project.path(), r#"{"dependencies":{"vitest":"5"}}"#);
+    assert_eq!(
+        detect(project.path(), project.path())
+            .unwrap()
+            .unwrap()
+            .kind,
+        RunnerKind::Vitest
+    );
+}
+
+#[test]
+fn prefers_vitest_when_one_manifest_declares_both() {
+    let project = tempfile::tempdir().unwrap();
+    manifest(
+        project.path(),
+        r#"{"dependencies":{"jest":"30"},"devDependencies":{"vitest":"5"}}"#,
+    );
+    binary(project.path(), "jest", 0o755);
+    assert_eq!(
+        detect(project.path(), project.path())
+            .unwrap()
+            .unwrap()
+            .kind,
+        RunnerKind::Vitest
+    );
+}
+
+#[test]
+fn the_nearest_declaring_manifest_wins_in_a_workspace() {
+    let project = tempfile::tempdir().unwrap();
+    let package = project.path().join("packages/app");
+    fs::create_dir_all(&package).unwrap();
+    manifest(project.path(), r#"{"dependencies":{"vitest":"5"}}"#);
+    manifest(&package, r#"{"devDependencies":{"jest":"30"}}"#);
+    let runner = detect(project.path(), &package).unwrap().unwrap();
+    assert_eq!(runner.kind, RunnerKind::Jest);
+    assert_eq!(runner.package_dir, package.canonicalize().unwrap());
+}
+
+#[test]
+fn finds_a_hoisted_binary_in_an_ancestor() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let package = root.join("packages/app");
+    fs::create_dir_all(&package).unwrap();
+    manifest(&package, r#"{"devDependencies":{"jest":"30"}}"#);
+    let target = binary(&root, "jest-entry", 0o755);
+    let shim = target.with_file_name("jest");
+    std::os::unix::fs::symlink("jest-entry", &shim).unwrap();
+    assert_eq!(detect(&root, &package).unwrap().unwrap().bin, Some(shim));
+}
+
+#[test]
+fn a_declared_runner_without_a_binary_has_no_bin() {
+    let project = tempfile::tempdir().unwrap();
+    manifest(project.path(), r#"{"dependencies":{"jest":"30"}}"#);
+    binary(project.path(), "vitest", 0o755);
+    assert_eq!(
+        detect(project.path(), project.path()).unwrap().unwrap().bin,
+        None
+    );
+}
+
+#[test]
+fn falls_back_to_an_installed_binary_when_nothing_is_declared() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    manifest(&root, r#"{"dependencies":{"vitest":false}}"#);
+    let jest = binary(&root, "jest", 0o755);
+    assert_eq!(detect(&root, &root).unwrap().unwrap().bin, Some(jest));
+    let vitest = binary(&root, "vitest", 0o755);
+    assert_eq!(detect(&root, &root).unwrap().unwrap().bin, Some(vitest));
+}
+
+#[test]
+fn returns_none_without_a_runner() {
+    let project = tempfile::tempdir().unwrap();
+    assert_eq!(detect(project.path(), project.path()).unwrap(), None);
+}
+
+#[test]
+fn ignores_a_non_executable_binary() {
+    let project = tempfile::tempdir().unwrap();
+    binary(project.path(), "jest", 0o644);
+    assert_eq!(detect(project.path(), project.path()).unwrap(), None);
+}
+
+#[test]
+fn ignores_a_manifest_with_comments() {
+    let project = tempfile::tempdir().unwrap();
+    manifest(
+        project.path(),
+        r#"{/* comment */ "dependencies":{"jest":"30"}}"#,
+    );
+    assert_eq!(detect(project.path(), project.path()).unwrap(), None);
+}
+
+#[test]
+fn does_not_look_above_the_project_root() {
+    let parent = tempfile::tempdir().unwrap();
+    let project = parent.path().join("project");
+    fs::create_dir(&project).unwrap();
+    manifest(parent.path(), r#"{"dependencies":{"jest":"30"}}"#);
+    binary(parent.path(), "jest", 0o755);
+    assert_eq!(detect(&project, &project).unwrap(), None);
+}
+
+#[test]
+fn rejects_a_package_directory_outside_the_project() {
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        detect(project.path(), outside.path()),
+        Err(DetectError::OutsideProject)
+    ));
+}
