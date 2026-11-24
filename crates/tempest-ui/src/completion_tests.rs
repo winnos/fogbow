@@ -2560,3 +2560,130 @@ fn import_is_applied_once_with_several_carets(cx: &mut TestAppContext) {
     assert_eq!(h.text(), text);
     h.shutdown();
 }
+
+fn multiple_completion(
+    cx: &mut TestAppContext,
+    text: &str,
+    carets: Vec<tempest_text::Selection>,
+) -> Harness {
+    let mut h = Harness::with_resolve(cx, text, true, false);
+    h.owner.update(&mut h.v, |v, cx| {
+        v.documents
+            .active
+            .and_then(|id| v.documents.get_mut(id))
+            .unwrap()
+            .selections = tempest_text::SelectionSet { selections: carets };
+        cx.notify();
+    });
+    h.answer(false, &["alpha"]);
+    h.open();
+    h.accept();
+    h
+}
+#[gpui::test]
+fn accept_replaces_the_same_word_at_every_caret(cx: &mut TestAppContext) {
+    use tempest_text::Selection;
+    let mut h = multiple_completion(
+        cx,
+        "a\na\na",
+        vec![
+            Selection::caret(3),
+            Selection::caret(1),
+            Selection::caret(5),
+        ],
+    );
+    assert_eq!(h.text(), "alpha\nalpha\nalpha");
+    assert_eq!(
+        h.selections().selections,
+        vec![
+            Selection::caret(11),
+            Selection::caret(5),
+            Selection::caret(17)
+        ]
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn a_caret_with_different_text_is_left_unchanged(cx: &mut TestAppContext) {
+    use tempest_text::Selection;
+    let mut h = multiple_completion(cx, "a\nb", vec![Selection::caret(1), Selection::caret(3)]);
+    assert_eq!(h.text(), "alpha\nb");
+    assert_eq!(
+        h.selections().selections,
+        vec![Selection::caret(5), Selection::caret(7)]
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn a_non_empty_secondary_selection_is_left_unchanged(cx: &mut TestAppContext) {
+    use tempest_text::Selection;
+    let mut h = multiple_completion(
+        cx,
+        "a\na",
+        vec![Selection::caret(1), Selection { anchor: 2, head: 3 }],
+    );
+    assert_eq!(h.text(), "alpha\na");
+    assert_eq!(
+        h.selections().selections,
+        vec![Selection::caret(5), Selection { anchor: 6, head: 7 }]
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn accept_at_a_thousand_carets_stays_within_the_cap(cx: &mut TestAppContext) {
+    use tempest_text::{Selection, SelectionSet};
+    let mut carets = vec![Selection::caret(1001)];
+    carets.extend(
+        (0..1000)
+            .filter(|row| *row != 500)
+            .map(|row| Selection::caret(row * 2 + 1)),
+    );
+    let mut h = multiple_completion(cx, &"a\n".repeat(1000), carets.clone());
+    assert_eq!(h.text(), "alpha\n".repeat(1000));
+    assert_eq!(h.selections().selections.len(), SelectionSet::MAX);
+    assert_eq!(h.selections().selections[0], Selection::caret(3005));
+    h.undo();
+    assert_eq!(h.text(), "a\n".repeat(1000));
+    assert_eq!(h.selections().selections, carets);
+    h.shutdown();
+}
+#[gpui::test]
+fn multi_caret_accept_is_one_undo_step(cx: &mut TestAppContext) {
+    use tempest_text::Selection;
+    let before = vec![
+        Selection::caret(3),
+        Selection::caret(1),
+        Selection::caret(5),
+    ];
+    let mut h = multiple_completion(cx, "a\na\na", before.clone());
+    h.undo();
+    assert_eq!(h.text(), "a\na\na");
+    assert_eq!(h.selections().selections, before);
+    h.redo();
+    assert_eq!(h.text(), "alpha\nalpha\nalpha");
+    h.shutdown();
+}
+#[gpui::test]
+fn no_caret_is_lost_after_accept(cx: &mut TestAppContext) {
+    use tempest_text::Selection;
+    let mut h = multiple_completion(
+        cx,
+        "a\nb\na",
+        vec![
+            Selection::caret(5),
+            Selection::caret(1),
+            Selection::caret(3),
+        ],
+    );
+    assert_eq!(h.text(), "alpha\nb\nalpha");
+    assert_eq!(
+        h.selections().selections,
+        vec![
+            Selection::caret(13),
+            Selection::caret(5),
+            Selection::caret(7)
+        ]
+    );
+    assert_eq!(h.selections().selections.len(), 3);
+    h.shutdown();
+}
