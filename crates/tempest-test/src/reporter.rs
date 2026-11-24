@@ -25,6 +25,10 @@ pub fn reporter_source(kind: RunnerKind) -> (&'static str, &'static str) {
             "mocha-reporter.cjs",
             include_str!("reporter/mocha-reporter.cjs"),
         ),
+        RunnerKind::Playwright => (
+            "playwright-reporter.mjs",
+            include_str!("reporter/playwright-reporter.mjs"),
+        ),
     }
 }
 
@@ -33,6 +37,7 @@ pub struct StreamSplitter {
     marker: Vec<u8>,
     pending: Vec<u8>,
     oversized: bool,
+    playwright_root: Option<PathBuf>,
 }
 
 impl StreamSplitter {
@@ -41,6 +46,7 @@ impl StreamSplitter {
             marker: marker.as_bytes().to_vec(),
             pending: Vec::new(),
             oversized: false,
+            playwright_root: None,
         }
     }
 
@@ -64,15 +70,27 @@ impl StreamSplitter {
                             .windows(self.marker.len())
                             .position(|window| window == self.marker)
                     };
-                    if let Some((offset, event)) = offset.and_then(|offset| {
+                    if let Some((offset, record)) = offset.and_then(|offset| {
                         let json = &self.pending[offset + self.marker.len()..];
-                        let event = serde_json::from_slice::<Record>(json).ok()?.into_event()?;
-                        Some((offset, event))
+                        Some((offset, serde_json::from_slice::<Record>(json).ok()?))
                     }) {
+                        let event = match record {
+                            Record::Root { path } => {
+                                self.playwright_root = Some(path);
+                                None
+                            }
+                            record => match record.into_event() {
+                                Some(event) => Some(event),
+                                None => {
+                                    events.push(stdout(std::mem::take(&mut self.pending)));
+                                    continue;
+                                }
+                            },
+                        };
                         if offset > 0 {
                             events.push(stdout(self.pending[..offset].to_vec()));
                         }
-                        events.push(event);
+                        events.extend(event);
                     } else {
                         events.push(stdout(std::mem::take(&mut self.pending)));
                     }
@@ -81,6 +99,10 @@ impl StreamSplitter {
             }
         }
         events
+    }
+
+    pub(crate) fn take_playwright_root(&mut self) -> Option<PathBuf> {
+        self.playwright_root.take()
     }
 
     pub fn finish(&mut self) -> Vec<TestEvent> {
@@ -103,6 +125,9 @@ fn stdout(bytes: Vec<u8>) -> TestEvent {
 #[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 enum Record {
+    Root {
+        path: PathBuf,
+    },
     Start {
         file: PathBuf,
         names: Vec<String>,
@@ -124,6 +149,7 @@ enum Record {
 impl Record {
     fn into_event(self) -> Option<TestEvent> {
         Some(match self {
+            Self::Root { .. } => return None,
             Self::Start { file, names } => TestEvent::Started { file, names },
             Self::Result {
                 file,

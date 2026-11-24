@@ -22,13 +22,26 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 const RUNNER: &str = r#"#!/bin/sh
 set -eu
 scratch=$(cd "$(dirname "$0")/../../../.." && pwd -P)
+for arg do
+    if [ "$arg" = --list ]; then
+        printf 'list\n' >> "$scratch/preflights"
+        if [ -f "$scratch/preflight-wait" ]; then
+            while [ ! -f "$scratch/gate" ]; do /bin/sleep 0.02; done
+        fi
+        test -f "$scratch/playwright-root" || exit 2
+        printf '%s%s\n' "$TEMPEST_TEST_MARKER" "$(cat "$scratch/playwright-root")"
+        exit 0
+    fi
+done
 printf '%s\n' "$@" > "$scratch/args"
 pwd -P > "$scratch/cwd"
 printf '%s' "$PATH" > "$scratch/path"
+output=${TEMPEST_TEST_REPORT:-}
 for arg do
     case "$arg" in
         --outputFile=*|--outputFile.json=*) output=${arg#*=} ;;
         --reporters=*|--reporter=*.mjs) test -f "${arg#*=}" ;;
+        --test-list=*) cat "${arg#*=}" > "$scratch/test-list" ;;
     esac
 done
 if [ -f "$scratch/records" ]; then
@@ -253,6 +266,140 @@ fn run_rejects_a_runner_the_package_does_not_offer() {
     assert!(matches!(
         run(&request, &fixture.trust),
         Err(TestError::NoRunner)
+    ));
+    assert!(!fixture.scratch.join("args").exists());
+}
+
+#[test]
+fn playwright_selection_writes_file_and_test_lists_and_uses_an_exact_fallback() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"@playwright/test":"1.65.0","vitest":"5"}}"#,
+    )
+    .unwrap();
+    executable(&fixture.bin.with_file_name("playwright"), RUNNER);
+    fixture.write(
+        "playwright-root",
+        json!({"event": "root", "path": fixture.package}).to_string(),
+    );
+    let file = fixture.file.clone();
+    let run_selected = |scope| {
+        let request = TestRequest {
+            runner: Some(RunnerKind::Playwright),
+            ..fixture.request(scope)
+        };
+        let run = run(&request, &fixture.trust).unwrap();
+        until_completed(&run)
+    };
+    let check = |scope, contents| {
+        let events = run_selected(scope);
+        assert!(matches!(
+            events.last(),
+            Some(TestEvent::Completed { code: Some(0), .. })
+        ));
+        assert!(fixture.read("args").starts_with("test\n"));
+        assert_eq!(fixture.read("test-list"), contents);
+    };
+    check(Scope::File(file.clone()), "math.test.js\n");
+    check(
+        Scope::Test {
+            file: file.clone(),
+            names: vec!["suite".into(), "exact".into()],
+        },
+        "math.test.js › suite › exact\n",
+    );
+    check(
+        Scope::Failed(vec![
+            (file.clone(), vec!["one".into()]),
+            (file.clone(), vec!["two > three".into()]),
+        ]),
+        "math.test.js › one\nmath.test.js › two > three\n",
+    );
+    for name in ["literal › delimiter", "line\nbreak", " trailing "] {
+        check(
+            Scope::Test {
+                file: file.clone(),
+                names: vec![name.into()],
+            },
+            "math.test.js\n",
+        );
+    }
+    fixture.write(
+        "playwright-root",
+        json!({"event": "root", "path": fixture.project}).to_string(),
+    );
+    check(Scope::File(file.clone()), "member/math.test.js\n");
+    assert_eq!(fixture.read("preflights").lines().count(), 7);
+    fs::remove_file(fixture.scratch.join("playwright-root")).unwrap();
+    fixture.records(&[
+        result_record(&file, "selected"),
+        result_record(&file, "other"),
+    ]);
+    let events = run_selected(Scope::Test {
+        file: file.clone(),
+        names: vec!["selected".into()],
+    });
+    let args = fixture.read("args");
+    assert!(!args.contains("--test-list=") && !args.contains("--grep"));
+    assert!(
+        args.lines()
+            .last()
+            .unwrap()
+            .ends_with(r"/math\.test\.js$(?![\s\S])/")
+    );
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TestEvent::Finished { test, .. } => Some(test.names.as_slice()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, [vec!["selected".to_owned()]]);
+    let other = fixture.project.join("different-root");
+    fs::create_dir(&other).unwrap();
+    fixture.write(
+        "playwright-root",
+        json!({"event": "root", "path": other}).to_string(),
+    );
+    run_selected(Scope::File(file));
+    let outside_args = fixture.read("args");
+    assert!(!outside_args.contains("--test-list=") && !outside_args.contains("--grep"));
+    assert_eq!(outside_args.lines().last(), args.lines().last());
+
+    let preflights = fixture.read("preflights");
+    run_selected(Scope::All);
+    assert_eq!(fixture.read("preflights"), preflights);
+    assert_eq!(fixture.read("args").lines().count(), 2);
+}
+
+#[test]
+fn cancelling_playwright_preflight_prevents_the_test_process() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"@playwright/test":"1.65.0"}}"#,
+    )
+    .unwrap();
+    executable(&fixture.bin.with_file_name("playwright"), RUNNER);
+    fixture.write("preflight-wait", "");
+    let running = fixture.start(Scope::File(fixture.file.clone()));
+    let deadline = Instant::now() + TIMEOUT;
+    while !fixture.scratch.join("preflights").exists() {
+        assert!(Instant::now() < deadline, "preflight did not start");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(running.killer().kill());
+    let events = until_completed(&running);
+    assert!(matches!(
+        events.last(),
+        Some(TestEvent::Completed {
+            report: None,
+            code: None,
+            signal: Some(_),
+        })
     ));
     assert!(!fixture.scratch.join("args").exists());
 }

@@ -21,7 +21,7 @@ use tempest_project::TrustStore;
 use crate::{
     DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope, StreamSplitter,
     TestEvent, TestReport,
-    command::{Invocation, invocations},
+    command::{Invocation, invocations, playwright_arguments},
     detect, detect_all, parse_report, reporter_source,
 };
 
@@ -181,6 +181,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             (invocation, report_directory.join(filename))
         });
     let (mut invocation, mut output) = jobs.next().expect("validated nonempty scope");
+    let mut preflight = runner.kind == RunnerKind::Playwright && !matches!(scope, Scope::All);
     let mut aggregate = Some(Report {
         files: Vec::new(),
         partial: matches!(scope, Scope::Test { .. } | Scope::Failed(_)),
@@ -188,7 +189,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     });
     let mut spec = Spec {
         program,
-        args: invocation.arguments(runner.kind, &reporter, &output),
+        args: Vec::new(),
         cwd: runner.package_dir,
         env: vec![
             ("PATH".into(), request.path_env.to_owned()),
@@ -196,12 +197,35 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         ],
         env_remove: Vec::new(),
     };
-    if runner.kind == RunnerKind::Mocha {
-        spec.env
-            .push((REPORT_ENV.into(), output.as_os_str().to_owned()));
+    if preflight {
+        spec.args = playwright_arguments(&reporter);
+        spec.args.push("--list".into());
+        set_report_path(&mut spec, &output.with_file_name("preflight.json"));
+    } else {
+        prepare_invocation(
+            &mut spec,
+            &invocation,
+            runner.kind,
+            &reporter,
+            &output,
+            None,
+        )?;
     }
-    require_trust(&trust_directory, &root)?;
-    let mut running = spawn(&spec).map_err(TestError::Process)?;
+    let mut running = match spawn_checked(&spec, &trust_directory, &root) {
+        Err(TestError::Process(_)) if preflight => {
+            preflight = false;
+            prepare_invocation(
+                &mut spec,
+                &invocation,
+                runner.kind,
+                &reporter,
+                &output,
+                None,
+            )?;
+            spawn_checked(&spec, &trust_directory, &root)?
+        }
+        result => result?,
+    };
     let state = Arc::new(Mutex::new(RunState::Running(running.killer())));
     let killer = TestKiller {
         state: Arc::clone(&state),
@@ -210,45 +234,75 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     thread::spawn(move || {
         let mut code = Some(0);
         let mut signal = None;
+        let mut playwright_root = None;
         loop {
-            let Some(status) = pump(&running, &sender, &marker, &invocation) else {
+            let Some((status, discovered_root)) = pump(
+                &running,
+                &sender,
+                &marker,
+                (!preflight).then_some(&invocation),
+            ) else {
                 *state.lock().unwrap() = RunState::Finished;
                 aggregate = None;
                 code = None;
                 break;
             };
-            match status {
-                ExitStatus::Code(status) if code == Some(0) => code = Some(status),
-                ExitStatus::Code(_) => {}
-                ExitStatus::Signal(status) => {
-                    code = None;
-                    signal = Some(status);
+            if !preflight {
+                match status {
+                    ExitStatus::Code(status) if code == Some(0) => code = Some(status),
+                    ExitStatus::Code(_) => {}
+                    ExitStatus::Signal(status) => {
+                        code = None;
+                        signal = Some(status);
+                    }
                 }
-            }
-            match (&mut aggregate, read_report(&output, &invocation)) {
-                (Some(report), Some(files)) => report.files.extend(files),
-                _ => aggregate = None,
+                match (&mut aggregate, read_report(&output, &invocation)) {
+                    (Some(report), Some(files)) => report.files.extend(files),
+                    _ => aggregate = None,
+                }
             }
 
             let mut state = state.lock().unwrap();
-            let Some(next) = jobs.next() else {
-                *state = RunState::Finished;
-                break;
-            };
-            if signal.is_some() || matches!(*state, RunState::Cancelled) {
-                aggregate = None;
-                code = None;
-                *state = RunState::Finished;
-                break;
+            if preflight {
+                preflight = false;
+                if matches!(*state, RunState::Cancelled) {
+                    code = None;
+                    aggregate = None;
+                    if let ExitStatus::Signal(status) = status {
+                        signal = Some(status);
+                    }
+                    *state = RunState::Finished;
+                    break;
+                }
+                if status == ExitStatus::Code(0) {
+                    playwright_root = discovered_root
+                        .filter(|path| path.is_absolute())
+                        .and_then(|path| path.canonicalize().ok());
+                }
+            } else {
+                let Some(next) = jobs.next() else {
+                    *state = RunState::Finished;
+                    break;
+                };
+                if signal.is_some() || matches!(*state, RunState::Cancelled) {
+                    aggregate = None;
+                    code = None;
+                    *state = RunState::Finished;
+                    break;
+                }
+                (invocation, output) = next;
             }
 
-            (invocation, output) = next;
-            spec.args = invocation.arguments(runner.kind, &reporter, &output);
-            if let Some((_, value)) = spec.env.iter_mut().find(|(name, _)| name == REPORT_ENV) {
-                *value = output.as_os_str().to_owned();
-            }
-            match require_trust(&trust_directory, &root)
-                .and_then(|()| spawn(&spec).map_err(TestError::Process))
+            match prepare_invocation(
+                &mut spec,
+                &invocation,
+                runner.kind,
+                &reporter,
+                &output,
+                playwright_root.as_deref(),
+            )
+            .map_err(TestError::Io)
+            .and_then(|()| spawn_checked(&spec, &trust_directory, &root))
             {
                 Ok(next) => {
                     *state = RunState::Running(next.killer());
@@ -274,6 +328,47 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         drop(directory);
     });
     Ok(TestRun { events, killer })
+}
+
+fn prepare_invocation(
+    spec: &mut Spec,
+    invocation: &Invocation,
+    kind: RunnerKind,
+    reporter: &Path,
+    output: &Path,
+    playwright_root: Option<&Path>,
+) -> io::Result<()> {
+    let list = if kind == RunnerKind::Playwright {
+        playwright_root
+            .and_then(|root| invocation.playwright_list(root))
+            .map(|contents| {
+                let list = output.with_extension("test-list");
+                fs::write(&list, contents)?;
+                Ok::<_, io::Error>(list)
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    spec.args = invocation.arguments(kind, reporter, output, list.as_deref());
+    if matches!(kind, RunnerKind::Mocha | RunnerKind::Playwright) {
+        set_report_path(spec, output);
+    }
+    Ok(())
+}
+
+fn set_report_path(spec: &mut Spec, output: &Path) {
+    let path = output.as_os_str().to_owned();
+    if let Some((_, value)) = spec.env.iter_mut().find(|(name, _)| name == REPORT_ENV) {
+        *value = path;
+    } else {
+        spec.env.push((REPORT_ENV.into(), path));
+    }
+}
+
+fn spawn_checked(spec: &Spec, trust_directory: &Path, root: &Path) -> Result<Running, TestError> {
+    require_trust(trust_directory, root)?;
+    spawn(spec).map_err(TestError::Process)
 }
 
 fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
@@ -361,8 +456,8 @@ fn pump(
     running: &Running,
     sender: &Sender<TestEvent>,
     marker: &str,
-    invocation: &Invocation,
-) -> Option<ExitStatus> {
+    invocation: Option<&Invocation>,
+) -> Option<(ExitStatus, Option<PathBuf>)> {
     let mut splitter = StreamSplitter::new(marker);
     for event in running.events() {
         let (events, exit) = match event {
@@ -377,12 +472,16 @@ fn pump(
             Event::Exited(status) => (splitter.finish(), Some(status)),
         };
         for mut event in events {
-            if normalize_event(&mut event, invocation) && sender.send(event).is_err() {
+            let include = match invocation {
+                Some(invocation) => normalize_event(&mut event, invocation),
+                None => matches!(event, TestEvent::Output { .. }),
+            };
+            if include && sender.send(event).is_err() {
                 return None;
             }
         }
-        if exit.is_some() {
-            return exit;
+        if let Some(status) = exit {
+            return Some((status, splitter.take_playwright_root()));
         }
     }
     None

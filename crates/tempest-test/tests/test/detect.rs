@@ -56,6 +56,30 @@ fn detects_mocha_and_prefers_jest_when_both_are_declared() {
 }
 
 #[test]
+fn playwright_uses_the_scoped_package_name_and_follows_vitest() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    manifest(root, r#"{"devDependencies":{"@playwright/test":"1.65.0"}}"#);
+    assert_eq!(
+        detect(root, root).unwrap().unwrap().kind,
+        RunnerKind::Playwright
+    );
+    manifest(
+        root,
+        r#"{"devDependencies":{"@playwright/test":"1.65.0","vitest":"5"}}"#,
+    );
+    assert_eq!(
+        detect(root, root).unwrap().unwrap().kind,
+        RunnerKind::Vitest
+    );
+    let all = detect_all(root, root).unwrap();
+    assert_eq!(
+        all.iter().map(|runner| runner.kind).collect::<Vec<_>>(),
+        [RunnerKind::Vitest, RunnerKind::Playwright]
+    );
+}
+
+#[test]
 fn prefers_vitest_when_one_manifest_declares_both() {
     let project = tempfile::tempdir().unwrap();
     manifest(

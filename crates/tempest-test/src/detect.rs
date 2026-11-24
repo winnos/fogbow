@@ -9,13 +9,19 @@ use std::{
 use serde_json::Value;
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-const PRECEDENCE: &[RunnerKind] = &[RunnerKind::Vitest, RunnerKind::Jest, RunnerKind::Mocha];
+const PRECEDENCE: &[RunnerKind] = &[
+    RunnerKind::Vitest,
+    RunnerKind::Jest,
+    RunnerKind::Mocha,
+    RunnerKind::Playwright,
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunnerKind {
     Jest,
     Vitest,
     Mocha,
+    Playwright,
 }
 
 impl RunnerKind {
@@ -24,11 +30,15 @@ impl RunnerKind {
             Self::Jest => "jest",
             Self::Vitest => "vitest",
             Self::Mocha => "mocha",
+            Self::Playwright => "playwright",
         }
     }
 
     pub fn package(self) -> &'static str {
-        self.name()
+        match self {
+            Self::Playwright => "@playwright/test",
+            _ => self.name(),
+        }
     }
 }
 

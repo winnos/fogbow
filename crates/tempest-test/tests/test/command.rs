@@ -236,3 +236,37 @@ fn mocha_arguments_use_the_custom_reporter_and_anchored_title() {
     );
     assert_eq!(second, ["--reporter", "/tmp/reporter", "/p/other.js"]);
 }
+
+#[test]
+fn playwright_arguments_use_a_test_list_only_for_scoped_runs() {
+    let kind = RunnerKind::Playwright;
+    let all = ["test", "--reporter=/tmp/reporter"];
+    let scoped = [
+        "test",
+        "--reporter=/tmp/reporter",
+        "--test-list=/tmp/result.test-list",
+    ];
+    let file = "/p/tests/example.spec.ts";
+    assert_eq!(args(kind, &Scope::All), all);
+    assert_eq!(args(kind, &Scope::File(file.into())), scoped);
+    assert_eq!(
+        args(
+            kind,
+            &Scope::Test {
+                file: file.into(),
+                names: names(&["suite", "some test"])
+            }
+        ),
+        scoped
+    );
+    assert_eq!(
+        invocations(
+            kind,
+            &Scope::Failed(vec![
+                (file.into(), names(&["one"])),
+                ("/p/other.spec.ts".into(), Vec::new()),
+            ])
+        ),
+        [scoped, scoped]
+    );
+}

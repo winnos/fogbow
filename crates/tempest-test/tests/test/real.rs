@@ -24,6 +24,7 @@ const FAIL: &[&str] = &["math", "add", "fails on purpose"];
 static JEST_LOCK: Mutex<()> = Mutex::new(());
 static VITEST_LOCK: Mutex<()> = Mutex::new(());
 static MOCHA_LOCK: Mutex<()> = Mutex::new(());
+static PLAYWRIGHT_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -50,6 +51,12 @@ const MOCHA: Sample = Sample {
     kind: RunnerKind::Mocha,
     line_offset: 0,
     lock: &MOCHA_LOCK,
+};
+const PLAYWRIGHT: Sample = Sample {
+    name: "playwright-sample",
+    kind: RunnerKind::Playwright,
+    line_offset: 0,
+    lock: &PLAYWRIGHT_LOCK,
 };
 
 struct Prepared {
@@ -420,13 +427,17 @@ fn check_rerun_failed(fixture: &Prepared, _: Sample) {
 }
 
 fn paths_under(root: &Path) -> BTreeSet<PathBuf> {
+    paths_under_ignoring(root, None)
+}
+
+fn paths_under_ignoring(root: &Path, extra: Option<&Path>) -> BTreeSet<PathBuf> {
     let mut result = BTreeSet::new();
     let mut directories = vec![PathBuf::new()];
     while let Some(directory) = directories.pop() {
         for entry in fs::read_dir(root.join(&directory)).unwrap() {
             let entry = entry.unwrap();
             let relative = directory.join(entry.file_name());
-            if relative == Path::new("node_modules") {
+            if relative == Path::new("node_modules") || extra == Some(relative.as_path()) {
                 continue;
             }
             if entry.file_type().unwrap().is_dir() {
@@ -719,6 +730,14 @@ fn check_streams_before_exit(fixture: &Prepared, sample: Sample) {
     let header = match sample.kind {
         RunnerKind::Jest | RunnerKind::Mocha => "const fs = require('fs');\n",
         RunnerKind::Vitest => "import fs from 'node:fs';\nimport { test } from 'vitest';\n",
+        RunnerKind::Playwright => {
+            fs::write(
+                root.join("playwright.config.ts"),
+                "export default { testDir: './src', timeout: 300000 };",
+            )
+            .unwrap();
+            "import fs from 'node:fs';\nimport { test } from '@playwright/test';\n"
+        }
     };
     let file = root.join("src/gate.test.js");
     fs::write(
@@ -849,5 +868,137 @@ fn mocha_parallel_hooks_report_the_test_or_file_they_failed() {
             assert!(file.message.as_deref().unwrap().contains("all failure"));
             assert!(file.children.is_empty());
         },
+    );
+}
+
+#[test]
+fn playwright_runs_all_and_exact_scopes_without_a_browser() {
+    with_fixture(
+        PLAYWRIGHT,
+        "playwright_runs_all_and_exact_scopes_without_a_browser",
+        |fixture, _| {
+            let math = fixture.root.join("tests/math.spec.ts");
+            let clean = fixture.root.join("tests/clean.spec.ts");
+            let request = fixture.root.join("tests/request.spec.ts");
+            let path_set = || paths_under_ignoring(&fixture.root, Some(Path::new("test-results")));
+            let before = path_set();
+            let mut tree = TestTree::new();
+            let events = fixture.run(Scope::All, &mut tree);
+            assert_eq!(report(&events, 1).files.len(), 3);
+            assert!(tree.complete);
+            assert!(events.iter().any(|event| matches!(event, TestEvent::Started { file, names: chain } if *file == math && *chain == names(PASS))));
+            assert!(finished(&events).contains(&(
+                math.as_path(),
+                names(FAIL).as_slice(),
+                Status::Failed
+            )));
+            let source = fs::read_to_string(&math).unwrap();
+            let source_line = |marker| {
+                source
+                    .lines()
+                    .position(|line| line.contains(marker))
+                    .unwrap() as u32
+                    + 1
+            };
+            assert_eq!(
+                node(&tree, &math, PASS).line,
+                Some(source_line("test('adds two numbers'"))
+            );
+            let failure = node(&tree, &math, FAIL);
+            assert_eq!(failure.status, Status::Failed);
+            assert!(failure.failures[0].message.contains("[node]"));
+            assert!(failure.failures[0].message.contains("Expected: 4"));
+            let location = failure.failures[0].location.as_ref().unwrap();
+            assert_eq!(location.file, math);
+            assert_eq!(location.line, source_line("expect(1 + 2).toBe(4)"));
+            for title in ["is skipped", "is planned"] {
+                assert_eq!(
+                    node(&tree, &math, &["math", "add", title]).status,
+                    Status::Skipped
+                );
+            }
+            assert_eq!(
+                node(
+                    &tree,
+                    &request,
+                    &["requests a local server without a browser"]
+                )
+                .status,
+                Status::Passed
+            );
+            assert_eq!(tree.file(&clean).unwrap().status, Status::Passed);
+
+            let failed = tree.failed();
+            assert_eq!(failed, [(math.clone(), names(FAIL))]);
+            let events = fixture.run(Scope::Failed(failed), &mut tree);
+            assert!(report(&events, 1).partial);
+            assert_eq!(
+                finished(&events),
+                [(math.as_path(), names(FAIL).as_slice(), Status::Failed)]
+            );
+
+            let mut tree = TestTree::new();
+            let events = fixture.run(Scope::File(clean.clone()), &mut tree);
+            assert_eq!(report(&events, 0).files.len(), 1);
+            assert_eq!(
+                finished(&events),
+                [(
+                    clean.as_path(),
+                    names(&["stays green"]).as_slice(),
+                    Status::Passed
+                )]
+            );
+            let selected = names(&[EXTRA_TEST]);
+            let events = fixture.run(
+                Scope::Test {
+                    file: math.clone(),
+                    names: selected.clone(),
+                },
+                &mut tree,
+            );
+            assert!(report(&events, 0).partial);
+            assert_eq!(
+                finished(&events),
+                [(math.as_path(), selected.as_slice(), Status::Passed)]
+            );
+            assert_eq!(path_set(), before);
+            assert_no_browser_directories(&fixture.root);
+        },
+    );
+}
+
+fn assert_no_browser_directories(root: &Path) {
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if !entry.file_type().unwrap().is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let browser = ["chromium-", "firefox-", "webkit-"].iter().any(|prefix| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|suffix| suffix.starts_with(|c: char| c.is_ascii_digit()))
+            });
+            assert!(
+                name != ".local-browsers"
+                    && !name.starts_with("ms-playwright")
+                    && !name.starts_with("chromium_headless_shell-")
+                    && !browser,
+                "unexpected browser directory {:?}",
+                entry.path()
+            );
+            dirs.push(entry.path());
+        }
+    }
+}
+
+#[test]
+fn playwright_streams_a_result_while_the_run_is_still_going() {
+    with_fixture(
+        PLAYWRIGHT,
+        "playwright_streams_a_result_while_the_run_is_still_going",
+        check_streams_before_exit,
     );
 }
