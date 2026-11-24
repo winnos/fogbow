@@ -22,20 +22,46 @@ pub fn split(input: &str, dialect: Dialect) -> Vec<Statement<'_>> {
     let mut pos = 0;
     let mut has_sql = false;
     let mut body = Body::Start;
+    let mut delimiter: &[u8] = b";";
+    let mysql = dialect == Dialect::Mysql;
     while let Some(&byte) = bytes.get(pos) {
         let rest = &bytes[pos..];
-        pos += match byte {
-            b';' if !matches!(body, Body::Open(_)) => {
+        if mysql
+            && !has_sql
+            && matches!(byte, b'd' | b'D')
+            && let Some((next, len)) = delimiter_directive(bytes, pos)
+        {
+            delimiter = next;
+            pos += len;
+            start = pos;
+            continue;
+        }
+        if rest.starts_with(delimiter) {
+            if !body.consume_inner_separator() {
                 if has_sql {
-                    emit(&mut statements, input, start, pos + 1);
+                    let end = if delimiter == b";" { pos + 1 } else { pos };
+                    emit(&mut statements, input, start, end);
                 }
-                start = pos + 1;
+                start = pos + delimiter.len();
                 has_sql = false;
                 body = Body::Start;
-                1
             }
-            b'-' if rest.starts_with(b"--") => line_comment(rest),
-            b'/' if rest.starts_with(b"/*") => block_comment(rest, dialect == Dialect::Postgres),
+            pos += delimiter.len();
+            continue;
+        }
+        pos += match byte {
+            b'-' if rest.starts_with(b"--")
+                && (!mysql || rest.get(2).is_some_and(u8::is_ascii_whitespace)) =>
+            {
+                line_comment(rest, dialect)
+            }
+            b'#' if mysql => line_comment(rest, dialect),
+            b'/' if rest.starts_with(b"/*") => {
+                if mysql && (rest.starts_with(b"/*!") || rest.starts_with(b"/*M!")) {
+                    has_sql = true;
+                }
+                block_comment(rest, dialect == Dialect::Postgres)
+            }
             b'e' | b'E' if dialect == Dialect::Postgres && rest.get(1) == Some(&b'\'') => {
                 has_sql = true;
                 body.token(dialect, &[]);
@@ -47,26 +73,37 @@ pub fn split(input: &str, dialect: Dialect) -> Vec<Statement<'_>> {
                 dollar_quote(rest).unwrap_or(1)
             }
             b'\'' | b'"' | b'`' | b'['
-                if matches!(byte, b'\'' | b'"') || dialect == Dialect::Sqlite =>
+                if matches!(byte, b'\'' | b'"')
+                    || dialect == Dialect::Sqlite
+                    || (mysql && byte == b'`') =>
             {
                 has_sql = true;
                 body.token(dialect, &[]);
-                quoted(rest, if byte == b'[' { b']' } else { byte }, false)
+                quoted(
+                    rest,
+                    if byte == b'[' { b']' } else { byte },
+                    mysql && byte != b'`',
+                )
             }
             _ if byte.is_ascii_whitespace() => 1,
             _ if word_byte(byte) => {
                 let postgres_identifier = dialect == Dialect::Postgres && !byte.is_ascii_digit();
-                let len = rest
-                    .iter()
-                    .take_while(|&&byte| word_byte(byte) || (postgres_identifier && byte == b'$'))
-                    .count();
+                let mut len = 1;
+                while let Some(&next) = rest.get(len) {
+                    if !(word_byte(next) || (postgres_identifier && next == b'$'))
+                        || (delimiter != b";" && rest[len..].starts_with(delimiter))
+                    {
+                        break;
+                    }
+                    len += 1;
+                }
                 has_sql = true;
                 body.token(dialect, &rest[..len]);
                 len
             }
             _ => {
                 has_sql = true;
-                body.token(dialect, &[]);
+                body.token(dialect, &rest[..1]);
                 1
             }
         };
@@ -87,10 +124,32 @@ fn emit<'a>(statements: &mut Vec<Statement<'a>>, input: &'a str, start: usize, e
     });
 }
 
-fn line_comment(rest: &[u8]) -> usize {
+fn line_comment(rest: &[u8], dialect: Dialect) -> usize {
     rest.iter()
-        .position(|&byte| byte == b'\n')
+        .position(|&byte| byte == b'\n' || (byte == b'\r' && dialect != Dialect::Sqlite))
         .unwrap_or(rest.len())
+}
+
+fn delimiter_directive(bytes: &[u8], pos: usize) -> Option<(&[u8], usize)> {
+    let rest = &bytes[pos..];
+    if !rest.get(..9)?.eq_ignore_ascii_case(b"DELIMITER") || !rest.get(9)?.is_ascii_whitespace() {
+        return None;
+    }
+    let line_start = bytes[..pos]
+        .iter()
+        .rposition(|&byte| matches!(byte, b'\r' | b'\n'));
+    if !bytes[line_start.map_or(0, |start| start + 1)..pos]
+        .iter()
+        .all(u8::is_ascii_whitespace)
+    {
+        return None;
+    }
+    let len = line_comment(rest, Dialect::Mysql);
+    let mut arguments = rest[9..len]
+        .split(u8::is_ascii_whitespace)
+        .filter(|word| !word.is_empty());
+    let delimiter = arguments.next()?;
+    (arguments.next().is_none() && !delimiter.contains(&b'\\')).then_some((delimiter, len))
 }
 
 fn block_comment(rest: &[u8], nested: bool) -> usize {
@@ -160,15 +219,27 @@ enum Body {
     Or,
     Temporary,
     Trigger,
-    Routine,
+    Routine(usize),
     Begin,
-    Open(usize),
+    Open { cases: usize, at_boundary: bool },
     Plain,
 }
 
 impl Body {
+    fn consume_inner_separator(&mut self) -> bool {
+        let Self::Open { cases, at_boundary } = self else {
+            return false;
+        };
+        *at_boundary = *cases == 0;
+        true
+    }
+
     fn token(&mut self, dialect: Dialect, word: &[u8]) {
         let is = |keyword: &[u8]| word.eq_ignore_ascii_case(keyword);
+        let open = |cases| Self::Open {
+            cases,
+            at_boundary: false,
+        };
         *self = match (dialect, *self) {
             (_, Self::Start) if is(b"CREATE") => Self::Create,
             (Dialect::Sqlite, Self::Create) if is(b"TEMP") || is(b"TEMPORARY") => Self::Temporary,
@@ -176,17 +247,27 @@ impl Body {
             (Dialect::Postgres, Self::Create) if is(b"OR") => Self::Or,
             (Dialect::Postgres, Self::Or) if is(b"REPLACE") => Self::Create,
             (Dialect::Postgres, Self::Create) if is(b"FUNCTION") || is(b"PROCEDURE") => {
-                Self::Routine
+                Self::Routine(0)
             }
-            (Dialect::Postgres, Self::Routine | Self::Begin) if is(b"BEGIN") => Self::Begin,
-            (Dialect::Postgres, Self::Begin) if is(b"ATOMIC") => Self::Open(0),
-            (Dialect::Postgres, Self::Routine | Self::Begin) => Self::Routine,
-            (_, Self::Trigger) if is(b"BEGIN") => Self::Open(0),
+            (Dialect::Postgres, Self::Routine(0) | Self::Begin) if is(b"BEGIN") => Self::Begin,
+            (Dialect::Postgres, Self::Begin) if is(b"ATOMIC") => open(0),
+            (Dialect::Postgres, Self::Begin) => Self::Routine(usize::from(word == b"(")),
+            (Dialect::Postgres, Self::Routine(depth)) if word == b"(" => Self::Routine(depth + 1),
+            (Dialect::Postgres, Self::Routine(depth)) if word == b")" => {
+                Self::Routine(depth.saturating_sub(1))
+            }
+            (Dialect::Postgres, Self::Routine(depth)) => Self::Routine(depth),
+            (_, Self::Trigger) if is(b"BEGIN") => open(0),
             (_, Self::Trigger) => Self::Trigger,
-            (_, Self::Open(depth)) if is(b"CASE") => Self::Open(depth + 1),
-            (_, Self::Open(0)) if is(b"END") => Self::Plain,
-            (_, Self::Open(depth)) if is(b"END") => Self::Open(depth - 1),
-            (_, Self::Open(depth)) => Self::Open(depth),
+            (_, Self::Open { cases, .. }) if is(b"CASE") => open(cases + 1),
+            (
+                _,
+                Self::Open {
+                    at_boundary: true, ..
+                },
+            ) if is(b"END") => Self::Plain,
+            (_, Self::Open { cases, .. }) if is(b"END") => open(cases.saturating_sub(1)),
+            (_, Self::Open { cases, .. }) => open(cases),
             _ => Self::Plain,
         };
     }

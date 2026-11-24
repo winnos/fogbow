@@ -71,7 +71,7 @@ const TRIGGER: &str = "CREATE TEMP TRIGGER log_insert AFTER INSERT ON [some;tabl
 BEGIN
     INSERT INTO `audit;log` VALUES (CASE WHEN NEW.x > 0 THEN CASE WHEN NEW.x > 1
         THEN 'large;' ELSE 'small;' END ELSE 'zero;' END);
-    UPDATE `audit;log` SET label = 'written;';
+    UPDATE `audit;log` SET end = 'written;';
 END;";
 
 #[test]
@@ -166,5 +166,70 @@ fn postgres_begin_atomic_bodies_stay_whole() {
             Dialect::Postgres
         ),
         [first, "BEGIN;", "SELECT begin atomic;", "COMMIT;"]
+    );
+    let quoted = "CREATE PROCEDURE p(begin atomic) LANGUAGE SQL AS $$SELECT 1;$$;";
+    assert_eq!(
+        texts(&format!("{quoted} SELECT 2;"), Dialect::Postgres),
+        [quoted, "SELECT 2;"]
+    );
+}
+
+#[test]
+fn mysql_delimiter_directive_changes_the_terminator_and_is_not_sent() {
+    let input = "  delimiter XX\r\nSELECT 'XX'XX\r\n\tDELIMITER ;\nSELECT 2;";
+    let statements = split(input, Dialect::Mysql);
+    assert_eq!(texts(input, Dialect::Mysql), ["SELECT 'XX'", "SELECT 2;"]);
+    for statement in statements {
+        assert_eq!(&input[statement.span], statement.text);
+    }
+    assert_eq!(
+        texts("SELECT delimiter FROM example;", Dialect::Mysql),
+        ["SELECT delimiter FROM example;"]
+    );
+}
+
+#[test]
+fn mysql_procedure_bodies_stay_whole_under_a_custom_delimiter() {
+    let procedure = "CREATE PROCEDURE p() BEGIN SELECT 1; SELECT `a//;``b`; END";
+    let input = format!("DELIMITER //\n{procedure}//\nDELIMITER ;\nCALL p();");
+    assert_eq!(texts(&input, Dialect::Mysql), [procedure, "CALL p();"]);
+}
+
+#[test]
+fn mysql_backslash_escapes_do_not_end_a_string() {
+    let first = r#"SELECT 'it\'; escaped', "also\"; escaped";"#;
+    assert_eq!(
+        texts(&format!("{first} SELECT 2;"), Dialect::Mysql),
+        [first, "SELECT 2;"]
+    );
+}
+
+#[test]
+fn mysql_hash_starts_a_comment() {
+    assert_eq!(
+        texts("# ;\n; SELECT 1 # ;\r\n; SELECT 2;", Dialect::Mysql),
+        ["SELECT 1 # ;\r\n;", "SELECT 2;"]
+    );
+}
+
+#[test]
+fn mysql_double_dash_needs_following_whitespace() {
+    assert_eq!(
+        texts("SELECT 1--2; -- ;\nSELECT 3;", Dialect::Mysql),
+        ["SELECT 1--2;", "-- ;\nSELECT 3;"]
+    );
+}
+
+#[test]
+fn mysql_versioned_comments_do_not_split() {
+    assert_eq!(
+        texts(
+            "/*!40101 SET @message = ';' */; /*M!100100 SET @message = ';' */; /* ignored ; */;",
+            Dialect::Mysql
+        ),
+        [
+            "/*!40101 SET @message = ';' */;",
+            "/*M!100100 SET @message = ';' */;"
+        ]
     );
 }
