@@ -74,6 +74,7 @@ fingerprint and suppressed. [Watcher engine](../crates/tempest-watchers/src/engi
 ## Output and rule state
 
 The output filter turns complete stdout and stderr lines into problems. It
+skips lines longer than 64 KiB while raw output remains available. The filter
 compiles to a full-line regex with literal text escaped. `$FILE_PATH$`,
 `$LINE$` and `$MESSAGE$` are required, and `$COLUMN$` is optional. Relative
 problem paths resolve against the tool's working directory. Numeric line
