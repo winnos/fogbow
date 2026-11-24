@@ -1,0 +1,158 @@
+use std::path::Path;
+
+use tempest_test::{Modifier, NodeKind, TestNode, list_tests};
+
+const JEST_MATH: &str = r#"describe('math', () => {
+  describe('add', () => {
+    it('adds two numbers', () => {
+      expect(1 + 2).toBe(3);
+    });
+    it('fails on purpose', () => {
+      expect(1 + 1).toBe(3);
+    });
+  });
+  it.skip('is skipped', () => {});
+  it.todo('is planned');
+  it.each([[1, 1], [2, 2]])('echoes %i', (a, b) => {
+    expect(a).toBe(b);
+  });
+});
+test('top level (parens) passes', () => {
+  console.log('hello from test');
+  expect(true).toBe(true);
+});"#;
+
+fn js(source: &str) -> Vec<TestNode> {
+    list_tests(Path::new("sample.test.js"), source)
+}
+
+fn check(node: &TestNode, name: &str, line: u32, modifier: Option<Modifier>, dynamic: bool) {
+    assert_eq!(node.name.as_deref(), Some(name));
+    assert_eq!(node.line, line);
+    assert_eq!(node.modifier, modifier);
+    assert_eq!(node.dynamic, dynamic);
+}
+
+#[test]
+fn lists_nested_describe_and_it_with_lines() {
+    let nodes = js(JEST_MATH);
+    assert_eq!(nodes.len(), 2);
+    let math = &nodes[0];
+    check(math, "math", 1, None, false);
+    assert_eq!(math.kind, NodeKind::Suite);
+    assert_eq!(math.children.len(), 4);
+    let add = &math.children[0];
+    check(add, "add", 2, None, false);
+    assert_eq!(add.kind, NodeKind::Suite);
+    assert_eq!(add.children.len(), 2);
+    check(&add.children[0], "adds two numbers", 3, None, false);
+    check(&add.children[1], "fails on purpose", 6, None, false);
+    assert!(add.children.iter().all(|node| node.kind == NodeKind::Test));
+    check(
+        &math.children[1],
+        "is skipped",
+        10,
+        Some(Modifier::Skip),
+        false,
+    );
+    check(
+        &math.children[2],
+        "is planned",
+        11,
+        Some(Modifier::Todo),
+        false,
+    );
+    check(&math.children[3], "echoes %i", 12, None, true);
+    check(&nodes[1], "top level (parens) passes", 16, None, false);
+}
+
+#[test]
+fn accepts_test_and_suite_aliases() {
+    let nodes = js("suite('group', () => test('example', fn));");
+    assert_eq!(nodes[0].kind, NodeKind::Suite);
+    assert_eq!(nodes[0].children[0].kind, NodeKind::Test);
+    assert_eq!(nodes[0].children[0].name.as_deref(), Some("example"));
+}
+
+#[test]
+fn marks_only_skip_and_todo() {
+    let nodes =
+        js("it.only.skip('one', fn); test.skip.only('two', fn); test.concurrent.todo('three');");
+    assert_eq!(
+        nodes.iter().map(|node| node.modifier).collect::<Vec<_>>(),
+        [
+            Some(Modifier::Only),
+            Some(Modifier::Skip),
+            Some(Modifier::Todo)
+        ]
+    );
+}
+
+#[test]
+fn marks_each_rows_dynamic_for_call_and_template_forms() {
+    let nodes = js("it.each(rows)('array %s', fn); test.each`a | b\n${1} | ${2}`('tag $a', fn);");
+    assert_eq!(nodes.len(), 2);
+    check(&nodes[0], "array %s", 1, None, true);
+    check(&nodes[1], "tag $a", 1, None, true);
+}
+
+#[test]
+fn a_computed_name_is_dynamic_without_a_name() {
+    let nodes = js("test(prefix + suffix, fn); it(`prefix ${suffix}`, fn);");
+    assert_eq!(nodes.len(), 2);
+    assert!(nodes.iter().all(|node| node.name.is_none() && node.dynamic));
+}
+
+#[test]
+fn resolves_string_escapes_and_plain_template_names() {
+    let nodes =
+        js(r#"test('back\\ slash\' quote\" line\n tab\t \q', fn); test(`plain \` name`, fn);"#);
+    check(
+        &nodes[0],
+        "back\\ slash' quote\" line\n tab\t q",
+        1,
+        None,
+        false,
+    );
+    check(&nodes[1], "plain ` name", 1, None, false);
+}
+
+#[test]
+fn does_not_list_calls_inside_a_test_body() {
+    let nodes = js("it('outer', () => test('inner', fn));");
+    assert_eq!(nodes.len(), 1);
+    assert!(nodes[0].children.is_empty());
+}
+
+#[test]
+fn finds_tests_inside_a_loop_callback_in_a_suite() {
+    let nodes = js("describe('suite', () => rows.forEach(row => it('case', fn)));");
+    assert_eq!(nodes.len(), 1);
+    assert_eq!(nodes[0].children.len(), 1);
+    assert_eq!(nodes[0].children[0].name.as_deref(), Some("case"));
+}
+
+#[test]
+fn parses_typescript_and_tsx_sources() {
+    let typed = list_tests(
+        Path::new("math.test.ts"),
+        "const n: number = 1; it('typed', (): void => {});",
+    );
+    check(&typed[0], "typed", 1, None, false);
+    let jsx = list_tests(Path::new("view.test.tsx"), "it('renders', () => <main />);");
+    check(&jsx[0], "renders", 1, None, false);
+}
+
+#[test]
+fn survives_a_syntax_error() {
+    let nodes = js("const = ;\ntest('after error', fn);");
+    assert_eq!(nodes.len(), 1);
+    check(&nodes[0], "after error", 2, None, false);
+}
+
+#[test]
+fn an_unsupported_extension_lists_nothing() {
+    for file in ["tests.txt", "tests.json"] {
+        assert!(list_tests(Path::new(file), "it('case', fn)").is_empty());
+    }
+}
