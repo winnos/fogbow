@@ -20,13 +20,14 @@ use tempest_process::{
 use tempest_project::TrustStore;
 
 use crate::{
-    Coverage, DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope,
+    Coverage, DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope, Status,
     StreamSplitter, TestEvent, TestReport,
     command::{Invocation, MochaCoverage, invocations, playwright_arguments},
     coverage::MAX_COVERAGE_BYTES,
+    cypress::{self, Mode},
     detect,
     detect::{ancestry, binary},
-    detect_all, parse_istanbul, parse_report, reporter_source,
+    detect_all, karma, parse_istanbul, parse_report, reporter_source,
 };
 
 const PLAYWRIGHT_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -45,9 +46,12 @@ pub struct TestRequest<'a> {
 pub enum TestError {
     Untrusted,
     OutsideProject,
+    UnselectablePath(PathBuf),
     EmptyFailedSelection,
+    NoCypressSpecs,
     NoRunner,
     RunnerNotInstalled(RunnerKind),
+    ConfigNotFound(RunnerKind),
     CoverageUnavailable(RunnerKind),
     NodeNotFound,
     Io(io::Error),
@@ -59,9 +63,18 @@ impl fmt::Display for TestError {
         match self {
             Self::Untrusted => f.write_str("Project is not trusted"),
             Self::OutsideProject => f.write_str("Test scope or package is outside the project"),
+            Self::UnselectablePath(path) => {
+                write!(
+                    f,
+                    "Cypress cannot select this spec path: {}",
+                    path.display()
+                )
+            }
             Self::EmptyFailedSelection => f.write_str("No failed tests selected"),
+            Self::NoCypressSpecs => f.write_str("No specs matched the declared Cypress modes"),
             Self::NoRunner => f.write_str("No test runner found"),
             Self::RunnerNotInstalled(kind) => write!(f, "{} is not installed", kind.name()),
+            Self::ConfigNotFound(kind) => write!(f, "Config not found for {}", kind.name()),
             Self::CoverageUnavailable(kind) => {
                 write!(f, "Coverage is unavailable for {}", kind.name())
             }
@@ -155,6 +168,11 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         DetectError::Io(error) => TestError::Io(error),
     })?
     .ok_or(TestError::NoRunner)?;
+    let karma_config = (runner.kind == RunnerKind::Karma)
+        .then(|| {
+            karma::config_path(&runner.package_dir).ok_or(TestError::ConfigNotFound(runner.kind))
+        })
+        .transpose()?;
     let (wrapper, vitest_istanbul) = if request.coverage {
         match runner.kind {
             RunnerKind::Jest => (None, false),
@@ -163,7 +181,10 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 Some(mocha_coverage_wrapper(&runner.package_dir, &root)?),
                 false,
             ),
-            RunnerKind::Playwright => return Err(TestError::CoverageUnavailable(runner.kind)),
+            RunnerKind::Karma if karma::has_coverage(&root, &runner.package_dir) => (None, false),
+            RunnerKind::Karma | RunnerKind::Playwright | RunnerKind::Cypress => {
+                return Err(TestError::CoverageUnavailable(runner.kind));
+            }
         }
     } else {
         (None, false)
@@ -178,7 +199,16 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     if find_executable_in(OsStr::new("node"), request.path_env, &runner.package_dir).is_none() {
         return Err(TestError::NodeNotFound);
     }
-    let scope = scoped_paths(request.scope.clone(), &runner.package_dir, &root)?;
+    let scope = scoped_paths(
+        request.scope.clone(),
+        &runner.package_dir,
+        &root,
+        runner.kind,
+    )?;
+    let planned = planned_invocations(runner.kind, &runner.package_dir, &scope);
+    if planned.is_empty() {
+        return Err(TestError::NoCypressSpecs);
+    }
     let temp_root = env::temp_dir().canonicalize()?;
     if temp_root.starts_with(&root) {
         return Err(io::Error::new(
@@ -197,10 +227,10 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     let marker = new_marker()?;
     let report_directory = directory.path().to_owned();
     let coverage_requested = request.coverage;
-    let mut jobs = invocations(&scope)
+    let mut jobs = planned
         .into_iter()
         .enumerate()
-        .map(move |(index, invocation)| {
+        .map(move |(index, (invocation, mode))| {
             let filename = if index == 0 {
                 "result.json".into()
             } else {
@@ -208,6 +238,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             };
             Job {
                 invocation,
+                mode,
                 output: report_directory.join(filename),
                 vitest_istanbul,
                 coverage: coverage_requested
@@ -231,6 +262,31 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         ],
         env_remove: Vec::new(),
     };
+    if let Some(config) = &karma_config {
+        fs::write(
+            reporter.with_file_name("karma.conf.cjs"),
+            karma::CONFIG_SOURCE,
+        )?;
+        spec.env
+            .push((karma::CONFIG_ENV.into(), config.as_os_str().to_owned()));
+        if let Scope::File(file) = &scope {
+            spec.env
+                .push((karma::FILE_ENV.into(), file.as_os_str().to_owned()));
+        } else {
+            spec.env_remove.push(karma::FILE_ENV.into());
+        }
+        if let Some(grep) = karma::grep(&scope) {
+            spec.env.push((karma::GREP_ENV.into(), grep.into()));
+        } else {
+            spec.env_remove.push(karma::GREP_ENV.into());
+        }
+        if let Some(coverage) = &job.coverage {
+            spec.env
+                .push((karma::COVERAGE_ENV.into(), coverage.as_os_str().to_owned()));
+        } else {
+            spec.env_remove.push(karma::COVERAGE_ENV.into());
+        }
+    }
     if preflight {
         spec.args = playwright_arguments(&reporter);
         spec.args.push("--list".into());
@@ -270,18 +326,28 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         let mut code = Some(0);
         let mut signal = None;
         let mut playwright_root = None;
+        let mut karma = karma_config
+            .as_deref()
+            .map(|config| karma::Results::new(&root, config, &scope));
         let mut coverage = coverage_requested.then(|| Coverage {
             files: Vec::new(),
             complete: true,
         });
         loop {
-            let Some((status, discovered_root)) = pump(
+            let Some(Pumped {
+                status,
+                playwright_root: discovered_root,
+                named_file,
+                saw_file_results,
+            }) = pump(
                 &running,
                 &sender,
                 &marker,
                 (!preflight).then_some(&job.invocation),
                 preflight_deadline.take(),
-            ) else {
+                karma.as_mut(),
+            )
+            else {
                 *state.lock().unwrap() = RunState::Finished;
                 aggregate = None;
                 coverage = None;
@@ -297,7 +363,57 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                         signal = Some(status);
                     }
                 }
-                match (&mut aggregate, read_report(&job.output, &job.invocation)) {
+                let files = if let Some(karma) = &mut karma {
+                    let discarded = karma.discarded_every_result();
+                    if discarded && code == Some(0) {
+                        code = Some(1);
+                        let _ = sender.send(TestEvent::Output {
+                            stderr: true,
+                            bytes: b"Karma produced results outside the selected scope\n".to_vec(),
+                        });
+                    }
+                    let files = karma.take_files();
+                    for file in &files {
+                        let _ = sender.send(TestEvent::FileFinished {
+                            file: file.path.clone(),
+                            failed: file.failed,
+                            message: file.message.clone(),
+                        });
+                    }
+                    (!discarded && signal.is_none() && (code == Some(0) || !files.is_empty()))
+                        .then_some(files)
+                } else {
+                    let files = read_report(&job.output, &job.invocation, runner.kind);
+                    if let Some(TestEvent::FileFinished {
+                        file,
+                        failed,
+                        message,
+                    }) = named_file
+                    {
+                        let event = match &files {
+                            Some(files) => {
+                                files.iter().find(|entry| entry.path == file).map(|entry| {
+                                    TestEvent::FileFinished {
+                                        file,
+                                        failed: entry.failed,
+                                        message: entry.message.clone(),
+                                    }
+                                })
+                            }
+                            None if failed && !saw_file_results => Some(TestEvent::FileFinished {
+                                file,
+                                failed,
+                                message,
+                            }),
+                            None => None,
+                        };
+                        if let Some(event) = event {
+                            let _ = sender.send(event);
+                        }
+                    }
+                    files
+                };
+                match (&mut aggregate, files) {
                     (Some(report), Some(files)) => report.files.extend(files),
                     _ => aggregate = None,
                 }
@@ -321,6 +437,10 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             let mut state = state.lock().unwrap();
             if matches!(*state, RunState::Cancelled) {
                 coverage = None;
+                if karma.is_some() {
+                    // Karma traps SIGTERM and can exit with a successful code.
+                    aggregate = None;
+                }
             }
             if preflight {
                 preflight = false;
@@ -397,9 +517,54 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
 
 struct Job {
     invocation: Invocation,
+    mode: Option<Mode>,
     output: PathBuf,
     coverage: Option<PathBuf>,
     vitest_istanbul: bool,
+}
+
+fn planned_invocations(
+    kind: RunnerKind,
+    package: &Path,
+    scope: &Scope,
+) -> Vec<(Invocation, Option<Mode>)> {
+    if kind != RunnerKind::Cypress {
+        let scope = if kind == RunnerKind::Karma {
+            &Scope::All
+        } else {
+            scope
+        };
+        return invocations(scope)
+            .into_iter()
+            .map(|invocation| (invocation, None))
+            .collect();
+    }
+    let config = cypress::Config::read(package);
+    if matches!(scope, Scope::All) {
+        return config
+            .all_modes(package)
+            .into_iter()
+            .map(|mode| {
+                (
+                    Invocation {
+                        file: None,
+                        names: Vec::new(),
+                    },
+                    Some(mode),
+                )
+            })
+            .collect();
+    }
+    invocations(scope)
+        .into_iter()
+        .map(|invocation| {
+            let mode = invocation
+                .file
+                .as_deref()
+                .map(|file| config.mode_for(package, file));
+            (invocation, mode)
+        })
+        .collect()
 }
 
 fn prepare_invocation(
@@ -425,20 +590,26 @@ fn prepare_invocation(
     if let Some(directory) = &job.coverage {
         fs::create_dir(directory)?;
     }
-    spec.args = job.invocation.arguments(
-        kind,
-        reporter,
-        &job.output,
-        list.as_deref(),
-        job.coverage.as_deref(),
-    );
+    spec.args = match job.mode {
+        Some(mode) => job.invocation.cypress_arguments(reporter, mode),
+        None => job.invocation.arguments(
+            kind,
+            reporter,
+            &job.output,
+            list.as_deref(),
+            job.coverage.as_deref(),
+        ),
+    };
     if job.vitest_istanbul {
         spec.args.push("--coverage.provider=istanbul".into());
     }
     if let (Some((wrapper, program)), Some(directory)) = (mocha, &job.coverage) {
         spec.args = wrapper.wrap(program, directory, std::mem::take(&mut spec.args));
     }
-    if matches!(kind, RunnerKind::Mocha | RunnerKind::Playwright) {
+    if matches!(
+        kind,
+        RunnerKind::Mocha | RunnerKind::Playwright | RunnerKind::Cypress
+    ) {
         set_report_path(spec, &job.output);
     }
     Ok(())
@@ -498,11 +669,30 @@ fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
     }
 }
 
-fn scoped_paths(mut scope: Scope, package: &Path, root: &Path) -> Result<Scope, TestError> {
+fn scoped_paths(
+    mut scope: Scope,
+    package: &Path,
+    root: &Path,
+    kind: RunnerKind,
+) -> Result<Scope, TestError> {
     let resolve = |path: &mut PathBuf| -> Result<(), TestError> {
+        let cypress_glob = |path: &Path| {
+            kind == RunnerKind::Cypress
+                && path
+                    .as_os_str()
+                    .as_encoded_bytes()
+                    .iter()
+                    .any(|byte| b"*?[]{}!(),\\".contains(byte))
+        };
+        if cypress_glob(path) {
+            return Err(TestError::UnselectablePath(path.clone()));
+        }
         let resolved = resolve_path(&package.join(&*path), 40)?;
         if !resolved.starts_with(root) {
             return Err(TestError::OutsideProject);
+        }
+        if cypress_glob(&resolved) {
+            return Err(TestError::UnselectablePath(resolved));
         }
         *path = resolved;
         Ok(())
@@ -571,15 +761,33 @@ fn new_marker() -> io::Result<String> {
     Ok(marker)
 }
 
+struct Pumped {
+    status: ExitStatus,
+    playwright_root: Option<PathBuf>,
+    named_file: Option<TestEvent>,
+    saw_file_results: bool,
+}
+
 fn pump(
     running: &Running,
     sender: &Sender<TestEvent>,
     marker: &str,
     invocation: Option<&Invocation>,
     mut deadline: Option<Instant>,
-) -> Option<(ExitStatus, Option<PathBuf>)> {
+    mut karma: Option<&mut karma::Results<'_>>,
+) -> Option<Pumped> {
     let mut splitter = StreamSplitter::new(marker);
+    if let Some(results) = &karma {
+        let scoped_file = match results.scope {
+            Scope::File(file) => Some(file.as_path()),
+            _ => None,
+        };
+        splitter = splitter.with_karma(results.root, results.config, scoped_file);
+    }
     let mut timed_out = false;
+    let named = invocation.filter(|invocation| !invocation.names.is_empty());
+    let mut named_file = None;
+    let mut saw_file_results = false;
     loop {
         let events = running.events();
         let next = match deadline {
@@ -611,21 +819,37 @@ fn pump(
             Event::Exited(status) => (splitter.finish(), Some(status)),
         };
         for mut event in events {
-            let include = match invocation {
-                Some(invocation) => normalize_event(&mut event, invocation),
-                None => matches!(event, TestEvent::Output { .. }),
+            let include = match (&mut karma, invocation) {
+                (Some(results), _) => results.record(&event),
+                (_, Some(invocation)) => normalize_event(&mut event, invocation),
+                _ => matches!(event, TestEvent::Output { .. }),
             };
+            if let Some(invocation) = named {
+                match &event {
+                    TestEvent::Finished { file, .. } if invocation.includes_file(file) => {
+                        saw_file_results = true;
+                    }
+                    TestEvent::FileFinished { .. } if include => {
+                        // Use final results for the file state, including Playwright retries/projects.
+                        named_file = Some(event);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if include && sender.send(event).is_err() {
                 return None;
             }
         }
         if let Some(status) = exit {
-            return Some((
+            return Some(Pumped {
                 status,
-                (!timed_out)
+                playwright_root: (!timed_out)
                     .then(|| splitter.take_playwright_root())
                     .flatten(),
-            ));
+                named_file,
+                saw_file_results,
+            });
         }
     }
 }
@@ -649,10 +873,25 @@ fn normalize_event(event: &mut TestEvent, invocation: &Invocation) -> bool {
     }
 }
 
-fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>> {
+fn read_report(
+    output: &Path,
+    invocation: &Invocation,
+    kind: RunnerKind,
+) -> Option<Vec<FileReport>> {
     let bytes = read_bounded(output, MAX_REPORT_BYTES)?;
-    let mut report = parse_report(&bytes).ok()?;
-    report.files.retain_mut(|file| {
+    let mut files = if kind == RunnerKind::Cypress {
+        let mut files = Vec::new();
+        for line in bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            files.extend(parse_report(line).ok()?.files);
+        }
+        files
+    } else {
+        parse_report(&bytes).ok()?.files
+    };
+    files.retain_mut(|file| {
         canonicalize(&mut file.path);
         if !invocation.includes_file(&file.path) {
             return false;
@@ -662,12 +901,19 @@ fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>
             normalize_locations(&file.path, test);
             invocation.includes(&file.path, &test.names)
         });
-        invocation.names.is_empty() || load_failed || !file.tests.is_empty()
+        if invocation.names.is_empty() || load_failed {
+            return true;
+        }
+        file.failed = file.tests.iter().any(|test| test.status == Status::Failed);
+        if !file.failed {
+            file.message = None;
+        }
+        !file.tests.is_empty()
     });
-    Some(report.files)
+    Some(files)
 }
 
-fn read_bounded(output: &Path, limit: u64) -> Option<Vec<u8>> {
+pub(crate) fn read_bounded(output: &Path, limit: u64) -> Option<Vec<u8>> {
     let metadata = fs::metadata(output).ok()?;
     if !metadata.is_file() || metadata.len() > limit {
         return None;
@@ -704,5 +950,46 @@ impl Invocation {
     fn includes(&self, file: &Path, names: &[String]) -> bool {
         self.includes_file(file)
             && (self.names.is_empty() || self.names.iter().any(|chain| chain == names))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_named_report_derives_file_failure_from_retained_tests() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("spec.js");
+        let output = temp.path().join("result.json");
+        fs::write(
+            &output,
+            json!({
+                "testResults": [{
+                    "name": file, "status": "failed",
+                    "assertionResults": [
+                        {"title": "passing", "status": "passed"},
+                        {"title": "failing", "status": "failed"}
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for (title, expected) in [("passing", false), ("failing", true)] {
+            let files = read_report(
+                &output,
+                &Invocation {
+                    file: Some(file.clone()),
+                    names: vec![vec![title.into()]],
+                },
+                RunnerKind::Playwright,
+            )
+            .unwrap();
+            assert_eq!(files[0].tests.len(), 1);
+            assert_eq!(files[0].tests[0].names, [title]);
+            assert_eq!(files[0].failed, expected, "{title}: {files:?}");
+        }
     }
 }

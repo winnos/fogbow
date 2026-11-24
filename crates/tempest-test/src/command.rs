@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::RunnerKind;
+use crate::{RunnerKind, cypress::Mode};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Scope {
@@ -17,7 +17,7 @@ pub enum Scope {
 /// Build the runner's anchored name pattern for the supplied chains.
 pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
     let joiner = match kind {
-        RunnerKind::Jest | RunnerKind::Mocha => " ",
+        RunnerKind::Jest | RunnerKind::Karma | RunnerKind::Mocha | RunnerKind::Cypress => " ",
         RunnerKind::Vitest => " > ",
         RunnerKind::Playwright => " › ",
     };
@@ -91,6 +91,7 @@ pub(crate) fn invocations(scope: &Scope) -> Vec<Invocation> {
 
 /// Construct argument lists for sequential runner invocations without using a shell.
 /// Scoped Playwright arguments use the report path with a `test-list` extension.
+/// Cypress arguments use e2e mode. `run` selects the mode from the project config.
 pub fn arguments(
     kind: RunnerKind,
     scope: &Scope,
@@ -98,6 +99,9 @@ pub fn arguments(
     output: &Path,
     coverage: Option<&Path>,
 ) -> Vec<Vec<OsString>> {
+    if kind == RunnerKind::Karma {
+        return vec![karma_arguments(reporter)];
+    }
     invocations(scope)
         .into_iter()
         .map(|invocation| {
@@ -151,7 +155,9 @@ impl Invocation {
                 "--includeTaskLocation".into(),
             ],
             RunnerKind::Mocha => vec!["--reporter".into(), reporter.as_os_str().to_owned()],
+            RunnerKind::Karma => return karma_arguments(reporter),
             RunnerKind::Playwright => unreachable!("Playwright uses test lists"),
+            RunnerKind::Cypress => return self.cypress_arguments(reporter, Mode::E2e),
         };
         if let Some(file) = &self.file {
             if kind == RunnerKind::Jest {
@@ -180,8 +186,24 @@ impl Invocation {
                     path_option("--coverage.reportsDirectory=", directory),
                     "--coverage.reportOnFailure=true".into(),
                 ]),
-                RunnerKind::Mocha | RunnerKind::Playwright => {}
+                RunnerKind::Karma
+                | RunnerKind::Mocha
+                | RunnerKind::Playwright
+                | RunnerKind::Cypress => {}
             }
+        }
+        args
+    }
+
+    pub(crate) fn cypress_arguments(&self, reporter: &Path, mode: Mode) -> Vec<OsString> {
+        let mut args = vec![
+            "run".into(),
+            mode.flag().into(),
+            "--reporter".into(),
+            reporter.as_os_str().to_owned(),
+        ];
+        if let Some(file) = &self.file {
+            args.extend(["--spec".into(), file.as_os_str().to_owned()]);
         }
         args
     }
@@ -219,6 +241,15 @@ impl Invocation {
         }
         Some(list)
     }
+}
+
+fn karma_arguments(reporter: &Path) -> Vec<OsString> {
+    vec![
+        "start".into(),
+        reporter.with_file_name("karma.conf.cjs").into_os_string(),
+        "--single-run".into(),
+        "--no-auto-watch".into(),
+    ]
 }
 
 pub(crate) fn playwright_arguments(reporter: &Path) -> Vec<OsString> {

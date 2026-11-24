@@ -5,7 +5,7 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::RecvTimeoutError,
+    sync::{OnceLock, mpsc::RecvTimeoutError},
     thread,
     time::{Duration, Instant},
 };
@@ -60,18 +60,93 @@ exit 0
 
 const WAIT_FOR_GATE: &str = "while [ ! -f \"$scratch/gate\" ]; do /bin/sleep 0.02; done\n";
 
-struct Fixture {
+const KARMA_RUNNER: &str = r#"set -eu
+scratch=$(cd "$(dirname "$0")/../../../.." && pwd -P)
+echo "$$" > "$scratch/karma.pid"
+printf '%s\n' "$TEMPEST_KARMA_CONFIG" >> "$scratch/karma.config"
+printf '%s' "${TEMPEST_KARMA_GREP:-}" > "$scratch/karma.grep"
+test "$1" = start && test -f "$2" && test -f "${2%/*}/karma-reporter.cjs"
+if [ -n "${TEMPEST_KARMA_COVERAGE:-}" ]; then
+    test -d "$TEMPEST_KARMA_COVERAGE"
+    printf '%s' "$TEMPEST_KARMA_COVERAGE" > "$scratch/karma.coverage"
+    printf '%s' "$2" > "$scratch/karma.wrapper"
+fi
+if [ -f "$scratch/records" ]; then
+    while IFS= read -r record; do
+        printf '%s%s\n' "$TEMPEST_TEST_MARKER" "$record"
+    done < "$scratch/records"
+fi
+if [ -f "$scratch/body" ]; then
+    . "$scratch/body"
+fi
+"#;
+
+const CYPRESS_RUNNER: &str = r#"set -eu
+scratch=$(cd "$(dirname "$0")/../../../.." && pwd -P)
+test "$1" = run && test "$3" = --reporter && test -f "$4"
+test "${4##*/}" = cypress-reporter.cjs
+case "$#" in
+    4) ;;
+    6) test "$5" = --spec ;;
+    *) exit 1 ;;
+esac
+printf '%s\n' "$2" "${6:-}" >> "$scratch/cypress.args"
+echo "$$" >> "$scratch/cypress.pids"
+if [ -f "$scratch/records" ]; then
+    while IFS= read -r record; do
+        printf '%s%s\n' "$TEMPEST_TEST_MARKER" "$record"
+    done < "$scratch/records"
+fi
+if [ -f "$scratch/body" ]; then
+    . "$scratch/body"
+fi
+if [ -f "$scratch/report" ]; then
+    cat "$scratch/report" > "$TEMPEST_TEST_REPORT"
+else
+    printf '{"testResults":[]}' > "$TEMPEST_TEST_REPORT"
+fi
+"#;
+
+pub(super) struct Fixture {
     _temporary: tempfile::TempDir,
-    scratch: PathBuf,
+    pub(super) scratch: PathBuf,
     project: PathBuf,
-    package: PathBuf,
-    file: PathBuf,
+    pub(super) package: PathBuf,
+    pub(super) file: PathBuf,
     bin: PathBuf,
     path: OsString,
     trust: TrustStore,
 }
 
 impl Fixture {
+    pub(super) fn cypress() -> Self {
+        let mut fixture = Self::new();
+        fixture.approve();
+        fs::write(
+            fixture.package.join("package.json"),
+            r#"{"devDependencies":{"cypress":"14.5.4"}}"#,
+        )
+        .unwrap();
+        let shims = fixture.bin.parent().unwrap();
+        fs::write(shims.join("tool.sh"), CYPRESS_RUNNER).unwrap();
+        symlink(tool_wrapper(), shims.join("cypress")).unwrap();
+        fixture
+    }
+
+    pub(super) fn karma() -> Self {
+        let mut fixture = Self::new();
+        fixture.approve();
+        fs::write(
+            fixture.package.join("package.json"),
+            r#"{"devDependencies":{"karma":"6.4.4"}}"#,
+        )
+        .unwrap();
+        let shims = fixture.bin.parent().unwrap();
+        fs::write(shims.join("tool.sh"), KARMA_RUNNER).unwrap();
+        symlink(tool_wrapper(), shims.join("karma")).unwrap();
+        fixture
+    }
+
     fn new() -> Self {
         let temporary = tempfile::tempdir().unwrap();
         let scratch = temporary.path().canonicalize().unwrap();
@@ -121,19 +196,23 @@ impl Fixture {
         }
     }
 
-    fn start(&self, scope: Scope) -> TestRun {
-        run(&self.request(scope), &self.trust).unwrap()
+    pub(super) fn start(&self, scope: Scope) -> TestRun {
+        self.run(scope).unwrap()
+    }
+
+    pub(super) fn run(&self, scope: Scope) -> Result<TestRun, TestError> {
+        run(&self.request(scope), &self.trust)
     }
 
     fn write(&self, name: &str, text: impl AsRef<[u8]>) {
         fs::write(self.scratch.join(name), text).unwrap();
     }
 
-    fn read(&self, name: &str) -> String {
+    pub(super) fn read(&self, name: &str) -> String {
         fs::read_to_string(self.scratch.join(name)).unwrap()
     }
 
-    fn records(&self, records: &[Value]) {
+    pub(super) fn records(&self, records: &[Value]) {
         let mut lines = String::new();
         for record in records {
             lines.push_str(&record.to_string());
@@ -145,6 +224,36 @@ impl Fixture {
     fn report(&self, files: &[Value]) {
         self.write("report", json!({ "testResults": files }).to_string());
     }
+
+    pub(super) fn assert_karma_exited(&self) {
+        let pid = self.read("karma.pid").trim().parse().unwrap();
+        assert!(!pid_exists(pid), "Karma process {pid} survived");
+    }
+
+    pub(super) fn assert_cypress_exited(&self) {
+        for pid in self.read("cypress.pids").lines() {
+            assert!(
+                !pid_exists(pid.parse().unwrap()),
+                "Cypress process {pid} survived"
+            );
+        }
+    }
+}
+
+fn tool_wrapper() -> PathBuf {
+    static WRAPPER_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = WRAPPER_DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let wrapper = dir.path().join("tool");
+        executable(
+            &wrapper,
+            "#!/bin/sh\nexec /bin/sh \"$(/usr/bin/dirname \"$0\")/tool.sh\" \"$@\"\n",
+        );
+        fs::write(dir.path().join("tool.sh"), "exit 0\n").unwrap();
+        assert!(Command::new(wrapper).status().unwrap().success());
+        dir
+    });
+    dir.path().join("tool")
 }
 
 fn executable(path: &Path, script: &str) {
@@ -168,7 +277,7 @@ fn result_record(path: &Path, name: &str) -> Value {
     json!({ "event": "result", "file": path, "names": [name], "status": "passed", "line": 4, "messages": [] })
 }
 
-fn until_completed(run: &TestRun) -> Vec<TestEvent> {
+pub(super) fn until_completed(run: &TestRun) -> Vec<TestEvent> {
     let mut events = Vec::new();
     let deadline = Instant::now() + TIMEOUT;
     loop {
@@ -482,6 +591,7 @@ fn vitest_coverage_requires_a_provider_inside_the_project() {
 
 #[test]
 fn mocha_coverage_prefers_c8_and_falls_back_to_executable_nyc() {
+    let _slot = super::real::other_runner_slot();
     let mut fixture = Fixture::new();
     fixture.approve();
     fs::write(
@@ -508,6 +618,25 @@ exec "$@"
     };
     executable(&c8, &wrapper("c8"));
     executable(&nyc, &wrapper("nyc"));
+    // Pay macOS's first-exec cost before waiting on the timed runs.
+    assert!(
+        Command::new(&mocha)
+            .current_dir(&fixture.package)
+            .status()
+            .unwrap()
+            .success()
+    );
+    for stub in [&c8, &nyc] {
+        assert!(
+            Command::new(stub)
+                .args(["warm-up", "warm-up", "warm-up", "/usr/bin/true"])
+                .current_dir(&fixture.package)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    fs::remove_file(fixture.scratch.join("wrapper")).unwrap();
     let request = TestRequest {
         coverage: true,
         ..fixture.request(Scope::All)
@@ -955,6 +1084,621 @@ fn pid_exists(pid: u32) -> bool {
         .status()
         .unwrap()
         .success()
+}
+
+#[test]
+fn cypress_runs_e2e_scopes_and_filters_streamed_and_final_results() {
+    let fixture = Fixture::cypress();
+    let first = fixture.package.join("first.cy.js");
+    let second = fixture.package.join("second.cy.js");
+    fixture.records(&[
+        result_record(&first, "wanted"),
+        result_record(&first, "extra"),
+        result_record(&second, "other"),
+    ]);
+    fixture.report(&[
+        report_file(
+            &first,
+            "passed",
+            &[("wanted", "passed"), ("extra", "passed")],
+        ),
+        report_file(&second, "passed", &[("other", "passed")]),
+    ]);
+    for (scope, paths, expected) in [
+        (
+            Scope::All,
+            vec![""],
+            vec![(&first, "wanted"), (&first, "extra"), (&second, "other")],
+        ),
+        (
+            Scope::File(first.clone()),
+            vec![first.to_str().unwrap()],
+            vec![(&first, "wanted"), (&first, "extra")],
+        ),
+        (
+            Scope::Test {
+                file: first.clone(),
+                names: vec!["wanted".into()],
+            },
+            vec![first.to_str().unwrap()],
+            vec![(&first, "wanted")],
+        ),
+        (
+            Scope::Failed(vec![
+                (second.clone(), vec!["other".into()]),
+                (first.clone(), vec!["wanted".into()]),
+            ]),
+            vec![second.to_str().unwrap(), first.to_str().unwrap()],
+            vec![(&second, "other"), (&first, "wanted")],
+        ),
+    ] {
+        let partial = matches!(scope, Scope::Test { .. } | Scope::Failed(_));
+        let all = matches!(scope, Scope::All);
+        let running = fixture.start(scope);
+        let events = until_completed(&running);
+        let argv = fixture.read("cypress.args");
+        assert_eq!(
+            argv.lines().collect::<Vec<_>>(),
+            paths
+                .into_iter()
+                .flat_map(|path| ["--e2e", path])
+                .collect::<Vec<_>>()
+        );
+        let seen: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                TestEvent::Finished { file, test } => Some((file, test.names[0].as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seen, expected);
+        let Some(TestEvent::Completed {
+            report: Some(report),
+            code: Some(0),
+            signal: None,
+        }) = events.last()
+        else {
+            panic!("Cypress did not produce a completed report: {events:?}");
+        };
+        assert_eq!(report.partial, partial);
+        assert_eq!(report.all_files, all);
+        assert_eq!(
+            report
+                .files
+                .iter()
+                .flat_map(|file| file
+                    .tests
+                    .iter()
+                    .map(|test| (&file.path, test.names[0].as_str())))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        fixture.assert_cypress_exited();
+        fs::remove_file(fixture.scratch.join("cypress.args")).unwrap();
+        fs::remove_file(fixture.scratch.join("cypress.pids")).unwrap();
+    }
+}
+
+#[test]
+fn cypress_rejects_coverage_and_ambiguous_spec_paths_before_spawning() {
+    let fixture = Fixture::cypress();
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CoverageUnavailable(RunnerKind::Cypress))
+    ));
+    for name in ["page*.cy.js", "one,two.cy.js", "page\\.cy.js"] {
+        let file = fixture.package.join(name);
+        for scope in [
+            Scope::File(file.clone()),
+            Scope::Test {
+                file: file.clone(),
+                names: vec!["selected".into()],
+            },
+            Scope::Failed(vec![
+                (fixture.file.clone(), vec!["selected".into()]),
+                (file.clone(), Vec::new()),
+            ]),
+        ] {
+            assert!(matches!(
+                run(&fixture.request(scope), &fixture.trust),
+                Err(TestError::UnselectablePath(path)) if path == file
+            ));
+        }
+    }
+    assert!(!fixture.scratch.join("cypress.args").exists());
+}
+
+pub(super) struct CypressSleeper(PathBuf);
+
+impl CypressSleeper {
+    pub(super) fn new(fixture: &Fixture) -> Self {
+        fixture.write(
+            "body",
+            "/bin/sleep 30 &\necho $! > \"$scratch/cypress-child.pid\"\nwait\n",
+        );
+        Self(fixture.scratch.join("cypress-child.pid"))
+    }
+
+    fn pid(&self) -> Option<u32> {
+        fs::read_to_string(&self.0)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&pid| pid > 0)
+    }
+
+    pub(super) fn wait_for_pid(&self) -> u32 {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(pid) = self.pid() {
+                assert!(pid_exists(pid), "Cypress child {pid} did not start");
+                return pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Cypress did not publish its child's PID"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub(super) fn assert_gone(self, pid: u32) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while pid_exists(pid) {
+            assert!(Instant::now() < deadline, "Cypress child {pid} survived");
+            thread::sleep(Duration::from_millis(20));
+        }
+        fs::remove_file(&self.0).unwrap();
+    }
+}
+
+impl Drop for CypressSleeper {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid() {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[test]
+fn cypress_cancellation_and_drop_kill_descendants_and_stop_later_files() {
+    for explicit in [true, false] {
+        let fixture = Fixture::cypress();
+        let first = fixture.package.join("first.cy.js");
+        let second = fixture.package.join("second.cy.js");
+        let sleeper = CypressSleeper::new(&fixture);
+        let running = fixture.start(Scope::Failed(vec![
+            (first.clone(), Vec::new()),
+            (second, Vec::new()),
+        ]));
+        let pid = sleeper.wait_for_pid();
+        if explicit {
+            assert!(running.killer().kill());
+            let events = until_completed(&running);
+            assert!(
+                matches!(
+                    events.last(),
+                    Some(TestEvent::Completed {
+                        code: None,
+                        signal: Some(_),
+                        ..
+                    })
+                ),
+                "{events:?}"
+            );
+        }
+        drop(running);
+        sleeper.assert_gone(pid);
+        assert_eq!(
+            fixture.read("cypress.args"),
+            format!("--e2e\n{}\n", first.display())
+        );
+        if explicit {
+            fixture.assert_cypress_exited();
+        } else {
+            let leader = fixture.read("cypress.pids").trim().parse().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while pid_exists(leader) {
+                assert!(
+                    Instant::now() < deadline,
+                    "Cypress process {leader} survived"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+#[test]
+fn karma_passes_the_config_and_grep_for_each_scope() {
+    let fixture = Fixture::karma();
+    let config = fixture.package.join(".config/karma.conf.cjs");
+    fs::create_dir(config.parent().unwrap()).unwrap();
+    fs::write(&config, "module.exports = () => {};").unwrap();
+    fs::write(
+        &fixture.file,
+        "describe('math', () => { it('passes', () => {}); it('fails (deliberate)', () => {}); });",
+    )
+    .unwrap();
+    let other = fixture.package.join("other.test.js");
+    fs::write(&other, "it(`dynamic ${name}`, () => {});").unwrap();
+    let selected = vec!["math".into(), "fails (deliberate)".into()];
+    let cases = [
+        (Scope::All, ""),
+        (
+            Scope::Test {
+                file: fixture.file.clone(),
+                names: selected.clone(),
+            },
+            r"^math fails \(deliberate\)$",
+        ),
+        (
+            Scope::File(fixture.file.clone()),
+            r"^(math passes|math fails \(deliberate\))$",
+        ),
+        (Scope::File(other.clone()), ""),
+        (
+            Scope::Failed(vec![
+                (fixture.file.clone(), selected),
+                (other, vec!["dynamic row".into()]),
+            ]),
+            r"^(math fails \(deliberate\)|dynamic row)$",
+        ),
+    ];
+    for (index, (scope, grep)) in cases.into_iter().enumerate() {
+        let run = fixture.start(scope);
+        assert!(matches!(
+            until_completed(&run).last(),
+            Some(TestEvent::Completed { code: Some(0), .. })
+        ));
+        fixture.assert_karma_exited();
+        let launches = fixture.read("karma.config");
+        assert_eq!(
+            launches.lines().collect::<Vec<_>>(),
+            vec![config.to_str().unwrap(); index + 1]
+        );
+        assert_eq!(fixture.read("karma.grep"), grep);
+    }
+}
+
+#[test]
+fn karma_file_scope_attributes_duplicate_and_dynamic_titles_to_the_selected_file() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    let other = fixture.package.join("other.test.js");
+    fs::write(
+        &fixture.file,
+        "it('works', () => {}); it(`dynamic ${name}`, () => {});",
+    )
+    .unwrap();
+    fs::write(&other, "it('works', () => {});").unwrap();
+    fixture.records(&[
+        json!({ "event": "files", "paths": [&fixture.file, &other], "frameworks": ["jasmine"] }),
+        json!({ "event": "result", "names": ["works"], "status": "passed", "messages": [] }),
+        json!({ "event": "result", "names": ["dynamic title"], "status": "passed", "messages": [] }),
+    ]);
+    let events = until_completed(&fixture.start(Scope::File(fixture.file.clone())));
+    fixture.assert_karma_exited();
+    assert!(
+        matches!(events.as_slice(), [
+            TestEvent::Finished { file: first, test: first_test },
+            TestEvent::Finished { file: second, test: second_test },
+            TestEvent::FileFinished { file, failed: false, .. },
+            TestEvent::Completed { code: Some(0), report: Some(report), .. },
+        ] if first == &fixture.file && second == first && file == first
+            && first_test.names == ["works"] && second_test.names == ["dynamic title"]
+            && report.files.len() == 1 && report.files[0].tests.len() == 2),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn karma_file_scope_cannot_pass_after_discarding_every_result() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    let other = fixture.package.join("other.test.js");
+    fs::write(&other, "it('different', () => {});").unwrap();
+    fixture.records(&[
+        json!({ "event": "files", "paths": [&fixture.file, &other], "frameworks": ["jasmine"] }),
+        json!({ "event": "result", "names": ["different"], "status": "passed", "messages": [] }),
+    ]);
+    let events = until_completed(&fixture.start(Scope::File(fixture.file.clone())));
+    fixture.assert_karma_exited();
+    assert!(
+        matches!(
+            events.last(),
+            Some(TestEvent::Completed {
+                code: Some(1),
+                report: None,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+}
+
+fn oversized_karma_fixture() -> Fixture {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    fs::write(
+        &fixture.file,
+        format!(
+            "it('selected', () => {{}}); /*{}*/",
+            " ".repeat(1024 * 1024)
+        ),
+    )
+    .unwrap();
+    fixture
+}
+
+#[test]
+fn karma_oversized_served_source_falls_back_to_the_config_file() {
+    let fixture = oversized_karma_fixture();
+    let config = fixture.package.join("karma.conf.js");
+    fixture.records(&[
+        json!({ "event": "files", "paths": [&fixture.file], "frameworks": ["jasmine"] }),
+        json!({ "event": "result", "names": ["selected"], "status": "passed", "messages": [] }),
+    ]);
+    let events = until_completed(&fixture.start(Scope::All));
+    fixture.assert_karma_exited();
+    assert!(
+        matches!(events.first(), Some(TestEvent::Finished { file, .. }) if file == &config),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn karma_oversized_file_selection_runs_without_grep() {
+    let fixture = oversized_karma_fixture();
+    until_completed(&fixture.start(Scope::File(fixture.file.clone())));
+    fixture.assert_karma_exited();
+    assert_eq!(fixture.read("karma.grep"), "");
+}
+
+#[test]
+fn karma_requires_a_config_and_trust_before_spawning() {
+    let fixture = Fixture::karma();
+    assert!(matches!(
+        run(&fixture.request(Scope::All), &fixture.trust),
+        Err(TestError::ConfigNotFound(RunnerKind::Karma))
+    ));
+    assert!(!fixture.scratch.join("karma.config").exists());
+
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    fs::write(fixture.trust.directory().join("trust.json"), "[]").unwrap();
+    assert!(matches!(
+        run(&fixture.request(Scope::All), &fixture.trust),
+        Err(TestError::Untrusted)
+    ));
+    assert!(!fixture.scratch.join("karma.config").exists());
+}
+
+#[test]
+fn karma_coverage_is_unavailable_without_an_in_project_plugin() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CoverageUnavailable(RunnerKind::Karma))
+    ));
+    assert!(!fixture.scratch.join("karma.config").exists());
+
+    fs::create_dir_all(fixture.scratch.join("node_modules/karma-coverage")).unwrap();
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CoverageUnavailable(RunnerKind::Karma))
+    ));
+    assert!(!fixture.scratch.join("karma.config").exists());
+}
+
+#[test]
+fn karma_coverage_uses_its_run_directory_and_keeps_results_when_json_is_missing() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    fs::create_dir_all(fixture.project.join("node_modules/karma-coverage")).unwrap();
+    fixture.records(&[
+        json!({ "event": "files", "paths": [&fixture.file], "frameworks": ["jasmine"] }),
+        json!({ "event": "result", "names": ["selected"], "status": "passed", "messages": [] }),
+    ]);
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    let run = run(&request, &fixture.trust).unwrap();
+    let events = until_completed(&run);
+    fixture.assert_karma_exited();
+    let directory = PathBuf::from(fixture.read("karma.coverage"));
+    let wrapper = PathBuf::from(fixture.read("karma.wrapper"));
+    assert_eq!(directory, wrapper.with_file_name("coverage-0"));
+    assert!(directory.starts_with(env::temp_dir().canonicalize().unwrap()));
+    assert!(!directory.starts_with(&fixture.project));
+    assert!(
+        matches!(events.as_slice(), [
+        TestEvent::Finished { file, test },
+        TestEvent::FileFinished { .. },
+        TestEvent::Coverage(Coverage { files, complete: false }),
+        TestEvent::Completed { report: Some(report), code: Some(0), .. },
+    ] if file == &fixture.file && test.names == ["selected"] && test.status == Status::Passed
+        && files.is_empty() && report.files.len() == 1 && report.files[0].tests == [test.clone()]),
+        "{events:?}"
+    );
+}
+
+const KARMA_SLEEP: &str = "/bin/sleep 30 &\necho $! > \"$scratch/karma-child.pid\"\nwait\n";
+
+struct KarmaSleeper(Option<PathBuf>);
+
+impl KarmaSleeper {
+    fn new(fixture: &Fixture) -> Self {
+        fixture.write("body", KARMA_SLEEP);
+        Self(Some(fixture.scratch.join("karma-child.pid")))
+    }
+
+    fn pid(&self) -> Option<u32> {
+        fs::read_to_string(self.0.as_ref()?)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&pid| pid > 0)
+    }
+
+    fn wait_for_pid(&self) -> u32 {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(pid) = self.pid() {
+                assert!(pid_exists(pid), "Karma child {pid} did not start");
+                return pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Karma did not publish its child's PID"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn assert_gone(mut self, pid: u32) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while pid_exists(pid) {
+            assert!(Instant::now() < deadline, "Karma child {pid} survived");
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.0 = None;
+    }
+}
+
+impl Drop for KarmaSleeper {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid() {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[test]
+fn killing_karma_removes_its_descendant() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    let sleeper = KarmaSleeper::new(&fixture);
+    let run = fixture.start(Scope::All);
+    let pid = sleeper.wait_for_pid();
+    assert!(run.killer().kill());
+    assert!(matches!(
+        until_completed(&run).last(),
+        Some(TestEvent::Completed {
+            code: None,
+            signal: Some(_),
+            ..
+        })
+    ));
+    sleeper.assert_gone(pid);
+    fixture.assert_karma_exited();
+}
+
+#[test]
+fn dropping_karma_removes_its_descendant() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    let sleeper = KarmaSleeper::new(&fixture);
+    let run = fixture.start(Scope::All);
+    let pid = sleeper.wait_for_pid();
+    drop(run);
+    sleeper.assert_gone(pid);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let leader = fixture.read("karma.pid").trim().parse().unwrap();
+    while pid_exists(leader) {
+        assert!(
+            Instant::now() < deadline,
+            "Karma process {leader} survived TestRun drop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn cancelling_karma_coverage_omits_coverage_and_removes_its_descendant() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    fs::create_dir_all(fixture.package.join("node_modules/karma-coverage")).unwrap();
+    let sleeper = KarmaSleeper::new(&fixture);
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    let run = run(&request, &fixture.trust).unwrap();
+    let pid = sleeper.wait_for_pid();
+    assert!(run.killer().kill());
+    let events = until_completed(&run);
+    sleeper.assert_gone(pid);
+    fixture.assert_karma_exited();
+    assert!(fixture.scratch.join("karma.coverage").is_file());
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Coverage(_)))
+    );
+    assert!(matches!(
+        events.last(),
+        Some(TestEvent::Completed {
+            code: None,
+            signal: Some(_),
+            ..
+        })
+    ));
 }
 
 #[test]

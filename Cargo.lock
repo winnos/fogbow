@@ -6563,6 +6563,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-frameworks"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "serde_json",
+ "tempest-project",
+ "tempfile",
+]
+
+[[package]]
 name = "tempest-git"
 version = "0.1.0"
 dependencies = [
@@ -6690,6 +6700,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-scaffold"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tempest-process",
+ "tempest-project",
+ "tempest-run",
+ "tempfile",
+]
+
+[[package]]
 name = "tempest-syntax"
 version = "0.1.0"
 dependencies = [
@@ -6705,6 +6726,7 @@ dependencies = [
 name = "tempest-test"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "serde",
  "serde_json",
  "tempest-process",

@@ -1,9 +1,9 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use crate::{
-    RunnerKind, Status, TestEvent, TestReport,
+    RunnerKind, Status, TestEvent, TestReport, karma,
     report::{parse_failure, parse_status},
 };
 
@@ -21,6 +21,10 @@ pub fn reporter_source(kind: RunnerKind) -> (&'static str, &'static str) {
             "vitest-reporter.mjs",
             include_str!("reporter/vitest-reporter.mjs"),
         ),
+        RunnerKind::Karma => (
+            "karma-reporter.cjs",
+            include_str!("reporter/karma-reporter.cjs"),
+        ),
         RunnerKind::Mocha => (
             "mocha-reporter.cjs",
             include_str!("reporter/mocha-reporter.cjs"),
@@ -28,6 +32,10 @@ pub fn reporter_source(kind: RunnerKind) -> (&'static str, &'static str) {
         RunnerKind::Playwright => (
             "playwright-reporter.mjs",
             include_str!("reporter/playwright-reporter.mjs"),
+        ),
+        RunnerKind::Cypress => (
+            "cypress-reporter.cjs",
+            include_str!("reporter/cypress-reporter.cjs"),
         ),
     }
 }
@@ -38,6 +46,7 @@ pub struct StreamSplitter {
     pending: Vec<u8>,
     oversized: bool,
     playwright_root: Option<PathBuf>,
+    karma: Option<karma::Index>,
 }
 
 impl StreamSplitter {
@@ -47,7 +56,22 @@ impl StreamSplitter {
             pending: Vec::new(),
             oversized: false,
             playwright_root: None,
+            karma: None,
         }
+    }
+
+    pub(crate) fn with_karma(
+        mut self,
+        root: &Path,
+        config: &Path,
+        scoped_file: Option<&Path>,
+    ) -> Self {
+        self.karma = Some(karma::Index::new(
+            root.to_owned(),
+            config.to_owned(),
+            scoped_file.map(Path::to_owned),
+        ));
+        self
     }
 
     pub fn push(&mut self, bytes: &[u8]) -> Vec<TestEvent> {
@@ -79,7 +103,13 @@ impl StreamSplitter {
                                 self.playwright_root = Some(path);
                                 None
                             }
-                            record => match record.into_event() {
+                            Record::Files { paths, frameworks } if self.karma.is_some() => {
+                                if let Some(index) = &mut self.karma {
+                                    index.update(paths, &frameworks);
+                                }
+                                None
+                            }
+                            record => match record.into_event(self.karma.as_ref()) {
                                 Some(event) => Some(event),
                                 None => {
                                     events.push(stdout(std::mem::take(&mut self.pending)));
@@ -128,12 +158,17 @@ enum Record {
     Root {
         path: PathBuf,
     },
+    Files {
+        paths: Vec<PathBuf>,
+        #[serde(default)]
+        frameworks: Vec<String>,
+    },
     Start {
         file: PathBuf,
         names: Vec<String>,
     },
     Result {
-        file: PathBuf,
+        file: Option<PathBuf>,
         names: Vec<String>,
         status: String,
         line: Option<u32>,
@@ -147,9 +182,9 @@ enum Record {
 }
 
 impl Record {
-    fn into_event(self) -> Option<TestEvent> {
+    fn into_event(self, karma: Option<&karma::Index>) -> Option<TestEvent> {
         Some(match self {
-            Self::Root { .. } => return None,
+            Self::Root { .. } | Self::Files { .. } => return None,
             Self::Start { file, names } => TestEvent::Started { file, names },
             Self::Result {
                 file,
@@ -158,6 +193,7 @@ impl Record {
                 line,
                 messages,
             } => {
+                let file = file.or_else(|| karma.map(|index| index.file_for(&names)))?;
                 let status = parse_status(&status);
                 if status == Status::Unknown {
                     return None;
