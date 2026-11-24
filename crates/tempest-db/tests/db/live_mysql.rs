@@ -486,6 +486,9 @@ fn query(session: &Session, sql: &str) -> ResultSet {
 
 fn with_mysql(test: impl FnOnce(&Project, &Service, &SafeMode) + std::panic::UnwindSafe) {
     if env::var("TEMPEST_DB_MYSQL_LIVE").as_deref() != Ok("1") {
+        eprintln!(
+            "Set TEMPEST_DB_MYSQL_LIVE=1 and the MySQL or MariaDB connection variables to run this test"
+        );
         return;
     }
     with_thread_check(|| {
@@ -515,4 +518,25 @@ fn with_mysql(test: impl FnOnce(&Project, &Service, &SafeMode) + std::panic::Unw
         let service = Service::new(project.app_support.path(), safe_mode.clone()).unwrap();
         test(&project, &service, &safe_mode);
     });
+}
+
+#[test]
+fn mysql_live_flag_unset_prints_skip_notice() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "live_mysql::console_runs_a_script_in_order",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env_remove("TEMPEST_DB_MYSQL_LIVE")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stderr).unwrap().contains(
+            "Set TEMPEST_DB_MYSQL_LIVE=1 and the MySQL or MariaDB connection variables to run this test"
+        ),
+        "the ignored test should explain how to enable it"
+    );
 }
