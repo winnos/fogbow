@@ -1,5 +1,8 @@
 use tempest_docker::{DockerEnv, Endpoint, TlsFiles};
 
+#[path = "docker/cli_spec.rs"]
+mod cli_spec;
+
 #[path = "docker/compose.rs"]
 mod compose;
 
