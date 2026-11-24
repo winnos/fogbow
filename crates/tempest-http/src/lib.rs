@@ -1,9 +1,14 @@
 //! Request-file parsing and execution for Tempest's HTTP client.
 
+mod client;
 mod env;
 mod parse;
 mod resolve;
 
+pub use client::{
+    Canceller, CollectedResponse, EVENT_CAPACITY, Event, Exchange, Head, HttpClient, HttpError,
+    RETAINED_BODY_CAPACITY, Timings,
+};
 pub use env::{EnvError, EnvValue, Environments, TlsOptions};
 pub use resolve::{
     RedirectPolicy, ResolveContext, ResolveError, ResolvedRequest, RunOptions, SensitiveField,

@@ -8,4 +8,6 @@ mod protocol;
 mod resolve;
 #[path = "http/smoke.rs"]
 mod smoke;
+#[path = "http/stream.rs"]
+mod stream;
 mod support;
