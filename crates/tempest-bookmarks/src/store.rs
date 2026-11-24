@@ -1,0 +1,657 @@
+use crate::{
+    anchor::{Context, Lines},
+    track,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    fs::{self, File, OpenOptions},
+    io,
+    path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tempest_project::atomic;
+use tempest_text::AppliedEdit;
+
+const VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct BookmarkId(u64);
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
+pub struct Mnemonic(char);
+
+impl Mnemonic {
+    pub fn new(c: char) -> Option<Self> {
+        match c.to_ascii_uppercase() {
+            c @ ('0'..='9' | 'A'..='Z') => Some(Self(c)),
+            _ => None,
+        }
+    }
+
+    pub fn get(self) -> char {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Mnemonic {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(char::deserialize(deserializer)?)
+            .ok_or_else(|| serde::de::Error::custom("Invalid bookmark mnemonic"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Target {
+    File,
+    /// Zero-based line number.
+    Line(usize),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum AnchorState {
+    Exact,
+    Approximate,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Bookmark {
+    pub id: BookmarkId,
+    /// Path relative to the project root.
+    pub path: PathBuf,
+    pub target: Target,
+    pub mnemonic: Option<Mnemonic>,
+    pub description: String,
+    pub state: AnchorState,
+}
+
+pub struct NewBookmark<'a> {
+    /// Absolute or project-relative path inside the project root.
+    pub path: &'a Path,
+    pub target: Target,
+    /// Required for line bookmarks.
+    pub text: Option<&'a str>,
+    pub mnemonic: Option<Mnemonic>,
+    pub description: &'a str,
+    pub replace: bool,
+}
+
+#[derive(Debug)]
+pub enum BookmarkError {
+    Conflict { existing: BookmarkId },
+    OutsideProject,
+    LineOutOfRange,
+    UnknownBookmark,
+    Io(io::Error),
+}
+
+impl fmt::Display for BookmarkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Conflict { existing } => write!(f, "Conflicts with bookmark {}", existing.0),
+            Self::OutsideProject => f.write_str("Bookmark path is outside the project"),
+            Self::LineOutOfRange => f.write_str("Bookmark line is outside the document"),
+            Self::UnknownBookmark => f.write_str("Unknown bookmark"),
+            Self::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for BookmarkError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for BookmarkError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+/// Per-user bookmarks for one project. Persistent mutations use the latest snapshot.
+pub struct BookmarkStore {
+    root: PathBuf,
+    file: PathBuf,
+    data: StoreData,
+    live_end_columns: HashMap<PathBuf, Vec<usize>>,
+}
+
+struct StoreData {
+    next_id: u64,
+    bookmarks: Vec<Bookmark>,
+    // A live edit can change a displayed line without changing its saved location.
+    lines: HashMap<BookmarkId, StoredLine>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct StoredLine {
+    row: usize,
+    state: AnchorState,
+    context: Context,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Snapshot {
+    version: u32,
+    root: PathBuf,
+    next_id: u64,
+    bookmarks: Vec<Entry>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Entry {
+    #[serde(flatten)]
+    bookmark: Bookmark,
+    anchor: Option<Context>,
+}
+
+impl BookmarkStore {
+    pub fn open(app_support: &Path, project_root: &Path) -> Result<Self, BookmarkError> {
+        let root = project_root.canonicalize()?;
+        if !root.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected a project directory",
+            )
+            .into());
+        }
+        let bookmarks = app_support.join("bookmarks");
+        fs::create_dir_all(app_support)?;
+        let builder = &mut fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&bookmarks) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && bookmarks.is_dir() => {}
+            Err(error) => return Err(error.into()),
+        }
+        let directory = bookmarks.join("v1");
+        fs::create_dir_all(&directory)?;
+        let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
+        let file = directory.join(format!("{hash:x}.json"));
+        let _lock = lock(&file)?;
+        let data = StoreData::load(&file, &root)?;
+        Ok(Self {
+            root,
+            file,
+            data,
+            live_end_columns: HashMap::new(),
+        })
+    }
+
+    pub fn add(&mut self, bookmark: NewBookmark<'_>) -> Result<BookmarkId, BookmarkError> {
+        let path = self.relative_path(bookmark.path)?;
+        let anchor = match bookmark.target {
+            Target::File => None,
+            Target::Line(row) => {
+                let text = bookmark.text.ok_or(BookmarkError::LineOutOfRange)?;
+                let lines = Lines::new(text);
+                let context = lines.context(row).ok_or(BookmarkError::LineOutOfRange)?;
+                Some((
+                    StoredLine {
+                        row,
+                        state: AnchorState::Exact,
+                        context,
+                    },
+                    lines,
+                ))
+            }
+        };
+        let id = self.update(|data| {
+            let existing = data
+                .bookmarks
+                .iter()
+                .position(|saved| saved.path == path && saved.target == bookmark.target);
+            let id = if let Some(index) = existing {
+                let id = data.bookmarks[index].id;
+                if !bookmark.replace {
+                    return Err(BookmarkError::Conflict { existing: id });
+                }
+                id
+            } else {
+                let id = BookmarkId(data.next_id);
+                data.next_id = data
+                    .next_id
+                    .checked_add(1)
+                    .ok_or_else(|| io::Error::other("Bookmark IDs exhausted"))?;
+                id
+            };
+            data.release_mnemonic(id, bookmark.mnemonic, bookmark.replace)?;
+            let new = Bookmark {
+                id,
+                path: path.clone(),
+                target: bookmark.target,
+                mnemonic: bookmark.mnemonic,
+                description: bookmark.description.to_owned(),
+                state: AnchorState::Exact,
+            };
+            if let Some(index) = existing {
+                data.bookmarks[index] = new;
+            } else {
+                data.bookmarks.push(new);
+            }
+            if let Some((anchor, _)) = &anchor {
+                data.lines.insert(id, *anchor);
+            }
+            Ok(id)
+        })?;
+        if let Some((_, lines)) = anchor {
+            self.remember_line_ends(path, &lines);
+        }
+        Ok(id)
+    }
+
+    pub fn remove(&mut self, id: BookmarkId) -> Result<(), BookmarkError> {
+        self.update(|data| {
+            let index = data.index(id)?;
+            data.bookmarks.remove(index);
+            data.lines.remove(&id);
+            Ok(())
+        })
+    }
+
+    pub fn set_description(
+        &mut self,
+        id: BookmarkId,
+        description: &str,
+    ) -> Result<(), BookmarkError> {
+        self.update(|data| {
+            let index = data.index(id)?;
+            data.bookmarks[index].description = description.to_owned();
+            Ok(())
+        })
+    }
+
+    pub fn set_mnemonic(
+        &mut self,
+        id: BookmarkId,
+        mnemonic: Option<Mnemonic>,
+        replace: bool,
+    ) -> Result<(), BookmarkError> {
+        self.update(|data| {
+            let index = data.index(id)?;
+            data.release_mnemonic(id, mnemonic, replace)?;
+            data.bookmarks[index].mnemonic = mnemonic;
+            Ok(())
+        })
+    }
+
+    pub fn bookmarks(&self) -> &[Bookmark] {
+        &self.data.bookmarks
+    }
+
+    pub fn in_file(&self, path: &Path) -> Vec<&Bookmark> {
+        let Ok(relative) = self.relative_path(path) else {
+            return Vec::new();
+        };
+        self.bookmarks()
+            .iter()
+            .filter(|bookmark| bookmark.path == relative)
+            .collect()
+    }
+
+    pub fn by_mnemonic(&self, mnemonic: Mnemonic) -> Option<&Bookmark> {
+        self.bookmarks()
+            .iter()
+            .find(|bookmark| bookmark.mnemonic == Some(mnemonic))
+    }
+
+    /// Live edits to an open document. In memory only.
+    pub fn apply_edits(&mut self, path: &Path, edits: &[AppliedEdit]) {
+        let Ok(path) = self.relative_path(path) else {
+            return;
+        };
+        let mut columns = self.live_end_columns.remove(&path);
+        for edit in edits {
+            let end_column = columns
+                .as_mut()
+                .and_then(|columns| track::update_end_columns(columns, edit));
+            if end_column.is_none() {
+                columns = None;
+            }
+            for bookmark in &mut self.data.bookmarks {
+                if bookmark.path == path
+                    && let Target::Line(row) = &mut bookmark.target
+                {
+                    let context = self.data.lines[&bookmark.id].context;
+                    track::apply(row, &mut bookmark.state, end_column, context, edit);
+                }
+            }
+        }
+        if let Some(columns) = columns {
+            self.live_end_columns.insert(path, columns);
+        }
+    }
+
+    /// Document saved or closed: refresh content anchors from `text` and persist.
+    pub fn sync(&mut self, path: &Path, text: &str) -> Result<(), BookmarkError> {
+        let path = self.relative_path(path)?;
+        let lines = Lines::new(text);
+        self.update(|data| {
+            for bookmark in &mut data.bookmarks {
+                if bookmark.path == path
+                    && let Target::Line(row) = bookmark.target
+                {
+                    let context = lines.context(row).ok_or(BookmarkError::LineOutOfRange)?;
+                    bookmark.state = AnchorState::Exact;
+                    data.lines.insert(
+                        bookmark.id,
+                        StoredLine {
+                            row,
+                            state: bookmark.state,
+                            context,
+                        },
+                    );
+                }
+            }
+            Ok(())
+        })?;
+        self.remember_line_ends(path, &lines);
+        Ok(())
+    }
+
+    /// File opened or reloaded from disk: re-anchor against `text` and persist if anything moved.
+    pub fn reconcile(&mut self, path: &Path, text: &str) -> Result<(), BookmarkError> {
+        let path = self.relative_path(path)?;
+        let lines = Lines::new(text);
+        self.transaction(|data| {
+            let mut changed = false;
+            for bookmark in data
+                .bookmarks
+                .iter_mut()
+                .filter(|bookmark| bookmark.path == path)
+            {
+                let Some(saved) = data.lines.get_mut(&bookmark.id) else {
+                    continue;
+                };
+                let (row, state) = match lines.locate(saved.row, saved.context) {
+                    Some(row) => (row, AnchorState::Exact),
+                    None => (saved.row.min(lines.last()), AnchorState::Approximate),
+                };
+                let resolved = StoredLine {
+                    row,
+                    state,
+                    ..*saved
+                };
+                changed |= *saved != resolved;
+                *saved = resolved;
+                bookmark.target = Target::Line(row);
+                bookmark.state = state;
+            }
+            Ok(((), changed))
+        })?;
+        self.remember_line_ends(path, &lines);
+        Ok(())
+    }
+
+    fn remember_line_ends(&mut self, path: PathBuf, lines: &Lines<'_>) {
+        if self
+            .data
+            .bookmarks
+            .iter()
+            .any(|bookmark| bookmark.path == path && matches!(bookmark.target, Target::Line(_)))
+        {
+            self.live_end_columns.insert(path, lines.end_columns());
+        }
+    }
+
+    fn update<T>(
+        &mut self,
+        change: impl FnOnce(&mut StoreData) -> Result<T, BookmarkError>,
+    ) -> Result<T, BookmarkError> {
+        self.transaction(|data| Ok((change(data)?, true)))
+    }
+
+    fn transaction<T>(
+        &mut self,
+        change: impl FnOnce(&mut StoreData) -> Result<(T, bool), BookmarkError>,
+    ) -> Result<T, BookmarkError> {
+        let _lock = lock(&self.file)?;
+        let mut data = StoreData::load(&self.file, &self.root)?;
+        data.restore_live_lines(&self.data);
+        let (result, changed) = change(&mut data)?;
+        if changed {
+            self.persist(&data)?;
+        }
+        if !self.live_end_columns.is_empty() {
+            let anchored_paths: HashSet<_> = data
+                .bookmarks
+                .iter()
+                .filter(|bookmark| matches!(bookmark.target, Target::Line(_)))
+                .map(|bookmark| bookmark.path.as_path())
+                .collect();
+            self.live_end_columns
+                .retain(|path, _| anchored_paths.contains(path.as_path()));
+        }
+        self.data = data;
+        Ok(result)
+    }
+
+    fn persist(&self, data: &StoreData) -> io::Result<()> {
+        let snapshot = Snapshot {
+            version: VERSION,
+            root: self.root.clone(),
+            next_id: data.next_id,
+            bookmarks: data
+                .bookmarks
+                .iter()
+                .cloned()
+                .map(|mut bookmark| {
+                    let anchor = data.lines.get(&bookmark.id).map(|line| {
+                        bookmark.target = Target::Line(line.row);
+                        bookmark.state = line.state;
+                        line.context
+                    });
+                    Entry { bookmark, anchor }
+                })
+                .collect(),
+        };
+        atomic::write(&self.file, &serde_json::to_vec(&snapshot)?)
+    }
+
+    fn relative_path(&self, path: &Path) -> Result<PathBuf, BookmarkError> {
+        let path = self.root.join(path);
+        // Resolve links in the existing prefix even if the target is an unsaved file.
+        for prefix in path.ancestors() {
+            match prefix.canonicalize() {
+                Ok(canonical) => {
+                    let relative = canonical
+                        .strip_prefix(&self.root)
+                        .map_err(|_| BookmarkError::OutsideProject)?;
+                    let suffix = path.strip_prefix(prefix).expect("ancestor is a prefix");
+                    if suffix
+                        .components()
+                        .any(|part| !matches!(part, Component::Normal(_)))
+                    {
+                        return Err(BookmarkError::OutsideProject);
+                    }
+                    let relative = relative.join(suffix).components().collect::<PathBuf>();
+                    return valid_relative(&relative)
+                        .then_some(relative)
+                        .ok_or(BookmarkError::OutsideProject);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    match prefix.symlink_metadata() {
+                        Ok(_) => return Err(BookmarkError::OutsideProject),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Err(BookmarkError::OutsideProject)
+    }
+}
+
+impl StoreData {
+    fn load(file: &Path, root: &Path) -> io::Result<Self> {
+        let empty = Self {
+            next_id: 1,
+            bookmarks: Vec::new(),
+            lines: HashMap::new(),
+        };
+        let snapshot = match file.symlink_metadata() {
+            Ok(metadata) if metadata.is_file() => {
+                serde_json::from_slice::<Snapshot>(&fs::read(file)?).ok()
+            }
+            Ok(_) => None,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(empty),
+            Err(error) => return Err(error),
+        };
+        if let Some(snapshot) = snapshot {
+            if snapshot.root != root {
+                return Ok(empty);
+            }
+            if let Some(data) = snapshot.into_data() {
+                return Ok(data);
+            }
+        }
+        quarantine(file)?;
+        Ok(empty)
+    }
+
+    fn restore_live_lines(&mut self, previous: &Self) {
+        let live: HashMap<_, _> = previous
+            .bookmarks
+            .iter()
+            .filter_map(|bookmark| {
+                let saved = previous.lines.get(&bookmark.id)?;
+                Some((bookmark.id, (bookmark, saved)))
+            })
+            .collect();
+
+        // Keep unsaved positions only where another store has not changed the saved anchor.
+        for bookmark in &mut self.bookmarks {
+            if let Some(&(local, saved)) = live.get(&bookmark.id)
+                && self.lines.get(&bookmark.id) == Some(saved)
+            {
+                bookmark.target = local.target;
+                bookmark.state = local.state;
+            }
+        }
+    }
+
+    fn index(&self, id: BookmarkId) -> Result<usize, BookmarkError> {
+        self.bookmarks
+            .iter()
+            .position(|bookmark| bookmark.id == id)
+            .ok_or(BookmarkError::UnknownBookmark)
+    }
+
+    fn release_mnemonic(
+        &mut self,
+        id: BookmarkId,
+        mnemonic: Option<Mnemonic>,
+        replace: bool,
+    ) -> Result<(), BookmarkError> {
+        if mnemonic.is_some()
+            && let Some(holder) = self
+                .bookmarks
+                .iter_mut()
+                .find(|bookmark| bookmark.id != id && bookmark.mnemonic == mnemonic)
+        {
+            if !replace {
+                return Err(BookmarkError::Conflict {
+                    existing: holder.id,
+                });
+            }
+            holder.mnemonic = None;
+        }
+        Ok(())
+    }
+}
+
+impl Snapshot {
+    fn into_data(self) -> Option<StoreData> {
+        if self.version != VERSION || self.next_id == 0 {
+            return None;
+        }
+        let mut ids = HashSet::new();
+        let mut mnemonics = HashSet::new();
+        let mut lines = HashMap::new();
+        let mut bookmarks = Vec::new();
+        for Entry { bookmark, anchor } in self.bookmarks {
+            if bookmark.id.0 == 0
+                || bookmark.id.0 >= self.next_id
+                || !ids.insert(bookmark.id)
+                || !valid_relative(&bookmark.path)
+                || bookmark.mnemonic.is_some_and(|m| !mnemonics.insert(m))
+            {
+                return None;
+            }
+            match (bookmark.target, anchor) {
+                (Target::Line(row), Some(context)) => {
+                    lines.insert(
+                        bookmark.id,
+                        StoredLine {
+                            row,
+                            state: bookmark.state,
+                            context,
+                        },
+                    );
+                }
+                (Target::File, None) if bookmark.state == AnchorState::Exact => {}
+                _ => return None,
+            }
+            bookmarks.push(bookmark);
+        }
+        Some(StoreData {
+            next_id: self.next_id,
+            bookmarks,
+            lines,
+        })
+    }
+}
+
+fn valid_relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+fn lock(file: &Path) -> io::Result<File> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(file.with_extension("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn quarantine(file: &Path) -> io::Result<()> {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let mut name = file.as_os_str().to_owned();
+    name.push(format!(".corrupt-{millis}"));
+    let mut backup = PathBuf::from(&name);
+    for suffix in 1.. {
+        match backup.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(error) => return Err(error),
+            Ok(_) => {
+                let mut unique = name.clone();
+                unique.push(format!("-{suffix}"));
+                backup = PathBuf::from(unique);
+            }
+        }
+    }
+    fs::rename(file, backup)?;
+    let parent = file
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing bookmark directory"))?;
+    File::open(parent)?.sync_all()
+}

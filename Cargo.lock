@@ -3813,6 +3813,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nodejs-semver"
+version = "7.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "938185814d480ac0eff0ac4676d27deef920cbd2b83df83603a873af5b7c8fc9"
+dependencies = [
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5527,6 +5537,7 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -6324,6 +6335,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-bookmarks"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempest-project",
+ "tempest-text",
+ "tempfile",
+]
+
+[[package]]
 name = "tempest-dap"
 version = "0.1.0"
 dependencies = [
@@ -6340,6 +6363,10 @@ version = "0.1.0"
 dependencies = [
  "similar",
 ]
+
+[[package]]
+name = "tempest-emmet"
+version = "0.1.0"
 
 [[package]]
 name = "tempest-format"
@@ -6393,6 +6420,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-npm"
+version = "0.1.0"
+dependencies = [
+ "nodejs-semver",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempest-project",
+ "tempfile",
+ "ureq",
+]
+
+[[package]]
 name = "tempest-process"
 version = "0.1.0"
 dependencies = [
@@ -6411,6 +6453,16 @@ dependencies = [
  "serde_json",
  "tempest-text",
  "tempfile",
+]
+
+[[package]]
+name = "tempest-resolve"
+version = "0.1.0"
+dependencies = [
+ "tempest-project",
+ "tempest-syntax",
+ "tempfile",
+ "tree-sitter",
 ]
 
 [[package]]
@@ -6459,6 +6511,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-todo"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "tempest-project",
+ "tempfile",
+]
+
+[[package]]
 name = "tempest-ui"
 version = "0.1.0"
 dependencies = [
@@ -6479,6 +6540,18 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "tempest-watchers"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "regex",
+ "sha2 0.10.9",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
 ]
 
 [[package]]
@@ -7037,6 +7110,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "ureq"
+version = "3.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7be76686bdf7198002062423ca0d8cf9b75a27c8e1de804513b97e97b555d9d"
+dependencies = [
+ "base64 0.23.1",
+ "flate2",
+ "log",
+ "percent-encoding",
+ "rustls",
+ "rustls-pki-types",
+ "ureq-proto",
+ "utf8-zero",
+]
+
+[[package]]
+name = "ureq-proto"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "622dce33c252115466d83f63e9744a18f12b4406aae51a01c15ad8fcf1185eb3"
+dependencies = [
+ "base64 0.23.1",
+ "http",
+ "httparse",
+ "log",
+]
+
+[[package]]
 name = "url"
 version = "2.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7107,6 +7208,12 @@ name = "utf-8"
 version = "0.7.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09cc8ee72d2a9becf2f2febe0205bbed8fc6615b7cb429ad062dc7b7ddd036a9"
+
+[[package]]
+name = "utf8-zero"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"

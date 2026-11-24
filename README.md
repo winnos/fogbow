@@ -74,6 +74,11 @@ This controls server and TypeScript selection. It does not sandbox the server
 or promise that no project code can run. Trust only folders whose code you
 would run yourself.
 
+M6 requires folder trust before reading import alias configuration, reading
+project `.npmrc` files, or loading file watcher rules and launching their tools.
+Registry access has its own opt-in.
+[Alias resolution](docs/alias-resolution.md) · [npm network policy](docs/npm-version-hints.md) · [File watchers](docs/file-watchers.md)
+
 A crashed server is restarted automatically once per session, with open
 language documents reattached. After a second crash, relaunch Tempest; there
 is no Restart button. `TEMPEST_TSSERVER_MAX_MEMORY_MB` accepts a positive
@@ -156,7 +161,7 @@ terminal, debugger, plugins or packaging/updater.
 
 ## Workspace and licences
 
-Twelve crates separate the application, UI, text, syntax, language-server,
+Twenty crates separate the application, UI, text, syntax, language-server,
 project, formatting and backend service layers. UI state remains toolkit-free.
 Only `tempest` and `tempest-ui` depend on GPUI. `tempest-lsp` depends on neither
 UI nor syntax. The commands in [AGENTS.md](AGENTS.md) check build/tests,
@@ -175,12 +180,23 @@ Two gpui-free crates provide the M5 backend services.
 - `tempest-dap` launches and attaches Node.js debug sessions. [Debugger core](docs/debugger.md)
 - `tempest-test` lists and runs Jest and Vitest tests. [Test-runner core](docs/test-runner.md)
 
+Six gpui-free crates provide the M6 backend services.
+
+- `tempest-emmet` expands HTML, JSX and CSS abbreviations. [Emmet core](docs/emmet.md)
+- `tempest-bookmarks` stores project bookmarks and anchors them to edited lines. [Bookmarks core](docs/bookmarks.md)
+- `tempest-todo` indexes task markers in source comments. [TODO index](docs/todo-index.md)
+- `tempest-resolve` resolves TypeScript and bundler import aliases. [Alias resolution](docs/alias-resolution.md)
+- `tempest-npm` provides cached dependency version hints. [npm version hints and network policy](docs/npm-version-hints.md)
+- `tempest-watchers` runs configured tools when matching files change. [File watchers](docs/file-watchers.md)
+
 M6 adds the commit graph log, file, folder and line-range history, blame,
 stashes and an operations API to `tempest-git`. It adds Mocha, Playwright
 and coverage to `tempest-test`. [Git core](docs/git-core.md) · [Test-runner core](docs/test-runner.md)
 
 Major dependencies include GPUI/gpui-component (Apache-2.0), Ropey (MIT),
-tree-sitter and its JS/TS/JSON grammars (MIT), and Tokio (MIT).
+tree-sitter and its JS/TS/JSON grammars (MIT), Tokio (MIT), ureq
+(MIT OR Apache-2.0), rustls (Apache-2.0 OR ISC OR MIT), and nodejs-semver
+(Apache-2.0).
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) records bundled assets and the
 narrow approved transitive licence exceptions. Dependency licences remain their
 own. No Zed GPL editor source is included.
