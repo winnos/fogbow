@@ -484,6 +484,117 @@ async fn query(
         .unwrap()
         .unwrap()
 }
+
+impl Fixture {
+    pub(crate) fn exit_on(&self, method: &str, count: u64) {
+        assert!(count > 0);
+        std::fs::write(
+            self.log.with_extension("jsonl.exit-on"),
+            serde_json::json!({"method": method, "count": count}).to_string(),
+        )
+        .unwrap();
+    }
+}
+
+async fn next_lifecycle(
+    events: &mut mpsc::UnboundedReceiver<Event>,
+) -> (State, Option<Connection>) {
+    loop {
+        match next(events).await {
+            Event::State {
+                state, connection, ..
+            } => return (state, connection),
+            Event::Error(error) => panic!("session error: {error}"),
+            _ => (),
+        }
+    }
+}
+
+async fn exit_test_generation(
+    events: &mut mpsc::UnboundedReceiver<Event>,
+    expected: u64,
+) -> Connection {
+    assert!(matches!(
+        next_lifecycle(events).await,
+        (State::Starting, None)
+    ));
+    let (state, connection) = next_lifecycle(events).await;
+    assert!(
+        matches!(state, State::Ready { generation, .. } if generation == expected),
+        "expected generation {expected} to become ready: {state:?}"
+    );
+    connection.unwrap()
+}
+
+async fn exit_test_request(
+    session: &Session,
+    generation: u64,
+) -> Result<Answer, tempest_lsp::rpc::Error> {
+    query(
+        session,
+        None,
+        0,
+        generation,
+        Query::WorkspaceSymbols {
+            text: "symbol".into(),
+        },
+    )
+    .await
+}
+
+#[test]
+fn a_server_exiting_mid_request_errors_the_pending_request_and_recovers() {
+    runtime().block_on(async {
+        let mut fixture = request_fixture(true, Some(serde_json::json!([])));
+        fixture.environment.request_timeout = Duration::from_secs(120);
+        let (session, mut events) =
+            Session::start(fixture.root.clone(), true, fixture.environment.clone());
+        let first = exit_test_generation(&mut events, 1).await;
+        fixture.exit_on("workspace/symbol", 2);
+        assert!(matches!(
+            exit_test_request(&session, first.generation).await,
+            Ok(Answer::WorkspaceSymbols { .. })
+        ));
+        let retired = exit_test_request(&session, first.generation).await;
+        assert!(
+            matches!(retired, Err(tempest_lsp::rpc::Error::Closed)),
+            "the in-flight request must fail on transport closure"
+        );
+        let restarted = exit_test_generation(&mut events, 2).await;
+        assert_ne!(restarted.process_id, first.process_id);
+        let fresh = exit_test_request(&session, restarted.generation).await;
+        assert!(
+            matches!(fresh, Ok(Answer::WorkspaceSymbols { .. })),
+            "the fresh request must succeed in generation 2"
+        );
+        session.shutdown().await;
+    });
+}
+
+#[test]
+fn two_server_exits_end_in_a_terminal_stop() {
+    runtime().block_on(async {
+        let mut fixture = request_fixture(true, Some(serde_json::json!([])));
+        fixture.environment.request_timeout = Duration::from_secs(120);
+        let (session, mut events) =
+            Session::start(fixture.root.clone(), true, fixture.environment.clone());
+
+        for generation in 1..=2 {
+            let connection = exit_test_generation(&mut events, generation).await;
+            fixture.exit_on("workspace/symbol", 1);
+            assert!(matches!(
+                exit_test_request(&session, connection.generation).await,
+                Err(tempest_lsp::rpc::Error::Closed)
+            ));
+        }
+
+        let (state, connection) = next_lifecycle(&mut events).await;
+        assert!(matches!(state, State::Stopped(reason) if reason != "shutdown"));
+        assert!(connection.is_none());
+        session.shutdown().await;
+    });
+}
+
 fn protocol_range(start: usize, end: usize) -> serde_json::Value {
     serde_json::json!({"start":{"line":0,"character":start},"end":{"line":0,"character":end}})
 }

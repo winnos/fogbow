@@ -3541,6 +3541,123 @@ impl Harness {
         });
     }
 }
+
+fn wait_for_completion_server_restart(h: &Harness, first_process: u32) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    loop {
+        // Observe the session event before another frame can clear completion state.
+        h.v.run_until_parked();
+        let process = h.owner.read_with(&h.v, |v, _| {
+            v.lsp_status
+                .connection
+                .as_ref()
+                .filter(|connection| connection.generation == 2)
+                .map(|connection| connection.process_id)
+        });
+        if let Some(process) = process {
+            assert_ne!(process, first_process);
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "server exit did not clear the old generation and start generation 2"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[gpui::test]
+fn a_real_server_exit_during_a_completion_request_clears_completion_and_serves_a_fresh_request(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.caret(1);
+    h.mode("hold");
+    h.fixture.exit_on("textDocument/completion", 1);
+    let first_process = h.owner.update(&mut h.v, |v, cx| {
+        let connection = v.lsp_status.connection.as_ref().unwrap();
+        assert_eq!(connection.generation, 1);
+        let process = connection.process_id;
+        assert!(v.trigger_completion(cx));
+        assert!(
+            v.documents
+                .active()
+                .unwrap()
+                .completion
+                .requesting
+                .is_some()
+        );
+        process
+    });
+
+    wait_for_completion_server_restart(&h, first_process);
+    assert!(
+        h.no_completion_state(),
+        "server exit must clear old completion state before a frame"
+    );
+    assert_eq!(h.text(), "a");
+    assert_eq!(h.requests(), 1);
+
+    h.mode("normal");
+    h.answer(false, &["azure"]);
+    h.open();
+    assert_eq!(h.list().unwrap().payload[0].label, "azure");
+    assert_eq!(h.requests(), 2);
+    assert_eq!(h.text(), "a");
+    h.shutdown();
+}
+
+#[gpui::test]
+fn a_real_server_exit_during_the_accept_resolve_applies_one_unresolved_edit(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx, "a", true);
+    h.caret(1);
+    h.resolve_mode("hold");
+    h.resolve_answer(serde_json::json!({"insertText":"resolved replacement"}));
+    h.open();
+    assert!(
+        matches!(
+            h.resolve_state(0),
+            None | Some(completion::ResolveState::NotRequested)
+        ),
+        "accept must start the resolve"
+    );
+    h.fixture.exit_on("completionItem/resolve", 1);
+    let first_process = h.v.update(|window, app| {
+        h.owner.update(app, |v, cx| {
+            let connection = v.lsp_status.connection.as_ref().unwrap();
+            assert_eq!(connection.generation, 1);
+            let process = connection.process_id;
+            assert!(v.accept_completion(window, cx));
+            assert!(v.documents.active().unwrap().completion.pending.is_some());
+            process
+        })
+    });
+
+    wait_for_completion_server_restart(&h, first_process);
+    assert_eq!(h.resolves(), 1);
+    assert!(!h.accepting(), "server exit must drain the pending accept");
+    assert_eq!(h.text(), "alpha");
+    assert_eq!(h.accepts(), 1);
+    assert_eq!(
+        h.owner
+            .read_with(&h.v, |v, _| v.completion_ui.unresolved_accepts),
+        1
+    );
+    h.undo();
+    assert_eq!(h.text(), "a");
+
+    h.answer(false, &["azure"]);
+    h.resolve_mode("normal");
+    h.open();
+    assert_eq!(h.list().unwrap().payload[0].label, "azure");
+    h.advance(1_000);
+    assert_eq!(h.accepts(), 1);
+    assert_eq!(h.text(), "a");
+    h.shutdown();
+}
+
 #[gpui::test]
 fn closing_the_tab_during_an_in_flight_completion_drops_its_answer(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "a", true);
