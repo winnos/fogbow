@@ -250,7 +250,19 @@ fn collect_child_does_not_inherit_a_stray_descriptor() {
 #[test]
 fn stream_reports_exit_with_every_descriptor_captured_by_a_foreign_spawn() {
     let dir = tempfile::tempdir().unwrap();
-    let script = r#"python3 -c 'import pathlib, subprocess; child = subprocess.Popen(["/bin/sleep", "60"], start_new_session=True); pathlib.Path("child.pid").write_text(str(child.pid))'; printf out; exit 7"#;
+    // Keep the sleeper in the stream's group until the test has its cleanup guard.
+    let script = r#"python3 -c '
+import os, pathlib, time
+pathlib.Path("child.pid").write_text(str(os.getpid()))
+while not pathlib.Path("may-detach").exists():
+    time.sleep(0.01)
+os.setsid()
+pathlib.Path("detached").touch()
+os.execv("/bin/sleep", ["/bin/sleep", "60"])
+' &
+while [ ! -f detached ]; do /bin/sleep 0.01; done
+printf out
+exit 7"#;
     let stage = Stage::arm();
     // The deadline covers spawn itself: a captured window must not block the caller.
     let started = Instant::now();
@@ -260,6 +272,7 @@ fn stream_reports_exit_with_every_descriptor_captured_by_a_foreign_spawn() {
     // Wake, stdout and stderr each pass through a staged window.
     let staged = stage.disarm();
     let mut sleeper = Detached(Some(read_pid(&dir.path().join("child.pid"))));
+    fs::write(dir.path().join("may-detach"), b"").unwrap();
     assert!(staged >= 3, "staged {staged} windows");
     assert!(
         Instant::now() < deadline,
