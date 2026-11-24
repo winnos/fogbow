@@ -12,6 +12,8 @@ use crate::{Entry, GitError, Repository, Status, invoke::Mode, path_from_bytes};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sequence {
     None,
+    /// A snapshot could not read the sequence files.
+    Unreadable,
     Merge {
         head: String,
     },
@@ -351,7 +353,7 @@ impl Sequence {
             Self::CherryPick { .. } => Ok("cherry-pick"),
             Self::Revert { .. } => Ok("revert"),
             Self::Rebase { .. } => Ok("rebase"),
-            Self::None | Self::Am => Err(GitError::NoSequence),
+            Self::None | Self::Unreadable | Self::Am => Err(GitError::NoSequence),
         }
     }
 }

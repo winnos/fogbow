@@ -162,11 +162,18 @@ impl Repository {
         &self,
         selection: Option<Selection>,
     ) -> Result<OperationContext, GitError> {
+        let status = self.status_for(None)?;
+        let branches = self.branches()?;
+        let stashes = self.stash_list()?;
+        let sequence = match self.sequence() {
+            Err(GitError::Process(tempest_process::ProcessError::Io(_))) => Sequence::Unreadable,
+            result => result?,
+        };
         Ok(OperationContext {
-            status: self.status_for(None)?,
-            branches: self.branches()?,
-            stashes: self.stash_list()?,
-            sequence: self.sequence()?,
+            status,
+            branches,
+            stashes,
+            sequence,
             selection,
         })
     }
@@ -183,7 +190,10 @@ pub fn available(id: OperationId, context: &OperationContext) -> Availability {
     let entries = &context.status.entries;
     let has_commit = context.status.head.oid.is_some();
     let no_sequence = context.sequence == Sequence::None;
-    let supported_sequence = !matches!(context.sequence, Sequence::None | Sequence::Am);
+    let supported_sequence = !matches!(
+        context.sequence,
+        Sequence::None | Sequence::Unreadable | Sequence::Am
+    );
     let has_conflicts = || {
         entries
             .iter()

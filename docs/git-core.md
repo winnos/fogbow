@@ -85,6 +85,8 @@ Drop re-reads the stack before dropping by index and checks Git's reported commi
 
 `operations()` enumerates the stable IDs and English labels. Obtain a snapshot with `operation_context`, which reads worktree status, local branches, stashes and the current sequence. Commit is available during a merge even when the index matches HEAD, once all conflicts are resolved. `available` works entirely from that snapshot and spawns no Git process. Pass a typed `OperationRequest` to `execute` for the corresponding outcome. Park requests include the app-support path.
 
+When reading the sequence fails with an I/O error, the snapshot still returns status, branches and stashes with `Sequence::Unreadable`. Sequence start and control actions are unavailable until the state can be read.
+
 | ID | Label | Input |
 | --- | --- | --- |
 | `git.commit` | Commit | Message |

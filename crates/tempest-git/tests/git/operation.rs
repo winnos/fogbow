@@ -2,11 +2,11 @@ use std::{fs, path::Path};
 
 use tempest_git::{
     ApplyOutcome, Availability, LogQuery, LogRefs, MergeMode, OperationContext, OperationId,
-    OperationOutcome, OperationRequest, ParkSelection, Selection, Sequence, available, execute,
-    operations,
+    OperationOutcome, OperationRequest, ParkSelection, Selection, Sequence, SequenceOutcome,
+    available, execute, operations,
 };
 
-use crate::support::Fixture;
+use crate::{sequence::diverged, support::Fixture};
 
 fn enabled(context: &OperationContext) -> Vec<OperationId> {
     operations()
@@ -14,6 +14,34 @@ fn enabled(context: &OperationContext) -> Vec<OperationId> {
         .map(|entry| entry.id)
         .filter(|id| available(*id, context) == Availability::Available)
         .collect()
+}
+
+#[test]
+fn operation_context_keeps_status_branches_and_stashes_when_sequence_is_unreadable() {
+    let f = diverged();
+    fs::write(f.root.join("f"), "stashed\n").unwrap();
+    f.git(&["stash", "push", "-m", "unrelated stash"]);
+    let repo = f.open(&f.root);
+    let started = repo.rebase("other", None, None);
+    assert!(
+        matches!(started, SequenceOutcome::Stopped(_)),
+        "{started:?}"
+    );
+    let readable = repo.operation_context(None).unwrap();
+    let todo = f.root.join(".git/rebase-merge/git-rebase-todo");
+    fs::remove_file(&todo).unwrap();
+    fs::create_dir(&todo).unwrap();
+    assert!(repo.sequence().is_err());
+    let snapshot = repo.operation_context(None).unwrap();
+    assert_eq!(snapshot.sequence, Sequence::Unreadable);
+    assert_eq!(snapshot.status, readable.status);
+    assert_eq!(snapshot.branches, readable.branches);
+    assert_eq!(snapshot.stashes, readable.stashes);
+    let available = enabled(&snapshot);
+    assert!(available.contains(&OperationId::Log));
+    assert!(available.contains(&OperationId::StashApply));
+    assert!(!available.contains(&OperationId::Rebase));
+    assert!(!available.contains(&OperationId::SequenceAbort));
 }
 
 #[test]
