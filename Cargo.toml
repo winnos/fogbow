@@ -14,6 +14,7 @@ members = [
     "crates/tempest-run",
     "crates/tempest-dap",
     "crates/tempest-test",
+    "crates/tempest-audit",
 ]
 resolver = "3"
 

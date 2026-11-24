@@ -6324,6 +6324,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-audit"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempest-process",
+ "tempest-project",
+ "tempest-run",
+ "tempfile",
+]
+
+[[package]]
 name = "tempest-dap"
 version = "0.1.0"
 dependencies = [
