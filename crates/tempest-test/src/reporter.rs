@@ -52,12 +52,25 @@ impl StreamSplitter {
             } else {
                 self.pending.extend_from_slice(part);
                 if complete {
-                    let event = self
-                        .pending
-                        .strip_prefix(self.marker.as_slice())
-                        .and_then(|json| serde_json::from_slice::<Record>(json).ok())
-                        .and_then(Record::into_event);
-                    events.push(event.unwrap_or_else(|| stdout(std::mem::take(&mut self.pending))));
+                    let offset = if self.marker.is_empty() {
+                        Some(0)
+                    } else {
+                        self.pending
+                            .windows(self.marker.len())
+                            .position(|window| window == self.marker)
+                    };
+                    if let Some((offset, event)) = offset.and_then(|offset| {
+                        let json = &self.pending[offset + self.marker.len()..];
+                        let event = serde_json::from_slice::<Record>(json).ok()?.into_event()?;
+                        Some((offset, event))
+                    }) {
+                        if offset > 0 {
+                            events.push(stdout(self.pending[..offset].to_vec()));
+                        }
+                        events.push(event);
+                    } else {
+                        events.push(stdout(std::mem::take(&mut self.pending)));
+                    }
                     self.pending.clear();
                 }
             }

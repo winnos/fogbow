@@ -137,3 +137,13 @@ fn reporter_sources_are_named_for_their_module_system() {
     assert_eq!(file, "vitest-reporter.mjs");
     assert!(code.contains("export default"));
 }
+
+#[test]
+fn a_reporter_record_can_follow_partial_stdout() {
+    let mut splitter = StreamSplitter::new(MARKER);
+    assert!(splitter.push(b"ordinary \xff").is_empty());
+    assert_eq!(
+        splitter.push(&record(START)),
+        [stdout(b"ordinary \xff"), start()]
+    );
+}
