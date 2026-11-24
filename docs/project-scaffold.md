@@ -37,7 +37,9 @@ lookup and the child's `PATH` use only the request's absolute path entries.
 The caller supplies `network` explicitly. With `false`, the child uses
 `npm_config_offline=true` and can use packages already in the npm cache.
 A cache miss surfaces as npm's error output and a `Failed` event for
-the active phase. With `true`, the core removes any inherited
+the active phase. Offline mode restricts npm's own network requests.
+Lifecycle scripts still run and can open network connections. With
+`true`, the core removes any inherited
 `npm_config_offline` so npm can use the network.
 
 Events begin with `Phase(Generate)`, and both phases stream stdout and
