@@ -4,6 +4,7 @@
 
 mod cancel;
 mod console;
+mod csv;
 mod engine;
 mod error;
 mod gate;
@@ -22,6 +23,7 @@ pub use cancel::Canceller;
 pub use console::{
     Console, Page, PageError, ResultSet, Run, RunOutcome, StatementOutcome, StatementStatus,
 };
+pub use csv::{CsvError, CsvReader, CsvWriter};
 pub use error::Error;
 pub use gate::{Admission, Gate};
 pub use grid::{

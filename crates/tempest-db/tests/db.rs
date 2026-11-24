@@ -1,6 +1,9 @@
 #[path = "db/cancel.rs"]
 mod cancel;
 
+#[path = "db/csv.rs"]
+mod csv;
+
 #[path = "db/editable.rs"]
 mod editable;
 
