@@ -67,3 +67,34 @@ fn keeps_multiple_declarations_in_source_order() {
     assert_eq!(compositions[0].names, ["a"]);
     assert_eq!(compositions[1].names, ["b"]);
 }
+
+#[test]
+fn local_scope_and_nested_suffix_rules_carry_their_compositions() {
+    let module = parse(
+        ":local(.x) { composes: a b from \"./o.module.css\"; } :global(.g) .y { composes: c; }",
+    );
+    let x = &module.classes()[0];
+    assert_eq!(
+        (x.name.as_str(), x.mode),
+        ("x", tempest_cssmodules::ClassMode::Local)
+    );
+    assert_eq!(
+        x.compositions,
+        [Composition {
+            names: vec!["a".into(), "b".into()],
+            from: ComposesFrom::File("./o.module.css".into())
+        }]
+    );
+    let y = module
+        .classes()
+        .iter()
+        .find(|class| class.name == "y")
+        .unwrap();
+    assert_eq!(y.compositions[0].names, ["c"]);
+
+    let module = CssModule::parse(".btn { &-primary { composes: base; } }", Dialect::Scss);
+    let primary = &module.classes()[1];
+    assert_eq!(primary.name, "btn-primary");
+    assert_eq!(primary.compositions[0].names, ["base"]);
+    assert!(module.classes()[0].compositions.is_empty());
+}

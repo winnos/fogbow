@@ -180,3 +180,16 @@ fn resolves_the_right_binding_across_js_and_ts_extensions() {
         }
     }
 }
+
+#[test]
+#[ignore = "defect: an incomplete member as a declaration initializer before `;` is not recognised"]
+fn finds_an_incomplete_member_initializer_before_a_semicolon() {
+    let project = TempDir::new().unwrap();
+    for file in ["main.js", "main.ts", "main.tsx"] {
+        let source = "import s from './a.module.css'; const value = s.|;";
+        let result = query(project.path(), file, source).unwrap_or_else(|| panic!("{file}"));
+        let offset = source.find('|').unwrap();
+        assert_eq!(result.prefix, "", "{file}");
+        assert_eq!(result.replace, offset..offset, "{file}");
+    }
+}
