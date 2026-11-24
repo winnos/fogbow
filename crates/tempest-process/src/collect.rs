@@ -233,29 +233,29 @@ fn drain(
     overflow: Sender<Stream>,
     stop: &UnixStream,
 ) -> Result<Vec<u8>, ProcessError> {
-    const FINAL_DRAIN_CHUNKS: usize = 128;
-
     set_nonblocking(&pipe)?;
     let mut fds = pipe_and_stop(&pipe, libc::POLLIN, stop);
-    let mut timeout = -1;
-    let mut final_chunks = 0;
+    let mut final_bytes = None;
     let mut buffer = [0; 8192];
     let mut bytes = Vec::new();
     loop {
         let remaining = limit - bytes.len() as u64;
-        // Even at the chunk cap, probe for overflow if we reached the byte limit.
-        if final_chunks == FINAL_DRAIN_CHUNKS && remaining != 0 {
+        if final_bytes.is_none() {
+            poll(&mut fds, -1)?;
+            if fds[1].revents != 0 {
+                // Read only what is queued now, even if a detached writer keeps writing.
+                let mut queued: libc::c_int = 0;
+                if unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &raw mut queued) } == -1 {
+                    return Err(ProcessError::Io(io::Error::last_os_error()));
+                }
+                final_bytes = Some(queued as usize);
+            }
+        }
+        let available = final_bytes.unwrap_or(buffer.len()).min(buffer.len());
+        if available == 0 {
             break;
         }
-        poll(&mut fds, timeout)?;
-        if fds[1].revents != 0 {
-            fds[1].fd = -1;
-            timeout = 0;
-        }
-        if fds[0].revents == 0 {
-            break;
-        }
-        let read_size = remaining.saturating_add(1).min(buffer.len() as u64) as usize;
+        let read_size = remaining.saturating_add(1).min(available as u64) as usize;
         match pipe.read(&mut buffer[..read_size]) {
             Ok(0) => break,
             Ok(size) if size as u64 > remaining => {
@@ -264,13 +264,13 @@ fn drain(
             }
             Ok(size) => {
                 bytes.extend_from_slice(&buffer[..size]);
-                if timeout == 0 {
-                    final_chunks += 1;
+                if let Some(queued) = &mut final_bytes {
+                    *queued -= size;
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                if timeout == 0 {
+                if final_bytes.is_some() {
                     break;
                 }
             }
@@ -401,6 +401,56 @@ mod tests {
     };
     const SUCCESS_TIMEOUT: Duration = Duration::from_secs(30);
     const BACKGROUND_LIFETIME_SECS: u64 = 60;
+
+    const QUEUED_BYTES: usize = 1536 * 1024;
+
+    fn drain_stopped_socket(limit: u64) -> Result<Vec<u8>, ProcessError> {
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        let buffer_size: libc::c_int = 4 * 1024 * 1024;
+        for (socket, option) in [(&writer, libc::SO_SNDBUF), (&reader, libc::SO_RCVBUF)] {
+            let result = unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    (&raw const buffer_size).cast(),
+                    size_of_val(&buffer_size) as libc::socklen_t,
+                )
+            };
+            assert_eq!(
+                result,
+                0,
+                "could not raise socket buffer (option {option}): {}",
+                io::Error::last_os_error()
+            );
+        }
+        writer.set_nonblocking(true).unwrap();
+        writer
+            .write_all(&vec![b'a'; QUEUED_BYTES])
+            .unwrap_or_else(|error| panic!("could not queue {QUEUED_BYTES} socket bytes: {error}"));
+
+        let (wake, stop) = UnixStream::pair().unwrap();
+        drop(WakeOnDrop(wake));
+        let (overflow, _rx) = mpsc::channel();
+        drain(reader, limit, Stream::Stdout, overflow, &stop)
+    }
+
+    #[test]
+    fn stopped_drain_reads_all_queued_output() {
+        let output = drain_stopped_socket(2 * 1024 * 1024).unwrap();
+        assert_eq!(output.len(), QUEUED_BYTES);
+        assert!(output.iter().all(|&byte| byte == b'a'));
+    }
+
+    #[test]
+    fn stopped_drain_rejects_queued_output_over_limit() {
+        let result = drain_stopped_socket(1280 * 1024);
+        assert!(
+            matches!(result, Err(ProcessError::OutputLimit(Stream::Stdout))),
+            "expected OutputLimit, got {} bytes",
+            result.as_ref().map_or(0, Vec::len)
+        );
+    }
 
     fn run(tool: &Spec, stdin: &[u8], timeout: Duration) -> Result<Collected, ProcessError> {
         let result = collect(tool, stdin, timeout, LIMITS, Termination::Immediate);
