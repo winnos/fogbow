@@ -8,12 +8,13 @@ use tempest_project::TrustStore;
 use tokio::sync::{Mutex, watch};
 
 use crate::{
-    Canceller, EnvError, Environments, Event, HandlerOutcome, HttpClient, HttpError, ParseError,
-    ParsedRequest, RequestEntry, RequestFile, ResolveContext, ResolveError, Variables,
+    Canceller, EnvError, Environments, Event, HandlerOutcome, History, HttpClient, HttpError,
+    ParseError, ParsedRequest, RequestEntry, RequestFile, ResolveContext, ResolveError, Variables,
     client::{Transport, cancellable},
+    redact::SecretValues,
     resolve,
     run_buffer::{self, RunInput, RunOutput},
-    run_pre_request, run_response_handler,
+    script,
 };
 
 #[derive(Debug)]
@@ -244,6 +245,17 @@ impl RequestRun<'_> {
             .map_err(RunError::Environment)?;
         let mut request_variables = Variables::new();
         let mut outcome = HandlerOutcome::default();
+        let capture = !request.directives.no_log;
+        let mut secrets = SecretValues::default();
+        if capture {
+            for (name, value) in self
+                .globals
+                .iter()
+                .chain(environments.private_values(&self.session.environment))
+            {
+                secrets.insert(name, value);
+            }
+        }
         let trust = TrustStore::load(&self.session.app_support);
         if (request.pre_request.is_some() || request.response_handler.is_some())
             && !trust.is_trusted(&self.session.root)
@@ -251,7 +263,15 @@ impl RequestRun<'_> {
             return Err(RunError::UntrustedHandler);
         }
         if let Some(source) = &request.pre_request {
-            outcome = run_pre_request(source, self.globals, &mut request_variables);
+            let (handled, captured) = script::execute(
+                source,
+                self.globals,
+                Some(&mut request_variables),
+                None,
+                capture,
+            );
+            outcome = handled;
+            secrets.extend(captured);
             if outcome.error.is_some() {
                 return Err(RunError::PreRequest(outcome));
             }
@@ -284,11 +304,12 @@ impl RequestRun<'_> {
                 bytes: response.bytes,
             }))
             .map_err(RunError::Http)?;
-        if let Some(source) = request.response_handler {
-            if !TrustStore::load(&self.session.app_support).is_trusted(&self.session.root) {
-                return Err(RunError::UntrustedHandler);
-            }
-            let mut handled = run_response_handler(&source, self.globals, &response);
+        let handler_refused = request.response_handler.is_some()
+            && !TrustStore::load(&self.session.app_support).is_trusted(&self.session.root);
+        if let Some(source) = request.response_handler.filter(|_| !handler_refused) {
+            let (mut handled, captured) =
+                script::execute(&source, self.globals, None, Some(&response), capture);
+            secrets.extend(captured);
             if !outcome.log.is_empty() && !handled.log.is_empty() {
                 outcome.log.push('\n');
             }
@@ -296,6 +317,23 @@ impl RequestRun<'_> {
             handled.log = outcome.log;
             handled.globals_changed |= outcome.globals_changed;
             outcome = handled;
+        }
+        if *self.cancelled.borrow() {
+            return Err(RunError::Http(HttpError::Cancelled));
+        }
+        if capture {
+            let result = History::open(&self.session.app_support, &self.session.root)
+                .and_then(|history| history.record(&resolved, &response, &outcome, secrets));
+            if let Err(error) = result {
+                self.output
+                    .transport(Event::Warning(format!(
+                        "could not save HTTP history: {error}"
+                    )))
+                    .map_err(RunError::Http)?;
+            }
+        }
+        if handler_refused {
+            return Err(RunError::UntrustedHandler);
         }
         Ok(outcome)
     }

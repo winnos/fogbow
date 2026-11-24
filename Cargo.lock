@@ -6565,6 +6565,7 @@ dependencies = [
 name = "tempest-http"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "bytes",
  "encoding_rs",
  "http-body-util",

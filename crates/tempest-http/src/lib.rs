@@ -2,7 +2,9 @@
 
 mod client;
 mod env;
+mod history;
 mod parse;
+mod redact;
 mod redirect;
 mod resolve;
 mod run;
@@ -20,6 +22,10 @@ pub use client::{
     RETAINED_BODY_CAPACITY, Timings,
 };
 pub use env::{EnvError, EnvValue, Environments, TlsOptions};
+pub use history::{
+    HISTORY_BODY_CAPACITY, HISTORY_ENTRIES, History, HistoryEntry, HistoryRequest, HistoryResponse,
+    HistoryTest,
+};
 pub use resolve::{
     RedirectPolicy, ResolveContext, ResolveError, ResolvedRequest, RunOptions, SensitiveField,
     SensitiveSpan, Variables, resolve,

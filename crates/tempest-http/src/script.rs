@@ -7,7 +7,7 @@ use std::{
 use hyper::{HeaderMap, header::CONTENT_TYPE};
 use rquickjs::{Context, Ctx, Error, Function, Object, Runtime, Value, function::Func};
 
-use crate::{CollectedResponse, Variables};
+use crate::{CollectedResponse, Variables, redact::SecretValues};
 
 const DEADLINE: Duration = Duration::from_secs(1);
 const HEAP: usize = 32 * 1024 * 1024;
@@ -53,7 +53,7 @@ pub fn run_pre_request(
     globals: &mut Variables,
     variables: &mut Variables,
 ) -> HandlerOutcome {
-    execute(source, globals, Some(variables), None)
+    execute(source, globals, Some(variables), None, false).0
 }
 
 pub fn run_response_handler(
@@ -61,7 +61,7 @@ pub fn run_response_handler(
     globals: &mut Variables,
     response: &CollectedResponse,
 ) -> HandlerOutcome {
-    execute(source, globals, None, Some(response))
+    execute(source, globals, None, Some(response), false).0
 }
 
 #[derive(Default)]
@@ -71,19 +71,22 @@ struct State {
     tests: Vec<TestResult>,
     log: String,
     limit: Option<&'static str>,
+    captured: Option<SecretValues>,
 }
 
 type Shared = Rc<RefCell<State>>;
 
-fn execute(
+pub(crate) fn execute(
     source: &str,
     globals: &mut Variables,
     variables: Option<&mut Variables>,
     response: Option<&CollectedResponse>,
-) -> HandlerOutcome {
+    capture: bool,
+) -> (HandlerOutcome, SecretValues) {
     let state = Rc::new(RefCell::new(State {
         globals: globals.clone(),
         variables: variables.as_deref().cloned().unwrap_or_default(),
+        captured: capture.then(SecretValues::default),
         ..State::default()
     }));
     let evaluated = evaluate(source, state.clone(), response);
@@ -98,12 +101,13 @@ fn execute(
     if let Some(variables) = variables {
         *variables = std::mem::take(&mut state.variables);
     }
-    HandlerOutcome {
+    let outcome = HandlerOutcome {
         tests: std::mem::take(&mut state.tests),
         log: std::mem::take(&mut state.log),
         globals_changed,
         error,
-    }
+    };
+    (outcome, state.captured.take().unwrap_or_default())
 }
 
 fn evaluate(
@@ -271,7 +275,10 @@ fn variable_binding<'js>(
                 });
                 return false;
             }
-            vars.insert(name, value);
+            if let Some(captured) = &mut state.captured {
+                captured.insert(&name, &value);
+            }
+            variables(&mut state, request).insert(name, value);
             true
         }),
     )?;

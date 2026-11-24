@@ -1,5 +1,7 @@
 #[path = "http/env.rs"]
 mod env;
+#[path = "http/history.rs"]
+mod history;
 #[path = "http/parse.rs"]
 mod parse;
 #[path = "http/protocol.rs"]

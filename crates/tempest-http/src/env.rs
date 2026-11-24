@@ -122,6 +122,16 @@ impl Environments {
         &self.private_path
     }
 
+    pub(crate) fn private_values(
+        &self,
+        environment: &str,
+    ) -> impl Iterator<Item = (&String, &String)> {
+        self.private
+            .get(environment)
+            .into_iter()
+            .flat_map(|env| env.values.iter())
+    }
+
     pub fn get(&self, environment: &str, name: &str) -> Option<EnvValue<'_>> {
         if let Some(value) = self
             .private

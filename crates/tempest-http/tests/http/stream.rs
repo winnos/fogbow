@@ -131,7 +131,7 @@ impl Body for ManyChunks {
     }
 }
 
-fn many_chunks(count: usize) -> (Server, Arc<AtomicUsize>) {
+pub(crate) fn many_chunks(count: usize) -> (Server, Arc<AtomicUsize>) {
     let produced = Arc::new(AtomicUsize::new(0));
     let server_count = produced.clone();
     let server = Server::start(None, move |_| {
