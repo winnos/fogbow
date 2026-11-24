@@ -13,6 +13,9 @@ mod execute;
 #[path = "db/gate.rs"]
 mod gate;
 
+#[path = "db/json.rs"]
+mod json;
+
 #[path = "db/paging.rs"]
 mod paging;
 

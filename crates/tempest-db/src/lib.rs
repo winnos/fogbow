@@ -9,6 +9,7 @@ mod engine;
 mod error;
 mod gate;
 mod grid;
+mod json;
 mod model;
 mod private;
 mod schema;
@@ -30,6 +31,7 @@ pub use grid::{
     EditFailure, EditableGrid, Grid, GridColumn, GridError, PendingEdit, ReadOnlyReason,
     SubmitError,
 };
+pub use json::{JsonError, JsonRow, JsonWriter, read_json};
 pub use model::{QueryError, Value};
 pub use private::{Credentials, PrivateStore};
 pub use schema::{
