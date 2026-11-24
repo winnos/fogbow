@@ -110,6 +110,17 @@ pub fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+pub fn dial_stdio(replies: &[(&str, &str)]) -> String {
+    let mut script = String::from(
+        "cr=$(printf '\\r')\nread_request() {\n  IFS= read -r request || exit 90\n  while IFS= read -r line; do\n    [ \"$line\" = \"$cr\" ] && return\n  done\n  exit 91\n}\n",
+    );
+    for (request, response) in replies {
+        writeln!(script, "read_request\n[ \"$request\" = {}\"$cr\" ] || {{ printf 'unexpected request: %s\\n' \"$request\" >&2; exit 92; }}\nprintf '%s' {}", quoted(request), quoted(response)).unwrap();
+    }
+    script.push_str("exec /bin/cat >/dev/null\n");
+    script
+}
+
 fn warm_dispatcher() -> &'static Path {
     static DISPATCHER: OnceLock<(TempDir, PathBuf)> = OnceLock::new();
     &DISPATCHER.get_or_init(|| {

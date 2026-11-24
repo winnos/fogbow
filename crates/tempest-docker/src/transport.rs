@@ -9,7 +9,10 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::task::JoinHandle;
+use tokio::time::{Instant, timeout_at};
 
+use crate::cli::CliEnv;
+use crate::tunnel::{Tunnel, TunnelExit};
 use crate::{DockerError, Endpoint};
 
 pub(crate) type EngineRequest = Request<Empty<Bytes>>;
@@ -17,48 +20,91 @@ const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) struct Transport {
     endpoint: Endpoint,
+    cli: CliEnv,
     pooled: Option<Connection>,
 }
 
 impl Transport {
-    pub(crate) fn new(endpoint: Endpoint) -> Self {
+    pub(crate) fn new(endpoint: Endpoint, cli: CliEnv) -> Self {
         Self {
             endpoint,
+            cli,
             pooled: None,
         }
     }
 
-    pub(crate) fn reset(&mut self) {
-        self.pooled.take();
+    pub(crate) async fn reset(&mut self) -> Option<TunnelExit> {
+        self.pooled.take()?.close().await
     }
 
     pub(crate) async fn request(
         &mut self,
         request: EngineRequest,
+        deadline: Instant,
     ) -> Result<Response<Bytes>, DockerError> {
+        if Instant::now() >= deadline {
+            return Err(DockerError::Timeout);
+        }
         let request = if let Some(connection) = &mut self.pooled {
-            match connection.send(request).await {
-                Ok(response) => return collect(response).await,
-                Err(SendFailure::Undelivered(request, _)) => request,
-                Err(SendFailure::Sent(error)) => return Err(error),
+            match connection.send_before(request, deadline).await {
+                Ok(response) => return self.receive(response, deadline).await,
+                Err(SendFailure::Undelivered(request, _)) => *request,
+                Err(SendFailure::Sent(error)) => return Err(self.finish_error(error).await),
             }
         } else {
             request
         };
 
-        self.reset();
-        let connection = self.dial().await?;
+        self.reset().await;
+        let connection = self.dial(deadline).await?;
         let connection = self.pooled.insert(connection);
-        let response = connection
-            .send(request)
-            .await
-            .map_err(|failure| match failure {
-                SendFailure::Undelivered(_, error) | SendFailure::Sent(error) => error,
-            })?;
-        collect(response).await
+        match connection.send_before(request, deadline).await {
+            Ok(response) => self.receive(response, deadline).await,
+            Err(SendFailure::Undelivered(_, error) | SendFailure::Sent(error)) => {
+                Err(self.finish_error(error).await)
+            }
+        }
     }
 
-    async fn dial(&self) -> Result<Connection, DockerError> {
+    async fn receive(
+        &mut self,
+        response: Response<Incoming>,
+        deadline: Instant,
+    ) -> Result<Response<Bytes>, DockerError> {
+        match timeout_at(deadline, collect(response)).await {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(error)) => Err(self.finish_error(error).await),
+            Err(_) => Err(self.finish_error(DockerError::Timeout).await),
+        }
+    }
+
+    async fn finish_error(&mut self, error: DockerError) -> DockerError {
+        match self.reset().await {
+            Some(exit) => exit.report(error),
+            None => error,
+        }
+    }
+
+    async fn dial(&self, deadline: Instant) -> Result<Connection, DockerError> {
+        if Instant::now() >= deadline {
+            return Err(DockerError::Timeout);
+        }
+        if matches!(self.endpoint, Endpoint::Ssh { .. } | Endpoint::Context(_)) {
+            let (stream, tunnel) = Tunnel::spawn(&self.endpoint, &self.cli)?;
+            return match Connection::new(stream).await {
+                Ok(mut connection) => {
+                    connection.tunnel = Some(tunnel);
+                    Ok(connection)
+                }
+                Err(error) => Err(tunnel.close().await.report(error)),
+            };
+        }
+        timeout_at(deadline, self.dial_socket())
+            .await
+            .map_err(|_| DockerError::Timeout)?
+    }
+
+    async fn dial_socket(&self) -> Result<Connection, DockerError> {
         match &self.endpoint {
             Endpoint::Unix(path) => {
                 let socket = UnixStream::connect(path)
@@ -108,11 +154,12 @@ pub(crate) async fn collect(response: Response<Incoming>) -> Result<Response<Byt
 struct Connection {
     sender: SendRequest<Empty<Bytes>>,
     driver: JoinHandle<()>,
+    tunnel: Option<Tunnel>,
 }
 
 // Hyper returns the original request only when it can prove dispatch never sent it.
 enum SendFailure {
-    Undelivered(EngineRequest, DockerError),
+    Undelivered(Box<EngineRequest>, DockerError),
     Sent(DockerError),
 }
 
@@ -126,12 +173,38 @@ impl Connection {
         let driver = tokio::spawn(async move {
             let _ = driver.await;
         });
-        Ok(Self { sender, driver })
+        Ok(Self {
+            sender,
+            driver,
+            tunnel: None,
+        })
+    }
+
+    async fn close(mut self) -> Option<TunnelExit> {
+        self.driver.abort();
+        let _ = (&mut self.driver).await;
+        Some(self.tunnel.take()?.close().await)
+    }
+
+    async fn send_before(
+        &mut self,
+        request: EngineRequest,
+        deadline: Instant,
+    ) -> Result<Response<Incoming>, SendFailure> {
+        if Instant::now() >= deadline {
+            return Err(SendFailure::Sent(DockerError::Timeout));
+        }
+        timeout_at(deadline, self.send(request))
+            .await
+            .map_err(|_| SendFailure::Sent(DockerError::Timeout))?
     }
 
     async fn send(&mut self, request: EngineRequest) -> Result<Response<Incoming>, SendFailure> {
         if let Err(error) = self.sender.ready().await {
-            return Err(SendFailure::Undelivered(request, http_error(error)));
+            return Err(SendFailure::Undelivered(
+                Box::new(request),
+                http_error(error),
+            ));
         }
         self.sender
             .try_send_request(request)
@@ -140,7 +213,7 @@ impl Connection {
                 let request = failure.take_message();
                 let error = http_error(failure.into_error());
                 match request {
-                    Some(request) => SendFailure::Undelivered(request, error),
+                    Some(request) => SendFailure::Undelivered(Box::new(request), error),
                     None => SendFailure::Sent(error),
                 }
             })

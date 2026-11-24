@@ -95,7 +95,6 @@ impl CliEnv {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // Shared by tunnel and PTY commands.
 pub(crate) fn connection_flags(endpoint: &Endpoint) -> Result<Vec<OsString>, DockerError> {
     match endpoint {
         Endpoint::Unix(path) if path.is_absolute() => {

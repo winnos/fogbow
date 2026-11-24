@@ -13,6 +13,7 @@ use tempest_project::TrustStore;
 use tokio::sync::mpsc as jobs;
 use tokio::time::Instant;
 
+use crate::cli::CliEnv;
 use crate::transport::{EngineRequest, Transport};
 use crate::{DockerError, Endpoint};
 
@@ -43,17 +44,26 @@ struct Job {
 impl Docker {
     /// Dials the endpoint and negotiates the Engine API version through `GET /_ping`.
     pub fn connect(endpoint: &Endpoint, env: &DockerEnv<'_>) -> Result<Self, DockerError> {
-        match endpoint {
+        let cli = CliEnv::from(env);
+        let transport = match endpoint {
             Endpoint::Context(name) => {
-                let endpoint = crate::context::resolve_context(name, &env.into())?;
-                Self::connect_with_deadline(&endpoint, DEADLINE)
+                let resolved = crate::context::resolve_context(name, &cli)?;
+                if matches!(resolved, Endpoint::Ssh { .. }) {
+                    endpoint.clone()
+                } else {
+                    resolved
+                }
             }
-            _ => Self::connect_with_deadline(endpoint, DEADLINE),
-        }
+            _ => endpoint.clone(),
+        };
+        Self::connect_with_deadline(transport, cli, DEADLINE)
     }
 
-    fn connect_with_deadline(endpoint: &Endpoint, deadline: Duration) -> Result<Self, DockerError> {
-        let endpoint = endpoint.clone();
+    fn connect_with_deadline(
+        endpoint: Endpoint,
+        cli: CliEnv,
+        deadline: Duration,
+    ) -> Result<Self, DockerError> {
         let (commands, mut receiver) = jobs::unbounded_channel::<Job>();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -63,24 +73,12 @@ impl Docker {
             .name("tempest-docker".into())
             .spawn(move || {
                 runtime.block_on(async move {
-                    let mut transport = Transport::new(endpoint);
+                    let mut transport = Transport::new(endpoint, cli);
                     while let Some(job) = receiver.recv().await {
-                        let result =
-                            tokio::time::timeout_at(job.deadline, transport.request(job.request))
-                                .await;
-                        let result = match result {
-                            Ok(Ok(response)) => Ok(response),
-                            Ok(Err(error)) => {
-                                transport.reset();
-                                Err(error)
-                            }
-                            Err(_) => {
-                                transport.reset();
-                                Err(DockerError::Timeout)
-                            }
-                        };
+                        let result = transport.request(job.request, job.deadline).await;
                         let _ = job.reply.send(result);
                     }
+                    transport.reset().await;
                 });
             })
             .map_err(DockerError::Io)?;
@@ -186,6 +184,18 @@ mod tests {
     use super::engine::{Engine, body};
     use super::*;
 
+    fn connect(endpoint: Endpoint, deadline: Duration) -> Result<Docker, DockerError> {
+        let root = tempfile::tempdir().unwrap();
+        let trust = TrustStore::load(root.path());
+        let env = DockerEnv {
+            project_root: root.path(),
+            trust: &trust,
+            path_env: OsStr::new(""),
+            config_dir: root.path(),
+        };
+        Docker::connect_with_deadline(endpoint, (&env).into(), deadline)
+    }
+
     #[test]
     fn times_out_when_the_daemon_never_answers() {
         let dir = tempfile::tempdir().unwrap();
@@ -212,8 +222,7 @@ mod tests {
                     }
                 }
             });
-            let result =
-                Docker::connect_with_deadline(&Endpoint::Unix(path), Duration::from_millis(100));
+            let result = connect(Endpoint::Unix(path), Duration::from_millis(100));
             drop(release);
             assert!(matches!(result, Err(DockerError::Timeout)));
         });
@@ -226,7 +235,7 @@ mod tests {
             ("1.52", (1, 41), "/v1.47/probe"),
         ] {
             let engine = Engine::unix_versioned(advertised, minimum, |_| Response::new(body("ok")));
-            let docker = Docker::connect_with_deadline(&engine.endpoint(), DEADLINE).unwrap();
+            let docker = connect(engine.endpoint(), DEADLINE).unwrap();
             let response = docker.request(Method::GET, "/probe", DEADLINE).unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             let requests = engine.requests();
@@ -248,7 +257,7 @@ mod tests {
             }
             response
         });
-        let docker = Docker::connect_with_deadline(&engine.endpoint(), DEADLINE).unwrap();
+        let docker = connect(engine.endpoint(), DEADLINE).unwrap();
         docker.request(Method::GET, "/first", DEADLINE).unwrap();
         engine.wait_for_idle();
         assert_eq!(

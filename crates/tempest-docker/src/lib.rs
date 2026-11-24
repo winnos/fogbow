@@ -11,6 +11,7 @@ mod list;
 mod model;
 mod tls;
 mod transport;
+mod tunnel;
 
 pub use api::{Docker, DockerEnv};
 pub use compose::{ComposeProject, compose_projects};
