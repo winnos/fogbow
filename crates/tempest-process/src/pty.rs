@@ -165,6 +165,8 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
         });
     }
     let mut child = command.spawn().map_err(ProcessError::Spawn)?;
+    #[cfg(test)]
+    let read_delay = tests::pause_after_spawn();
     drop(command);
     drop(guard);
 
@@ -185,6 +187,8 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     let read_master = Arc::clone(&master);
     let read_stop = Arc::clone(&stop);
     thread::spawn(move || {
+        #[cfg(test)]
+        thread::sleep(read_delay);
         let final_output = read_output(&read_master, &read_stop, &sender);
         drop(slave);
         drop(read_master);
@@ -523,9 +527,133 @@ fn write_input(master: &OwnedFd, stop: &OwnedFd, pending: Receiver<Vec<u8>>) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
 
     use super::*;
+
+    #[derive(Clone, Copy)]
+    struct Pauses {
+        after_spawn: Duration,
+        before_read: Duration,
+    }
+
+    const NO_PAUSES: Pauses = Pauses {
+        after_spawn: Duration::ZERO,
+        before_read: Duration::ZERO,
+    };
+
+    thread_local! {
+        // Per thread, so only a test that arms the seam sees its pauses.
+        static PAUSES: Cell<Pauses> = const { Cell::new(NO_PAUSES) };
+        static RESUMED: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+
+    /// Hold the spawning thread between exec and the release of the
+    /// parent's slave copies, then return the reader's delay before its
+    /// first poll. Each arming applies to one spawn on this thread.
+    pub(super) fn pause_after_spawn() -> Duration {
+        let pauses = PAUSES.replace(NO_PAUSES);
+        thread::sleep(pauses.after_spawn);
+        RESUMED.set(Some(Instant::now()));
+        pauses.before_read
+    }
+
+    // The kernel blocks the last slave close for about 0.6 s when output is
+    // unread, then discards it. Releasing the slave must stay well below that.
+    const RELEASE_BOUND: Duration = Duration::from_millis(450);
+
+    struct Run {
+        output: Vec<u8>,
+        status: ExitStatus,
+        release: Duration,
+    }
+
+    fn run_fast_exit(pauses: Pauses) -> Run {
+        let dir = tempfile::tempdir().unwrap();
+        PAUSES.set(pauses);
+        // Exec the writer directly: on macOS a /bin/sh parent keeps the
+        // slave referenced and hides the discarded-output close.
+        let session = spawn(
+            &Spec {
+                program: "/usr/bin/printf".into(),
+                args: ["hello"].map(Into::into).into(),
+                cwd: dir.path().to_owned(),
+                env: vec![],
+                env_remove: vec!["ENV".into()],
+            },
+            Size { rows: 24, cols: 80 },
+        )
+        .unwrap();
+        let release = RESUMED.take().unwrap().elapsed();
+        let group = session.pid as libc::pid_t;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut output = Vec::new();
+        let status = loop {
+            match session
+                .events()
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                Ok(Event::Output(bytes)) => output.extend(bytes),
+                Ok(Event::Exited(status)) => break status,
+                Err(error) => panic!("{error}; output so far {output:?}"),
+            }
+        };
+        drop(session);
+        assert_group_gone(group);
+        Run {
+            output,
+            status,
+            release,
+        }
+    }
+
+    // The child leads its own session and group, and the foreground guard
+    // stays in that group until it exits, so ESRCH for the group covers both.
+    fn assert_group_gone(group: libc::pid_t) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for target in [group, -group] {
+            while unsafe { libc::kill(target, 0) } == 0
+                || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+            {
+                assert!(Instant::now() < deadline, "process {target} survived");
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    fn assert_complete(run: &Run) {
+        assert_eq!(
+            String::from_utf8_lossy(&run.output),
+            "hello",
+            "release took {:?}",
+            run.release
+        );
+        assert_eq!(run.status, ExitStatus::Code(0));
+        assert!(
+            run.release < RELEASE_BOUND,
+            "release took {:?}",
+            run.release
+        );
+    }
+
+    #[test]
+    fn keeps_output_when_the_child_exits_before_spawn_returns() {
+        assert_complete(&run_fast_exit(Pauses {
+            after_spawn: Duration::from_millis(300),
+            before_read: Duration::ZERO,
+        }));
+    }
+
+    #[test]
+    fn keeps_output_when_the_reader_starts_after_the_child_exits() {
+        assert_complete(&run_fast_exit(Pauses {
+            after_spawn: Duration::ZERO,
+            before_read: Duration::from_millis(1500),
+        }));
+    }
 
     #[test]
     fn classifies_eio_as_eof() {
