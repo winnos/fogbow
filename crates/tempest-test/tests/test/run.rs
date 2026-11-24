@@ -1371,6 +1371,70 @@ fn karma_passes_the_config_and_grep_for_each_scope() {
 }
 
 #[test]
+fn karma_file_scope_attributes_duplicate_and_dynamic_titles_to_the_selected_file() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    let other = fixture.package.join("other.test.js");
+    fs::write(
+        &fixture.file,
+        "it('works', () => {}); it(`dynamic ${name}`, () => {});",
+    )
+    .unwrap();
+    fs::write(&other, "it('works', () => {});").unwrap();
+    fixture.records(&[
+        json!({ "event": "files", "paths": [&fixture.file, &other], "frameworks": ["jasmine"] }),
+        json!({ "event": "result", "names": ["works"], "status": "passed", "messages": [] }),
+        json!({ "event": "result", "names": ["dynamic title"], "status": "passed", "messages": [] }),
+    ]);
+    let events = until_completed(&fixture.start(Scope::File(fixture.file.clone())));
+    fixture.assert_karma_exited();
+    assert!(
+        matches!(events.as_slice(), [
+            TestEvent::Finished { file: first, test: first_test },
+            TestEvent::Finished { file: second, test: second_test },
+            TestEvent::FileFinished { file, failed: false, .. },
+            TestEvent::Completed { code: Some(0), report: Some(report), .. },
+        ] if first == &fixture.file && second == first && file == first
+            && first_test.names == ["works"] && second_test.names == ["dynamic title"]
+            && report.files.len() == 1 && report.files[0].tests.len() == 2),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn karma_file_scope_cannot_pass_after_discarding_every_result() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    let other = fixture.package.join("other.test.js");
+    fs::write(&other, "it('different', () => {});").unwrap();
+    fixture.records(&[
+        json!({ "event": "files", "paths": [&fixture.file, &other], "frameworks": ["jasmine"] }),
+        json!({ "event": "result", "names": ["different"], "status": "passed", "messages": [] }),
+    ]);
+    let events = until_completed(&fixture.start(Scope::File(fixture.file.clone())));
+    fixture.assert_karma_exited();
+    assert!(
+        matches!(
+            events.last(),
+            Some(TestEvent::Completed {
+                code: Some(1),
+                report: None,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn karma_requires_a_config_and_trust_before_spawning() {
     let fixture = Fixture::karma();
     assert!(matches!(

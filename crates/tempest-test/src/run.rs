@@ -269,6 +269,12 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         )?;
         spec.env
             .push((karma::CONFIG_ENV.into(), config.as_os_str().to_owned()));
+        if let Scope::File(file) = &scope {
+            spec.env
+                .push((karma::FILE_ENV.into(), file.as_os_str().to_owned()));
+        } else {
+            spec.env_remove.push(karma::FILE_ENV.into());
+        }
         if let Some(grep) = karma::grep(&scope) {
             spec.env.push((karma::GREP_ENV.into(), grep.into()));
         } else {
@@ -358,6 +364,14 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                     }
                 }
                 let files = if let Some(karma) = &mut karma {
+                    let discarded = karma.discarded_every_result();
+                    if discarded && code == Some(0) {
+                        code = Some(1);
+                        let _ = sender.send(TestEvent::Output {
+                            stderr: true,
+                            bytes: b"Karma produced results outside the selected scope\n".to_vec(),
+                        });
+                    }
                     let files = karma.take_files();
                     for file in &files {
                         let _ = sender.send(TestEvent::FileFinished {
@@ -366,7 +380,8 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                             message: file.message.clone(),
                         });
                     }
-                    (signal.is_none() && (code == Some(0) || !files.is_empty())).then_some(files)
+                    (!discarded && signal.is_none() && (code == Some(0) || !files.is_empty()))
+                        .then_some(files)
                 } else {
                     let files = read_report(&job.output, &job.invocation, runner.kind);
                     if let Some(TestEvent::FileFinished {
@@ -763,7 +778,11 @@ fn pump(
 ) -> Option<Pumped> {
     let mut splitter = StreamSplitter::new(marker);
     if let Some(results) = &karma {
-        splitter = splitter.with_karma(results.root, results.config);
+        let scoped_file = match results.scope {
+            Scope::File(file) => Some(file.as_path()),
+            _ => None,
+        };
+        splitter = splitter.with_karma(results.root, results.config, scoped_file);
     }
     let mut timed_out = false;
     let named = invocation.filter(|invocation| !invocation.names.is_empty());

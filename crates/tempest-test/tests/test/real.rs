@@ -1206,6 +1206,41 @@ fn karma_uses_the_mocha_dialect_from_the_evaluated_config() {
     );
 }
 
+#[test]
+fn karma_file_scope_runs_only_the_selected_explicit_spec_with_a_shared_title() {
+    with_fixture(
+        KARMA,
+        "karma_file_scope_runs_only_the_selected_explicit_spec_with_a_shared_title",
+        |fixture, _| {
+            let fixture =
+                copy_karma_package(fixture, &fixture.root, "src/clean.test.js", None, false);
+            let selected = fixture.clean();
+            let sibling = fixture.root.join("src/sibling.test.js");
+            fs::write(&selected, "it('works', () => expect(true).toBe(true));").unwrap();
+            fs::write(&sibling, "it('works', () => expect(false).toBe(true));").unwrap();
+            fs::write(
+                fixture.root.join("karma.conf.js"),
+                "module.exports = config => config.set({ frameworks: ['jasmine'], browsers: ['jsdom'], hostname: '127.0.0.1', files: ['src/clean.test.js', { pattern: 'src/sibling.test.js' }] });",
+            )
+            .unwrap();
+            let events = karma_run(
+                &fixture,
+                &fixture.root,
+                Scope::File(selected.clone()),
+                KarmaRun::Tests,
+            );
+            let report = report(&events, 0);
+            let [file] = report.files.as_slice() else {
+                panic!("Expected exactly the selected file: {report:?}");
+            };
+            assert_eq!(file.path, selected);
+            assert_eq!(file.tests.len(), 1);
+            assert_eq!(file.tests[0].names, ["works"]);
+            assert_eq!(file.tests[0].status, Status::Passed);
+        },
+    );
+}
+
 fn copy_karma_package(
     fixture: &Prepared,
     package: &Path,

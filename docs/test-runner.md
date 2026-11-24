@@ -71,8 +71,11 @@ adds the Tempest reporter. Tempest looks for `karma.conf.js` and
 An omitted `basePath` uses the user config's directory, and relative values
 resolve from the same directory. The wrapper uses the project's configured
 browsers. It passes `TEMPEST_KARMA_GREP` through the Jasmine and Mocha
-adapters. Each scope starts Karma once. File selections with dynamic names
-run without grep and filter the results by attributed path.
+adapters. Each scope starts Karma once. A file selection narrows explicitly
+listed `.test.*` and `.spec.*` files when the selected spec is listed that
+way. File selections with dynamic names run without grep and filter the
+results by attributed path. If Karma emits results and Tempest cannot match
+any to the selected scope, the run is incomplete and returns a nonzero code.
 
 Playwright uses one extra `playwright test --list` invocation per scoped
 run to obtain the evaluated test root from the reporter. The preflight
@@ -142,8 +145,10 @@ ahead of passed and skipped.
 
 Karma sends the served source paths and the full name chain of each finished
 spec. Tempest matches those chains to declarations in the served project
-files outside `node_modules`. Unmatched or ambiguous chains and browser
-errors are attributed to the user config file. Tempest builds its report
+files outside `node_modules`. A file selection prefers the selected file
+when it declares an ambiguous chain or uses dynamic titles for an unmatched
+chain. Other unmatched or ambiguous chains and browser errors are
+attributed to the user config file. Tempest builds its report
 from the attributed results and emits one `FileFinished` per file at exit.
 
 Cypress starts a separate Mocha run for each spec. The embedded reporter

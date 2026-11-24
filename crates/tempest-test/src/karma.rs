@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
 };
@@ -11,6 +11,7 @@ use crate::{
 
 pub(crate) const CONFIG_ENV: &str = "TEMPEST_KARMA_CONFIG";
 pub(crate) const GREP_ENV: &str = "TEMPEST_KARMA_GREP";
+pub(crate) const FILE_ENV: &str = "TEMPEST_KARMA_FILE";
 pub(crate) const COVERAGE_ENV: &str = "TEMPEST_KARMA_COVERAGE";
 pub(crate) const CONFIG_SOURCE: &str = include_str!("reporter/karma.conf.cjs");
 
@@ -90,14 +91,18 @@ impl Listing {
 pub(crate) struct Index {
     root: PathBuf,
     config: PathBuf,
-    files: HashMap<Vec<String>, Option<PathBuf>>,
+    scoped_file: Option<PathBuf>,
+    scoped_dynamic: bool,
+    files: HashMap<Vec<String>, BTreeSet<PathBuf>>,
 }
 
 impl Index {
-    pub(crate) fn new(root: PathBuf, config: PathBuf) -> Self {
+    pub(crate) fn new(root: PathBuf, config: PathBuf, scoped_file: Option<PathBuf>) -> Self {
         Self {
             root,
             config,
+            scoped_file,
+            scoped_dynamic: false,
             files: HashMap::new(),
         }
     }
@@ -110,6 +115,7 @@ impl Index {
             RunnerKind::Karma
         };
         self.files.clear();
+        self.scoped_dynamic = false;
         for path in paths {
             if !is_project_source(&self.root, &path) {
                 continue;
@@ -125,24 +131,24 @@ impl Index {
             };
             let mut listing = Listing::default();
             listing.collect(&list_tests_for(kind, &path, &source), &mut Vec::new());
+            self.scoped_dynamic |= listing.dynamic && self.scoped_file.as_ref() == Some(&path);
             for chain in listing.chains {
-                let file = self
-                    .files
-                    .entry(chain)
-                    .or_insert_with(|| Some(path.clone()));
-                if file.as_ref() != Some(&path) {
-                    *file = None;
-                }
+                self.files.entry(chain).or_default().insert(path.clone());
             }
         }
     }
 
     pub(crate) fn file_for(&self, names: &[String]) -> PathBuf {
-        self.files
-            .get(names)
-            .and_then(Option::as_ref)
-            .unwrap_or(&self.config)
-            .clone()
+        let candidate = match self.files.get(names) {
+            Some(files) if files.len() == 1 => files.first(),
+            Some(files) => self
+                .scoped_file
+                .as_ref()
+                .filter(|path| files.contains(*path)),
+            None if self.scoped_dynamic => self.scoped_file.as_ref(),
+            None => None,
+        };
+        candidate.unwrap_or(&self.config).clone()
     }
 }
 
@@ -157,8 +163,9 @@ fn is_project_source(root: &Path, path: &Path) -> bool {
 pub(crate) struct Results<'a> {
     pub(crate) root: &'a Path,
     pub(crate) config: &'a Path,
-    scope: &'a Scope,
+    pub(crate) scope: &'a Scope,
     files: BTreeMap<PathBuf, FileReport>,
+    saw_results: bool,
 }
 
 impl<'a> Results<'a> {
@@ -168,12 +175,17 @@ impl<'a> Results<'a> {
             config,
             scope,
             files: BTreeMap::new(),
+            saw_results: false,
         }
     }
 
     pub(crate) fn record(&mut self, event: &TestEvent) -> bool {
         match event {
-            TestEvent::Finished { file, test } if self.includes(file, Some(&test.names)) => {
+            TestEvent::Finished { file, test } => {
+                self.saw_results = true;
+                if !self.includes(file, Some(&test.names)) {
+                    return false;
+                }
                 let report = self.file(file);
                 report.failed |= test.status == Status::Failed;
                 report.tests.push(test.clone());
@@ -198,6 +210,12 @@ impl<'a> Results<'a> {
 
     pub(crate) fn take_files(&mut self) -> Vec<FileReport> {
         std::mem::take(&mut self.files).into_values().collect()
+    }
+
+    pub(crate) fn discarded_every_result(&self) -> bool {
+        self.saw_results
+            && !matches!(self.scope, Scope::All)
+            && self.files.values().all(|file| file.tests.is_empty())
     }
 
     fn file(&mut self, path: &Path) -> &mut FileReport {

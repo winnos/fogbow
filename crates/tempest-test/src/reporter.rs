@@ -60,8 +60,17 @@ impl StreamSplitter {
         }
     }
 
-    pub(crate) fn with_karma(mut self, root: &Path, config: &Path) -> Self {
-        self.karma = Some(karma::Index::new(root.to_owned(), config.to_owned()));
+    pub(crate) fn with_karma(
+        mut self,
+        root: &Path,
+        config: &Path,
+        scoped_file: Option<&Path>,
+    ) -> Self {
+        self.karma = Some(karma::Index::new(
+            root.to_owned(),
+            config.to_owned(),
+            scoped_file.map(Path::to_owned),
+        ));
         self
     }
 
