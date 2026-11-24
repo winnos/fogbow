@@ -4,6 +4,8 @@ use tempest_emmet::{EmmetError, Expansion, Options, Syntax, expand};
 mod css;
 #[path = "emmet/html.rs"]
 mod html;
+#[path = "emmet/invalid.rs"]
+mod invalid;
 #[path = "emmet/jsx.rs"]
 mod jsx;
 #[path = "emmet/limits.rs"]

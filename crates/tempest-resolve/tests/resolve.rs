@@ -6,6 +6,8 @@ use std::{
 use tempest_project::TrustStore;
 use tempest_resolve::{Resolution, ResolveError, ResolveRequest, resolve};
 
+#[path = "resolve/bundler_trust.rs"]
+mod bundler_trust;
 #[path = "resolve/probe.rs"]
 mod probe;
 #[path = "resolve/trust.rs"]
