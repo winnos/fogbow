@@ -3,6 +3,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
 };
+use tempest_text::{AppliedTransaction, Selection, SelectionSet};
 
 pub const INPUT_LIMIT: usize = 65_536;
 const WORK_LIMIT: usize = 65_536;
@@ -11,6 +12,8 @@ const DEPTH_LIMIT: usize = 16;
 #[cfg(test)]
 thread_local! {
     static EXPANSION_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RANGE_MAP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PAINT_INDEX_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,42 +32,61 @@ pub struct Snippet {
 pub struct SnippetSession {
     pub stops: Vec<Vec<Range<usize>>>,
     pub current: usize,
+    active_order: Vec<usize>,
+    paint_index: PaintIndex,
 }
 impl SnippetSession {
-    pub fn start(
-        stops: Vec<Vec<Range<usize>>>,
-        selections: &tempest_text::SelectionSet,
-    ) -> Option<Self> {
-        let session = Self { stops, current: 0 };
-        (session.stops.len() > 1 && session.mirror_complete(selections)).then_some(session)
+    pub fn start(stops: Vec<Vec<Range<usize>>>, selections: &SelectionSet) -> Option<Self> {
+        if stops.len() <= 1 {
+            return None;
+        }
+        let mut session = Self {
+            stops,
+            current: 0,
+            active_order: Vec::new(),
+            paint_index: PaintIndex::default(),
+        };
+        session.order_active_ranges();
+        if !session.mirror_complete(selections) {
+            return None;
+        }
+        session.paint_index = PaintIndex::new(&session.stops);
+        Some(session)
     }
 
-    pub fn mirror_complete(&self, selections: &tempest_text::SelectionSet) -> bool {
+    fn order_active_ranges(&mut self) {
+        let ranges = &self.stops[self.current];
+        self.active_order = (0..ranges.len()).collect();
+        self.active_order
+            .sort_by_key(|&index| (ranges[index].start, ranges[index].end));
+    }
+
+    pub fn mirror_complete(&self, selections: &SelectionSet) -> bool {
         let ranges = &self.stops[self.current];
         if ranges.len() != selections.selections.len() {
             return false;
         }
-        let mut ranges = ranges.iter().collect::<Vec<_>>();
-        ranges.sort_by_key(|range| (range.start, range.end));
-        ranges
+        self.active_order
             .iter()
             .zip(selections.in_document_order())
-            .all(|(range, (_, selection))| {
+            .all(|(&index, (_, selection))| {
+                let range = &ranges[index];
                 let selected = selection.range();
                 range.start <= selected.start && selected.end <= range.end
             })
     }
 
-    pub fn step(&mut self, backwards: bool) -> tempest_text::SelectionSet {
+    pub fn step(&mut self, backwards: bool) -> SelectionSet {
         self.current = if backwards {
             self.current.saturating_sub(1)
         } else {
             (self.current + 1).min(self.stops.len() - 1)
         };
-        let mut selections = tempest_text::SelectionSet {
+        self.order_active_ranges();
+        let mut selections = SelectionSet {
             selections: self.stops[self.current]
                 .iter()
-                .map(|range| tempest_text::Selection {
+                .map(|range| Selection {
                     anchor: range.start,
                     head: range.end,
                 })
@@ -78,85 +100,282 @@ impl SnippetSession {
         self.current + 1 == self.stops.len()
     }
 
-    /// Applied edits are sequential coordinates, including within one transaction.
-    pub fn edited(&mut self, records: &[tempest_text::AppliedTransaction]) -> bool {
-        for record in records {
-            let mut active_order: Vec<_> = self.stops[self.current].iter().enumerate().collect();
-            active_order.sort_by_key(|(_, range)| (range.start, range.end));
-            // A caret at a shared edge belongs to the mirror paired with it in
-            // document order. Subsequent edits still refer back to that caret.
-            let caret_owners: Vec<_> = active_order
-                .into_iter()
-                .zip(record.selections_before.in_document_order())
-                .filter_map(|((index, _), (_, selection))| {
-                    selection.is_empty().then_some((selection.head, index))
-                })
-                .collect();
-            let mut shift = 0isize;
+    fn edit_owner(&self, edit: &Range<usize>, selections: &SelectionSet) -> Option<usize> {
+        let active = &self.stops[self.current];
+        // Mirrors of one stop are disjoint. Only a shared edge can have two owners.
+        let after = self
+            .active_order
+            .partition_point(|&index| active[index].start <= edit.start);
+        let last = *self.active_order.get(after.checked_sub(1)?)?;
+        if edit.end > active[last].end {
+            return None;
+        }
+        if edit.is_empty()
+            && let Some(previous) = after.checked_sub(2).map(|index| self.active_order[index])
+            && active[previous].end == edit.start
+        {
+            // The caret's document order assigns an insertion at a shared edge.
+            let caret = Selection::caret(edit.start);
+            let (primary, secondary) = selections.selections.split_first().unwrap();
+            let before = secondary.partition_point(|selection| {
+                let range = selection.range();
+                (range.start, range.end) < (edit.start, edit.end)
+            });
+            let rank = if *primary == caret {
+                Some(before)
+            } else if secondary.get(before) == Some(&caret) {
+                let range = primary.range();
+                Some(before + usize::from((range.start, range.end) < (edit.start, edit.end)))
+            } else {
+                None
+            };
+            if let Some(&owner) = rank.and_then(|rank| self.active_order.get(rank))
+                && (owner == last || owner == previous)
+            {
+                return Some(owner);
+            }
+            return Some(previous.min(last));
+        }
+        Some(last)
+    }
+
+    pub fn edited(&mut self, records: &[AppliedTransaction]) -> bool {
+        for record in records.iter().filter(|record| !record.edits.is_empty()) {
+            // Applied edits are sequential. Recover shared pre-edit coordinates
+            // so each range can be tested and mapped once against the batch.
+            let mut delta = 0isize;
+            let mut edits = Vec::with_capacity(record.edits.len());
+            let mut owned = vec![None; self.active_order.len()];
             for edit in &record.edits {
-                let old = &edit.old_range;
-                let contains =
-                    |range: &Range<usize>| range.start <= old.start && old.end <= range.end;
-                let active = &self.stops[self.current];
-                let caret_owner = old
-                    .is_empty()
-                    .then(|| {
-                        let byte = old.start.checked_add_signed(-shift).unwrap();
-                        caret_owners
-                            .binary_search_by_key(&byte, |&(caret, _)| caret)
-                            .ok()
-                            .map(|index| caret_owners[index].1)
-                    })
-                    .flatten()
-                    .filter(|&index| contains(&active[index]));
-                let Some(owner) = caret_owner.or_else(|| active.iter().position(contains)) else {
+                let old = edit.old_range.start.checked_add_signed(-delta).unwrap()
+                    ..edit.old_range.end.checked_add_signed(-delta).unwrap();
+                let Some(owner) = self.edit_owner(&old, &record.selections_before) else {
                     return false;
                 };
-                let delta = edit.new_range.len() as isize - old.len() as isize;
-                shift += delta;
-                let current = self.current;
-                let last = self.stops.len() - 1;
-                let mut removed_before = 0;
-                let mut index = 0;
-                self.stops.retain_mut(|ranges| {
-                    let active = index == current;
-                    let final_stop = index == last;
-                    index += 1;
-                    let intersects = |range: &Range<usize>| {
-                        if old.is_empty() {
-                            range.start < old.start && old.start < range.end
-                        } else {
-                            old.start < range.end && range.start < old.end
-                                || (range.is_empty()
-                                    && old.start <= range.start
-                                    && range.start < old.end)
-                        }
-                    };
-                    if !active && !final_stop && ranges.iter().any(intersects) {
-                        removed_before += usize::from(index - 1 < current);
-                        return false;
-                    }
-                    let map = |byte: usize, right: bool| {
-                        if byte < old.start || (byte == old.start && !right) {
-                            byte
-                        } else if byte > old.end || (byte == old.end && right) {
-                            byte.checked_add_signed(delta).unwrap()
-                        } else {
-                            edit.new_range.start + if right { edit.new_range.len() } else { 0 }
-                        }
-                    };
-                    for (range_index, range) in ranges.iter_mut().enumerate() {
-                        let owns_edit = active && range_index == owner;
-                        let empty = Range::is_empty(range);
-                        range.start = map(range.start, !owns_edit);
-                        range.end = map(range.end, owns_edit || empty);
-                    }
-                    true
-                });
-                self.current -= removed_before;
+                let new = edit.new_range.clone();
+                delta = new.end as isize - old.end as isize;
+                let index = edits.len();
+                let first_last = owned[owner].get_or_insert((index, index));
+                first_last.1 = index;
+                edits.push(MappedEdit { old, new });
             }
+
+            let current = self.current;
+            let last = self.stops.len() - 1;
+            let mut removed_before = 0;
+            let mut stop = 0;
+            self.stops.retain_mut(|ranges| {
+                let index = stop;
+                stop += 1;
+                for (ordinal, range) in ranges.iter_mut().enumerate() {
+                    #[cfg(test)]
+                    RANGE_MAP_VISITS.with(|count| count.set(count.get() + 1));
+                    let owned = if index == current {
+                        owned[ordinal].map(|(first, last)| (&edits[first], &edits[last]))
+                    } else {
+                        if index != last && MappedEdit::intersects(&edits, range) {
+                            removed_before += usize::from(index < current);
+                            return false;
+                        }
+                        None
+                    };
+                    *range = MappedEdit::map_range(&edits, range, owned);
+                }
+                true
+            });
+            self.current -= removed_before;
+            self.order_active_ranges();
+            self.paint_index = PaintIndex::new(&self.stops);
         }
         true
+    }
+
+    pub(crate) fn paint_ranges(
+        &self,
+        bytes: Range<usize>,
+        preview: Option<&AppliedTransaction>,
+    ) -> VisibleSnippet {
+        // A composition preview has one provisional edit at the primary caret.
+        let projection = preview.and_then(|record| {
+            let [edit] = record.edits.as_slice() else {
+                return None;
+            };
+            let owner = self.edit_owner(&edit.old_range, &record.selections_before)?;
+            Some((
+                MappedEdit {
+                    old: edit.old_range.clone(),
+                    new: edit.new_range.clone(),
+                },
+                owner,
+            ))
+        });
+        let mut removed = HashSet::new();
+        let mut source = bytes.clone();
+        if let Some((edit, _)) = &projection {
+            source = edit.inverse(bytes.start, false)..edit.inverse(bytes.end, true);
+            self.paint_index.visit(&edit.old, |entry| {
+                if entry.stop != self.current
+                    && MappedEdit::intersects(std::slice::from_ref(edit), &entry.range)
+                {
+                    removed.insert(entry.stop);
+                }
+            });
+        }
+
+        let mut visible = VisibleSnippet::default();
+        self.paint_index.visit(&source, |entry| {
+            if removed.contains(&entry.stop) {
+                return;
+            }
+            let active = entry.stop == self.current;
+            let range = if let Some((edit, owner)) = &projection {
+                let owned = (active && entry.ordinal == *owner).then_some((edit, edit));
+                MappedEdit::map_range(std::slice::from_ref(edit), &entry.range, owned)
+            } else {
+                entry.range.clone()
+            };
+            if range.start < bytes.end
+                && (bytes.start < range.end || range.is_empty() && bytes.start == range.start)
+            {
+                if active {
+                    visible.active.push(range.clone());
+                }
+                visible.fills.push(range);
+            }
+        });
+        if projection.is_some() {
+            // Opposite affinities can reorder ranges sharing an endpoint.
+            visible.fills.sort_by_key(|range| (range.start, range.end));
+            visible.active.sort_by_key(|range| (range.start, range.end));
+        }
+        visible
+    }
+}
+
+struct MappedEdit {
+    // The spans use stable coordinates before and after the batch.
+    old: Range<usize>,
+    new: Range<usize>,
+}
+impl MappedEdit {
+    fn intersects(edits: &[Self], range: &Range<usize>) -> bool {
+        let first = edits.partition_point(|edit| edit.old.end <= range.start);
+        edits.get(first).is_some_and(|edit| {
+            edit.old.start < range.end || (range.is_empty() && edit.old.start == range.start)
+        })
+    }
+
+    fn map_point(edits: &[Self], byte: usize, right: bool) -> usize {
+        let before = edits
+            .partition_point(|edit| edit.old.start < byte || (right && edit.old.start == byte));
+        before.checked_sub(1).map_or(byte, |index| {
+            let edit = &edits[index];
+            edit.new.end + byte.saturating_sub(edit.old.end)
+        })
+    }
+
+    fn map_range(
+        edits: &[Self],
+        range: &Range<usize>,
+        owned: Option<(&Self, &Self)>,
+    ) -> Range<usize> {
+        let start = owned
+            .filter(|(first, _)| first.old.start == range.start)
+            .map_or_else(
+                || Self::map_point(edits, range.start, true),
+                |(first, _)| first.new.start,
+            );
+        let end = owned
+            .filter(|(_, last)| last.old.end == range.end)
+            .map_or_else(
+                || Self::map_point(edits, range.end, range.is_empty()),
+                |(_, last)| last.new.end,
+            );
+        start..end
+    }
+
+    fn inverse(&self, byte: usize, right: bool) -> usize {
+        if byte < self.new.start {
+            byte
+        } else if byte <= self.new.end {
+            if right { self.old.end } else { self.old.start }
+        } else {
+            self.old.end + (byte - self.new.end)
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct VisibleSnippet {
+    pub(crate) fills: Vec<Range<usize>>,
+    pub(crate) active: Vec<Range<usize>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PaintEntry {
+    range: Range<usize>,
+    stop: usize,
+    ordinal: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct PaintIndex {
+    entries: Vec<PaintEntry>,
+    max_end: Vec<usize>,
+}
+impl PaintIndex {
+    fn new(stops: &[Vec<Range<usize>>]) -> Self {
+        let mut entries: Vec<_> = stops[..stops.len() - 1]
+            .iter()
+            .enumerate()
+            .flat_map(|(stop, ranges)| {
+                ranges
+                    .iter()
+                    .cloned()
+                    .enumerate()
+                    .map(move |(ordinal, range)| PaintEntry {
+                        range,
+                        stop,
+                        ordinal,
+                    })
+            })
+            .collect();
+        entries.sort_by_key(|entry| (entry.range.start, entry.range.end));
+        let size = entries.len().next_power_of_two();
+        let mut max_end = vec![0; size * 2];
+        for (offset, entry) in entries.iter().enumerate() {
+            max_end[size + offset] = entry.range.end;
+        }
+        // A stop can span nested stops and many rows. Index the maximum end
+        // of each subtree so a long range does not hide the offscreen cutoff.
+        for node in (1..size).rev() {
+            max_end[node] = max_end[node * 2].max(max_end[node * 2 + 1]);
+        }
+        Self { entries, max_end }
+    }
+
+    fn visit(&self, bytes: &Range<usize>, mut visit: impl FnMut(&PaintEntry)) {
+        let last = self
+            .entries
+            .partition_point(|entry| entry.range.start <= bytes.end);
+        if last == 0 {
+            return;
+        }
+        let mut pending = vec![(1, 0, self.max_end.len() / 2)];
+        while let Some((node, first, end)) = pending.pop() {
+            #[cfg(test)]
+            PAINT_INDEX_VISITS.with(|count| count.set(count.get() + 1));
+            if first >= last || self.max_end[node] < bytes.start {
+                continue;
+            }
+            if end - first == 1 {
+                visit(&self.entries[first]);
+            } else {
+                let middle = (first + end) / 2;
+                pending.push((node * 2 + 1, middle, end));
+                pending.push((node * 2, first, middle));
+            }
+        }
     }
 }
 enum Node {
@@ -409,6 +628,78 @@ pub fn parse(input: &str) -> Snippet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempest_text::{Buffer, Change, Transaction};
+
+    fn many_caret_session(participants: usize) -> (Buffer, SelectionSet, SnippetSession) {
+        let text = Buffer::new(&"x y\n".repeat(participants));
+        let ranges = |start, end| {
+            (0..participants)
+                .map(|i| i * 4 + start..i * 4 + end)
+                .collect::<Vec<_>>()
+        };
+        let stops = vec![ranges(0, 1), ranges(2, 3), ranges(3, 3)];
+        let selections = SelectionSet {
+            selections: stops[0]
+                .iter()
+                .map(|range| Selection {
+                    anchor: range.start,
+                    head: range.end,
+                })
+                .collect(),
+        };
+        let session = SnippetSession::start(stops, &selections).unwrap();
+        (text, selections, session)
+    }
+
+    #[test]
+    fn editing_many_carets_maps_each_placeholder_range_once() {
+        for participants in [1000, 100, 10, 1] {
+            let (mut buffer, mut selections, mut session) = many_caret_session(participants);
+            let changes = selections
+                .selections
+                .iter()
+                .map(|selection| Change::new(selection.range(), "yy"))
+                .collect();
+            let after = SelectionSet {
+                selections: (0..participants)
+                    .map(|i| Selection::caret(i * 5 + 2))
+                    .collect(),
+            };
+            let record = Transaction::new(changes, selections.clone(), after)
+                .apply(&mut buffer, &mut selections)
+                .unwrap();
+            RANGE_MAP_VISITS.with(|count| count.set(0));
+            assert!(session.edited(&[record]));
+            let visits = RANGE_MAP_VISITS.with(|count| count.get());
+            eprintln!("carets={participants}, range visits={visits}");
+            assert_eq!(visits, 3 * participants);
+            assert!(session.mirror_complete(&selections));
+            assert_eq!(
+                session.stops[1][participants - 1],
+                (participants - 1) * 5 + 3..(participants - 1) * 5 + 4
+            );
+        }
+    }
+
+    #[test]
+    fn snippet_paint_skips_offscreen_ranges_and_maps_the_visible_preview() {
+        let (mut buffer, mut selections, session) = many_caret_session(1000);
+        let preview = Transaction::new(
+            vec![Change::new(0..1, "abc")],
+            selections.clone(),
+            SelectionSet::caret(3),
+        )
+        .apply(&mut buffer, &mut selections)
+        .unwrap();
+        PAINT_INDEX_VISITS.with(|count| count.set(0));
+        let visible = session.paint_ranges(2502..2506, Some(&preview));
+        assert_eq!(visible.fills, vec![2502..2503, 2504..2505]);
+        assert_eq!(visible.active, vec![2502..2503]);
+        let visits = PAINT_INDEX_VISITS.with(|count| count.get());
+        eprintln!("{visits} index nodes visited for two visible ranges");
+        assert!(visits < 100, "visited {visits} index nodes");
+    }
+
     #[test]
     fn large_mirrors_stop_before_expanding_past_the_output_limit() {
         let input = format!("${{1:{}}}$1$1", "x".repeat(30_000));
