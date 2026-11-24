@@ -210,15 +210,16 @@ impl Batch {
             changes.push(ProjectChange { path, kind });
         }
         if rescan {
-            publish(
-                IgnoreMatcher::new(root, false)
-                    .map_err(WatchError::from)
-                    .map(|next| {
-                        *matcher = next;
-                        ProjectEvent::Rescan
-                    }),
-            );
-        } else if !changes.is_empty() {
+            match IgnoreMatcher::new(root, false) {
+                Ok(next) => {
+                    *matcher = next;
+                    changes.retain(|change| !matcher.is_ignored(&change.path, false));
+                    publish(Ok(ProjectEvent::Rescan));
+                }
+                Err(error) => publish(Err(WatchError::from(error))),
+            }
+        }
+        if !changes.is_empty() {
             publish(Ok(ProjectEvent::Changes(changes)));
         }
     }

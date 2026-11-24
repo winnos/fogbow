@@ -59,11 +59,15 @@ initial run are collected for one follow-up batch after exit. The follow-up
 also records changes that arrive during its runs and schedules no further
 batch for those changes.
 
+When ignore rules change, the project watcher sends a rescan followed by any
+collected file changes that still pass the refreshed ignore rules.
+
 At the end of a run, the engine records the size, modification time and
 SHA-256 content hash of each triggering path and matching path changed during
 the run, when those fingerprints can be read. A later event with the same
 fingerprint is ignored by that rule. A changed fingerprint can trigger it
-again. [Watcher engine](../crates/tempest-watchers/src/engine.rs)
+again. A user save just before the tool exits can be captured in the exit
+fingerprint and suppressed. [Watcher engine](../crates/tempest-watchers/src/engine.rs)
 
 ## Output and rule state
 

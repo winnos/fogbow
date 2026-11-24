@@ -278,6 +278,30 @@ fn save_runs_the_tool_through_a_real_project_watcher() {
 }
 
 #[test]
+fn save_in_an_ignore_rescan_batch_still_runs_the_tool() {
+    let project = Project::new();
+    project.rule(r#""args":["$FileName$"],"#);
+    project.tool(r#"printf '%s\n' "$1""#);
+    let file = project.file("src/a.ts", "before");
+    let ignore = project.file(".gitignore", ".gitignore\n");
+    let watchers = Watchers::start(
+        &project.root,
+        &project.trust,
+        project.path_env().as_os_str(),
+    )
+    .unwrap();
+
+    fs::write(ignore, ".gitignore\n*.tmp\n").unwrap();
+    fs::write(&file, "after").unwrap();
+    assert!(matches!(
+        receive(&watchers),
+        WatcherEvent::RulesReloaded(Ok(1))
+    ));
+    assert_eq!(started(&watchers), Some(file));
+    assert_eq!(stdout(&watchers), "a.ts\n");
+}
+
+#[test]
 fn tool_that_rewrites_its_input_does_not_retrigger() {
     let project = Project::new();
     project.rule(r#""args":["$FilePath$"],"#);
