@@ -946,6 +946,22 @@ fn cypress_e2e_runs_file_and_exact_test_scopes() {
         assert_eq!(exact.files[0].tests.len(), 1);
         assert_eq!(exact.files[0].tests[0].names, pass);
         assert_eq!(exact.files[0].tests[0].status, Status::Passed);
+        let file_events: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                TestEvent::FileFinished { file, failed, .. } if file == &page => Some(*failed),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            (
+                exact.files[0].failed,
+                file_events.as_slice(),
+                tree.file(&page).unwrap().status,
+                tree.failed()
+            ),
+            (false, &[false][..], Status::Passed, Vec::new()),
+        );
         let finished: Vec<_> = events
             .iter()
             .filter_map(|event| match event {

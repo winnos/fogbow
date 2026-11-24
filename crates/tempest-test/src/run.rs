@@ -20,7 +20,7 @@ use tempest_process::{
 use tempest_project::TrustStore;
 
 use crate::{
-    Coverage, DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope,
+    Coverage, DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope, Status,
     StreamSplitter, TestEvent, TestReport,
     command::{Invocation, MochaCoverage, invocations, playwright_arguments},
     coverage::MAX_COVERAGE_BYTES,
@@ -328,14 +328,20 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             complete: true,
         });
         loop {
-            let Some((status, discovered_root)) = pump(
+            let Some(Pumped {
+                status,
+                playwright_root: discovered_root,
+                named_file,
+                saw_file_results,
+            }) = pump(
                 &running,
                 &sender,
                 &marker,
                 (!preflight).then_some(&job.invocation),
                 preflight_deadline.take(),
                 karma.as_mut(),
-            ) else {
+            )
+            else {
                 *state.lock().unwrap() = RunState::Finished;
                 aggregate = None;
                 coverage = None;
@@ -362,7 +368,35 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                     }
                     (signal.is_none() && (code == Some(0) || !files.is_empty())).then_some(files)
                 } else {
-                    read_report(&job.output, &job.invocation)
+                    let files = read_report(&job.output, &job.invocation);
+                    if let Some(TestEvent::FileFinished {
+                        file,
+                        failed,
+                        message,
+                    }) = named_file
+                    {
+                        let event = match &files {
+                            Some(files) => {
+                                files.iter().find(|entry| entry.path == file).map(|entry| {
+                                    TestEvent::FileFinished {
+                                        file,
+                                        failed: entry.failed,
+                                        message: entry.message.clone(),
+                                    }
+                                })
+                            }
+                            None if failed && !saw_file_results => Some(TestEvent::FileFinished {
+                                file,
+                                failed,
+                                message,
+                            }),
+                            None => None,
+                        };
+                        if let Some(event) = event {
+                            let _ = sender.send(event);
+                        }
+                    }
+                    files
                 };
                 match (&mut aggregate, files) {
                     (Some(report), Some(files)) => report.files.extend(files),
@@ -712,6 +746,13 @@ fn new_marker() -> io::Result<String> {
     Ok(marker)
 }
 
+struct Pumped {
+    status: ExitStatus,
+    playwright_root: Option<PathBuf>,
+    named_file: Option<TestEvent>,
+    saw_file_results: bool,
+}
+
 fn pump(
     running: &Running,
     sender: &Sender<TestEvent>,
@@ -719,12 +760,15 @@ fn pump(
     invocation: Option<&Invocation>,
     mut deadline: Option<Instant>,
     mut karma: Option<&mut karma::Results<'_>>,
-) -> Option<(ExitStatus, Option<PathBuf>)> {
+) -> Option<Pumped> {
     let mut splitter = StreamSplitter::new(marker);
     if let Some(results) = &karma {
         splitter = splitter.with_karma(results.root, results.config);
     }
     let mut timed_out = false;
+    let named = invocation.filter(|invocation| !invocation.names.is_empty());
+    let mut named_file = None;
+    let mut saw_file_results = false;
     loop {
         let events = running.events();
         let next = match deadline {
@@ -761,17 +805,32 @@ fn pump(
                 (_, Some(invocation)) => normalize_event(&mut event, invocation),
                 _ => matches!(event, TestEvent::Output { .. }),
             };
+            if let Some(invocation) = named {
+                match &event {
+                    TestEvent::Finished { file, .. } if invocation.includes_file(file) => {
+                        saw_file_results = true;
+                    }
+                    TestEvent::FileFinished { .. } if include => {
+                        // Use final results for the file state, including Playwright retries/projects.
+                        named_file = Some(event);
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
             if include && sender.send(event).is_err() {
                 return None;
             }
         }
         if let Some(status) = exit {
-            return Some((
+            return Some(Pumped {
                 status,
-                (!timed_out)
+                playwright_root: (!timed_out)
                     .then(|| splitter.take_playwright_root())
                     .flatten(),
-            ));
+                named_file,
+                saw_file_results,
+            });
         }
     }
 }
@@ -808,7 +867,14 @@ fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>
             normalize_locations(&file.path, test);
             invocation.includes(&file.path, &test.names)
         });
-        invocation.names.is_empty() || load_failed || !file.tests.is_empty()
+        if invocation.names.is_empty() || load_failed {
+            return true;
+        }
+        file.failed = file.tests.iter().any(|test| test.status == Status::Failed);
+        if !file.failed {
+            file.message = None;
+        }
+        !file.tests.is_empty()
     });
     Some(report.files)
 }
@@ -850,5 +916,45 @@ impl Invocation {
     fn includes(&self, file: &Path, names: &[String]) -> bool {
         self.includes_file(file)
             && (self.names.is_empty() || self.names.iter().any(|chain| chain == names))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_named_report_derives_file_failure_from_retained_tests() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("spec.js");
+        let output = temp.path().join("result.json");
+        fs::write(
+            &output,
+            json!({
+                "testResults": [{
+                    "name": file, "status": "failed",
+                    "assertionResults": [
+                        {"title": "passing", "status": "passed"},
+                        {"title": "failing", "status": "failed"}
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for (title, expected) in [("passing", false), ("failing", true)] {
+            let files = read_report(
+                &output,
+                &Invocation {
+                    file: Some(file.clone()),
+                    names: vec![vec![title.into()]],
+                },
+            )
+            .unwrap();
+            assert_eq!(files[0].tests.len(), 1);
+            assert_eq!(files[0].tests[0].names, [title]);
+            assert_eq!(files[0].failed, expected, "{title}: {files:?}");
+        }
     }
 }
