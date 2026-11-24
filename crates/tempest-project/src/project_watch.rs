@@ -17,6 +17,7 @@ use std::{
 };
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
+const MAX_LATENCY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChangeKind {
@@ -116,6 +117,7 @@ fn receive(
     let (started_at, startup_until) = startup;
     let mut batch = Batch::default();
     let mut deadline: Option<Instant> = None;
+    let mut batch_started: Option<Instant> = None;
     while !stopped.load(Ordering::Relaxed) {
         let now = Instant::now();
         let message = match deadline {
@@ -143,7 +145,9 @@ fn receive(
                     });
                 }
                 if batch.add(root, &matcher, event) {
-                    deadline = Some(Instant::now() + DEBOUNCE);
+                    let now = Instant::now();
+                    let started = *batch_started.get_or_insert(now);
+                    deadline = Some((now + DEBOUNCE).min(started + MAX_LATENCY));
                 }
             }
             Ok(Message::Event(_, Err(error))) => publish(Err(error)),
@@ -151,6 +155,7 @@ fn receive(
             Err(RecvTimeoutError::Timeout) => {
                 std::mem::take(&mut batch).flush(root, &mut matcher, &mut publish);
                 deadline = None;
+                batch_started = None;
             }
         }
     }
