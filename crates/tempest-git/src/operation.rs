@@ -143,8 +143,7 @@ pub fn available(id: OperationId, context: &OperationContext) -> Availability {
     let worktree_changed = || {
         entries.iter().any(|entry| match entry {
             Entry::Tracked { worktree, .. } => *worktree != Change::Unmodified,
-            Entry::Untracked { .. } => true,
-            Entry::Conflicted { .. } => false,
+            Entry::Untracked { .. } | Entry::Conflicted { .. } => true,
         })
     };
     let selection = context.selection.as_ref();

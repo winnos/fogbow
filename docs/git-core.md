@@ -19,7 +19,7 @@ Every Git spawn reloads the persisted project and worktree approvals. Git owners
 
 `diff(target, path)` returns `FileDiff` values with `Hunk`s from `tempest-diff`. Choose `WorktreeVsIndex` for unstaged edits, `IndexVsHead` for staged edits or `WorktreeVsHead` for their combined delta. The HEAD targets use the empty tree before the first commit. Untracked files appear in status and are omitted from diffs. The patch format uses full blob IDs and fixed prefixes and context formatting. Diff commands turn off external diff drivers and text conversion. [Diff API](../crates/tempest-git/src/diff.rs) · [Shared diff model](../crates/tempest-diff/src/lib.rs)
 
-`stage()` and `unstage()` accept literal, worktree-relative or absolute paths. Pass both `orig_path` and the new path when unstaging a rename.
+`stage()` and `unstage()` accept literal, worktree-relative or absolute paths. The Stage operation is available when the only worktree entries are conflicted files. Pass both `orig_path` and the new path when unstaging a rename.
 
 Pass a current `WorktreeVsIndex` diff to `stage_hunk`, or an `IndexVsHead` diff to `unstage_hunk`. Both use a zero-based hunk number and require a modified regular text file with unchanged mode. Use whole-file staging for additions, deletions, renames and binary or mode changes. The core compares the patch's base blob ID against the index before applying the hunk. On `GitError::StalePatch`, refresh the diff and let the caller select a hunk from the new result. Index comparison and patch application use separate Git commands, so an external writer can still race them. Git applies the patch to the index and keeps the working file intact. [Staging API](../crates/tempest-git/src/stage.rs)
 

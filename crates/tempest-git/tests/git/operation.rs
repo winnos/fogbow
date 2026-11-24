@@ -394,11 +394,7 @@ fn operation_stage_is_available_to_mark_a_conflict_resolved() {
     let repo = f.open(&f.root);
     let context = repo.operation_context(None).unwrap();
     assert!(
-        context
-            .status
-            .entries
-            .iter()
-            .all(|entry| matches!(entry, Entry::Conflicted { .. }))
+        matches!(context.status.entries.as_slice(), [Entry::Conflicted { path, .. }] if path == Path::new("file"))
     );
     let availability = available(OperationId::Stage, &context);
     assert_eq!(
