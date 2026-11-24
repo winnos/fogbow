@@ -1,0 +1,158 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "direct": {
+      "name": "direct",
+      "severity": "high",
+      "isDirect": true,
+      "via": [
+        {
+          "source": 101,
+          "name": "direct",
+          "dependency": "direct",
+          "title": "Example issue in direct",
+          "url": "https://example.invalid/advisories/101",
+          "severity": "high",
+          "range": "<2.0.0",
+          "cwe": [
+            "CWE-20"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": null
+          }
+        }
+      ],
+      "effects": [],
+      "range": "<2.0.0",
+      "nodes": [
+        "node_modules/direct"
+      ],
+      "fixAvailable": true
+    },
+    "left": {
+      "name": "left",
+      "severity": "high",
+      "isDirect": true,
+      "via": [
+        "nested"
+      ],
+      "effects": [],
+      "range": "<2.0.0",
+      "nodes": [
+        "node_modules/left"
+      ],
+      "fixAvailable": true
+    },
+    "right": {
+      "name": "right",
+      "severity": "high",
+      "isDirect": true,
+      "via": [
+        "middle"
+      ],
+      "effects": [],
+      "range": "<2.0.0",
+      "nodes": [
+        "node_modules/right"
+      ],
+      "fixAvailable": true
+    },
+    "middle": {
+      "name": "middle",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        "nested"
+      ],
+      "effects": [
+        "right"
+      ],
+      "range": "<2.0.0",
+      "nodes": [
+        "node_modules/middle"
+      ],
+      "fixAvailable": true
+    },
+    "nested": {
+      "name": "nested",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 102,
+          "name": "nested",
+          "dependency": "nested",
+          "title": "Example issue in nested",
+          "url": "https://example.invalid/advisories/102",
+          "severity": "high",
+          "range": "<2.0.0",
+          "cwe": [
+            "CWE-20"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": null
+          }
+        }
+      ],
+      "effects": [
+        "left",
+        "middle"
+      ],
+      "range": "<2.0.0",
+      "nodes": [
+        "node_modules/nested",
+        "node_modules/right/node_modules/nested"
+      ],
+      "fixAvailable": true
+    },
+    "orphan": {
+      "name": "orphan",
+      "severity": "high",
+      "isDirect": true,
+      "via": [
+        {
+          "source": 103,
+          "name": "orphan",
+          "dependency": "orphan",
+          "title": "Example issue in orphan",
+          "url": "https://example.invalid/advisories/103",
+          "severity": "high",
+          "range": "<2.0.0",
+          "cwe": [
+            "CWE-20"
+          ],
+          "cvss": {
+            "score": 7.5,
+            "vectorString": null
+          }
+        }
+      ],
+      "effects": [],
+      "range": "<2.0.0",
+      "nodes": [
+        "node_modules/orphan"
+      ],
+      "fixAvailable": true
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 6,
+      "critical": 0,
+      "total": 6
+    },
+    "dependencies": {
+      "prod": 5,
+      "dev": 0,
+      "optional": 0,
+      "peer": 0,
+      "peerOptional": 0,
+      "total": 5
+    }
+  }
+}

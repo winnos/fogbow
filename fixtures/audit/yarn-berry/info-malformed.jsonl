@@ -1,0 +1,2 @@
+{"value":"app@workspace:packages/app","children":{"Version":"0.1.0","Dependencies":[{"descriptor":"direct@npm:^1","locator":"direct@npm:1.0.0"},{"descriptor":"parent@npm:^1","locator":"parent@npm:1.0.0"},{"descriptor":"@scope/alias@npm:nested@^1","locator":"nested@npm:1.0.0"},{"descriptor":"healthy-parent@npm:^1","locator":"healthy-parent@npm:1.0.0"},{"descriptor":"optional-missing@npm:^1","locator":null}]}}
+{"value":"broken","children":

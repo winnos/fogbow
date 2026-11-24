@@ -12,7 +12,7 @@ errors = []
 for package in [
     'tempest-text', 'tempest-syntax', 'tempest-lsp', 'tempest-project', 'tempest-format',
     'tempest-process', 'tempest-diff', 'tempest-git', 'tempest-history', 'tempest-run',
-    'tempest-dap', 'tempest-test',
+    'tempest-dap', 'tempest-test', 'tempest-audit', 'tempest-http',
     'tempest-emmet', 'tempest-bookmarks', 'tempest-todo',
     'tempest-resolve', 'tempest-npm', 'tempest-watchers', 'tempest-frameworks', 'tempest-scaffold',
 ]:

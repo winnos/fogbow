@@ -2,6 +2,8 @@
 mod blame;
 #[path = "git/branch.rs"]
 mod branch;
+#[path = "git/cherry_pick.rs"]
+mod cherry_pick;
 #[path = "git/commit.rs"]
 mod commit;
 #[path = "git/conflict.rs"]
@@ -16,10 +18,22 @@ mod discover;
 mod history;
 #[path = "git/log.rs"]
 mod log;
+#[path = "git/merge.rs"]
+mod merge;
 #[path = "git/open.rs"]
 mod open;
 #[path = "git/operation.rs"]
 mod operation;
+#[path = "git/park.rs"]
+mod park;
+#[path = "git/rebase.rs"]
+mod rebase;
+#[path = "git/rebase_interactive.rs"]
+mod rebase_interactive;
+#[path = "git/rebase_plan.rs"]
+mod rebase_plan;
+#[path = "git/sequence.rs"]
+mod sequence;
 #[path = "git/stage_file.rs"]
 mod stage_file;
 #[path = "git/stage_hunk.rs"]

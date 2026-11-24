@@ -1,0 +1,69 @@
+{
+  "advisories": {
+    "301": {
+      "id": 301,
+      "module_name": "@scope/direct",
+      "title": "Example issue in @scope/direct",
+      "severity": "high",
+      "url": "https://example.invalid/advisories/301",
+      "vulnerable_versions": "<2.0.0",
+      "patched_versions": ">=2.0.0",
+      "findings": [
+        {
+          "version": "1.0.0",
+          "paths": [
+            ".>@scope/direct"
+          ],
+          "dev": false,
+          "optional": false,
+          "bundled": false
+        }
+      ]
+    },
+    "advisory-beta": {
+      "id": "advisory-beta",
+      "module_name": "nested",
+      "title": "Example issue in nested",
+      "severity": "high",
+      "url": "https://example.invalid/advisories/advisory-beta",
+      "vulnerable_versions": "<2.0.0",
+      "patched_versions": null,
+      "findings": [
+        {
+          "version": "1.0.0",
+          "paths": [
+            ".>parent>nested",
+            ".>parent>nested"
+          ],
+          "dev": false,
+          "optional": false,
+          "bundled": false
+        },
+        {
+          "version": "1.1.0",
+          "paths": [
+            ".>parent>nested",
+            ".>unknown>nested"
+          ],
+          "dev": false,
+          "optional": false,
+          "bundled": false
+        }
+      ]
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 2,
+      "critical": 0,
+      "total": 2
+    },
+    "dependencies": 4,
+    "devDependencies": 0,
+    "optionalDependencies": 0,
+    "totalDependencies": 4
+  }
+}

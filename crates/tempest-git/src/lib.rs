@@ -2,6 +2,7 @@
 
 mod blame;
 mod branch;
+mod cherry_pick;
 mod commit;
 mod conflict;
 mod diff;
@@ -10,8 +11,12 @@ mod graph;
 mod history;
 mod invoke;
 mod log;
+mod merge;
 mod operation;
+pub mod park;
+mod rebase;
 mod repo;
+mod sequence;
 mod stage;
 mod stash;
 mod status;
@@ -42,11 +47,15 @@ pub use discover::{Discovered, discover};
 pub use graph::{Edge, EdgeKind};
 pub use history::{PathChange, PathHistoryEntry, RangeHistory, RangeHistoryEntry};
 pub use log::{CommitSummary, GraphRow, LogCursor, LogPage, LogQuery, LogRefs};
+pub use merge::MergeMode;
 pub use operation::{
     Availability, OperationContext, OperationId, OperationInfo, OperationInput, OperationOutcome,
     OperationRequest, Selection, available, execute, operations,
 };
+pub use park::{ParkEntry, ParkFile, ParkFileStatus, ParkSelection, ParkStore, RestoreOutcome};
+pub use rebase::{PlanAction, PlanError, PlanStep, RebasePlan};
 pub use repo::Repository;
+pub use sequence::{Sequence, SequenceOutcome, StopReason, TodoLine};
 pub use stash::{ApplyOutcome, PopOutcome, Stash, StashDropError};
 pub use status::{Change, ConflictKind, Entry, Head, Status};
 use tempest_process::ProcessError;
@@ -59,6 +68,20 @@ pub enum GitError {
     UnsafeDirectory,
     OutsideProject,
     TimedOut,
+    Dirty,
+    IgnoredCheckout {
+        path: PathBuf,
+    },
+    Park(String),
+    NoSequence,
+    Locked {
+        path: PathBuf,
+    },
+    InvalidRebasePlan(Box<PlanError>),
+    SequenceInProgress,
+    UnresolvedConflicts {
+        paths: Vec<PathBuf>,
+    },
     Failed {
         code: Option<i32>,
         stderr: String,
@@ -83,6 +106,26 @@ impl fmt::Display for GitError {
             Self::GitNotFound => f.write_str("Git was not found on PATH"),
             Self::UnsafeDirectory => f.write_str("Git rejected the repository's ownership"),
             Self::OutsideProject => f.write_str("The repository does not contain the project"),
+            Self::Locked { path } => write!(f, "Git operation is locked: {}", path.display()),
+            Self::InvalidRebasePlan(error) => error.fmt(f),
+            Self::NoSequence => f.write_str("No Git sequence supports this action"),
+            Self::SequenceInProgress => f.write_str("A Git sequence is already in progress"),
+            Self::UnresolvedConflicts { paths } => {
+                write!(
+                    f,
+                    "Resolve the conflicts in {} path(s) before continuing",
+                    paths.len()
+                )
+            }
+            Self::Park(reason) => write!(f, "Parked changes: {reason}"),
+            Self::Dirty => f.write_str("The index or worktree has changes"),
+            Self::IgnoredCheckout { path } => {
+                write!(
+                    f,
+                    "Rebase would overwrite an ignored path: {}",
+                    path.display()
+                )
+            }
             Self::TimedOut => f.write_str("Git timed out"),
             Self::Failed { code, stderr } => write!(f, "Git failed ({code:?}): {stderr}"),
             Self::StalePatch => f.write_str("The index changed since the patch was created"),
@@ -108,6 +151,7 @@ impl std::error::Error for GitError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Process(error) => Some(error),
+            Self::InvalidRebasePlan(error) => Some(error.as_ref()),
             _ => None,
         }
     }
