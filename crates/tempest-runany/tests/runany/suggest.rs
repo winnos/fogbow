@@ -101,8 +101,9 @@ fn exact_beats_prefix_beats_fuzzy() {
     ];
     let items = suggest(&query(" ab ", &catalog, &configs, &history));
     assert_eq!(displays(&items), ["ab", "abZZ", "abzz", "_ab"]);
-    assert_eq!(items[0].matched.as_slice(), &[0..2]);
-    assert_eq!(items[1].matched.as_slice(), &[0..2]);
+    let matched_prefix = 0..2;
+    assert_eq!(items[0].matched, std::slice::from_ref(&matched_prefix));
+    assert_eq!(items[1].matched, std::slice::from_ref(&matched_prefix));
 
     let configs = [config("aB", catalog.root()), config("abz", catalog.root())];
     let items = suggest(&query("ab", &catalog, &configs, &[]));

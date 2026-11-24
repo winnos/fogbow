@@ -151,6 +151,14 @@ fn run_command(
     spawn(&spec).map_err(ExecuteError::Process)
 }
 
+fn require_trust(trust: &TrustStore, root: &Path) -> Result<(), ExecuteError> {
+    if TrustStore::load(trust.directory()).is_trusted(root) {
+        Ok(())
+    } else {
+        Err(ExecuteError::Untrusted)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -214,13 +222,5 @@ mod tests {
             panic!("shell spawned after trust was revoked");
         }
         assert!(matches!(result, Err(ExecuteError::Untrusted)));
-    }
-}
-
-fn require_trust(trust: &TrustStore, root: &Path) -> Result<(), ExecuteError> {
-    if TrustStore::load(trust.directory()).is_trusted(root) {
-        Ok(())
-    } else {
-        Err(ExecuteError::Untrusted)
     }
 }
