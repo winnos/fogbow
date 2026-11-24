@@ -63,6 +63,13 @@ pub(crate) fn open_link(url: &str, cx: &mut App) {
 }
 
 impl Foundation {
+    pub(crate) fn hide_caret_hover_for_completion(&mut self) {
+        if self.diagnostic_hover.caret_anchored() {
+            self.diagnostic_hover.hide();
+            self.stop_hover_documentation();
+        }
+    }
+
     pub(crate) fn show_problem_hover(
         &mut self,
         diagnostic: crate::state::diagnostics::Diagnostic,

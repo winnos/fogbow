@@ -58,3 +58,6 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/symbol-property.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | 698f9df1036fc63f51f2c9f06cb2426f91b5e6921e7dfcc424bc7cb0f87c87a7 | MIT OR Apache-2.0; approved 24-unit outline |
 | icons/symbol-variable.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | 5d26b7f440b525e09dd082bc68618ce58547a09cf187f96551345ec62c5011cb | MIT OR Apache-2.0; approved 24-unit outline |
 | icons/symbol-constant.svg | Drawn for this project; design/pr5/build_mock.py KIND_GLYPHS | 1 | 0a15a4ec15017c658d98a58b0ae55645389ddc505a01ad0fcdcf4491f621b0b9 | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-keyword.svg | Drawn for this project; design/pr6/build_mock.py NEW_GLYPHS | 1 | 9c93ad0475a65a7368900d708aaa6161bb3ab69c8c8d517ecbebba291c5299b9 | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-snippet.svg | Drawn for this project; design/pr6/build_mock.py NEW_GLYPHS | 1 | 52e643a66f4a9283da22d8f5ef07e57b6b2ce20124935568e53f6916ded6dbde | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/symbol-text.svg | Drawn for this project; design/pr6/build_mock.py NEW_GLYPHS | 1 | 3b68f45bf372fd6fdad8269bc550220cb8b89f4d724ecc6821db5b69efee7296 | MIT OR Apache-2.0; approved 24-unit outline |

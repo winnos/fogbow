@@ -1,4 +1,6 @@
 //! Completion work is observed here once per frame, using committed document text.
+use crate::state::{markdown, tooltip::Rect};
+use crate::theme_adapter::{ThemeAdapter, color, length};
 use crate::{
     foundation::Foundation,
     state::{
@@ -10,7 +12,9 @@ use crate::{
         requests::{Current, Ticket},
     },
 };
-use gpui::*;
+use gpui::{prelude::*, *};
+use gpui_component::scroll::{Scrollbar, ScrollbarMode};
+use std::{cell::Cell, rc::Rc};
 use std::{
     sync::{
         Arc,
@@ -22,6 +26,14 @@ use tempest_lsp::completion::Trigger;
 
 #[derive(Default)]
 pub(crate) struct Controller {
+    pub(crate) scroll: UniformListScrollHandle,
+    documentation_scroll: ScrollHandle,
+    documentation_key: Option<ItemIdentity>,
+    pub(crate) documentation: Option<markdown::Document>,
+    documentation_ready: Option<(ItemIdentity, markdown::Document)>,
+    documentation_task: Option<Task<()>>,
+    pub(crate) bounds: Rc<Cell<Rect>>,
+    pub(crate) documentation_bounds: Rc<Cell<Rect>>,
     seen: Option<Current>,
     delay: Option<u32>,
     epoch: Option<Instant>,
@@ -62,6 +74,12 @@ impl Controller {
         self.ranked = None;
         self.selected = None;
         self.resolved_view = None;
+        self.documentation_key = None;
+        self.documentation = None;
+        self.documentation_ready = None;
+        self.documentation_task = None;
+        self.bounds.set(Rect::default());
+        self.documentation_bounds.set(Rect::default());
     }
 }
 
@@ -141,6 +159,14 @@ impl Foundation {
         self.completion_ui.seen = current.clone();
         let Some(current) = current else { return };
         self.receive_completion_resolve(&current);
+        if self
+            .completion_ui
+            .answer
+            .as_ref()
+            .is_some_and(|(_, list)| list.is_some())
+        {
+            self.hide_caret_hover_for_completion();
+        }
         let doc = self.documents.active().unwrap();
         if !self.editor_focused()
             || !self.focus_handle.is_focused(window)
@@ -364,6 +390,7 @@ impl Foundation {
         }
         self.rank_completion(cx);
         self.sync_completion_resolve(&current, window, cx);
+        self.sync_completion_documentation(cx);
     }
 
     fn cancel_completion_resolve(&mut self) {
@@ -661,3 +688,443 @@ impl Foundation {
         }));
     }
 }
+
+pub(crate) fn kind_glyph(kind: u32) -> (&'static str, &'static str) {
+    match kind {
+        2 | 4 => ("symbol-method", "function"),
+        3 => ("symbol-function", "function"),
+        5 | 10 | 23 => ("symbol-property", "property"),
+        7 => ("symbol-class", "type"),
+        8 => ("symbol-interface", "type"),
+        13 => ("symbol-enum", "type"),
+        22 | 25 => ("symbol-type", "type"),
+        9 => ("symbol-module", "keyword"),
+        11 | 12 | 16 | 20 | 21 => ("symbol-constant", "constant"),
+        14 | 24 => ("symbol-keyword", "keyword"),
+        15 => ("symbol-snippet", "string"),
+        1 => ("symbol-text", "text.secondary"),
+        17 => ("file", "file.default"),
+        19 => ("folder", "folder"),
+        _ => ("symbol-variable", "variable"),
+    }
+}
+impl Foundation {
+    fn sync_completion_documentation(&mut self, cx: &mut Context<Self>) {
+        let key = self
+            .completion_ui
+            .resolved_view
+            .as_ref()
+            .map(|(key, _)| *key);
+        if key != self.completion_ui.documentation_key {
+            self.completion_ui.documentation_key = key;
+            self.completion_ui.documentation = None;
+            self.completion_ui.documentation_ready = None;
+            self.completion_ui.documentation_task = None;
+            self.completion_ui
+                .documentation_scroll
+                .set_offset(point(length(0.), length(0.)));
+            if let Some((key, answer)) = self.completion_ui.resolved_view.clone() {
+                let markup = answer.documentation.clone().into_iter().collect();
+                self.completion_ui.documentation_task = Some(cx.spawn(async move |this, cx| {
+                    let mut document = markdown::parse(markup).await;
+                    markdown::color_code_blocks(&mut document);
+                    let _ = this.update(cx, |this, cx| {
+                        this.completion_ui.documentation_ready = Some((key, document));
+                        cx.notify();
+                    });
+                }));
+            }
+        }
+        if let Some((key, document)) = self.completion_ui.documentation_ready.take()
+            && Some(key) == self.completion_ui.documentation_key
+        {
+            self.completion_ui.documentation = Some(document);
+            self.completion_ui.documentation_task = None;
+        }
+    }
+
+    pub(crate) fn render_caret_overlays(
+        &self,
+        signature: Option<crate::anchored::AnchoredLayer>,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let Some(list) = self
+            .documents
+            .active()
+            .and_then(|doc| doc.completion.showing.as_ref())
+        else {
+            return signature.map(IntoElement::into_any_element);
+        };
+        if list.view.is_empty() && (!list.manual || !list.payload.is_empty()) {
+            return signature.map(IntoElement::into_any_element);
+        }
+        let (mut anchor, area) = self.caret_anchor_rect(list.word_start, window, cx)?;
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let hang = s.metric.menu_inset
+            + s.metric.completion_kind_icon
+            + s.space.step_1_5
+            + a.theme.shadow.popover.ring.width;
+        anchor.x -= hang;
+        let count = list.view.len();
+        let rows = count.max(1).min(s.metric.completion_max_rows as usize);
+        // Only the widest candidate needs a width measurement; rows are shaped by the virtual list.
+        let widest = list
+            .view
+            .iter()
+            .map(|row| &list.payload[row.item as usize])
+            .max_by_key(|p| {
+                p.label.chars().count()
+                    + p.label_detail.as_ref().map_or(0, |v| v.chars().count())
+                    + p.detail
+                        .as_ref()
+                        .or(p.label_description.as_ref())
+                        .map_or(0, |v| v.chars().count())
+            });
+        let width = widest
+            .map_or(s.metric.completion_width_min, |p| {
+                let label = format!(
+                    "{}{}",
+                    p.label,
+                    p.label_detail.as_deref().unwrap_or_default()
+                );
+                let detail = p
+                    .detail
+                    .as_ref()
+                    .or(p.label_description.as_ref())
+                    .cloned()
+                    .unwrap_or_default();
+                let measure = |text: String| {
+                    f32::from(
+                        window
+                            .text_system()
+                            .shape_line(
+                                text.clone().into(),
+                                length(s.typography.code_sm.size),
+                                &[TextRun {
+                                    len: text.len(),
+                                    font: a.font(true, &s.typography.code_sm, false),
+                                    color: color(c.text_primary),
+                                    ..Default::default()
+                                }],
+                                None,
+                            )
+                            .width,
+                    )
+                };
+                hang + measure(label)
+                    + if detail.is_empty() {
+                        0.
+                    } else {
+                        s.metric.completion_detail_gap
+                            + measure(detail).min(s.metric.completion_width_max / 2.)
+                    }
+                    + s.metric.menu_inset
+                    + s.metric.scrollbar_width
+            })
+            .clamp(s.metric.completion_width_min, s.metric.completion_width_max);
+        let list_body = div()
+            .relative()
+            .h(length(rows as f32 * s.metric.completion_row_height))
+            .when(count > 0, |el| {
+                el.child(
+                    uniform_list(
+                        "completion-list",
+                        count,
+                        cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            let a = cx.global::<ThemeAdapter>();
+                            range.map(|row| this.completion_row(row, a, cx)).collect()
+                        }),
+                    )
+                    .size_full()
+                    .track_scroll(&self.completion_ui.scroll),
+                )
+            })
+            .when(count == 0, |el| {
+                el.child(
+                    div()
+                        .debug_selector(|| "completion-empty".into())
+                        .h(length(s.metric.completion_row_height))
+                        .pl(length(s.metric.completion_kind_icon + s.space.step_1_5))
+                        .text_size(length(s.typography.ui_md.size))
+                        .text_color(color(c.text_muted))
+                        .child("No suggestions"),
+                )
+            })
+            .when(count > rows, |el| {
+                el.child(
+                    Scrollbar::vertical(&self.completion_ui.scroll)
+                        .mode(ScrollbarMode::Always)
+                        .styles(|style| {
+                            style
+                                .track(|style| {
+                                    style
+                                        .width(length(s.metric.scrollbar_width))
+                                        .bg(crate::theme_adapter::no_fill())
+                                        .border_color(crate::theme_adapter::no_fill())
+                                })
+                                .thumb(|style| {
+                                    style
+                                        .width(length(
+                                            s.metric.scrollbar_width - s.metric.scrollbar_inset,
+                                        ))
+                                        .inset(length(s.metric.scrollbar_inset))
+                                        .radius(length(s.radius.full))
+                                        .bg(color(c.scrollbar_thumb))
+                                })
+                        }),
+                )
+            });
+        let panel = div()
+            .id("completion-popup")
+            .debug_selector(|| "completion-popup".into())
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .w(length(width))
+            .max_w_full()
+            .max_h_full()
+            .overflow_hidden()
+            .bg(color(c.surface_raised))
+            .border(length(a.theme.shadow.popover.ring.width))
+            .border_color(color(a.theme.shadow.popover.ring.color))
+            .rounded(length(s.radius.md))
+            .shadow(crate::theme_adapter::shadow(a.theme.shadow.popover))
+            .px(length(s.metric.menu_inset))
+            .py(length(s.metric.menu_inset))
+            .font_family(a.code_family())
+            .text_size(length(s.typography.code_sm.size))
+            .line_height(length(s.metric.completion_row_height))
+            .child(list_body);
+        let documentation = self.render_completion_documentation(a, cx);
+        Some(
+            crate::anchored::CaretOverlays {
+                signature,
+                completion: Some(crate::anchored::AnchoredLayer {
+                    anchor,
+                    area,
+                    prefer: crate::state::anchored::Side::Below,
+                    gap: s.metric.anchored_gap,
+                    margin: s.space.step_2,
+                    bounds: self.completion_ui.bounds.clone(),
+                    child: panel.into_any_element(),
+                }),
+                documentation,
+                documentation_bounds: self.completion_ui.documentation_bounds.clone(),
+                panel_gap: s.space.step_1,
+            }
+            .into_any_element(),
+        )
+    }
+    fn completion_row(&self, row: usize, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
+        let list = self
+            .documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .as_ref()
+            .unwrap();
+        let entry = &list.view[row];
+        let item = &list.payload[entry.item as usize];
+        let selected = row == list.selected;
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let (glyph, ink) = kind_glyph(item.kind);
+        let ink = match ink {
+            "text.secondary" => c.text_secondary,
+            "file.default" => c.file_default,
+            "folder" => c.folder,
+            syntax => a.theme.syntax.color_for(syntax),
+        };
+        let detail_ink = if selected {
+            c.text_secondary
+        } else {
+            c.text_muted
+        };
+        let matched = if item.filter_text == item.label {
+            entry.matched.as_slice()
+        } else {
+            &[]
+        };
+        use unicode_segmentation::UnicodeSegmentation;
+        let runs: Vec<TextRun> = item
+            .label
+            .grapheme_indices(true)
+            .map(|(start, text)| {
+                let matched = matched
+                    .iter()
+                    .any(|r| r.start <= start && start + text.len() <= r.end);
+                let ink = color(if matched {
+                    c.picker_match
+                } else {
+                    c.text_primary
+                });
+                let mut font = a.font(true, &s.typography.code_sm, false);
+                if matched {
+                    font.weight = FontWeight::SEMIBOLD;
+                }
+                TextRun {
+                    len: text.len(),
+                    font,
+                    color: ink,
+                    strikethrough: item.deprecated.then_some(StrikethroughStyle {
+                        thickness: length(s.metric.squiggle_thickness),
+                        color: Some(ink),
+                    }),
+                    ..Default::default()
+                }
+            })
+            .collect();
+        #[cfg(test)]
+        ROW_RUNS.with(|recorded| recorded.borrow_mut().push((row, runs.clone(), detail_ink)));
+        let label = StyledText::new(item.label.clone()).with_runs(runs);
+        #[cfg(test)]
+        ROW_LAYOUTS.with(|layouts| layouts.borrow_mut().push((row, label.layout().clone())));
+        div()
+            .id(("completion-row", row))
+            .debug_selector(move || format!("completion-row-{row}"))
+            .flex()
+            .items_center()
+            .h(length(s.metric.completion_row_height))
+            .w_full()
+            .pr(length(s.metric.scrollbar_width))
+            .when(selected, |el| el.bg(color(c.fill_selected)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(list) = this
+                        .documents
+                        .active
+                        .and_then(|id| this.documents.get_mut(id))
+                        .and_then(|d| d.completion.showing.as_mut())
+                    {
+                        list.selected = row;
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+            .child(
+                svg()
+                    .path(format!("icons/{glyph}.svg"))
+                    .size(length(s.metric.completion_kind_icon))
+                    .flex_shrink_0()
+                    .text_color(color(ink)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(length(0.))
+                    .flex()
+                    .items_center()
+                    .ml(length(s.space.step_1_5))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .debug_selector(move || format!("completion-label-{row}"))
+                            .min_w(length(0.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(color(detail_ink))
+                            .child(item.label_detail.clone().unwrap_or_default()),
+                    ),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("completion-detail-{row}"))
+                    .flex_shrink_0()
+                    .max_w(length(s.metric.completion_width_max / 2.))
+                    .min_w(length(0.))
+                    .ml(length(s.metric.completion_detail_gap))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_color(color(detail_ink))
+                    .child(
+                        item.detail
+                            .as_ref()
+                            .or(item.label_description.as_ref())
+                            .cloned()
+                            .unwrap_or_default(),
+                    ),
+            )
+            .into_any_element()
+    }
+    fn render_completion_documentation(
+        &self,
+        a: &ThemeAdapter,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let (identity, answer) = self.completion_ui.resolved_view.as_ref()?;
+        let list = self.documents.active()?.completion.showing.as_ref()?;
+        if identity.list != list.id || list.view.get(list.selected)?.item != identity.index {
+            return None;
+        }
+        let detail = answer.detail.as_deref().filter(|s| !s.is_empty());
+        let documentation = self
+            .completion_ui
+            .documentation
+            .as_ref()
+            .filter(|d| !d.blocks.is_empty());
+        if detail.is_none() && documentation.is_none() {
+            return None;
+        }
+        let s = &a.scales;
+        let mut panel = div()
+            .id("completion-documentation")
+            .debug_selector(|| "completion-documentation".into())
+            .w(length(s.metric.completion_doc_width))
+            .max_w_full()
+            .max_h(length(s.metric.hovercard_max_height))
+            .overflow_y_scroll()
+            .track_scroll(&self.completion_ui.documentation_scroll)
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .bg(color(a.theme.color.surface_raised))
+            .border(length(a.theme.shadow.popover.ring.width))
+            .border_color(color(a.theme.shadow.popover.ring.color))
+            .rounded(length(s.radius.md))
+            .shadow(crate::theme_adapter::shadow(a.theme.shadow.popover))
+            .px(length(s.space.step_3))
+            .py(length(s.space.step_2));
+        if let Some(detail) = detail {
+            panel = panel.child(
+                div()
+                    .debug_selector(|| "completion-resolved-detail".into())
+                    .font_family(a.code_family())
+                    .text_size(length(s.typography.code_sm.size))
+                    .line_height(length(s.typography.code_sm.line))
+                    .text_color(color(a.theme.color.text_primary))
+                    .child(detail.to_owned()),
+            );
+        }
+        if detail.is_some() && documentation.is_some() {
+            panel = panel.child(crate::hover::separator(a));
+        }
+        if let Some(documentation) = documentation {
+            let mut index = 0;
+            for block in &documentation.blocks {
+                panel = panel.child(self.signature_markdown_block(
+                    block,
+                    a,
+                    cx,
+                    &mut index,
+                    a.theme.color.text_primary,
+                    "completion",
+                ));
+            }
+        }
+        Some(panel.into_any_element())
+    }
+}
+#[cfg(test)]
+thread_local! { pub(crate) static ROW_RUNS: std::cell::RefCell<Vec<(usize,Vec<TextRun>,crate::state::theme::Color)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+
+#[cfg(test)]
+thread_local! { pub(crate) static ROW_LAYOUTS: std::cell::RefCell<Vec<(usize,TextLayout)>> = const { std::cell::RefCell::new(Vec::new()) }; }

@@ -1244,3 +1244,579 @@ fn several_carets_keep_the_popup_at_the_primary(cx: &mut TestAppContext) {
     assert_eq!(h.requests(), 1);
     h.shutdown();
 }
+
+impl Harness {
+    fn items(&self, items: serde_json::Value) {
+        std::fs::write(
+            self.fixture.log.with_extension("jsonl.answer"),
+            items.to_string(),
+        )
+        .unwrap();
+    }
+    fn popup_bounds(&mut self) -> gpui::Bounds<gpui::Pixels> {
+        self.frame();
+        self.v
+            .debug_bounds("completion-popup")
+            .expect("painted completion popup")
+    }
+    fn anchor(&mut self) -> (crate::state::tooltip::Rect, crate::state::tooltip::Rect) {
+        self.v.update(|window, app| {
+            self.owner.read_with(app, |v, cx| {
+                v.caret_anchor_rect(
+                    v.documents
+                        .active()
+                        .unwrap()
+                        .completion
+                        .showing
+                        .as_ref()
+                        .unwrap()
+                        .word_start,
+                    window,
+                    cx,
+                )
+                .unwrap()
+            })
+        })
+    }
+    fn signature(&mut self) {
+        self.owner.update(&mut self.v, |v, cx| {
+            let connection = v.lsp_status.connection.as_mut().unwrap();
+            std::sync::Arc::make_mut(&mut connection.capabilities).signature_help =
+                Some(tempest_lsp::capabilities::SignatureOptions {
+                    trigger: vec!['('],
+                    retrigger: vec![','],
+                });
+            let current = v.signature_current().unwrap();
+            let ticket = v.signature.slot.begin(&current);
+            let help = std::sync::Arc::new(tempest_lsp::signature::Help {
+                signatures: vec![tempest_lsp::signature::Signature {
+                    label: "f(value: string)".into(),
+                    documentation: None,
+                    parameters: vec![],
+                    active_parameter: None,
+                }],
+                active_signature: 0,
+                active_parameter: None,
+                raw: serde_json::Value::Null,
+            });
+            v.signature.seen = Some(current);
+            v.signature.showing = Some(crate::state::signature::Showing {
+                ticket,
+                label: crate::state::signature::label_layout(&help),
+                help,
+                parameter: Default::default(),
+                documentation: Default::default(),
+            });
+            cx.notify();
+        });
+        self.frame();
+    }
+    fn middle(cx: &mut TestAppContext, resolve: bool) -> Self {
+        let mut h = Self::with_resolve(cx, &"line\n".repeat(100), true, resolve);
+        h.caret(60);
+        h.open();
+        h
+    }
+    fn docs(&mut self, text: &str) {
+        self.owner.update(&mut self.v, |v, cx| {
+            let list = v
+                .documents
+                .active()
+                .unwrap()
+                .completion
+                .showing
+                .as_ref()
+                .unwrap();
+            let identity = completion::ItemIdentity {
+                list: list.id,
+                index: list.view[list.selected].item,
+            };
+            let answer = completion::ResolvedAnswer {
+                version: v.documents.active().unwrap().version,
+                identity,
+                text: None,
+                detail: Some("f(value: string): void".into()),
+                documentation: Some(tempest_lsp::hover::Markup {
+                    kind: tempest_lsp::hover::MarkupKind::Markdown,
+                    text: text.into(),
+                }),
+                edit_text: None,
+                edit_range: None,
+                additional: completion::Additional::Valid(vec![]),
+            };
+            v.documents
+                .active
+                .and_then(|id| v.documents.get_mut(id))
+                .unwrap()
+                .completion
+                .showing
+                .as_mut()
+                .unwrap()
+                .resolve
+                .insert(identity.index, completion::ResolveState::Resolved(answer));
+            cx.notify();
+        });
+        self.until(|v| v.completion_ui.documentation.is_some());
+        self.frame();
+    }
+}
+
+#[gpui::test]
+fn popup_sits_below_the_line_with_the_label_at_the_word_start(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "\n\nal", true, false);
+    h.caret(4);
+    h.open();
+    let b = h.popup_bounds();
+    let (anchor, _) = h.anchor();
+    let label = h.v.debug_bounds("completion-label-0").unwrap();
+    let a = ThemeAdapter::new(Appearance::Dark);
+    assert_eq!(
+        f32::from(b.top()),
+        anchor.y + anchor.height + a.scales.metric.anchored_gap
+    );
+    h.v.update(|window, _| {
+        assert_eq!(
+            label.left(),
+            window.pixel_snap(crate::theme_adapter::length(anchor.x))
+        )
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn completion_and_signature_help_show_together(cx: &mut TestAppContext) {
+    let mut h = Harness::middle(cx, false);
+    h.signature();
+    let b = h.popup_bounds();
+    let sig = h.v.debug_bounds("signature-help").unwrap();
+    let (anchor, _) = h.anchor();
+    assert!(f32::from(sig.bottom()) <= anchor.y);
+    assert!(f32::from(b.top()) >= anchor.y + anchor.height);
+    h.shutdown();
+}
+#[gpui::test]
+fn signature_below_on_the_first_visible_line_is_hidden_while_completion_overlaps_it(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.open();
+    h.signature();
+    assert!(h.v.debug_bounds("completion-popup").is_some());
+    assert!(h.v.debug_bounds("signature-help").is_none());
+    assert!(
+        h.owner
+            .read_with(&h.v, |v, _| v.signature.showing.is_some())
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn popup_flips_above_near_the_bottom_and_hides_signature_help(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, &"line\n".repeat(200), true, false);
+    h.caret(950);
+    h.open();
+    h.signature();
+    let b = h.popup_bounds();
+    let (anchor, _) = h.anchor();
+    assert!(f32::from(b.bottom()) <= anchor.y);
+    assert!(h.v.debug_bounds("signature-help").is_none());
+    h.shutdown();
+}
+#[gpui::test]
+fn a_short_editor_with_the_find_bar_open_never_overlaps_the_two(cx: &mut TestAppContext) {
+    use crate::theme_adapter::length;
+    let mut h = Harness::with_resolve(cx, &"line\n".repeat(100), true, false);
+    h.v.simulate_resize(gpui::size(length(800.), length(380.)));
+    h.v.update(|w, app| {
+        h.owner.update(app, |v, cx| {
+            v.open_find(w, cx);
+            v.focus_editor(w, cx);
+        })
+    });
+    h.caret(30);
+    h.open();
+    h.signature();
+    let b = h.popup_bounds();
+    if let Some(sig) = h.v.debug_bounds("signature-help") {
+        assert!(!b.intersects(&sig));
+    }
+    let (anchor, _) = h.anchor();
+    assert!(f32::from(b.bottom()) <= anchor.y || f32::from(b.top()) >= anchor.y + anchor.height);
+    h.shutdown();
+}
+#[gpui::test]
+fn signature_help_returns_when_completion_closes(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    h.open();
+    h.signature();
+    assert!(h.v.debug_bounds("signature-help").is_none());
+    h.owner.update(&mut h.v, |v, cx| {
+        v.close_completion();
+        cx.notify();
+    });
+    h.frame();
+    assert!(h.v.debug_bounds("completion-popup").is_none());
+    assert!(h.v.debug_bounds("signature-help").is_some());
+    h.shutdown();
+}
+#[gpui::test]
+fn the_documentation_panel_opening_hides_an_overlapping_signature_in_the_same_frame(
+    cx: &mut TestAppContext,
+) {
+    use crate::theme_adapter::length;
+    let query = "a".repeat(75);
+    let text = format!("{}{query}", "line\n".repeat(100));
+    let mut h = Harness::with_resolve(cx, &text, true, false);
+    h.v.simulate_resize(gpui::size(length(1800.), length(650.)));
+    h.answer(false, &[&format!("{query}b")]);
+    h.caret(text.len());
+    h.open();
+    h.signature();
+    assert!(
+        h.v.debug_bounds("signature-help").is_some(),
+        "signature must paint before the panel opens"
+    );
+    h.owner.update(&mut h.v, |v, cx| {
+        let list = v
+            .documents
+            .active()
+            .unwrap()
+            .completion
+            .showing
+            .as_ref()
+            .unwrap();
+        let identity = completion::ItemIdentity {
+            list: list.id,
+            index: list.view[list.selected].item,
+        };
+        let answer = completion::ResolvedAnswer {
+            version: v.documents.active().unwrap().version,
+            identity,
+            text: None,
+            detail: Some("resolved detail".into()),
+            documentation: None,
+            edit_text: None,
+            edit_range: None,
+            additional: completion::Additional::Valid(vec![]),
+        };
+        v.completion_ui.resolved_view = Some((identity, std::sync::Arc::new(answer.clone())));
+        v.documents
+            .active
+            .and_then(|id| v.documents.get_mut(id))
+            .unwrap()
+            .completion
+            .showing
+            .as_mut()
+            .unwrap()
+            .resolve
+            .insert(identity.index, completion::ResolveState::Resolved(answer));
+        cx.notify();
+    });
+    h.v.update(|w, app| w.simulate_next_frame(app));
+    assert!(h.v.debug_bounds("completion-documentation").is_some());
+    assert!(
+        h.v.debug_bounds("signature-help").is_none(),
+        "the first panel frame must hide the overlapping signature"
+    );
+    assert!(
+        h.owner
+            .read_with(&h.v, |v, _| v.signature.showing.is_some())
+    );
+    h.shutdown();
+}
+
+#[gpui::test]
+fn matched_graphemes_use_picker_match(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "al", true, false);
+    h.caret(2);
+    h.open();
+    crate::completion::ROW_RUNS.with(|r| r.borrow_mut().clear());
+    h.frame();
+    let a = ThemeAdapter::new(Appearance::Dark);
+    crate::completion::ROW_RUNS.with(|r| {
+        let r = r.borrow();
+        let (_, runs, _) = r.iter().find(|r| r.0 == 0).unwrap();
+        assert!(runs.iter().take(2).all(|r| r.color
+            == crate::theme_adapter::color(a.theme.color.picker_match)
+            && r.font.weight == gpui::FontWeight::SEMIBOLD));
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn the_selected_row_uses_text_secondary_for_its_details(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    h.items(
+        serde_json::json!([{"label":"alpha","labelDetails":{"detail":"()"},"detail":"string"}]),
+    );
+    h.open();
+    crate::completion::ROW_RUNS.with(|r| r.borrow_mut().clear());
+    h.frame();
+    crate::completion::ROW_RUNS.with(|r| {
+        assert!(r.borrow().iter().all(|(_, _, ink)| {
+            *ink == ThemeAdapter::new(Appearance::Dark)
+                .theme
+                .color
+                .text_secondary
+        }))
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn a_deprecated_row_is_struck_through(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    h.items(serde_json::json!([{"label":"alpha","deprecated":true},{"label":"beta","tags":[1]}]));
+    h.open();
+    crate::completion::ROW_RUNS.with(|r| r.borrow_mut().clear());
+    h.frame();
+    crate::completion::ROW_RUNS.with(|r| {
+        assert!(
+            r.borrow()
+                .iter()
+                .flat_map(|(_, runs, _)| runs)
+                .all(|r| r.strikethrough.is_some_and(|s| s.color == Some(r.color)))
+        )
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn a_long_label_ends_in_an_ellipsis(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    h.items(serde_json::json!([{"label":"very_long_label".repeat(30),"detail":"detail"}]));
+    h.open();
+    let b = h.popup_bounds();
+    let label = h.v.debug_bounds("completion-label-0").unwrap();
+    let detail = h.v.debug_bounds("completion-detail-0").unwrap();
+    assert_eq!(
+        f32::from(b.size.width),
+        ThemeAdapter::new(Appearance::Dark)
+            .scales
+            .metric
+            .completion_width_max
+    );
+    assert!(label.right() < detail.left());
+    assert!(label.size.width < b.size.width);
+    crate::completion::ROW_LAYOUTS.with(|layouts| {
+        assert!(
+            layouts
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(row, _)| *row == 0)
+                .unwrap()
+                .1
+                .text()
+                .ends_with('…')
+        )
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn the_detail_is_at_most_half_the_widest_list(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    h.items(serde_json::json!([{"label":"alpha","detail":"detail".repeat(100)}]));
+    h.open();
+    h.frame();
+    let detail = h.v.debug_bounds("completion-detail-0").unwrap();
+    assert!(
+        f32::from(detail.size.width)
+            <= ThemeAdapter::new(Appearance::Dark)
+                .scales
+                .metric
+                .completion_width_max
+                / 2.
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn only_visible_rows_are_laid_out(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    let items: Vec<_> = (0..20000)
+        .map(|i| serde_json::json!({"label":format!("item{i:05}")}))
+        .collect();
+    h.items(serde_json::json!(items));
+    h.open();
+    crate::completion::ROW_RUNS.with(|r| r.borrow_mut().clear());
+    h.frame();
+    crate::completion::ROW_RUNS.with(|r| {
+        let r = r.borrow();
+        assert!(!r.is_empty());
+        assert!(r.len() <= 24, "shaped {} rows", r.len());
+        assert!(r.iter().all(|r| r.0 < 11));
+    });
+    h.shutdown();
+}
+#[test]
+fn every_completion_kind_maps_to_its_glyph_and_ink() {
+    let expected = [
+        ("symbol-text", "text.secondary"),
+        ("symbol-method", "function"),
+        ("symbol-function", "function"),
+        ("symbol-method", "function"),
+        ("symbol-property", "property"),
+        ("symbol-variable", "variable"),
+        ("symbol-class", "type"),
+        ("symbol-interface", "type"),
+        ("symbol-module", "keyword"),
+        ("symbol-property", "property"),
+        ("symbol-constant", "constant"),
+        ("symbol-constant", "constant"),
+        ("symbol-enum", "type"),
+        ("symbol-keyword", "keyword"),
+        ("symbol-snippet", "string"),
+        ("symbol-constant", "constant"),
+        ("file", "file.default"),
+        ("symbol-variable", "variable"),
+        ("folder", "folder"),
+        ("symbol-constant", "constant"),
+        ("symbol-constant", "constant"),
+        ("symbol-type", "type"),
+        ("symbol-property", "property"),
+        ("symbol-keyword", "keyword"),
+        ("symbol-type", "type"),
+    ];
+    for (i, expected) in expected.into_iter().enumerate() {
+        assert_eq!(crate::completion::kind_glyph(i as u32 + 1), expected);
+    }
+    for unknown in [0, 26, u32::MAX] {
+        assert_eq!(
+            crate::completion::kind_glyph(unknown),
+            ("symbol-variable", "variable")
+        );
+    }
+}
+#[gpui::test]
+fn the_documentation_panel_shows_the_resolved_detail_and_markdown(cx: &mut TestAppContext) {
+    let mut h = Harness::middle(cx, false);
+    h.docs("**documentation**\n\n```ts\nconst value = 1;\n```\n\n[link](https://example.com)");
+    assert!(h.v.debug_bounds("completion-resolved-detail").is_some());
+    assert!(h.v.debug_bounds("completion-documentation").is_some());
+    h.owner.read_with(&h.v, |v, _| {
+        assert!(
+            v.completion_ui
+                .documentation
+                .as_ref()
+                .unwrap()
+                .blocks
+                .iter()
+                .any(|b| matches!(b, crate::state::markdown::Block::Code { .. }))
+        )
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn the_documentation_panel_stacks_under_the_list_without_room_beside_it(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    h.v.simulate_resize(gpui::size(
+        crate::theme_adapter::length(750.),
+        crate::theme_adapter::length(900.),
+    ));
+    h.open();
+    h.docs("documentation");
+    let list = h.popup_bounds();
+    let panel = h.v.debug_bounds("completion-documentation").unwrap();
+    assert!(panel.top() >= list.bottom());
+    assert_eq!(panel.left(), list.left());
+    h.shutdown();
+}
+#[gpui::test]
+fn documentation_is_parsed_off_the_ui_thread(cx: &mut TestAppContext) {
+    let source = "# completion parser thread identity\n\n*parsed*";
+    let (observed, parsed_on) = std::sync::mpsc::channel();
+    *crate::state::markdown::tests::PARSE_OBSERVER
+        .lock()
+        .unwrap() = Some((source.into(), observed));
+    let mut h = Harness::middle(cx, false);
+    h.docs(source);
+    *crate::state::markdown::tests::PARSE_OBSERVER
+        .lock()
+        .unwrap() = None;
+    assert_ne!(
+        parsed_on
+            .try_recv()
+            .expect("the completion documentation actually parsed"),
+        std::thread::current().id()
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn showing_completion_closes_the_caret_hover_card(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "alpha", true);
+    h.mode("hold");
+    h.owner.update(&mut h.v, |v, cx| {
+        assert!(v.trigger_completion(cx));
+        v.show_hover(cx);
+    });
+    std::fs::write(h.fixture.log.with_extension("jsonl.release"), "").unwrap();
+    h.ready();
+    assert!(
+        !h.owner
+            .read_with(&h.v, |v, _| v.diagnostic_hover.caret_anchored()
+                && v.diagnostic_hover.shown())
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn a_mouse_down_inside_the_popup_does_not_move_the_caret(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    h.open();
+    let before = h.owner.read_with(&h.v, |v, _| {
+        v.documents.active().unwrap().selections.clone()
+    });
+    let b = h.popup_bounds();
+    h.v.simulate_mouse_down(b.center(), gpui::MouseButton::Left, Default::default());
+    h.frame();
+    assert_eq!(
+        before,
+        h.owner.read_with(&h.v, |v, _| v
+            .documents
+            .active()
+            .unwrap()
+            .selections
+            .clone())
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn the_wheel_scrolls_the_list(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    h.items(serde_json::json!(
+        (0..100)
+            .map(|i| serde_json::json!({"label":format!("item{i:03}")}))
+            .collect::<Vec<_>>()
+    ));
+    h.open();
+    let b = h.popup_bounds();
+    h.v.simulate_event(gpui::ScrollWheelEvent {
+        source: Default::default(),
+        position: b.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(
+            crate::theme_adapter::length(0.),
+            crate::theme_adapter::length(-100.),
+        )),
+        modifiers: Default::default(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    h.frame();
+    assert!(
+        h.owner.read_with(&h.v, |v, _| v
+            .completion_ui
+            .scroll
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y)
+            < crate::theme_adapter::length(0.)
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn the_manual_empty_answer_shows_no_suggestions(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "", true, false);
+    h.answer(false, &[]);
+    h.owner
+        .update(&mut h.v, |v, cx| assert!(v.trigger_completion(cx)));
+    h.until(|v| v.documents.active().unwrap().completion.showing.is_some());
+    h.frame();
+    assert!(h.v.debug_bounds("completion-empty").is_some());
+    assert!(h.list().unwrap().view.is_empty());
+    h.shutdown();
+}

@@ -772,7 +772,7 @@ fn soft(text: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     fn parse(markup: &[Markup]) -> Document {
         futures::executor::block_on(super::parse(markup.to_vec()))
@@ -1134,8 +1134,9 @@ mod tests {
             text: source.into(),
         }])
     }
-    static PARSE_OBSERVER: std::sync::Mutex<Option<(String, mpsc::Sender<std::thread::ThreadId>)>> =
-        std::sync::Mutex::new(None);
+    pub(crate) static PARSE_OBSERVER: std::sync::Mutex<
+        Option<(String, mpsc::Sender<std::thread::ThreadId>)>,
+    > = std::sync::Mutex::new(None);
 
     pub(super) fn observe_parse(markup: &[Markup]) {
         let observer = PARSE_OBSERVER.lock().unwrap();

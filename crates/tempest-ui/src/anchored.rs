@@ -85,6 +85,29 @@ impl Element for AnchoredLayer {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        if self.measure(window, cx).is_none() {
+            return false;
+        }
+        self.prepaint_child(window, cx);
+        true
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        visible: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if *visible {
+            self.paint_child(window, cx);
+        }
+    }
+}
+impl AnchoredLayer {
+    fn measure(&mut self, window: &mut Window, cx: &mut App) -> Option<Side> {
         if place(
             self.anchor,
             [0., 0.],
@@ -96,7 +119,7 @@ impl Element for AnchoredLayer {
         .is_none()
         {
             self.bounds.set(Rect::default());
-            return false;
+            return None;
         }
         let height = room(self.anchor, self.area, Side::Above, self.gap, self.margin).max(room(
             self.anchor,
@@ -136,6 +159,11 @@ impl Element for AnchoredLayer {
             )),
         };
         self.bounds.set(bounds);
+        Some(side)
+    }
+    fn prepaint_child(&mut self, window: &mut Window, cx: &mut App) {
+        let bounds = self.bounds.get();
+        let (x, y) = (bounds.x, bounds.y);
         window.with_content_mask(
             Some(ContentMask {
                 bounds: Bounds::new(
@@ -148,19 +176,9 @@ impl Element for AnchoredLayer {
                     .prepaint_at(point(length(x), length(y)), window, cx);
             },
         );
-        true
     }
-    fn paint(
-        &mut self,
-        _: Option<&GlobalElementId>,
-        _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
-        _: &mut (),
-        visible: &mut bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        if *visible {
+    fn paint_child(&mut self, window: &mut Window, cx: &mut App) {
+        {
             let b = self.bounds.get();
             window.with_content_mask(
                 Some(ContentMask {
@@ -312,5 +330,202 @@ mod tests {
             measured.y + measured.height,
             f32::from(viewport.height) - 40. - a.scales.metric.anchored_gap
         );
+    }
+}
+
+/// All caret panels are measured together before any visibility decision.
+pub(crate) struct CaretOverlays {
+    pub signature: Option<AnchoredLayer>,
+    pub completion: Option<AnchoredLayer>,
+    pub documentation: Option<AnyElement>,
+    pub documentation_bounds: Rc<Cell<Rect>>,
+    pub panel_gap: f32,
+}
+impl IntoElement for CaretOverlays {
+    type Element = Self;
+    fn into_element(self) -> Self {
+        self
+    }
+}
+fn intersects(a: Rect, b: Rect) -> bool {
+    a.width > 0.
+        && a.height > 0.
+        && b.width > 0.
+        && b.height > 0.
+        && a.x < b.x + b.width
+        && b.x < a.x + a.width
+        && a.y < b.y + b.height
+        && b.y < a.y + a.height
+}
+impl Element for CaretOverlays {
+    type RequestLayoutState = ();
+    type PrepaintState = (bool, bool, bool);
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (
+            window.request_layout(
+                Style {
+                    position: Position::Absolute,
+                    ..Default::default()
+                },
+                [],
+                cx,
+            ),
+            (),
+        )
+    }
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.documentation_bounds.set(Rect::default());
+        let mut list_visible = false;
+        let mut doc_visible = false;
+        if let Some(list) = &mut self.completion
+            && let Some(side) = list.measure(window, cx)
+        {
+            list_visible = true;
+            if let Some(panel) = &mut self.documentation {
+                let b = list.bounds.get();
+                let area = list.area;
+                let available = (area.width - list.margin * 2.).max(0.);
+                let wanted = f32::from(
+                    panel
+                        .layout_as_root(
+                            size(
+                                AvailableSpace::Definite(length(available)),
+                                AvailableSpace::MinContent,
+                            ),
+                            window,
+                            cx,
+                        )
+                        .width,
+                )
+                .min(available);
+                let right = b.x + b.width + self.panel_gap;
+                let left = b.x - self.panel_gap - wanted;
+                let beside = if right + wanted <= area.x + area.width - list.margin {
+                    Some(right)
+                } else if left >= area.x + list.margin {
+                    Some(left)
+                } else {
+                    None
+                };
+                let height = if beside.is_some() {
+                    room(list.anchor, area, side, list.gap, list.margin)
+                } else {
+                    (room(list.anchor, area, side, list.gap, list.margin)
+                        - b.height
+                        - self.panel_gap)
+                        .max(0.)
+                };
+                if height > 0. {
+                    let measured = panel.layout_as_root(
+                        size(
+                            AvailableSpace::Definite(length(wanted)),
+                            AvailableSpace::Definite(length(height)),
+                        ),
+                        window,
+                        cx,
+                    );
+                    let h = f32::from(measured.height).min(height);
+                    let x = beside
+                        .unwrap_or(b.x)
+                        .min(area.x + area.width - list.margin - wanted)
+                        .max(area.x + list.margin);
+                    let y = match (side, beside.is_some()) {
+                        (Side::Below, true) => b.y,
+                        (Side::Above, true) => b.y + b.height - h,
+                        (Side::Below, false) => b.y + b.height + self.panel_gap,
+                        (Side::Above, false) => b.y - self.panel_gap - h,
+                    };
+                    self.documentation_bounds.set(Rect {
+                        x,
+                        y,
+                        width: wanted,
+                        height: h,
+                    });
+                    doc_visible = true;
+                }
+            }
+        }
+        let signature_visible = self.signature.as_mut().is_some_and(|signature| {
+            signature.measure(window, cx).is_some()
+                && !self.completion.as_ref().is_some_and(|list| {
+                    list_visible && intersects(signature.bounds.get(), list.bounds.get())
+                })
+                && !(doc_visible
+                    && intersects(signature.bounds.get(), self.documentation_bounds.get()))
+        });
+        if signature_visible {
+            self.signature.as_mut().unwrap().prepaint_child(window, cx);
+        }
+        if list_visible {
+            self.completion.as_mut().unwrap().prepaint_child(window, cx);
+        }
+        if doc_visible {
+            let b = self.documentation_bounds.get();
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: Bounds::new(
+                        point(length(b.x), length(b.y)),
+                        size(length(b.width), length(b.height)),
+                    ),
+                }),
+                |window| {
+                    self.documentation.as_mut().unwrap().prepaint_at(
+                        point(length(b.x), length(b.y)),
+                        window,
+                        cx,
+                    );
+                },
+            );
+        }
+        (signature_visible, list_visible, doc_visible)
+    }
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        visible: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if visible.0 {
+            self.signature.as_mut().unwrap().paint_child(window, cx);
+        }
+        if visible.1 {
+            self.completion.as_mut().unwrap().paint_child(window, cx);
+        }
+        if visible.2 {
+            let b = self.documentation_bounds.get();
+            window.with_content_mask(
+                Some(ContentMask {
+                    bounds: Bounds::new(
+                        point(length(b.x), length(b.y)),
+                        size(length(b.width), length(b.height)),
+                    ),
+                }),
+                |window| self.documentation.as_mut().unwrap().paint(window, cx),
+            );
+        }
     }
 }

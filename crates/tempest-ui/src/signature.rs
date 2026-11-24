@@ -229,7 +229,7 @@ impl Foundation {
         a: &ThemeAdapter,
         window: &Window,
         cx: &Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<crate::anchored::AnchoredLayer> {
         let showing = self.signature.showing.as_ref()?;
         let (_, selection) = self.visible_snapshot()?;
         let byte = selection.selections[0].head;
@@ -330,6 +330,7 @@ impl Foundation {
                 cx,
                 &mut index,
                 a.theme.color.text_primary,
+                "signature",
             ));
         }
         panel = panel.child(parameter);
@@ -344,44 +345,54 @@ impl Foundation {
                 cx,
                 &mut index,
                 a.theme.color.text_secondary,
+                "signature",
             ));
         }
         panel = panel.child(documentation);
         if showing.parameter.truncated || showing.documentation.truncated {
             panel = panel.child(div().text_color(color(a.theme.color.text_muted)).child("…"));
         }
-        let panel = div().relative().max_w_full().child(panel).child(
-            Scrollbar::vertical(&self.signature_scroll)
-                .mode(ScrollbarMode::Always)
-                .styles(|style| {
-                    style
-                        .track(|style| {
-                            style
-                                .width(length(s.metric.scrollbar_width))
-                                .bg(crate::theme_adapter::no_fill())
-                                .border_color(crate::theme_adapter::no_fill())
-                        })
-                        .thumb(|style| {
-                            style
-                                .width(length(s.metric.scrollbar_width - s.metric.scrollbar_inset))
-                                .inset(length(s.metric.scrollbar_inset))
-                                .radius(length(s.radius.full))
-                                .bg(color(a.theme.color.scrollbar_thumb))
-                        })
-                }),
-        );
-        Some(
-            crate::anchored::AnchoredLayer {
-                anchor,
-                area,
-                prefer: crate::state::anchored::Side::Above,
-                gap: s.metric.anchored_gap,
-                margin: s.space.step_2,
-                bounds: Rc::new(Cell::new(Default::default())),
-                child: panel.into_any_element(),
-            }
-            .into_any_element(),
-        )
+        let panel = div()
+            .relative()
+            .max_w_full()
+            .when(
+                self.documents
+                    .active()
+                    .is_some_and(|doc| doc.completion.showing.is_some()),
+                |el| el.w(length(s.metric.signature_max_width)),
+            )
+            .child(panel)
+            .child(
+                Scrollbar::vertical(&self.signature_scroll)
+                    .mode(ScrollbarMode::Always)
+                    .styles(|style| {
+                        style
+                            .track(|style| {
+                                style
+                                    .width(length(s.metric.scrollbar_width))
+                                    .bg(crate::theme_adapter::no_fill())
+                                    .border_color(crate::theme_adapter::no_fill())
+                            })
+                            .thumb(|style| {
+                                style
+                                    .width(length(
+                                        s.metric.scrollbar_width - s.metric.scrollbar_inset,
+                                    ))
+                                    .inset(length(s.metric.scrollbar_inset))
+                                    .radius(length(s.radius.full))
+                                    .bg(color(a.theme.color.scrollbar_thumb))
+                            })
+                    }),
+            );
+        Some(crate::anchored::AnchoredLayer {
+            anchor,
+            area,
+            prefer: crate::state::anchored::Side::Above,
+            gap: s.metric.anchored_gap,
+            margin: s.space.step_2,
+            bounds: Rc::new(Cell::new(Default::default())),
+            child: panel.into_any_element(),
+        })
     }
 }
 
@@ -389,13 +400,14 @@ impl Foundation {
 thread_local! { pub(crate) static LABEL_RUNS: std::cell::RefCell<Vec<TextRun>> = const { std::cell::RefCell::new(Vec::new()) }; }
 
 impl Foundation {
-    fn signature_markdown_block(
+    pub(crate) fn signature_markdown_block(
         &self,
         block: &Block,
         a: &ThemeAdapter,
         cx: &Context<Self>,
         index: &mut usize,
         ink: crate::state::theme::Color,
+        prefix: &'static str,
     ) -> AnyElement {
         let s = &a.scales;
         let c = &a.theme.color;
@@ -405,7 +417,7 @@ impl Foundation {
                 &s.typography.ui_sm,
                 &s.typography.ui_sm_strong,
                 ink,
-                "signature-link",
+                &format!("{prefix}-link"),
                 a,
             ),
             Block::Heading(level, inlines) => div()
@@ -424,7 +436,7 @@ impl Foundation {
                     } else {
                         c.text_secondary
                     },
-                    "signature-link",
+                    &format!("{prefix}-link"),
                     a,
                 ))
                 .into_any_element(),
@@ -432,8 +444,8 @@ impl Foundation {
                 let id = *index;
                 *index += 1;
                 let mut code = div()
-                    .id(("signature-code", id))
-                    .debug_selector(move || format!("signature-code-{id}"))
+                    .id((SharedString::from(format!("{prefix}-code")), id))
+                    .debug_selector(move || format!("{prefix}-code-{id}"))
                     .bg(color(c.hover_code_background))
                     .rounded(length(s.radius.sm))
                     .py(length(s.space.step_1_5))
@@ -489,7 +501,8 @@ impl Foundation {
                 for (i, blocks) in items.iter().enumerate() {
                     let mut item = div().flex().flex_col().min_w(length(0.)).flex_1();
                     for block in blocks {
-                        item = item.child(self.signature_markdown_block(block, a, cx, index, ink));
+                        item = item
+                            .child(self.signature_markdown_block(block, a, cx, index, ink, prefix));
                     }
                     list = list.child(
                         div()
@@ -524,6 +537,7 @@ impl Foundation {
                         cx,
                         index,
                         c.text_secondary,
+                        prefix,
                     ));
                 }
                 quote.into_any_element()

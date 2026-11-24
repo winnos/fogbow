@@ -1149,6 +1149,8 @@ impl Render for Foundation {
         let context = self.action_context();
         self.tooltips.begin_frame();
         let signature_panel = self.render_signature(a, window, cx);
+        let has_signature = signature_panel.is_some();
+        let caret_panels = self.render_caret_overlays(signature_panel, a, window, cx);
         let hover_panel = self.render_diagnostic_hover(a, window, cx);
         let language_paint = crate::measurement::LanguagePaint {
             current: self
@@ -1161,7 +1163,7 @@ impl Render for Foundation {
                     version: doc.version,
                     anchor: crate::state::requests::Anchor::None,
                 }),
-            signature: signature_panel.is_some(),
+            signature: has_signature,
             usages: self
                 .documents
                 .active()
@@ -1708,7 +1710,7 @@ impl Render for Foundation {
             .when(self.line_input.is_some() && self.popup.is_none(), |el| {
                 el.child(self.line_input_element(cx))
             })
-            .children(signature_panel)
+            .children(caret_panels)
             .children(hover_panel)
             .children(self.render_popup(a, window, cx))
             .children(self.render_menu(a, cx))
