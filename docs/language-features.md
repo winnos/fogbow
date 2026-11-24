@@ -14,6 +14,7 @@ tooltips show the effective bindings.
 |---|---|---|
 | `ShowHover` | F1 | Show documentation and diagnostics at the caret |
 | `SignatureHelp` | ⇧⌘Space | Show the signature of the current call |
+| `TriggerCompletion` | ⌃Space | Request suggestions at the caret |
 | `GoToDefinition` | F12 or ⌘-click | Jump to the first definition |
 | `GoToTypeDefinition` | ⇧⌘F12 | Jump to the symbol's type declaration |
 | `GoToImplementation` | ⌘F12 | Jump to an implementation |
@@ -65,9 +66,92 @@ Scrollbar marks locate errors, warnings and information, with no hint marks,
 click action or tooltip. Deprecated text is struck through while retaining
 its diagnostic underline.
 
+## Completion
+
+Completion works in JavaScript, TypeScript, JSX and TSX. By default,
+`editor.completion.auto` is `true`: typing an identifier requests suggestions
+after `editor.completion.delay` milliseconds of idle typing (default 50,
+integer range 0–1000). Server trigger characters, such as `.`, request
+immediately. Setting automatic completion to `false` still allows
+`TriggerCompletion` (⌃Space or the Command Palette). Changing the delay
+cancels an armed request; disabling automatic completion closes an automatic list.
+
+Typing narrows the list while the caret stays in the word. Moving outside it,
+typing punctuation other than a trigger, or deleting a previously nonempty
+query closes it. The query is at most 256 bytes. Suggestions show their kind,
+matching characters, details and any deprecation strike. The selected item's
+resolved documentation appears beside the list when available. A manual empty
+answer shows `No suggestions`; an automatic empty answer stays hidden.
+
+With suggestions showing, ↑ and ↓ wrap through rows; Page Up and Page Down
+move by up to 10 rows and stop at the ends. Enter or Tab accepts; a left click
+on a row also accepts. Rebinding `InsertNewline` or `Indent` moves their accept
+behaviour to the new binding. Escape closes completion while keeping signature
+help, the find bar, other carets and a snippet session. Later Escape presses
+follow the existing editor order. Typing continues in the editor; the popup
+does not take focus. The `No suggestions` row accepts nothing and leaves
+editor keys available.
+
+Only committed input triggers or filters completion. While IME text is marked,
+an open list keeps its rows, selection and position; no completion request,
+re-filter or resolve runs, and input-method keys remain with the input method.
+A commit through `unmark_text` (including a click or editor action that commits
+the composition) never opens the list. An ordinary committed text insertion
+can trigger it. Clicking a row during composition commits the text, closes
+the list and accepts nothing.
+
+Accepting a function can insert a call snippet with argument placeholders.
+The first placeholder is selected: typing replaces it, Tab visits the next
+stop and Shift-Tab the previous one. Repeated placeholders are selected
+together, so typing updates every mirror. The final stop ends the session.
+Escape, Undo, Redo, leaving the document, editing outside the stops or breaking
+the complete mirror selection also ends it; redo does not restart it.
+With completion open, Tab accepts a suggestion before stepping a snippet.
+The existing `editor.autoClosingBrackets` setting controls tracking of empty
+inserted pairs for typing over the closer. At a JSX or TSX tag name immediately
+after `<` or `</`, a server call snippet beginning with the item's label and
+`(` inserts the plain label, with any valid import, and starts no snippet.
+The pinned server may give no call snippet for an already imported alias.
+
+Snippet syntax supports numbered stops, nested defaults, repeated indices,
+first-choice defaults and variable defaults. It has no transformations,
+choice menu, user snippet sets or nested sessions. Input and expanded output
+are bounded at 65,536 bytes, nesting at 16 levels, and expansion work at
+65,536 steps. Invalid or over-budget snippets insert their original text
+literally without stops. If any stop would need more than 1,000 selections,
+the text is inserted at all participating carets without starting a session.
+
+An unimported symbol can add its import in the same undo step as its insertion.
+Resolve is asynchronous; accepting waits at most 300 ms, and another key or
+command flushes the pending accept first. If resolve fails, times out, becomes
+stale or is interrupted, the known insertion applies without an import and is
+never rewritten later. Additional edits are kept as one set: invalid ranges,
+overlaps, touching a main replacement, more than 64 edits or more than 65,536
+bytes of added text reject the whole set while keeping the main insertion.
+Edits before the completion word invalidate the original resolve context and
+cause a fresh request; a fast accept may therefore insert only the known text.
+
+With several carets, the popup anchors at the primary. An empty secondary
+caret receives the same replacement only when its relative replacement range
+is in bounds, has grapheme boundaries, contains exactly the primary's replaced
+text and does not overlap an earlier participant. Other secondary carets and
+nonempty selections are skipped and keep their text and selection, shifted
+by the transaction. Imports apply once. Snippet stops span all participating
+carets, subject to the selection limit above.
+
+Each answer retains at most 20,000 items and 8 MiB of item text in server order.
+Labels, filter text and label details are cut to 512 bytes on character
+boundaries; details to 4,096 bytes and documentation to 16,384 bytes.
+Items with insertion or main-edit text over 65,536 bytes are dropped.
+Without a ready server or completion capability, completion sends no request.
+A stopped server clears its list; a restart must become ready again.
+Read-only and large-file buffers disable both automatic and manual completion.
+Editing remains available when the server is absent or slow.
+
 ## Settings
 
-All three settings default to `true`; see [settings.json](settings.md#settings).
+The following three settings default to `true`; completion settings are
+described above. See [settings.json](settings.md#settings).
 
 | Key | Effect when false |
 |---|---|
