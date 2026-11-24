@@ -6519,12 +6519,24 @@ dependencies = [
 name = "tempest-bookmarks"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempest-git",
+ "tempest-process",
  "tempest-project",
  "tempest-text",
  "tempfile",
+]
+
+[[package]]
+name = "tempest-cssmodules"
+version = "0.1.0"
+dependencies = [
+ "tempest-syntax",
+ "tempfile",
+ "tree-sitter",
 ]
 
 [[package]]
@@ -6626,6 +6638,16 @@ dependencies = [
  "tokio-rustls",
  "tower-service",
  "url",
+]
+
+[[package]]
+name = "tempest-langlevel"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempest-project",
+ "tempfile",
 ]
 
 [[package]]

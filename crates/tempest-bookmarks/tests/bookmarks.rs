@@ -4,14 +4,29 @@ use tempfile::TempDir;
 
 #[path = "bookmarks/anchor.rs"]
 mod anchor;
+#[path = "bookmarks/branch.rs"]
+mod branch;
+#[cfg(unix)]
+#[path = "bookmarks/git_branch.rs"]
+mod git_branch;
 #[path = "bookmarks/lifecycle.rs"]
 mod lifecycle;
+#[path = "bookmarks/lists.rs"]
+mod lists;
+#[path = "bookmarks/migrate.rs"]
+mod migrate;
 #[path = "bookmarks/mnemonic.rs"]
 mod mnemonic;
+#[path = "bookmarks/order.rs"]
+mod order;
 #[path = "bookmarks/store.rs"]
 mod store;
+#[cfg(unix)]
+mod support;
 #[path = "bookmarks/track.rs"]
 mod track;
+#[path = "bookmarks/views.rs"]
+mod views;
 
 struct Project {
     _directory: TempDir,
@@ -39,7 +54,7 @@ impl Project {
     fn store_file(&self) -> PathBuf {
         let mut files = self
             .support
-            .join("bookmarks/v1")
+            .join("bookmarks/v2")
             .read_dir()
             .unwrap()
             .map(|entry| entry.unwrap().path())

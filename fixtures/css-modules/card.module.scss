@@ -1,0 +1,10 @@
+.card {
+  composes: surface from "./button.module.css";
+  &-wide { width: 100%; }
+  @supports (display: grid) {
+    &--grid { display: grid; }
+  }
+  .content { padding: 1rem; }
+}
+:global(.layout) :local(.header) {}
+.card-#{$size} { .not-available {} }
