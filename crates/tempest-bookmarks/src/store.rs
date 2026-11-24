@@ -1,6 +1,6 @@
 use crate::{
     anchor::{Context, Lines},
-    track,
+    migrate, track,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -15,7 +15,19 @@ use std::{
 use tempest_project::atomic;
 use tempest_text::AppliedEdit;
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+const BASE_LIST: ListId = ListId(1);
+
+/// Identifies a list within a bookmark set.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct ListId(u64);
+
+/// A named list in the active bookmark set.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct List {
+    pub id: ListId,
+    pub name: String,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct BookmarkId(u64);
@@ -59,6 +71,8 @@ pub enum AnchorState {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Bookmark {
     pub id: BookmarkId,
+    /// The list that contains this bookmark.
+    pub list: ListId,
     /// Path relative to the project root.
     pub path: PathBuf,
     pub target: Target,
@@ -124,6 +138,16 @@ pub struct BookmarkStore {
 
 struct StoreData {
     next_id: u64,
+    next_list_id: u64,
+    follow_branches: bool,
+    active: usize,
+    sets: Vec<BookmarkSet>,
+}
+
+struct BookmarkSet {
+    branch: Option<String>,
+    lists: Vec<List>,
+    default_list: ListId,
     bookmarks: Vec<Bookmark>,
     // A live edit can change a displayed line without changing its saved location.
     lines: HashMap<BookmarkId, StoredLine>,
@@ -141,14 +165,25 @@ struct Snapshot {
     version: u32,
     root: PathBuf,
     next_id: u64,
+    next_list_id: u64,
+    follow_branches: bool,
+    active: Option<String>,
+    sets: Vec<SnapshotSet>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SnapshotSet {
+    branch: Option<String>,
+    lists: Vec<List>,
+    default_list: ListId,
     bookmarks: Vec<Entry>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct Entry {
+pub(super) struct Entry {
     #[serde(flatten)]
-    bookmark: Bookmark,
-    anchor: Option<Context>,
+    pub(super) bookmark: Bookmark,
+    pub(super) anchor: Option<Context>,
 }
 
 impl BookmarkStore {
@@ -174,12 +209,12 @@ impl BookmarkStore {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && bookmarks.is_dir() => {}
             Err(error) => return Err(error.into()),
         }
-        let directory = bookmarks.join("v1");
+        let directory = bookmarks.join("v2");
         fs::create_dir_all(&directory)?;
         let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
         let file = directory.join(format!("{hash:x}.json"));
         let _lock = lock(&file)?;
-        let data = StoreData::load(&file, &root)?;
+        let data = StoreData::load_or_migrate(&file, &root)?;
         Ok(Self {
             root,
             file,
@@ -208,11 +243,12 @@ impl BookmarkStore {
         };
         let id = self.update(|data| {
             let existing = data
+                .active()
                 .bookmarks
                 .iter()
                 .position(|saved| saved.path == path && saved.target == bookmark.target);
             let id = if let Some(index) = existing {
-                let id = data.bookmarks[index].id;
+                let id = data.active().bookmarks[index].id;
                 if !bookmark.replace {
                     return Err(BookmarkError::Conflict { existing: id });
                 }
@@ -225,9 +261,11 @@ impl BookmarkStore {
                     .ok_or_else(|| io::Error::other("Bookmark IDs exhausted"))?;
                 id
             };
+            let data = data.active_mut();
             data.release_mnemonic(id, bookmark.mnemonic, bookmark.replace)?;
             let new = Bookmark {
                 id,
+                list: data.default_list,
                 path: path.clone(),
                 target: bookmark.target,
                 mnemonic: bookmark.mnemonic,
@@ -252,6 +290,7 @@ impl BookmarkStore {
 
     pub fn remove(&mut self, id: BookmarkId) -> Result<(), BookmarkError> {
         self.update(|data| {
+            let data = data.active_mut();
             let index = data.index(id)?;
             data.bookmarks.remove(index);
             data.lines.remove(&id);
@@ -265,6 +304,7 @@ impl BookmarkStore {
         description: &str,
     ) -> Result<(), BookmarkError> {
         self.update(|data| {
+            let data = data.active_mut();
             let index = data.index(id)?;
             data.bookmarks[index].description = description.to_owned();
             Ok(())
@@ -278,6 +318,7 @@ impl BookmarkStore {
         replace: bool,
     ) -> Result<(), BookmarkError> {
         self.update(|data| {
+            let data = data.active_mut();
             let index = data.index(id)?;
             data.release_mnemonic(id, mnemonic, replace)?;
             data.bookmarks[index].mnemonic = mnemonic;
@@ -286,7 +327,7 @@ impl BookmarkStore {
     }
 
     pub fn bookmarks(&self) -> &[Bookmark] {
-        &self.data.bookmarks
+        &self.data.active().bookmarks
     }
 
     pub fn in_file(&self, path: &Path) -> Vec<&Bookmark> {
@@ -318,11 +359,12 @@ impl BookmarkStore {
             if end_column.is_none() {
                 columns = None;
             }
-            for bookmark in &mut self.data.bookmarks {
+            let data = self.data.active_mut();
+            for bookmark in &mut data.bookmarks {
                 if bookmark.path == path
                     && let Target::Line(row) = &mut bookmark.target
                 {
-                    let context = self.data.lines[&bookmark.id].context;
+                    let context = data.lines[&bookmark.id].context;
                     track::apply(row, &mut bookmark.state, end_column, context, edit);
                 }
             }
@@ -337,6 +379,7 @@ impl BookmarkStore {
         let path = self.relative_path(path)?;
         let lines = Lines::new(text);
         self.update(|data| {
+            let data = data.active_mut();
             for bookmark in &mut data.bookmarks {
                 if bookmark.path == path
                     && let Target::Line(row) = bookmark.target
@@ -364,6 +407,7 @@ impl BookmarkStore {
         let path = self.relative_path(path)?;
         let lines = Lines::new(text);
         self.transaction(|data| {
+            let data = data.active_mut();
             let mut changed = false;
             for bookmark in data
                 .bookmarks
@@ -396,6 +440,7 @@ impl BookmarkStore {
     fn remember_line_ends(&mut self, path: PathBuf, lines: &Lines<'_>) {
         if self
             .data
+            .active()
             .bookmarks
             .iter()
             .any(|bookmark| bookmark.path == path && matches!(bookmark.target, Target::Line(_)))
@@ -416,14 +461,15 @@ impl BookmarkStore {
         change: impl FnOnce(&mut StoreData) -> Result<(T, bool), BookmarkError>,
     ) -> Result<T, BookmarkError> {
         let _lock = lock(&self.file)?;
-        let mut data = StoreData::load(&self.file, &self.root)?;
-        data.restore_live_lines(&self.data);
+        let mut data = StoreData::load_or_migrate(&self.file, &self.root)?;
+        data.active_mut().restore_live_lines(self.data.active());
         let (result, changed) = change(&mut data)?;
         if changed {
-            self.persist(&data)?;
+            data.persist(&self.file, &self.root)?;
         }
         if !self.live_end_columns.is_empty() {
             let anchored_paths: HashSet<_> = data
+                .active()
                 .bookmarks
                 .iter()
                 .filter(|bookmark| matches!(bookmark.target, Target::Line(_)))
@@ -434,28 +480,6 @@ impl BookmarkStore {
         }
         self.data = data;
         Ok(result)
-    }
-
-    fn persist(&self, data: &StoreData) -> io::Result<()> {
-        let snapshot = Snapshot {
-            version: VERSION,
-            root: self.root.clone(),
-            next_id: data.next_id,
-            bookmarks: data
-                .bookmarks
-                .iter()
-                .cloned()
-                .map(|mut bookmark| {
-                    let anchor = data.lines.get(&bookmark.id).map(|line| {
-                        bookmark.target = Target::Line(line.row);
-                        bookmark.state = line.state;
-                        line.context
-                    });
-                    Entry { bookmark, anchor }
-                })
-                .collect(),
-        };
-        atomic::write(&self.file, &serde_json::to_vec(&snapshot)?)
     }
 
     fn relative_path(&self, path: &Path) -> Result<PathBuf, BookmarkError> {
@@ -494,30 +518,111 @@ impl BookmarkStore {
 }
 
 impl StoreData {
-    fn load(file: &Path, root: &Path) -> io::Result<Self> {
-        let empty = Self {
+    fn active(&self) -> &BookmarkSet {
+        &self.sets[self.active]
+    }
+
+    fn active_mut(&mut self) -> &mut BookmarkSet {
+        &mut self.sets[self.active]
+    }
+
+    fn empty_snapshot(root: &Path) -> Snapshot {
+        Snapshot {
+            version: VERSION,
+            root: root.to_owned(),
             next_id: 1,
-            bookmarks: Vec::new(),
-            lines: HashMap::new(),
-        };
-        let snapshot = match file.symlink_metadata() {
-            Ok(metadata) if metadata.is_file() => {
-                serde_json::from_slice::<Snapshot>(&fs::read(file)?).ok()
+            next_list_id: 2,
+            follow_branches: true,
+            active: None,
+            sets: vec![SnapshotSet {
+                branch: None,
+                lists: vec![List {
+                    id: BASE_LIST,
+                    name: "Bookmarks".into(),
+                }],
+                default_list: BASE_LIST,
+                bookmarks: Vec::new(),
+            }],
+        }
+    }
+
+    // Both callers hold the v2 lock before we look at v1.
+    fn load_or_migrate(file: &Path, root: &Path) -> io::Result<Self> {
+        match file.symlink_metadata() {
+            Ok(metadata) => {
+                if metadata.is_file()
+                    && let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&fs::read(file)?)
+                {
+                    if snapshot.root != root {
+                        return Ok(Self::empty(root));
+                    }
+                    if let Some(data) = snapshot.into_data() {
+                        return Ok(data);
+                    }
+                }
+                quarantine(file)?;
             }
-            Ok(_) => None,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(empty),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
-        };
-        if let Some(snapshot) = snapshot {
-            if snapshot.root != root {
-                return Ok(empty);
-            }
+        }
+
+        let v1_file = file
+            .parent()
+            .expect("snapshot directory")
+            .with_file_name("v1")
+            .join(file.file_name().expect("snapshot filename"));
+        if let Some((next_id, bookmarks)) = migrate::load_v1(&v1_file, root, BASE_LIST)? {
+            let mut snapshot = Self::empty_snapshot(root);
+            snapshot.next_id = next_id;
+            snapshot.sets[0].bookmarks = bookmarks;
             if let Some(data) = snapshot.into_data() {
+                data.persist(file, root)?;
                 return Ok(data);
             }
         }
-        quarantine(file)?;
-        Ok(empty)
+        Ok(Self::empty(root))
+    }
+
+    fn empty(root: &Path) -> Self {
+        Self::empty_snapshot(root)
+            .into_data()
+            .expect("valid empty snapshot")
+    }
+
+    fn persist(&self, file: &Path, root: &Path) -> io::Result<()> {
+        let snapshot = Snapshot {
+            version: VERSION,
+            root: root.to_owned(),
+            next_id: self.next_id,
+            next_list_id: self.next_list_id,
+            follow_branches: self.follow_branches,
+            active: self.active().branch.clone(),
+            sets: self.sets.iter().map(BookmarkSet::snapshot).collect(),
+        };
+        atomic::write(file, &serde_json::to_vec(&snapshot)?)
+    }
+}
+
+impl BookmarkSet {
+    fn snapshot(&self) -> SnapshotSet {
+        SnapshotSet {
+            branch: self.branch.clone(),
+            lists: self.lists.clone(),
+            default_list: self.default_list,
+            bookmarks: self
+                .bookmarks
+                .iter()
+                .cloned()
+                .map(|mut bookmark| {
+                    let anchor = self.lines.get(&bookmark.id).map(|line| {
+                        bookmark.target = Target::Line(line.row);
+                        bookmark.state = line.state;
+                        line.context
+                    });
+                    Entry { bookmark, anchor }
+                })
+                .collect(),
+        }
     }
 
     fn restore_live_lines(&mut self, previous: &Self) {
@@ -573,17 +678,66 @@ impl StoreData {
 
 impl Snapshot {
     fn into_data(self) -> Option<StoreData> {
-        if self.version != VERSION || self.next_id == 0 {
+        if self.version != VERSION || self.next_id == 0 || self.next_list_id == 0 {
+            return None;
+        }
+        let active = self.sets.iter().position(|set| set.branch == self.active)?;
+        let mut branches = HashSet::new();
+        for set in &self.sets {
+            if !branches.insert(set.branch.as_deref()) {
+                return None;
+            }
+        }
+        if !branches.contains(&None) {
             return None;
         }
         let mut ids = HashSet::new();
+        let sets = self
+            .sets
+            .into_iter()
+            .map(|set| set.into_set(self.next_id, self.next_list_id, &mut ids))
+            .collect::<Option<_>>()?;
+        Some(StoreData {
+            next_id: self.next_id,
+            next_list_id: self.next_list_id,
+            follow_branches: self.follow_branches,
+            active,
+            sets,
+        })
+    }
+}
+
+impl SnapshotSet {
+    fn into_set(
+        self,
+        next_id: u64,
+        next_list_id: u64,
+        ids: &mut HashSet<BookmarkId>,
+    ) -> Option<BookmarkSet> {
+        let mut lists = HashSet::new();
+        let mut names = HashSet::new();
+        for list in &self.lists {
+            if list.id.0 == 0
+                || list.id.0 >= next_list_id
+                || !lists.insert(list.id)
+                || list.name.is_empty()
+                || list.name.trim() != list.name
+                || !names.insert(&list.name)
+            {
+                return None;
+            }
+        }
+        if !lists.contains(&self.default_list) {
+            return None;
+        }
         let mut mnemonics = HashSet::new();
         let mut lines = HashMap::new();
         let mut bookmarks = Vec::new();
         for Entry { bookmark, anchor } in self.bookmarks {
             if bookmark.id.0 == 0
-                || bookmark.id.0 >= self.next_id
+                || bookmark.id.0 >= next_id
                 || !ids.insert(bookmark.id)
+                || !lists.contains(&bookmark.list)
                 || !valid_relative(&bookmark.path)
                 || bookmark.mnemonic.is_some_and(|m| !mnemonics.insert(m))
             {
@@ -605,8 +759,10 @@ impl Snapshot {
             }
             bookmarks.push(bookmark);
         }
-        Some(StoreData {
-            next_id: self.next_id,
+        Some(BookmarkSet {
+            branch: self.branch,
+            lists: self.lists,
+            default_list: self.default_list,
             bookmarks,
             lines,
         })
@@ -620,7 +776,7 @@ fn valid_relative(path: &Path) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-fn lock(file: &Path) -> io::Result<File> {
+pub(super) fn lock(file: &Path) -> io::Result<File> {
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)

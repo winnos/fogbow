@@ -41,7 +41,7 @@ impl Project {
     fn store_file(&self) -> PathBuf {
         let mut files = self
             .support
-            .join("bookmarks/v1")
+            .join("bookmarks/v2")
             .read_dir()
             .unwrap()
             .map(|entry| entry.unwrap().path())
