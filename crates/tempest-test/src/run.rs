@@ -48,6 +48,7 @@ pub enum TestError {
     OutsideProject,
     UnselectablePath(PathBuf),
     EmptyFailedSelection,
+    NoCypressSpecs,
     NoRunner,
     RunnerNotInstalled(RunnerKind),
     ConfigNotFound(RunnerKind),
@@ -70,6 +71,7 @@ impl fmt::Display for TestError {
                 )
             }
             Self::EmptyFailedSelection => f.write_str("No failed tests selected"),
+            Self::NoCypressSpecs => f.write_str("No specs matched the declared Cypress modes"),
             Self::NoRunner => f.write_str("No test runner found"),
             Self::RunnerNotInstalled(kind) => write!(f, "{} is not installed", kind.name()),
             Self::ConfigNotFound(kind) => write!(f, "Config not found for {}", kind.name()),
@@ -205,22 +207,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     )?;
     let planned = planned_invocations(runner.kind, &runner.package_dir, &scope);
     if planned.is_empty() {
-        let (sender, events) = mpsc::channel();
-        let _ = sender.send(TestEvent::Completed {
-            report: Some(Report {
-                files: Vec::new(),
-                partial: false,
-                all_files: true,
-            }),
-            code: Some(0),
-            signal: None,
-        });
-        return Ok(TestRun {
-            events,
-            killer: TestKiller {
-                state: Arc::new(Mutex::new(RunState::Finished)),
-            },
-        });
+        return Err(TestError::NoCypressSpecs);
     }
     let temp_root = env::temp_dir().canonicalize()?;
     if temp_root.starts_with(&root) {

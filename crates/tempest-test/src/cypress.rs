@@ -43,7 +43,13 @@ impl Mode {
 
 #[derive(Default)]
 pub(crate) struct Config {
-    modes: Vec<(Mode, GlobSet)>,
+    modes: Vec<ModePattern>,
+}
+
+struct ModePattern {
+    mode: Mode,
+    patterns: GlobSet,
+    literal: bool,
 }
 
 impl Config {
@@ -60,7 +66,7 @@ impl Config {
             .ok()
             .and_then(|path| self.classify(path))
             .unwrap_or(match self.modes.as_slice() {
-                [(mode, _)] => *mode,
+                [entry] => entry.mode,
                 _ => Mode::E2e,
             })
     }
@@ -70,7 +76,15 @@ impl Config {
             // Without a literal mode declaration, Cypress resolves its own e2e spec list.
             return vec![Mode::E2e];
         }
-        let mut found = Vec::new();
+        let mut found: Vec<_> = self
+            .modes
+            .iter()
+            .filter(|entry| !entry.literal)
+            .map(|entry| entry.mode)
+            .collect();
+        if found.len() == self.modes.len() {
+            return found;
+        }
         let mut directories = vec![package.to_path_buf()];
         while let Some(directory) = directories.pop() {
             let Ok(entries) = fs::read_dir(directory) else {
@@ -88,19 +102,21 @@ impl Config {
                     directories.push(path);
                 } else if kind.is_file()
                     && let Ok(relative) = path.strip_prefix(package)
-                    && let Some(mode) = self.classify(relative)
-                    && !found.contains(&mode)
                 {
-                    found.push(mode);
+                    for entry in &self.modes {
+                        if !found.contains(&entry.mode) && entry.patterns.is_match(relative) {
+                            found.push(entry.mode);
+                        }
+                    }
                     if found.len() == self.modes.len() {
-                        return self.modes.iter().map(|(mode, _)| *mode).collect();
+                        return self.modes.iter().map(|entry| entry.mode).collect();
                     }
                 }
             }
         }
         self.modes
             .iter()
-            .map(|(mode, _)| *mode)
+            .map(|entry| entry.mode)
             .filter(|mode| found.contains(mode))
             .collect()
     }
@@ -108,7 +124,7 @@ impl Config {
     fn classify(&self, path: &Path) -> Option<Mode> {
         self.modes
             .iter()
-            .find_map(|(mode, patterns)| patterns.is_match(path).then_some(*mode))
+            .find_map(|entry| entry.patterns.is_match(path).then_some(entry.mode))
     }
 }
 
@@ -146,11 +162,15 @@ fn parse_config(path: &Path) -> Option<Config> {
             let section = property(object, mode.key(), &source)?;
             let patterns = property(section, "specPattern", &source)
                 .and_then(|value| string_patterns(value, &source))
-                .and_then(|patterns| compile_patterns(patterns.iter().map(String::as_str)))
-                .unwrap_or_else(|| {
+                .and_then(|patterns| compile_patterns(patterns.iter().map(String::as_str)));
+            let literal = patterns.is_some();
+            Some(ModePattern {
+                mode,
+                literal,
+                patterns: patterns.unwrap_or_else(|| {
                     compile_patterns([mode.default_pattern()]).expect("valid Cypress default glob")
-                });
-            Some((mode, patterns))
+                }),
+            })
         })
         .collect();
     Some(Config { modes })

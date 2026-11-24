@@ -104,8 +104,10 @@ respectively, when a pattern is absent or computed. If the config is absent,
 unreadable, oversized or does not expose either mode, Tempest runs e2e mode.
 A selected spec uses the matching mode, with e2e taking precedence when both
 match. An unmatched selection uses the sole declared mode when available,
-and e2e otherwise. An all-tests run starts each declared mode that has matching
-files outside `node_modules`, starting with e2e.
+and e2e otherwise. An all-tests run starts with e2e when planned. Tempest
+skips a mode whose literal pattern matches no files outside `node_modules`.
+For absent or computed patterns, Cypress resolves the spec list. If every
+declared mode is skipped, Tempest returns `NoCypressSpecs`.
 [Command construction](../crates/tempest-test/src/command.rs)
 
 ## Streaming and the final report

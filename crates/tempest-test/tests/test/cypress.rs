@@ -69,12 +69,54 @@ fn cypress_all_runs_detected_modes_in_e2e_first_order() {
 #[test]
 fn cypress_all_skips_declared_modes_without_specs_and_ignores_node_modules() {
     let fixture = Fixture::cypress();
-    config(&fixture, "js", DUAL_CONFIG);
-    let e2e = spec(&fixture, E2E);
+    config(
+        &fixture,
+        "js",
+        "module.exports = { e2e: { specPattern: 'cypress/e2e/**/*.cy.ts' }, component: { specPattern: '**/*.cy.js' } };",
+    );
+    spec(&fixture, E2E);
     spec(&fixture, "node_modules/dependency/ignored.cy.js");
     check(&fixture, Scope::All, &[("--e2e", None)]);
-    fs::remove_file(e2e).unwrap();
-    check(&fixture, Scope::All, &[]);
+}
+
+#[test]
+fn cypress_all_does_not_complete_successfully_with_no_planned_mode() {
+    let fixture = Fixture::cypress();
+    config(
+        &fixture,
+        "js",
+        "module.exports = { e2e: { specPattern: 'missing/*.spec.js' } };",
+    );
+    let result = fixture.run(Scope::All);
+    if let Ok(running) = result {
+        let events = until_completed(&running);
+        assert!(
+            !matches!(
+                events.last(),
+                Some(TestEvent::Completed { code: Some(0), report: Some(report), .. })
+                    if report.all_files
+            ),
+            "{events:?}"
+        );
+    } else {
+        assert_eq!(
+            result.err().unwrap().to_string(),
+            "No specs matched the declared Cypress modes"
+        );
+    }
+    assert!(!fixture.scratch.join("cypress.args").exists());
+}
+
+#[test]
+fn cypress_all_keeps_computed_patterns_without_default_named_specs() {
+    let fixture = Fixture::cypress();
+    config(
+        &fixture,
+        "cjs",
+        "module.exports = { component: { specPattern: getSpecGlobs() } };",
+    );
+    spec(&fixture, "components/button.spec.js");
+    check(&fixture, Scope::All, &[("--component", None)]);
 }
 
 #[test]

@@ -7,6 +7,7 @@ module.exports = defineConfig({
     supportFile: false,
   },
   component: {
+    specPattern: 'src/**/*.cy.{js,jsx,ts,tsx}',
     devServer: {
       framework: 'react',
       bundler: 'vite',

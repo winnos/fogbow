@@ -197,7 +197,11 @@ impl Fixture {
     }
 
     pub(super) fn start(&self, scope: Scope) -> TestRun {
-        run(&self.request(scope), &self.trust).unwrap()
+        self.run(scope).unwrap()
+    }
+
+    pub(super) fn run(&self, scope: Scope) -> Result<TestRun, TestError> {
+        run(&self.request(scope), &self.trust)
     }
 
     fn write(&self, name: &str, text: impl AsRef<[u8]>) {
