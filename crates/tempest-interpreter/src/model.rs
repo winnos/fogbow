@@ -45,10 +45,7 @@ impl Interpreter {
                 remote_root,
                 node,
             } => {
-                require(
-                    valid_name(container, b"_.-"),
-                    "invalid Docker container reference",
-                )?;
+                validate_container(container)?;
                 validate_docker_endpoint(endpoint)?;
                 validate_root(remote_root)?;
                 validate_node(node)
@@ -133,6 +130,13 @@ fn valid_name(name: &str, punctuation: &[u8]) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || punctuation.contains(&b))
+}
+
+pub(crate) fn validate_container(name: &str) -> Result<(), InterpreterError> {
+    require(
+        valid_name(name, b"_.-"),
+        "invalid Docker container reference",
+    )
 }
 
 fn validate_root(path: &Path) -> Result<(), InterpreterError> {

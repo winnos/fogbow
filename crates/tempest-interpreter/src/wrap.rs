@@ -20,8 +20,9 @@ pub(crate) fn container(
     node: &Path,
     token: &str,
     command: &RemoteCommand,
+    cwd: &Path,
 ) -> Wrapped {
-    let mut launch = vec!["exec".into(), "-w".into(), command.cwd.as_os_str().into()];
+    let mut launch = vec!["exec".into(), "-w".into(), cwd.as_os_str().into()];
     launch.extend(docker_env(command));
     launch.push(container.into());
     launch.extend(node_words(node, LAUNCHER, token));
@@ -43,6 +44,7 @@ pub(crate) fn image(
     remote_root: &Path,
     token: &str,
     command: &RemoteCommand,
+    cwd: &Path,
 ) -> Wrapped {
     let name = OsString::from(format!("tempest-{token}"));
     let mut mount = OsString::from("type=bind,\"source=");
@@ -59,7 +61,7 @@ pub(crate) fn image(
         "--mount".into(),
         mount,
         "-w".into(),
-        command.cwd.as_os_str().into(),
+        cwd.as_os_str().into(),
     ];
     launch.extend(docker_env(command));
     launch.extend([image.into(), command.program.clone()]);
@@ -76,6 +78,7 @@ pub(crate) fn ssh(
     node: &Path,
     token: &str,
     command: &RemoteCommand,
+    cwd: &Path,
 ) -> Wrapped {
     let Endpoint::Ssh { user, host, port } = destination else {
         unreachable!("SSH interpreter has a validated SSH endpoint");
@@ -94,7 +97,7 @@ pub(crate) fn ssh(
     words.push(command.program.clone());
     words.extend(command.args.iter().cloned());
     let mut launch = prefix.clone();
-    launch.push(ssh_command(&command.cwd, &command.env, &words));
+    launch.push(ssh_command(cwd, &command.env, &words));
 
     let mut kill = prefix;
     let mut kill_command = OsString::new();

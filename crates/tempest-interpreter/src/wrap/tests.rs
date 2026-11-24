@@ -17,7 +17,13 @@ fn command() -> RemoteCommand {
 
 #[test]
 fn builds_the_exec_launch_and_kill_tails_for_a_container() {
-    let wrapped = container("web", Path::new("/usr/bin/node"), TOKEN, &command());
+    let wrapped = container(
+        "web",
+        Path::new("/usr/bin/node"),
+        TOKEN,
+        &command(),
+        Path::new("/app/member"),
+    );
     assert_eq!(
         wrapped.launch,
         [
@@ -51,6 +57,7 @@ fn builds_the_run_tail_for_an_image_with_a_quoted_bind_mount() {
         Path::new("/app"),
         TOKEN,
         &command(),
+        Path::new("/app/member"),
     );
     let name = format!("tempest-{TOKEN}");
     assert_eq!(
@@ -109,7 +116,13 @@ fn builds_the_ssh_argv_with_port_user_and_option_terminator() {
         ),
     ] {
         let endpoint = Endpoint::parse(url).unwrap();
-        let wrapped = ssh(&endpoint, Path::new("node"), TOKEN, &command());
+        let wrapped = ssh(
+            &endpoint,
+            Path::new("node"),
+            TOKEN,
+            &command(),
+            Path::new("/app/member"),
+        );
         assert_eq!(wrapped.launch, [prefix.as_slice(), &[&launch]].concat());
         assert_eq!(wrapped.kill, [prefix.as_slice(), &[&kill]].concat());
     }
@@ -119,13 +132,14 @@ fn builds_the_ssh_argv_with_port_user_and_option_terminator() {
 fn passes_docker_environment_by_name_and_keeps_values_off_the_argv() {
     let command = command();
     for wrapped in [
-        container("web", Path::new("node"), TOKEN, &command),
+        container("web", Path::new("node"), TOKEN, &command, &command.cwd),
         image(
             "node",
             Path::new("/local"),
             Path::new("/app"),
             TOKEN,
             &command,
+            &command.cwd,
         ),
     ] {
         assert_eq!(wrapped.env, command.env);
@@ -143,6 +157,7 @@ fn passes_docker_environment_by_name_and_keeps_values_off_the_argv() {
         Path::new("node"),
         TOKEN,
         &command,
+        &command.cwd,
     );
     assert!(
         ssh.launch

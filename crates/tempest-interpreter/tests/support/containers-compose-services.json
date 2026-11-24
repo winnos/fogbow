@@ -1,0 +1,8 @@
+[
+  {"Id":"web-2","Image":"node:22","Created":1,"State":"running","Labels":{"com.docker.compose.project":"fixture","com.docker.compose.service":"web","com.docker.compose.container-number":"2"}},
+  {"Id":"web-1","Image":"node:22","Created":1,"State":"running","Labels":{"com.docker.compose.project":"fixture","com.docker.compose.service":"web","com.docker.compose.container-number":"1"}},
+  {"Id":"stopped-1","Image":"node:22","Created":1,"State":"exited","Labels":{"com.docker.compose.project":"fixture","com.docker.compose.service":"stopped","com.docker.compose.container-number":"1"}},
+  {"Id":"jobs-2","Image":"node:22","Created":1,"State":"running","Labels":{"com.docker.compose.project":"fixture","com.docker.compose.service":"jobs","com.docker.compose.container-number":"2"}},
+  {"Id":"jobs-3","Image":"node:22","Created":1,"State":"running","Labels":{"com.docker.compose.project":"fixture","com.docker.compose.service":"jobs","com.docker.compose.container-number":"3"}},
+  {"Id":"single-2","Image":"node:22","Created":1,"State":"running","Labels":{"com.docker.compose.project":"fixture","com.docker.compose.service":"single","com.docker.compose.container-number":"2"}}
+]
