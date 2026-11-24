@@ -99,6 +99,7 @@ async fn read_schema(transaction: &Transaction<'_>) -> Result<Schema, tokio_post
             } else {
                 TableKind::Table
             },
+            unresolved: None,
             columns: Vec::new(),
             primary_key: Vec::new(),
             foreign_keys: Vec::new(),

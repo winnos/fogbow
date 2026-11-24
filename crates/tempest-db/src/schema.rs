@@ -15,6 +15,8 @@ pub struct Table {
     pub schema: Option<String>,
     pub name: String,
     pub kind: TableKind,
+    /// Query error from a relation whose columns could not be resolved.
+    pub unresolved: Option<crate::QueryError>,
     pub columns: Vec<Column>,
     pub primary_key: Vec<String>,
     pub foreign_keys: Vec<ForeignKey>,

@@ -784,13 +784,30 @@ fn read_schema(connection: &Connection) -> rusqlite::Result<Schema> {
             } else {
                 TableKind::Table
             };
-            let (columns, primary_key) = read_columns(connection, "main", &name)?;
-            let foreign_keys = read_foreign_keys(connection, &name)?;
-            let indexes = read_indexes(connection, &name)?;
+            let (columns, primary_key, unresolved) = match read_columns(connection, "main", &name) {
+                Ok((columns, primary_key)) => (columns, primary_key, None),
+                Err(error)
+                    if error.sqlite_error().is_some_and(|error| {
+                        error.extended_code == rusqlite::ffi::SQLITE_ERROR
+                    }) =>
+                {
+                    (Vec::new(), Vec::new(), Some(query_error(error)))
+                }
+                Err(error) => return Err(error),
+            };
+            let (foreign_keys, indexes) = if unresolved.is_some() {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    read_foreign_keys(connection, &name)?,
+                    read_indexes(connection, &name)?,
+                )
+            };
             Ok::<_, rusqlite::Error>(Table {
                 schema: Some("main".into()),
                 name,
                 kind,
+                unresolved,
                 columns,
                 primary_key,
                 foreign_keys,

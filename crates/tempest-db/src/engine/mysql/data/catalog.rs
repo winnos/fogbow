@@ -77,6 +77,7 @@ async fn read_schema(transaction: &mut Transaction<'_>) -> mysql_async::Result<S
             } else {
                 TableKind::Table
             },
+            unresolved: None,
             columns: Vec::new(),
             primary_key: Vec::new(),
             foreign_keys: Vec::new(),

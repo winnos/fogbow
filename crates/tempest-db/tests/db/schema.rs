@@ -216,3 +216,17 @@ fn sqlite_reports_expression_and_unique_constraint_indexes() {
             .any(|index| index.unique && index.columns == [Some("name".into())])
     );
 }
+
+#[test]
+fn sqlite_an_unresolved_view_preserves_the_other_relations() {
+    let schema = schema("CREATE VIEW broken AS SELECT * FROM nonexistent;");
+    let broken = table(&schema, "broken");
+    assert_eq!(broken.kind, TableKind::View);
+    assert!(broken.columns.is_empty());
+    assert!(matches!(
+        broken.unresolved,
+        Some(tempest_db::QueryError::Sqlite(Some(1)))
+    ));
+    assert_eq!(table(&schema, "authors").unresolved, None);
+    assert_eq!(table(&schema, "authors").columns[0].name, "id");
+}
