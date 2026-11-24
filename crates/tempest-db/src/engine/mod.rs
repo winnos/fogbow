@@ -1,3 +1,4 @@
+pub(crate) mod postgres;
 pub(crate) mod sqlite;
 
 use crate::{Admission, Error};

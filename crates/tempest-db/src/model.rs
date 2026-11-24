@@ -12,6 +12,7 @@ pub enum Value {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueryError {
     Sqlite(Option<i32>),
+    Postgres(Option<[u8; 5]>),
     InvalidText,
 }
 
@@ -20,6 +21,12 @@ impl fmt::Display for QueryError {
         match self {
             Self::Sqlite(Some(code)) => write!(f, "SQLite statement failed with code {code}"),
             Self::Sqlite(None) => f.write_str("SQLite statement failed"),
+            Self::Postgres(Some(code)) => write!(
+                f,
+                "PostgreSQL statement failed with SQLSTATE {}",
+                std::str::from_utf8(code).unwrap_or("unknown")
+            ),
+            Self::Postgres(None) => f.write_str("PostgreSQL statement failed"),
             Self::InvalidText => f.write_str("The database returned invalid UTF-8 text"),
         }
     }

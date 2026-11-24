@@ -102,6 +102,8 @@ fn debug_and_display_never_show_the_password() {
         Error::MissingSqlitePath,
         Error::SqliteOpen,
         Error::SqliteClose,
+        Error::PostgresConnect,
+        Error::Query(QueryError::Postgres(Some(*b"28P01"))),
         Error::Query(QueryError::Sqlite(Some(1))),
         Error::SessionClosed,
         Error::SessionThreadPanicked,

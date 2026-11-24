@@ -4,17 +4,20 @@ use std::{
     thread::{self, JoinHandle},
 };
 
+use tokio::{sync::mpsc as async_mpsc, task::AbortHandle};
+
 use crate::{
-    Admission, Console, Dialect, Error, SafeMode,
+    Admission, Console, Dialect, Error, Gate, SafeMode,
     cancel::{CancelControl, StopReason},
     console::Command,
-    engine::{Engine, sqlite::Sqlite},
-    service::ThreadGuard,
+    engine::{Engine, postgres, sqlite::Sqlite},
+    service::{RuntimeThread, ThreadGuard},
 };
 
 /// A live database session. Dropping the handle closes its connection.
 pub struct Session {
     pub(crate) worker: Arc<Worker>,
+    dialect: Dialect,
 }
 
 impl fmt::Debug for Session {
@@ -25,7 +28,7 @@ impl fmt::Debug for Session {
 
 impl Session {
     pub(crate) fn open_sqlite(admission: Admission, safe_mode: SafeMode) -> Result<Self, Error> {
-        let (commands, receiver) = mpsc::channel();
+        let (commands, mut receiver) = async_mpsc::unbounded_channel();
         let (ready, started) = mpsc::sync_channel(1);
         let join = thread::Builder::new()
             .name("tempest-db-sqlite".into())
@@ -39,11 +42,14 @@ impl Session {
                     }
                 };
                 drop(admission);
-                let control = Arc::new(CancelControl::new(engine.interrupt_handle(), safe_mode));
+                let control = Arc::new(CancelControl::new(
+                    Some(engine.interrupt_handle()),
+                    safe_mode,
+                ));
                 if let Err(error) = engine.install_cancellation(Arc::clone(&control)) {
                     let _ = ready.send(Err(error));
                 } else if ready.send(Ok(Arc::clone(&control))).is_ok() {
-                    engine.serve(&receiver, &control);
+                    engine.serve(&mut receiver, &control);
                 }
                 engine.close()
             })?;
@@ -58,12 +64,56 @@ impl Session {
                 return Err(Error::SessionClosed);
             }
         };
-        Ok(Self {
+        Ok(Self::new(
+            commands,
+            Join::Thread(join),
+            control,
+            Dialect::Sqlite,
+        ))
+    }
+
+    pub(crate) fn open_postgres(
+        runtime: &RuntimeThread,
+        gate: Gate,
+        admission: Admission,
+        source_id: String,
+    ) -> Result<Self, Error> {
+        let (commands, receiver) = async_mpsc::unbounded_channel();
+        let (ready, started) = mpsc::sync_channel(1);
+        let (finished, done) = mpsc::sync_channel(1);
+        let control = Arc::new(CancelControl::new(None, admission.safe_mode().clone()));
+        let task_control = Arc::clone(&control);
+        let handle = runtime.spawn(async move {
+            postgres::serve(gate, admission, source_id, receiver, &task_control, ready).await;
+            let _ = finished.send(());
+        })?;
+        let join = Join::Task(handle, done);
+        match started.recv() {
+            Ok(Ok(())) => Ok(Self::new(commands, join, control, Dialect::Postgres)),
+            Ok(Err(error)) => {
+                join.wait()?;
+                Err(error)
+            }
+            Err(_) => {
+                join.wait()?;
+                Err(Error::SessionClosed)
+            }
+        }
+    }
+
+    fn new(
+        commands: async_mpsc::UnboundedSender<Command>,
+        join: Join,
+        control: Arc<CancelControl>,
+        dialect: Dialect,
+    ) -> Self {
+        Self {
             worker: Arc::new(Worker {
                 thread: Mutex::new(Some(WorkerThread { commands, join })),
                 control,
             }),
-        })
+            dialect,
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -79,7 +129,7 @@ impl Session {
     }
 
     pub(crate) fn dialect(&self) -> Dialect {
-        Dialect::Sqlite
+        self.dialect
     }
 }
 
@@ -90,8 +140,29 @@ impl Drop for Session {
 }
 
 struct WorkerThread {
-    commands: mpsc::Sender<Command>,
-    join: JoinHandle<Result<(), Error>>,
+    commands: async_mpsc::UnboundedSender<Command>,
+    join: Join,
+}
+
+enum Join {
+    Thread(JoinHandle<Result<(), Error>>),
+    Task(AbortHandle, mpsc::Receiver<()>),
+}
+
+impl Join {
+    fn is_finished(&self) -> bool {
+        match self {
+            Self::Thread(join) => join.is_finished(),
+            Self::Task(handle, _) => handle.is_finished(),
+        }
+    }
+
+    fn wait(self) -> Result<(), Error> {
+        match self {
+            Self::Thread(join) => join_session(join),
+            Self::Task(_, done) => done.recv().map_err(|_| Error::SessionThreadPanicked),
+        }
+    }
 }
 
 pub(crate) struct Worker {
@@ -140,7 +211,7 @@ impl Worker {
         if let Some(worker) = worker.take() {
             self.control.shutdown();
             let _ = worker.commands.send(Command::Close);
-            join_session(worker.join)?;
+            worker.join.wait()?;
         }
         Ok(())
     }

@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
     io::{BufReader, Read, Write},
-    sync::{Arc, mpsc},
+    sync::Arc,
     time::Duration,
 };
 
@@ -11,6 +11,7 @@ use rusqlite::{
     params_from_iter,
     types::{ToSqlOutput, ValueRef},
 };
+use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
     Admission, Column, CsvReader, EditFailure, EditableGrid, Error, ForeignKey, ForeignKeyTarget,
@@ -139,10 +140,10 @@ impl Sqlite {
             .map_err(|_| Error::SqliteOpen)
     }
 
-    pub(crate) fn serve(&self, commands: &mpsc::Receiver<Command>, control: &CancelControl) {
+    pub(crate) fn serve(&self, commands: &mut UnboundedReceiver<Command>, control: &CancelControl) {
         let mut pending = None;
         let mut id = 0;
-        while let Some(command) = pending.take().or_else(|| commands.recv().ok()) {
+        while let Some(command) = pending.take().or_else(|| commands.blocking_recv()) {
             match command {
                 Command::Run(run) => {
                     id += 1;
@@ -177,7 +178,7 @@ impl Sqlite {
         &self,
         run: &RunCommand,
         id: u64,
-        commands: &mpsc::Receiver<Command>,
+        commands: &mut UnboundedReceiver<Command>,
         control: &CancelControl,
     ) -> Result<Option<Command>, QueryError> {
         let mut statement = self.0.prepare(&run.sql).map_err(query_error)?;
@@ -231,11 +232,11 @@ impl Sqlite {
     fn serve_result(
         &self,
         mut cursor: Cursor<'_>,
-        commands: &mpsc::Receiver<Command>,
+        commands: &mut UnboundedReceiver<Command>,
         control: &CancelControl,
         signal: &RunSignal,
     ) -> Option<Command> {
-        while let Ok(command) = commands.recv() {
+        while let Some(command) = commands.blocking_recv() {
             match command {
                 Command::NextPage { id, limit, reply } if id == cursor.id => {
                     let was_open = !self.0.is_autocommit();

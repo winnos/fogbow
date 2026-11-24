@@ -215,14 +215,20 @@ fn word_byte(byte: u8) -> bool {
 /// SQLite tokens outside comments and parentheses. A parenthesized region
 /// appears as an opening token so callers can distinguish a nested source.
 pub(crate) fn sqlite_top_level_tokens(sql: &str) -> impl Iterator<Item = &str> {
+    top_level_tokens(sql, Dialect::Sqlite)
+}
+
+pub(crate) fn top_level_tokens(sql: &str, dialect: Dialect) -> impl Iterator<Item = &str> {
     let mut rest = sql.trim_start_matches('\u{feff}');
     let mut depth = 0usize;
     std::iter::from_fn(move || {
         while let Some(&byte) = rest.as_bytes().first() {
             let bytes = rest.as_bytes();
             let (length, skip) = match byte {
-                b'-' if bytes.starts_with(b"--") => (line_comment(bytes, Dialect::Sqlite), true),
-                b'/' if bytes.starts_with(b"/*") => (block_comment(bytes, false), true),
+                b'-' if bytes.starts_with(b"--") => (line_comment(bytes, dialect), true),
+                b'/' if bytes.starts_with(b"/*") => {
+                    (block_comment(bytes, dialect == Dialect::Postgres), true)
+                }
                 b'\'' | b'"' | b'`' | b'[' => (
                     quoted(bytes, if byte == b'[' { b']' } else { byte }, false),
                     false,

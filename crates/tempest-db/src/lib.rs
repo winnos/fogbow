@@ -19,6 +19,7 @@ mod session;
 mod sources;
 mod split;
 mod sqlgen;
+mod tls;
 mod transfer;
 
 pub use cancel::Canceller;

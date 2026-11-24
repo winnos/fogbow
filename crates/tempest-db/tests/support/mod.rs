@@ -8,11 +8,12 @@ use std::{
 
 use tempest_db::{
     Credentials, DataSource, EngineKind, ResultSet, SafeMode, Secret, Service, Session, Sources,
-    StatementStatus, live_threads,
+    StatementStatus, Tls, live_threads,
 };
 use tempest_project::TrustStore;
 
 const SAMPLE_FILE: &str = "sample.sqlite";
+pub const SOURCE_ID: &str = "sample";
 
 pub struct Project {
     pub root: tempfile::TempDir,
@@ -57,6 +58,36 @@ impl Project {
 
     pub fn sqlite_path(&self) -> PathBuf {
         self.root.path().join(SAMPLE_FILE)
+    }
+
+    pub fn postgres(port: u16, tls: Tls) -> Self {
+        Self::postgres_with("127.0.0.1", port, tls, "loopback".into(), None)
+    }
+
+    pub fn postgres_with(
+        host: &str,
+        port: u16,
+        tls: Tls,
+        user: String,
+        database: Option<String>,
+    ) -> Self {
+        let project = Self::new();
+        let mut config = source(EngineKind::Postgres);
+        config.host = Some(host.into());
+        config.port = Some(port);
+        config.tls = Some(tls);
+        config.user = Some(user);
+        config.database = database;
+        Sources::new(project.root.path())
+            .save(SOURCE_ID, &config)
+            .unwrap();
+        project
+    }
+
+    pub fn trust(&self) {
+        TrustStore::load(self.app_support.path())
+            .trust(self.root.path())
+            .unwrap();
     }
 
     pub fn open_sqlite(&self, service: &Service) -> Session {

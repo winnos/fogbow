@@ -6,6 +6,7 @@ use std::{
     },
 };
 
+use futures_util::future::select;
 use rusqlite::InterruptHandle;
 use tokio::sync::watch;
 
@@ -38,7 +39,7 @@ impl Canceller {
             .as_ref()
             .is_some_and(|run| run.0.generation == self.signal.0.generation)
         {
-            self.control.interrupt.interrupt();
+            self.control.interrupt_sqlite();
         }
     }
 }
@@ -85,17 +86,17 @@ impl StopReason {
 pub(crate) struct CancelControl {
     active: Mutex<Option<RunSignal>>,
     next_generation: AtomicU64,
-    closed: OnceLock<StopReason>,
-    interrupt: InterruptHandle,
+    closed: watch::Sender<Option<StopReason>>,
+    interrupt: Option<InterruptHandle>,
     safe_mode: SafeMode,
 }
 
 impl CancelControl {
-    pub(crate) fn new(interrupt: InterruptHandle, safe_mode: SafeMode) -> Self {
+    pub(crate) fn new(interrupt: Option<InterruptHandle>, safe_mode: SafeMode) -> Self {
         Self {
             active: Mutex::new(None),
             next_generation: AtomicU64::new(0),
-            closed: OnceLock::new(),
+            closed: watch::channel(None).0,
             interrupt,
             safe_mode,
         }
@@ -117,9 +118,7 @@ impl CancelControl {
     }
 
     pub(crate) fn closing(&self) -> Option<StopReason> {
-        self.closed
-            .get()
-            .copied()
+        (*self.closed.borrow())
             .or_else(|| self.safe_mode.is_enabled().then_some(StopReason::SafeMode))
     }
 
@@ -139,13 +138,29 @@ impl CancelControl {
     }
 
     pub(crate) fn shutdown(&self) {
-        self.closed.get_or_init(|| {
-            if self.safe_mode.is_enabled() {
-                StopReason::SafeMode
-            } else {
-                StopReason::Closed
-            }
-        });
-        self.interrupt.interrupt();
+        let reason = if self.safe_mode.is_enabled() {
+            StopReason::SafeMode
+        } else {
+            StopReason::Closed
+        };
+        self.closed.send_replace(Some(reason));
+        self.interrupt_sqlite();
+    }
+
+    pub(crate) async fn wait_for_stop(&self, signal: &RunSignal) -> StopReason {
+        let mut closed = self.closed.subscribe();
+        let mut cancelled = signal.0.cancelled.subscribe();
+        let _ = select(
+            std::pin::pin!(closed.wait_for(Option::is_some)),
+            std::pin::pin!(cancelled.wait_for(|value| *value)),
+        )
+        .await;
+        self.stop(signal).unwrap_or(StopReason::Closed)
+    }
+
+    fn interrupt_sqlite(&self) {
+        if let Some(interrupt) = &self.interrupt {
+            interrupt.interrupt();
+        }
     }
 }

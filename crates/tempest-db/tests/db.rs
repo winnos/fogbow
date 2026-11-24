@@ -16,6 +16,12 @@ mod gate;
 #[path = "db/json.rs"]
 mod json;
 
+#[path = "db/live_postgres.rs"]
+mod live_postgres;
+
+#[path = "db/network.rs"]
+mod network;
+
 #[path = "db/paging.rs"]
 mod paging;
 

@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 tempest-project = { path = "../tempest-project" }
 rusqlite.workspace = true
+futures-util.workspace = true
 tokio-postgres.workspace = true
 tokio-postgres-rustls.workspace = true
 mysql_async.workspace = true

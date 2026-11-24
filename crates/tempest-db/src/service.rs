@@ -1,6 +1,8 @@
 use std::{
     fmt,
+    future::Future,
     path::Path,
+    pin::Pin,
     sync::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -9,7 +11,11 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use tokio::{sync::oneshot, task::JoinSet};
+use futures_util::future::{Either, select};
+use tokio::{
+    sync::mpsc as async_mpsc,
+    task::{AbortHandle, JoinSet},
+};
 
 use crate::{EngineKind, Error, Gate, Session, session::Worker};
 
@@ -95,11 +101,22 @@ impl Service {
         if self.safe_mode.is_enabled() {
             return Err(Error::SafeMode);
         }
-        if admission.source().engine != EngineKind::Sqlite {
-            return Err(Error::Unsupported);
-        }
-        workers.start_runtime()?;
-        let session = Session::open_sqlite(admission, self.safe_mode.clone())?;
+        let session = match admission.source().engine {
+            EngineKind::Sqlite => {
+                workers.start_runtime()?;
+                Session::open_sqlite(admission, self.safe_mode.clone())?
+            }
+            EngineKind::Postgres => {
+                workers.start_runtime()?;
+                Session::open_postgres(
+                    workers.runtime.as_ref().expect("runtime started"),
+                    self.gate.clone(),
+                    admission,
+                    source_id.to_owned(),
+                )?
+            }
+            EngineKind::Mysql => return Err(Error::Unsupported),
+        };
         workers
             .sessions
             .retain(|worker| worker.upgrade().is_some_and(|worker| worker.is_open()));
@@ -147,8 +164,13 @@ impl Workers {
     }
 }
 
-struct RuntimeThread {
-    shutdown: Option<oneshot::Sender<()>>,
+type Job = (
+    Pin<Box<dyn Future<Output = ()> + Send>>,
+    mpsc::SyncSender<AbortHandle>,
+);
+
+pub(crate) struct RuntimeThread {
+    jobs: Option<async_mpsc::UnboundedSender<Job>>,
     join: Option<JoinHandle<()>>,
 }
 
@@ -157,7 +179,7 @@ impl RuntimeThread {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
-        let (shutdown, receiver) = oneshot::channel();
+        let (jobs, mut receiver) = async_mpsc::unbounded_channel::<Job>();
         let (ready, started) = mpsc::sync_channel(1);
         let join = thread::Builder::new()
             .name("tempest-db".into())
@@ -165,23 +187,53 @@ impl RuntimeThread {
                 let _live = ThreadGuard::new();
                 let _ = ready.send(());
                 runtime.block_on(async move {
-                    let mut jobs = JoinSet::<()>::new();
-                    let _ = receiver.await;
-                    jobs.shutdown().await;
+                    let mut running = JoinSet::new();
+                    loop {
+                        let job = if running.is_empty() {
+                            receiver.recv().await
+                        } else {
+                            match select(
+                                std::pin::pin!(receiver.recv()),
+                                std::pin::pin!(running.join_next()),
+                            )
+                            .await
+                            {
+                                Either::Left((job, _)) => job,
+                                Either::Right(_) => continue,
+                            }
+                        };
+                        let Some((job, started)) = job else { break };
+                        let _ = started.send(running.spawn(job));
+                    }
+                    running.shutdown().await;
+                    assert!(running.is_empty());
                 });
             })?;
         let thread = Self {
-            shutdown: Some(shutdown),
+            jobs: Some(jobs),
             join: Some(join),
         };
         started.recv().map_err(|_| Error::SessionClosed)?;
         Ok(thread)
     }
+
+    pub(crate) fn spawn(
+        &self,
+        job: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<AbortHandle, Error> {
+        let (started, handle) = mpsc::sync_channel(1);
+        self.jobs
+            .as_ref()
+            .ok_or(Error::SessionClosed)?
+            .send((Box::pin(job), started))
+            .map_err(|_| Error::SessionClosed)?;
+        handle.recv().map_err(|_| Error::SessionClosed)
+    }
 }
 
 impl Drop for RuntimeThread {
     fn drop(&mut self) {
-        self.shutdown.take();
+        self.jobs.take();
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }

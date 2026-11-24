@@ -4,7 +4,7 @@ use tempest_project::TrustStore;
 
 use crate::{Credentials, DataSource, Error, PrivateStore, SafeMode, Sources};
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Gate {
     app_support: PathBuf,
     safe_mode: SafeMode,
@@ -31,7 +31,10 @@ impl Gate {
             .remove(source_id)
             .ok_or(Error::UnknownSource)?;
         let credentials = PrivateStore::new(&project_root, &self.app_support)?.load(source_id)?;
-        Ok(Admission((project_root, source, credentials)))
+        Ok(Admission(
+            (project_root, source, credentials),
+            self.safe_mode.clone(),
+        ))
     }
 }
 
@@ -39,13 +42,13 @@ impl Gate {
 ///
 /// ```compile_fail,E0423
 /// use std::path::PathBuf;
-/// use tempest_db::{Admission, Credentials, DataSource, EngineKind};
+/// use tempest_db::{Admission, Credentials, DataSource, EngineKind, SafeMode};
 ///
 /// let source = DataSource {
 ///     name: "Sample".into(), engine: EngineKind::Sqlite, path: Some("sample.db".into()),
 ///     host: None, port: None, database: None, user: None, tls: None,
 /// };
-/// let _permit = Admission((PathBuf::new(), source, Credentials::default()));
+/// let _permit = Admission((PathBuf::new(), source, Credentials::default()), SafeMode::default());
 /// ```
 ///
 /// ```
@@ -66,7 +69,7 @@ impl Gate {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
-pub struct Admission((PathBuf, DataSource, Credentials));
+pub struct Admission((PathBuf, DataSource, Credentials), SafeMode);
 
 impl Admission {
     pub fn project_root(&self) -> &Path {
@@ -79,5 +82,9 @@ impl Admission {
 
     pub fn credentials(&self) -> &Credentials {
         &self.0.2
+    }
+
+    pub(crate) fn safe_mode(&self) -> &SafeMode {
+        &self.1
     }
 }
