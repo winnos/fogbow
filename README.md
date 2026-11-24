@@ -201,6 +201,9 @@ Post-M6 adds named lists and per-branch sets to `tempest-bookmarks`. [Bookmarks 
 - `tempest-scaffold` generates new projects from official templates. [Project scaffold](docs/project-scaffold.md)
 - `tempest-cssmodules` extracts CSS Modules exports for completion and definition lookup. [CSS Modules core](docs/css-modules.md)
 - `tempest-langlevel` resolves JavaScript language levels from project settings and folder overrides. [JavaScript language level](docs/language-level.md)
+- `tempest-docker` connects to Docker engines and manages containers, images, and logs. [Docker core](docs/docker.md)
+- `tempest-preview` serves local project files with live reload. [Preview server](docs/preview-server.md)
+- `tempest-runany` suggests and runs project scripts, configurations, and shell commands. [Run Anything core](docs/run-anything.md)
 
 Major dependencies include GPUI/gpui-component (Apache-2.0), Ropey (MIT),
 tree-sitter and its JS/TS/JSON grammars (MIT), Tokio (MIT), ureq
