@@ -161,7 +161,7 @@ terminal, debugger, plugins or packaging/updater.
 
 ## Workspace and licences
 
-Twenty-two crates separate the application, UI, text, syntax, language-server,
+Twenty-four crates separate the application, UI, text, syntax, language-server,
 project, formatting and backend service layers. UI state remains toolkit-free.
 Only `tempest` and `tempest-ui` depend on GPUI. `tempest-lsp` depends on neither
 UI nor syntax. The commands in [AGENTS.md](AGENTS.md) check build/tests,
