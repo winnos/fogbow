@@ -19,8 +19,6 @@ pub use path::{find_executable, find_executable_in};
 pub use spawn::{ChildPid, PipedChild, SpawnStdin, spawn_clean};
 #[cfg(unix)]
 pub use stream::{Event, ExitStatus, Killer, Running, spawn};
-#[cfg(unix)]
-pub use unix::close_inherited_fds_on_exec;
 
 /// Program, arguments and changes to the inherited environment.
 pub struct Spec {

@@ -3,18 +3,6 @@ use std::{io, mem, os::fd::RawFd, time::Duration};
 pub(crate) const KILL_GRACE: Duration = Duration::from_secs(2);
 const FD_SWEEP_LIMIT: libc::rlim_t = 10240;
 
-/// Prepare a `pre_exec` hook that closes inherited non-CLOEXEC descriptors
-/// above stderr and below the lower of the descriptor limit and 10240.
-/// The limit is read in the parent. The hook only calls `fcntl` and `close`.
-pub fn close_inherited_fds_on_exec()
--> io::Result<impl FnMut() -> io::Result<()> + Send + Sync + 'static> {
-    let limit = fd_limit()?;
-    Ok(move || {
-        close_inherited_fds(limit);
-        Ok(())
-    })
-}
-
 pub(crate) fn fd_limit() -> io::Result<RawFd> {
     let mut limit = mem::MaybeUninit::<libc::rlimit>::uninit();
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) } == -1 {
