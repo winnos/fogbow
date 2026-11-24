@@ -4,6 +4,9 @@ mod framing;
 mod locate;
 #[path = "dap/protocol.rs"]
 mod protocol;
+#[cfg(unix)]
+#[path = "dap/real.rs"]
+mod real;
 #[path = "dap/state.rs"]
 mod state;
 #[cfg(unix)]

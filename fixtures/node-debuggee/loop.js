@@ -1,5 +1,6 @@
-let ticks = 0;
+globalThis.ticks = 0;
 setInterval(() => {
-  ticks += 1;
+  globalThis.ticks += 1;
 }, 20);
+console.log("looping");
 setTimeout(() => process.exit(0), 30000);
