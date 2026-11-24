@@ -1,0 +1,521 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    ffi::{OsStr, OsString},
+    fs::{self, File},
+    io,
+    path::{Component, Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime},
+};
+
+use sha2::{Digest, Sha256};
+use tempest_process::{Event, ExitStatus, Running, Spec, Stream};
+use tempest_project::{
+    ChangeKind, ProjectChange, ProjectEvent, ProjectWatcher, TrustStore, jsonc::ConfigError,
+};
+
+use crate::{
+    Problem, WatchersError,
+    config::{self, CONFIG_PATH, CompiledRule},
+    filter::Filter,
+    lines::Lines,
+    macros,
+};
+
+const POLL: Duration = Duration::from_millis(10);
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Failure {
+    ProgramNotFound,
+    Spawn(String),
+    BadCwd(PathBuf),
+    UnresolvedMacro(String),
+}
+
+#[derive(Debug)]
+pub enum WatcherEvent {
+    Started {
+        rule: String,
+        file: Option<PathBuf>,
+    },
+    Output {
+        rule: String,
+        stream: Stream,
+        bytes: Vec<u8>,
+    },
+    Finished {
+        rule: String,
+        status: Option<ExitStatus>,
+        problems: Vec<Problem>,
+    },
+    Disabled {
+        rule: String,
+        failure: Failure,
+    },
+    Refused {
+        rule: String,
+    },
+    RulesReloaded(Result<usize, ConfigError>),
+}
+
+type Disabled = Arc<Mutex<BTreeSet<String>>>;
+
+pub struct Watchers {
+    _watcher: Option<ProjectWatcher>,
+    stopped: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    disabled: Disabled,
+    events: Receiver<WatcherEvent>,
+}
+
+impl Watchers {
+    /// Creates its own ProjectWatcher and waits for its registration.
+    pub fn start(root: &Path, trust: &TrustStore, path_env: &OsStr) -> Result<Self, WatchersError> {
+        let rules = config::read(root, trust.directory())?;
+        let root = std::path::absolute(root).map_err(WatchersError::Io)?;
+        let (sender, changes) = mpsc::channel();
+        let (setup, ready) = mpsc::channel();
+        let mut setup = Some(setup);
+        let watcher = ProjectWatcher::new(&root, move |result| {
+            if let Some(setup) = setup.take() {
+                // ProjectWatcher publishes an empty batch after registration.
+                let _ = setup.send(result.map(|_| ()));
+            } else if let Ok(event) = result {
+                let _ = sender.send(event);
+            }
+        })
+        .map_err(WatchersError::Watch)?;
+        ready
+            .recv()
+            .map_err(|error| WatchersError::Io(io::Error::other(error)))?
+            .map_err(WatchersError::Watch)?;
+        Self::launch(root, trust, path_env, changes, rules, Some(watcher))
+    }
+
+    /// The caller supplies the change feed.
+    pub fn with_events(
+        root: &Path,
+        trust: &TrustStore,
+        path_env: &OsStr,
+        changes: Receiver<ProjectEvent>,
+    ) -> Result<Self, WatchersError> {
+        let rules = config::read(root, trust.directory())?;
+        let root = std::path::absolute(root).map_err(WatchersError::Io)?;
+        Self::launch(root, trust, path_env, changes, rules, None)
+    }
+
+    fn launch(
+        root: PathBuf,
+        trust: &TrustStore,
+        path_env: &OsStr,
+        changes: Receiver<ProjectEvent>,
+        rules: Vec<CompiledRule>,
+        watcher: Option<ProjectWatcher>,
+    ) -> Result<Self, WatchersError> {
+        let (sender, events) = mpsc::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&stopped);
+        let disabled = Disabled::default();
+        let mut engine = Engine {
+            root,
+            trust_dir: std::path::absolute(trust.directory()).map_err(WatchersError::Io)?,
+            path_env: path_env.to_owned(),
+            rules: rules.into_iter().map(RuleState::new).collect(),
+            disabled: Arc::clone(&disabled),
+            sender,
+        };
+        let worker = thread::Builder::new()
+            .name("tool-watchers".into())
+            .spawn(move || engine.run(changes, &stop))
+            .map_err(WatchersError::Io)?;
+        Ok(Self {
+            _watcher: watcher,
+            stopped,
+            worker: Some(worker),
+            disabled,
+            events,
+        })
+    }
+
+    pub fn events(&self) -> &Receiver<WatcherEvent> {
+        &self.events
+    }
+
+    pub fn enable(&self, rule: &str) {
+        self.disabled.lock().unwrap().remove(rule);
+    }
+
+    pub fn disabled(&self) -> Vec<String> {
+        self.disabled.lock().unwrap().iter().cloned().collect()
+    }
+}
+
+impl Drop for Watchers {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+struct Engine {
+    root: PathBuf,
+    trust_dir: PathBuf,
+    path_env: OsString,
+    rules: Vec<RuleState>,
+    disabled: Disabled,
+    sender: Sender<WatcherEvent>,
+}
+
+impl Engine {
+    fn run(&mut self, changes: Receiver<ProjectEvent>, stopped: &AtomicBool) {
+        // Both upstream APIs expose std receivers. Wait on project changes and
+        // service the process receivers and debounce deadlines between waits.
+        while !stopped.load(Ordering::Relaxed) {
+            match changes.recv_timeout(POLL) {
+                Ok(event) => self.change(event),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => thread::sleep(POLL),
+            }
+            for rule in &mut self.rules {
+                if stopped.load(Ordering::Relaxed) {
+                    return;
+                }
+                rule.poll(&self.root, &self.sender);
+                let Some(job) = rule.next() else { continue };
+                let name = || rule.config.rule.name.clone();
+                let spec = rule.spec(&job, &self.root, &self.path_env);
+                if !TrustStore::load(&self.trust_dir).is_trusted(&self.root) {
+                    let _ = self.sender.send(WatcherEvent::Refused { rule: name() });
+                    continue;
+                }
+                match spec.and_then(|spec| {
+                    tempest_process::spawn(&spec)
+                        .map(|process| (process, spec.cwd))
+                        .map_err(|error| Failure::Spawn(error.to_string()))
+                }) {
+                    Ok((process, cwd)) => {
+                        let file = job.file.as_ref().map(|path| self.root.join(path));
+                        let _ = self
+                            .sender
+                            .send(WatcherEvent::Started { rule: name(), file });
+                        rule.running = Some(ActiveRun {
+                            process,
+                            cwd,
+                            filter: rule.config.filter.clone(),
+                            lines: Lines::default(),
+                            problems: Vec::new(),
+                            paths: job.paths,
+                            rerun: job.rerun,
+                        });
+                    }
+                    Err(failure) => {
+                        let name = name();
+                        rule.clear_queue();
+                        self.disabled.lock().unwrap().insert(name.clone());
+                        let _ = self.sender.send(WatcherEvent::Disabled {
+                            rule: name,
+                            failure,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn change(&mut self, event: ProjectEvent) {
+        let ProjectEvent::Changes(changes) = event else {
+            self.reload();
+            return;
+        };
+        if changes
+            .iter()
+            .any(|change| change.path == Path::new(CONFIG_PATH))
+        {
+            self.reload();
+        }
+        let disabled = self.disabled.lock().unwrap().clone();
+        for rule in &mut self.rules {
+            if rule.config.rule.enabled && !disabled.contains(&rule.config.rule.name) {
+                rule.changes(&self.root, &changes);
+            }
+        }
+    }
+
+    fn reload(&mut self) {
+        let result = match config::read(&self.root, &self.trust_dir) {
+            Ok(configs) => {
+                let mut old: BTreeMap<_, _> = std::mem::take(&mut self.rules)
+                    .into_iter()
+                    .map(|state| (state.config.rule.name.clone(), state))
+                    .collect();
+                let mut disabled = self.disabled.lock().unwrap();
+                for config in configs {
+                    let state = match old.remove(&config.rule.name) {
+                        Some(state) if state.config.rule == config.rule => state,
+                        Some(mut state) => {
+                            disabled.remove(&config.rule.name);
+                            state.clear_queue();
+                            state.fingerprints.clear();
+                            if let Some(run) = &mut state.running {
+                                run.paths.clear();
+                            }
+                            state.config = config;
+                            state
+                        }
+                        None => RuleState::new(config),
+                    };
+                    self.rules.push(state);
+                }
+                disabled.retain(|name| !old.contains_key(name));
+                Ok(self.rules.len())
+            }
+            Err(WatchersError::Config(error)) => Err(error),
+            Err(error) => Err(ConfigError {
+                file: self.root.join(CONFIG_PATH).to_string_lossy().into_owned(),
+                line: 1,
+                column: 1,
+                message: error.to_string(),
+            }),
+        };
+        let _ = self.sender.send(WatcherEvent::RulesReloaded(result));
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    paths: BTreeSet<PathBuf>,
+    last_change: Option<Instant>,
+    rerun: bool,
+}
+
+struct Job {
+    file: Option<PathBuf>,
+    paths: BTreeSet<PathBuf>,
+    rerun: bool,
+}
+
+struct RuleState {
+    config: CompiledRule,
+    running: Option<ActiveRun>,
+    pending: Pending,
+    ready: VecDeque<Job>,
+    fingerprints: BTreeMap<PathBuf, Fingerprint>,
+}
+
+impl RuleState {
+    fn new(config: CompiledRule) -> Self {
+        Self {
+            config,
+            running: None,
+            pending: Pending::default(),
+            ready: VecDeque::new(),
+            fingerprints: BTreeMap::new(),
+        }
+    }
+
+    fn clear_queue(&mut self) {
+        self.pending = Pending::default();
+        self.ready.clear();
+    }
+
+    fn changes(&mut self, root: &Path, changes: &[ProjectChange]) {
+        for change in changes {
+            let path = &change.path;
+            if path.as_os_str().is_empty()
+                || !path
+                    .components()
+                    .all(|component| matches!(component, Component::Normal(_)))
+            {
+                continue;
+            }
+            if change.kind == ChangeKind::Removed {
+                let removed: Vec<_> = self
+                    .fingerprints
+                    .range(path.clone()..)
+                    .map(|(cached, _)| cached)
+                    .take_while(|cached| cached.starts_with(path))
+                    .cloned()
+                    .collect();
+                for cached in removed {
+                    self.fingerprints.remove(&cached);
+                }
+                continue;
+            }
+            if !self.config.files.is_match(path) || self.config.exclude.is_match(path) {
+                continue;
+            }
+            if self.fingerprints.get(path).is_some_and(|previous| {
+                Fingerprint::read(&root.join(path)).as_ref() == Some(previous)
+            }) {
+                continue;
+            }
+            if let Some(run) = &mut self.running {
+                run.paths.insert(path.clone());
+                // The follow-up also records its writes, but does not schedule
+                // another follow-up while it runs.
+                if run.rerun {
+                    continue;
+                }
+                self.pending.rerun = true;
+            }
+            self.pending.paths.insert(path.clone());
+            self.pending.last_change = Some(Instant::now());
+        }
+    }
+
+    fn next(&mut self) -> Option<Job> {
+        if self.running.is_some() {
+            return None;
+        }
+        if let Some(job) = self.ready.pop_front() {
+            return Some(job);
+        }
+        let debounce = Duration::from_millis(self.config.rule.debounce_ms);
+        if self.pending.last_change?.elapsed() < debounce {
+            return None;
+        }
+        let Pending { paths, rerun, .. } = std::mem::take(&mut self.pending);
+        let rule = &self.config.rule;
+        if macros::uses_file(&rule.cwd) || rule.args.iter().any(|arg| macros::uses_file(arg)) {
+            self.ready.extend(paths.into_iter().map(|path| Job {
+                file: Some(path.clone()),
+                paths: BTreeSet::from([path]),
+                rerun,
+            }));
+            self.ready.pop_front()
+        } else {
+            Some(Job {
+                file: None,
+                paths,
+                rerun,
+            })
+        }
+    }
+
+    fn spec(&self, job: &Job, root: &Path, path_env: &OsStr) -> Result<Spec, Failure> {
+        let rule = &self.config.rule;
+        let file = job.file.as_ref().map(|path| root.join(path));
+        let expand = |value: &str| macros::expand(value, root, file.as_deref());
+        let cwd = root.join(expand(&rule.cwd)?);
+        if !cwd.is_dir() {
+            return Err(Failure::BadCwd(cwd));
+        }
+        let args = rule
+            .args
+            .iter()
+            .map(|arg| expand(arg))
+            .collect::<Result<_, _>>()?;
+        let requested = if rule.program.contains('/') {
+            root.join(&rule.program).into_os_string()
+        } else {
+            OsString::from(&rule.program)
+        };
+        let program = tempest_process::find_executable_in(&requested, path_env, &cwd)
+            .ok_or(Failure::ProgramNotFound)?;
+        Ok(Spec {
+            program,
+            args,
+            cwd,
+            env: vec![("PATH".into(), path_env.to_owned())],
+            env_remove: Vec::new(),
+        })
+    }
+
+    fn poll(&mut self, root: &Path, sender: &Sender<WatcherEvent>) {
+        let Some(run) = &mut self.running else { return };
+        let name = &self.config.rule.name;
+        let Some(status) = run.poll(name, sender) else {
+            return;
+        };
+        let mut run = self.running.take().unwrap();
+        if let Some(filter) = &run.filter {
+            run.lines
+                .finish(|line| run.problems.extend(filter.problem(&run.cwd, line)));
+        }
+        for path in run.paths {
+            match Fingerprint::read(&root.join(&path)) {
+                Some(fingerprint) => {
+                    self.fingerprints.insert(path, fingerprint);
+                }
+                None => {
+                    self.fingerprints.remove(&path);
+                }
+            }
+        }
+        let _ = sender.send(WatcherEvent::Finished {
+            rule: name.clone(),
+            status,
+            problems: run.problems,
+        });
+    }
+}
+
+struct ActiveRun {
+    process: Running,
+    cwd: PathBuf,
+    filter: Option<Filter>,
+    lines: Lines,
+    problems: Vec<Problem>,
+    paths: BTreeSet<PathBuf>,
+    rerun: bool,
+}
+
+impl ActiveRun {
+    fn poll(&mut self, name: &str, sender: &Sender<WatcherEvent>) -> Option<Option<ExitStatus>> {
+        // Bound each drain so a continuously writing tool cannot starve changes.
+        for _ in 0..64 {
+            let (stream, bytes) = match self.process.events().try_recv() {
+                Ok(Event::Stdout(bytes)) => (Stream::Stdout, bytes),
+                Ok(Event::Stderr(bytes)) => (Stream::Stderr, bytes),
+                Ok(Event::Exited(status)) => return Some(Some(status)),
+                Err(TryRecvError::Disconnected) => return Some(None),
+                Err(TryRecvError::Empty) => break,
+            };
+            if let Some(filter) = &self.filter {
+                self.lines.push(stream, &bytes, |line| {
+                    self.problems.extend(filter.problem(&self.cwd, line))
+                });
+            }
+            let _ = sender.send(WatcherEvent::Output {
+                rule: name.to_owned(),
+                stream,
+                bytes,
+            });
+        }
+        None
+    }
+}
+
+#[derive(Eq, PartialEq)]
+struct Fingerprint {
+    len: u64,
+    modified: SystemTime,
+    digest: [u8; 32],
+}
+
+impl Fingerprint {
+    fn read(path: &Path) -> Option<Self> {
+        if !fs::symlink_metadata(path).ok()?.is_file() {
+            return None;
+        }
+        let mut file = File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        let len = metadata.len();
+        let modified = metadata.modified().ok()?;
+        let mut digest = Sha256::new();
+        let read = io::copy(&mut file, &mut digest).ok()?;
+        let after = file.metadata().ok()?;
+        (read == len && after.len() == len && after.modified().ok()? == modified).then(|| Self {
+            len,
+            modified,
+            digest: digest.finalize().into(),
+        })
+    }
+}

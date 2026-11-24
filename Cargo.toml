@@ -16,6 +16,12 @@ members = [
     "crates/tempest-test",
     "crates/tempest-audit",
     "crates/tempest-http",
+    "crates/tempest-emmet",
+    "crates/tempest-bookmarks",
+    "crates/tempest-todo",
+    "crates/tempest-resolve",
+    "crates/tempest-npm",
+    "crates/tempest-watchers",
 ]
 resolver = "3"
 
