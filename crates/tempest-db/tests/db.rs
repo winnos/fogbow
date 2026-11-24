@@ -13,6 +13,9 @@ mod paging;
 #[path = "db/redaction.rs"]
 mod redaction;
 
+#[path = "db/schema.rs"]
+mod schema;
+
 #[path = "db/secrets.rs"]
 mod secrets;
 

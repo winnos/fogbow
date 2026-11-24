@@ -1,9 +1,10 @@
 use std::sync::{Arc, mpsc};
 
-use rusqlite::{Connection, InterruptHandle, OpenFlags, Row, Rows, types::ValueRef};
+use rusqlite::{Connection, InterruptHandle, OpenFlags, Row, Rows, params, types::ValueRef};
 
 use crate::{
-    Admission, Error, Page, PageError, QueryError, Value,
+    Admission, Column, Error, ForeignKey, ForeignKeyTarget, Index, Page, PageError, QueryError,
+    Schema, Table, TableKind, Value,
     cancel::{CancelControl, RunSignal, StopReason},
     console::{Command, Execution, RunCommand, TransactionState},
 };
@@ -13,6 +14,14 @@ use super::Engine;
 pub(crate) struct Sqlite(Connection);
 
 impl Sqlite {
+    pub(crate) fn introspect(admission: &Admission) -> Result<Schema, Error> {
+        let mut engine = Self::open(admission)?;
+        let transaction = engine.0.transaction().map_err(sqlite_error)?;
+        let schema = read_schema(&transaction).map_err(sqlite_error)?;
+        transaction.commit().map_err(sqlite_error)?;
+        Ok(schema)
+    }
+
     pub(crate) fn interrupt_handle(&self) -> InterruptHandle {
         self.0.get_interrupt_handle()
     }
@@ -221,6 +230,176 @@ impl Cursor<'_> {
 
 fn query_error(error: rusqlite::Error) -> QueryError {
     QueryError::Sqlite(error.sqlite_error().map(|error| error.extended_code))
+}
+
+fn sqlite_error(error: rusqlite::Error) -> Error {
+    Error::Query(query_error(error))
+}
+
+fn read_schema(connection: &Connection) -> rusqlite::Result<Schema> {
+    let mut statement = connection.prepare(
+        "SELECT name, type FROM main.sqlite_schema
+         WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*'
+         ORDER BY name",
+    )?;
+    let mut tables = statement
+        .query_and_then([], |row| {
+            let name: String = row.get(0)?;
+            let kind = if row.get_ref(1)?.as_str()? == "view" {
+                TableKind::View
+            } else {
+                TableKind::Table
+            };
+            let (columns, primary_key) = read_columns(connection, "main", &name)?;
+            let foreign_keys = read_foreign_keys(connection, &name)?;
+            let indexes = read_indexes(connection, &name)?;
+            Ok::<_, rusqlite::Error>(Table {
+                schema: Some("main".into()),
+                name,
+                kind,
+                columns,
+                primary_key,
+                foreign_keys,
+                indexes,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    resolve_foreign_keys(&mut tables);
+    Ok(Schema { tables })
+}
+
+fn read_columns(
+    connection: &Connection,
+    database: &str,
+    table: &str,
+) -> rusqlite::Result<(Vec<Column>, Vec<String>)> {
+    let mut statement = connection.prepare(
+        r#"SELECT name, cid, type, "notnull", dflt_value, pk
+           FROM pragma_table_xinfo(?1, ?2) ORDER BY cid"#,
+    )?;
+    let mut columns = Vec::new();
+    let mut primary_key = Vec::new();
+    let mut rows = statement.query(params![table, database])?;
+    while let Some(row) = rows.next()? {
+        let column = Column {
+            name: row.get(0)?,
+            ordinal: row.get(1)?,
+            data_type: row.get(2)?,
+            nullable: !row.get::<_, bool>(3)?,
+            default: row.get(4)?,
+        };
+        let position: u32 = row.get(5)?;
+        if position != 0 {
+            primary_key.push((position, column.name.clone()));
+        }
+        columns.push(column);
+    }
+    primary_key.sort_unstable_by_key(|(position, _)| *position);
+    let primary_key: Vec<_> = primary_key.into_iter().map(|(_, name)| name).collect();
+    // An INTEGER PRIMARY KEY alias of rowid can report notnull=0. A PRIMARY KEY
+    // backed by an index (for example, INTEGER PRIMARY KEY DESC) is different.
+    if let [key] = primary_key.as_slice()
+        && let Some(column) = columns.iter_mut().find(|column| {
+            column.name == *key
+                && column.nullable
+                && column.data_type.eq_ignore_ascii_case("INTEGER")
+        })
+        && !connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_index_list(?1, ?2) WHERE origin = 'pk')",
+            params![table, database],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        column.nullable = false;
+    }
+    Ok((columns, primary_key))
+}
+
+fn read_foreign_keys(connection: &Connection, table: &str) -> rusqlite::Result<Vec<ForeignKey>> {
+    let mut statement = connection.prepare(
+        r#"SELECT "table", "from", "to", on_update, on_delete, seq
+           FROM pragma_foreign_key_list(?1, 'main') ORDER BY id, seq"#,
+    )?;
+    let mut rows = statement.query([table])?;
+    let mut keys: Vec<ForeignKey> = Vec::new();
+    while let Some(row) = rows.next()? {
+        if row.get::<_, u32>(5)? == 0 {
+            keys.push(ForeignKey {
+                name: None,
+                columns: Vec::new(),
+                referenced: ForeignKeyTarget {
+                    schema: Some("main".into()),
+                    table: row.get(0)?,
+                    columns: Vec::new(),
+                },
+                on_update: row.get(3)?,
+                on_delete: row.get(4)?,
+                dangling: false,
+            });
+        }
+        let key = keys
+            .last_mut()
+            .expect("foreign key begins at sequence zero");
+        key.columns.push(row.get(1)?);
+        if let Some(column) = row.get::<_, Option<String>>(2)? {
+            key.referenced.columns.push(column);
+        }
+    }
+    Ok(keys)
+}
+
+fn resolve_foreign_keys(tables: &mut [Table]) {
+    // Take one child table's keys out so that self-references use the same lookup.
+    for index in 0..tables.len() {
+        let mut keys = std::mem::take(&mut tables[index].foreign_keys);
+        for key in &mut keys {
+            let Some(parent) = tables.iter().find(|table| {
+                table.kind == TableKind::Table
+                    && table.schema == key.referenced.schema
+                    && table.name.eq_ignore_ascii_case(&key.referenced.table)
+            }) else {
+                key.dangling = true;
+                continue;
+            };
+            key.referenced.table.clone_from(&parent.name);
+            if key.referenced.columns.is_empty() {
+                key.referenced.columns.clone_from(&parent.primary_key);
+            }
+            key.dangling = key.referenced.columns.len() != key.columns.len();
+            for name in &mut key.referenced.columns {
+                if let Some(column) = parent
+                    .columns
+                    .iter()
+                    .find(|column| column.name.eq_ignore_ascii_case(name))
+                {
+                    name.clone_from(&column.name);
+                } else {
+                    key.dangling = true;
+                }
+            }
+        }
+        tables[index].foreign_keys = keys;
+    }
+}
+
+fn read_indexes(connection: &Connection, table: &str) -> rusqlite::Result<Vec<Index>> {
+    let mut indexes = connection
+        .prepare(r#"SELECT name, "unique" FROM pragma_index_list(?1, 'main') ORDER BY name"#)?;
+    let mut columns =
+        connection.prepare("SELECT name FROM pragma_index_info(?1, 'main') ORDER BY seqno")?;
+    indexes
+        .query_and_then([table], |row| {
+            let name: String = row.get(0)?;
+            let key_columns = columns
+                .query_map([&name], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            Ok::<_, rusqlite::Error>(Index {
+                name,
+                columns: key_columns,
+                unique: row.get(1)?,
+            })
+        })?
+        .collect()
 }
 
 fn read_next(rows: &mut Rows<'_>, width: usize) -> Result<Option<Vec<Value>>, QueryError> {

@@ -1,6 +1,8 @@
 use std::{fs, io, path::Path};
 
-use tempest_db::{EngineKind, Error, Gate, PrivateStore, SafeMode, Service, Sources, Tls};
+use tempest_db::{
+    EngineKind, Error, Gate, PrivateStore, QueryError, SafeMode, Service, Sources, Tls,
+};
 use tempest_project::TrustStore;
 
 use crate::support::{Project, seed_sqlite, source, with_thread_check};
@@ -100,6 +102,7 @@ fn debug_and_display_never_show_the_password() {
         Error::MissingSqlitePath,
         Error::SqliteOpen,
         Error::SqliteClose,
+        Error::Query(QueryError::Sqlite(Some(1))),
         Error::SessionClosed,
         Error::SessionThreadPanicked,
     ] {

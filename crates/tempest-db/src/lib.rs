@@ -9,6 +9,7 @@ mod error;
 mod gate;
 mod model;
 mod private;
+mod schema;
 mod secret;
 mod service;
 mod session;
@@ -23,6 +24,9 @@ pub use error::Error;
 pub use gate::{Admission, Gate};
 pub use model::{QueryError, Value};
 pub use private::{Credentials, PrivateStore};
+pub use schema::{
+    Column, ForeignKey, ForeignKeyTarget, Index, Schema, Table, TableKind, introspect,
+};
 pub use secret::Secret;
 pub use service::{SafeMode, Service, live_threads};
 pub use session::Session;
