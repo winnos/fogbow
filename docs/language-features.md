@@ -104,6 +104,8 @@ Accepting a function can insert a call snippet with argument placeholders.
 The first placeholder is selected: typing replaces it, Tab visits the next
 stop and Shift-Tab the previous one. Repeated placeholders are selected
 together, so typing updates every mirror. The final stop ends the session.
+Deleting all the text of directly adjacent mirrors such as `$1$1` merges
+their carets at the same position and ends the session.
 Escape, Undo, Redo, leaving the document, editing outside the stops or breaking
 the complete mirror selection also ends it; redo does not restart it.
 With completion open, Tab accepts a suggestion before stepping a snippet.
