@@ -13,4 +13,7 @@ mod session;
 #[path = "db/settings.rs"]
 mod settings;
 
+#[path = "db/splitter.rs"]
+mod splitter;
+
 mod support;
