@@ -19,6 +19,7 @@ mod session;
 mod sources;
 mod split;
 mod sqlgen;
+mod transfer;
 
 pub use cancel::Canceller;
 pub use console::{
@@ -43,3 +44,4 @@ pub use session::Session;
 pub use sources::{DataSource, EngineKind, Sources, Tls};
 pub use split::{Dialect, Statement, split};
 pub use sqlgen::{Preview, PreviewStatement};
+pub use transfer::{TransferError, TransferFormat, export_result, export_table, import_table};

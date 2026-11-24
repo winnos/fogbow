@@ -43,4 +43,7 @@ mod splitter;
 #[path = "db/submit.rs"]
 mod submit;
 
+#[path = "db/transfer.rs"]
+mod transfer;
+
 mod support;

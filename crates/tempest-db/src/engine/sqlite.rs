@@ -1,8 +1,11 @@
 use std::{
+    collections::{HashMap, hash_map::Entry},
+    io::{BufReader, Read, Write},
     sync::{Arc, mpsc},
     time::Duration,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rusqlite::{
     Connection, InterruptHandle, OpenFlags, OptionalExtension, Row, Rows, Statement, params,
     params_from_iter,
@@ -10,12 +13,14 @@ use rusqlite::{
 };
 
 use crate::{
-    Admission, Column, EditFailure, EditableGrid, Error, ForeignKey, ForeignKeyTarget, GridColumn,
-    Index, Page, PageError, Preview, QueryError, ReadOnlyReason, Schema, SubmitError, Table,
-    TableKind, Value,
+    Admission, Column, CsvReader, EditFailure, EditableGrid, Error, ForeignKey, ForeignKeyTarget,
+    GridColumn, Index, Page, PageError, Preview, QueryError, ReadOnlyReason, Schema, SubmitError,
+    Table, TableKind, TransferError, TransferFormat, Value,
     cancel::{CancelControl, RunSignal, StopReason},
     console::{Command, Execution, RunCommand, TransactionState},
+    read_json,
     split::sqlite_top_level_tokens,
+    transfer::RowWriter,
 };
 
 use super::Engine;
@@ -58,6 +63,67 @@ impl Sqlite {
             }
         }
         transaction.commit().map_err(transaction_error)
+    }
+
+    pub(crate) fn export_table(
+        admission: &Admission,
+        table: &str,
+        format: TransferFormat,
+        output: impl Write,
+    ) -> Result<(), TransferError> {
+        let engine = Self::open(admission).map_err(TransferError::Connection)?;
+        let table = qualified_table(table)?;
+        let mut statement = engine
+            .0
+            .prepare(&format!("SELECT * FROM {table}"))
+            .map_err(transfer_query)?;
+        let columns: Vec<_> = statement.column_names().map(str::to_owned).collect();
+        let mut writer = RowWriter::new(format, output, &columns)?;
+        let mut rows = statement.query([]).map_err(transfer_query)?;
+        while let Some(row) = read_next(&mut rows, columns.len()).map_err(TransferError::Query)? {
+            writer.write_row(&row)?;
+        }
+        writer.finish()
+    }
+
+    pub(crate) fn import_table(
+        admission: &Admission,
+        table: &str,
+        format: TransferFormat,
+        input: impl Read,
+    ) -> Result<usize, TransferError> {
+        let mut engine = Self::open(admission).map_err(TransferError::Connection)?;
+        engine
+            .0
+            .busy_timeout(WRITE_BUSY_TIMEOUT)
+            .map_err(transfer_query)?;
+        let transaction = engine.0.transaction().map_err(transfer_query)?;
+        let qualified = qualified_table(table)?;
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
+                 WHERE type = 'table' AND name = ?1 COLLATE NOCASE)",
+                [table],
+                |row| row.get(0),
+            )
+            .map_err(transfer_query)?;
+        if !exists {
+            return Err(TransferError::MissingTable);
+        }
+        let (columns, _) = read_columns(&transaction, "main", table).map_err(transfer_query)?;
+        let columns: Vec<_> = columns
+            .into_iter()
+            .map(|column| ImportColumn {
+                name: column.name,
+                storage: ImportStorage::from_declared_type(&column.data_type),
+            })
+            .collect();
+        let count = match format {
+            TransferFormat::Csv => import_csv(&transaction, &qualified, &columns, input)?,
+            TransferFormat::Json => import_json(&transaction, &qualified, &columns, input)?,
+        };
+        transaction.commit().map_err(transfer_query)?;
+        Ok(count)
     }
 
     pub(crate) fn interrupt_handle(&self) -> InterruptHandle {
@@ -290,6 +356,186 @@ fn sqlite_parameter(value: &Value) -> ToSqlOutput<'_> {
         Value::Text(value) => ValueRef::Text(value.as_bytes()),
         Value::Bytes(value) => ValueRef::Blob(value),
     })
+}
+
+fn transfer_query(error: rusqlite::Error) -> TransferError {
+    TransferError::Query(query_error(error))
+}
+
+fn qualified_table(table: &str) -> Result<String, TransferError> {
+    if table.contains('\0') {
+        return Err(TransferError::MissingTable);
+    }
+    Ok(format!("main.{}", quote_transfer_identifier(table)))
+}
+
+fn quote_transfer_identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+struct ImportColumn {
+    name: String,
+    storage: ImportStorage,
+}
+
+#[derive(Clone, Copy)]
+enum ImportStorage {
+    Binary,
+    Text,
+    Numeric,
+}
+
+impl ImportStorage {
+    fn from_declared_type(data_type: &str) -> Self {
+        // Keep SQLite's affinity precedence, with untyped columns read as text.
+        let data_type = data_type.to_ascii_uppercase();
+        if data_type.contains("INT") {
+            Self::Numeric
+        } else if data_type.is_empty()
+            || ["CHAR", "CLOB", "TEXT"]
+                .iter()
+                .any(|kind| data_type.contains(kind))
+        {
+            Self::Text
+        } else if data_type.contains("BLOB") {
+            Self::Binary
+        } else {
+            Self::Numeric
+        }
+    }
+
+    fn bind(self, value: Value) -> Option<Value> {
+        Some(match (self, value) {
+            (_, Value::Null) => Value::Null,
+            (Self::Binary, Value::Text(value)) => Value::Bytes(STANDARD.decode(value).ok()?),
+            (Self::Binary, _) => return None,
+            (Self::Text, Value::Int(value)) => Value::Text(value.to_string()),
+            (Self::Text, Value::Real(value)) => Value::Text(value.to_string()),
+            (Self::Numeric, Value::Text(text)) => {
+                if let Ok(value) = text.parse::<i64>() {
+                    Value::Int(value)
+                } else if let Ok(value) = text.parse::<f64>()
+                    && !value.is_nan()
+                {
+                    Value::Real(value)
+                } else {
+                    Value::Text(text)
+                }
+            }
+            (_, value) => value,
+        })
+    }
+}
+
+fn import_csv(
+    connection: &Connection,
+    table: &str,
+    columns: &[ImportColumn],
+    input: impl Read,
+) -> Result<usize, TransferError> {
+    let mut reader = CsvReader::new(BufReader::new(input)).map_err(TransferError::Csv)?;
+    let layout = reader
+        .columns()
+        .iter()
+        .map(|name| import_column_index(columns, name))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut statement = prepare_import(connection, table, columns, &layout)?;
+    let mut row_number = 0;
+    let mut count = 0;
+    while let Some(row) = reader.read_row().map_err(TransferError::Csv)? {
+        row_number += 1;
+        let values = row
+            .into_iter()
+            .map(|value| value.map_or(Value::Null, Value::Text));
+        count += insert_import_row(&mut statement, columns, &layout, values, row_number)?;
+    }
+    Ok(count)
+}
+
+fn import_json(
+    connection: &Connection,
+    table: &str,
+    columns: &[ImportColumn],
+    input: impl Read,
+) -> Result<usize, TransferError> {
+    let rows = read_json(input).map_err(TransferError::Json)?;
+    let mut statements = HashMap::new();
+    let mut count = 0;
+    for (index, row) in rows.into_iter().enumerate() {
+        let mut fields = row
+            .into_iter()
+            .map(|(name, value)| Ok((import_column_index(columns, &name)?, value)))
+            .collect::<Result<Vec<_>, TransferError>>()?;
+        fields.sort_unstable_by_key(|(column, _)| *column);
+        let (layout, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+        // Missing keys need different INSERTs for SQLite to apply its defaults.
+        let statement = match statements.entry(layout.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                entry.insert(prepare_import(connection, table, columns, &layout)?)
+            }
+        };
+        count += insert_import_row(statement, columns, &layout, values.into_iter(), index + 1)?;
+    }
+    Ok(count)
+}
+
+fn import_column_index(columns: &[ImportColumn], name: &str) -> Result<usize, TransferError> {
+    columns
+        .iter()
+        .position(|column| column.name == name)
+        .ok_or_else(|| TransferError::UnknownColumn(name.into()))
+}
+
+fn prepare_import<'a>(
+    connection: &'a Connection,
+    table: &str,
+    columns: &[ImportColumn],
+    layout: &[usize],
+) -> Result<Statement<'a>, TransferError> {
+    let sql = if layout.is_empty() {
+        format!("INSERT INTO {table} DEFAULT VALUES")
+    } else {
+        let names: Vec<_> = layout
+            .iter()
+            .map(|&index| quote_transfer_identifier(&columns[index].name))
+            .collect();
+        let placeholders = vec!["?"; layout.len()].join(", ");
+        format!(
+            "INSERT INTO {table} ({}) VALUES ({placeholders})",
+            names.join(", ")
+        )
+    };
+    connection.prepare(&sql).map_err(transfer_query)
+}
+
+fn insert_import_row(
+    statement: &mut Statement<'_>,
+    columns: &[ImportColumn],
+    layout: &[usize],
+    values: impl Iterator<Item = Value>,
+    row: usize,
+) -> Result<usize, TransferError> {
+    let parameters = layout
+        .iter()
+        .zip(values)
+        .map(|(&index, value)| {
+            let column = &columns[index];
+            column
+                .storage
+                .bind(value)
+                .ok_or_else(|| TransferError::InvalidBinary {
+                    row,
+                    column: column.name.clone(),
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    statement
+        .execute(params_from_iter(parameters.iter().map(sqlite_parameter)))
+        .map_err(|error| TransferError::Insert {
+            row,
+            error: query_error(error),
+        })
 }
 
 fn sqlite_editability(
