@@ -5,6 +5,7 @@ These offline fixtures use invented resource names and identifiers. The Engine r
 | Fixture | Reference | Provenance |
 | --- | --- | --- |
 | `containers.json` | Engine API 1.47 | documented, not captured |
+| `containers-compose.json` | Engine API 1.47 and Compose container labels | documented, not captured |
 | `images.json` | Engine API 1.47 | documented, not captured |
 | `networks.json` | Engine API 1.47 | documented, not captured |
 | `volumes.json` | Engine API 1.47 | documented, not captured |

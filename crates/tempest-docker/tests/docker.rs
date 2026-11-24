@@ -1,5 +1,8 @@
 use tempest_docker::Endpoint;
 
+#[path = "docker/compose.rs"]
+mod compose;
+
 #[path = "docker/connection.rs"]
 mod connection;
 
