@@ -21,9 +21,10 @@ pub(crate) enum Refusal {
 }
 
 pub(crate) fn resolve(canonical_root: &Path, request_target: &str) -> Result<Target, Refusal> {
-    let (path, _) = request_target
-        .split_once('?')
-        .unwrap_or((request_target, ""));
+    let (path, query) = match request_target.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (request_target, None),
+    };
     let relative = path.strip_prefix('/').ok_or(Refusal::BadRequest)?;
     let trailing_slash = path.ends_with('/');
     let mut joined = canonical_root.to_owned();
@@ -53,6 +54,10 @@ pub(crate) fn resolve(canonical_root: &Path, request_target: &str) -> Result<Tar
     let path = if canonical.is_dir() {
         if !trailing_slash {
             location.push('/');
+            if let Some(query) = query {
+                location.push('?');
+                location.push_str(query);
+            }
             return Ok(Target::Redirect(location));
         }
         checked_path(canonical_root, &canonical.join("index.html"))?
@@ -156,7 +161,7 @@ mod tests {
         fs::create_dir(root.join("sub dir")).unwrap();
         assert_eq!(
             resolve(&root, "/%73ub%20dir?x=1"),
-            Ok(Target::Redirect("/sub%20dir/".into()))
+            Ok(Target::Redirect("/sub%20dir/?x=1".into()))
         );
     }
 

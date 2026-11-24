@@ -205,21 +205,34 @@ async fn handle(
     hosts: &[String; 2],
     reload: &Reload,
 ) -> Response<Body> {
-    let mut host_headers = request.headers().get_all(header::HOST).iter();
-    let valid_host = host_headers
+    let headers = request.headers();
+    let mut host_headers = headers.get_all(header::HOST).iter();
+    let Some(host) = host_headers
         .next()
-        .is_some_and(|host| hosts.iter().any(|expected| host == expected.as_str()));
-    if !valid_host || host_headers.next().is_some() {
+        .filter(|host| hosts.iter().any(|expected| *host == expected.as_str()))
+    else {
+        return empty(StatusCode::MISDIRECTED_REQUEST);
+    };
+    if host_headers.next().is_some() {
         return empty(StatusCode::MISDIRECTED_REQUEST);
     }
 
-    let is_navigation = request
-        .headers()
+    if headers
+        .get_all(header::ORIGIN)
+        .iter()
+        .any(|origin| origin.as_bytes().strip_prefix(b"http://") != Some(host.as_bytes()))
+    {
+        return empty(StatusCode::FORBIDDEN);
+    }
+
+    let is_top_level_navigation = headers
         .get("sec-fetch-mode")
-        .is_some_and(|mode| mode == "navigate");
-    if !is_navigation
-        && request
-            .headers()
+        .is_some_and(|mode| mode == "navigate")
+        && headers
+            .get("sec-fetch-dest")
+            .is_some_and(|dest| dest == "document");
+    if !is_top_level_navigation
+        && headers
             .get_all("sec-fetch-site")
             .iter()
             .any(|site| site != "same-origin" && site != "none")

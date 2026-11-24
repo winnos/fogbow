@@ -12,18 +12,19 @@ The listener binds only `127.0.0.1`. Read the selected address with `PreviewServ
 
 ## HTTP requests and responses
 
-The server checks the host and fetch metadata before dispatching the method and path.
+The server checks the host, origin and fetch metadata before dispatching the method and path.
 
 | Request | Result |
 | --- | --- |
 | A missing, duplicate or mismatched `Host` | 421. The accepted values are `127.0.0.1:PORT` and `localhost:PORT` with the selected port. |
-| `Sec-Fetch-Site` present with any value other than `same-origin` or `none` | 403, unless `Sec-Fetch-Mode` is `navigate`. This applies to same-site requests from another origin and to the reload endpoints. |
+| `Origin` present and different from the request's HTTP origin | 403, even without fetch metadata. |
+| `Sec-Fetch-Site` present with any value other than `same-origin` or `none` | 403, except for top-level navigation with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`. This applies to same-site requests from another origin and to the reload endpoints. |
 | A method other than GET or HEAD | 405 with `Allow: GET, HEAD`. |
 | A target outside origin form, invalid percent encoding or invalid decoded UTF-8 | 400. |
 | A decoded segment that is empty, equals `.` or `..`, or contains a slash, backslash or NUL | 400. Windows also rejects colons within segments. The root slash and a single trailing slash are valid delimiters. |
 | A segment that starts with `.` | 404. The check also applies to the canonical path underneath the served root. |
 | A path that is missing, unreadable, escapes the canonical root or resolves to an unsupported file type | 404. Symlinks to visible files within the root are allowed. |
-| A directory without a trailing slash | 302 with `Cache-Control: no-store`. `Location` is a root-relative URL built by re-encoding each segment and appending a slash. |
+| A directory without a trailing slash | 302 with `Cache-Control: no-store`. `Location` is a root-relative URL built by re-encoding each segment, appending a slash and preserving the original query string. |
 | A directory with a trailing slash | Serve its eligible `index.html`, or 404 if it has none. |
 | A regular file | 200. HEAD carries the GET headers and omits the body. |
 

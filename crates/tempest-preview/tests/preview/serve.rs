@@ -89,7 +89,7 @@ fn rejects_a_foreign_missing_or_wrong_port_host_with_421() {
         String::new(),
         format!("Host: preview.example:{port}\r\n"),
         format!("Host: 127.0.0.1:{wrong}\r\n"),
-        format!("Host: localhost\r\n"),
+        "Host: localhost\r\n".to_owned(),
         format!("Host: {addr}\r\nHost: preview.example:{port}\r\n"),
     ] {
         let raw = format!("GET / HTTP/1.1\r\n{header}Connection: close\r\n\r\n");
@@ -106,11 +106,15 @@ fn accepts_127_0_0_1_and_localhost_hosts() {
     for host in [addr.to_string(), format!("localhost:{}", addr.port())] {
         let raw = format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
         assert_eq!(request(addr, &raw).status, 200);
+        let raw = format!(
+            "GET / HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nConnection: close\r\n\r\n"
+        );
+        assert_eq!(request(addr, &raw).status, 200);
     }
 }
 
 #[test]
-fn sends_no_cors_headers() {
+fn refuses_a_foreign_origin_without_fetch_metadata() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("index.html"), "hello").unwrap();
     let (server, _lock) = start(root.path());
@@ -119,7 +123,7 @@ fn sends_no_cors_headers() {
         "GET / HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://example.com\r\nConnection: close\r\n\r\n"
     );
     let response = request(addr, &raw);
-    assert_eq!(response.status, 200);
+    assert_eq!(response.status, 403);
     assert!(
         !response
             .headers
@@ -262,10 +266,22 @@ fn allows_top_level_navigation() {
         ("none", "navigate"),
     ] {
         let raw = format!(
-            "GET / HTTP/1.1\r\nHost: {addr}\r\nSec-Fetch-Site: {site}\r\nSec-Fetch-Mode: {mode}\r\nConnection: close\r\n\r\n"
+            "GET / HTTP/1.1\r\nHost: {addr}\r\nSec-Fetch-Site: {site}\r\nSec-Fetch-Mode: {mode}\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
         );
         assert_eq!(request(addr, &raw).status, 200, "{site} {mode}");
     }
+}
+
+#[test]
+fn refuses_cross_site_framed_navigation() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("index.html"), "hello").unwrap();
+    let (server, _lock) = start(root.path());
+    let addr = server.addr();
+    let raw = format!(
+        "GET / HTTP/1.1\r\nHost: {addr}\r\nSec-Fetch-Site: cross-site\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: iframe\r\nConnection: close\r\n\r\n"
+    );
+    assert_eq!(request(addr, &raw).status, 403);
 }
 
 #[test]
@@ -291,7 +307,7 @@ fn redirects_with_an_encoded_location_and_no_store() {
     let (server, _lock) = start(root.path());
     let response = get(&server, "/%73ome%20dir?x=1");
     assert_eq!(response.status, 302);
-    assert_eq!(response.headers["location"], "/some%20dir/");
+    assert_eq!(response.headers["location"], "/some%20dir/?x=1");
     assert_eq!(response.headers["cache-control"], "no-store");
     assert_eq!(get(&server, "//some%20dir").status, 400);
 }
