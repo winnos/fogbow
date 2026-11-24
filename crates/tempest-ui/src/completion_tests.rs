@@ -3706,8 +3706,8 @@ fn a_snippet_accept_with_a_skipped_caret_keeps_that_caret_and_its_text(cx: &mut 
 
 /// The nesting invariant on every input path that applies an accept: a click
 /// on a row, Tab, Enter, the resolve reply, the resolve timeout, the flush
-/// carrier and the key-down carrier. Imports are real `additionalTextEdits`
-/// from the fake server's resolve reply.
+/// carrier, a bound Tab and an unbound key-down. Imports are real
+/// `additionalTextEdits` from the fake server's resolve reply.
 #[cfg(test)]
 mod nesting_invariant_paths {
     use super::*;
@@ -3788,7 +3788,7 @@ mod nesting_invariant_paths {
         h.resolve_answer(resolve);
         let resolves = h.resolves();
         h.resolve_mode(match path {
-            "reply" | "flush" | "keytab" => "hold",
+            "reply" | "flush" | "keytab" | "keydown" => "hold",
             "timeout" => "timeout",
             _ => "normal",
         });
@@ -3820,6 +3820,18 @@ mod nesting_invariant_paths {
                         .owner
                         .update(&mut h.v, |v, cx| v.flush_pending_command(cx)),
                     "keytab" => h.v.simulate_keystrokes("tab"),
+                    "keydown" => {
+                        use crate::completion::DRAIN_CARRIERS;
+                        DRAIN_CARRIERS.with(|c| c.borrow_mut().clear());
+                        h.v.simulate_keystrokes("f24");
+                        let first = DRAIN_CARRIERS.with(|c| c.borrow().first().copied());
+                        if !first.is_some_and(|file| file.ends_with("/foundation.rs")) {
+                            h.shutdown();
+                            return Err(format!(
+                                "expected F24 to drain from foundation.rs, first carrier: {first:?}"
+                            ));
+                        }
+                    }
                     _ => unreachable!(),
                 }
                 h.until(|v| v.documents.active().unwrap().completion.pending.is_none());
@@ -4001,7 +4013,7 @@ mod nesting_invariant_paths {
     fn every_accept_path_keeps_the_nesting_invariant(cx: &mut TestAppContext) {
         let mut failures = Vec::new();
         for path in [
-            "click", "tab", "enter", "reply", "timeout", "flush", "keytab",
+            "click", "tab", "enter", "reply", "timeout", "flush", "keytab", "keydown",
         ] {
             for row in rows() {
                 match run(cx, &row, path) {
