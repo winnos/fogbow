@@ -10,7 +10,6 @@ use tempest_project::{ProjectEvent, ProjectWatcher};
 /// Several watchers start at once because the native backend reports pre-start
 /// writes most often under load.
 #[test]
-#[ignore = "PRODUCT BUG: writes made just before ProjectWatcher::new can be reported as changes after the setup batch"]
 fn write_just_before_start_is_not_reported_after_setup() {
     let workers: Vec<_> = (0..12)
         .map(|_| {

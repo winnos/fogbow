@@ -1,7 +1,7 @@
 use crate::{IgnoreMatcher, WatchError};
 use notify::{
     Event, EventKind, RecursiveMode, Watcher,
-    event::{CreateKind, RemoveKind},
+    event::{CreateKind, ModifyKind, RemoveKind},
 };
 use std::{
     collections::BTreeMap,
@@ -13,7 +13,7 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
@@ -37,7 +37,7 @@ pub enum ProjectEvent {
 }
 
 enum Message {
-    Event(notify::Result<Event>),
+    Event(Instant, notify::Result<Event>),
     Stop,
 }
 
@@ -58,6 +58,7 @@ impl ProjectWatcher {
         let events = sender.clone();
         let stopped = Arc::new(AtomicBool::new(false));
         let worker_stopped = Arc::clone(&stopped);
+        let started_at = SystemTime::now();
         thread::Builder::new()
             .name("project-watch".into())
             .spawn(move || {
@@ -69,16 +70,24 @@ impl ProjectWatcher {
                 let setup = (|| -> notify::Result<_> {
                     let root = root.canonicalize()?;
                     let mut watcher = notify::recommended_watcher(move |result| {
-                        let _ = events.send(Message::Event(result));
+                        let _ = events.send(Message::Event(Instant::now(), result));
                     })?;
                     watcher.watch(&root, RecursiveMode::Recursive)?;
+                    let startup_until = Instant::now() + DEBOUNCE;
                     let matcher = IgnoreMatcher::new(&root, false)?;
-                    Ok((root, watcher, matcher))
+                    Ok((root, watcher, matcher, startup_until))
                 })();
                 match setup {
-                    Ok((root, _watcher, matcher)) => {
+                    Ok((root, _watcher, matcher, startup_until)) => {
                         publish(Ok(ProjectEvent::Changes(Vec::new())));
-                        receive(&root, matcher, receiver, &worker_stopped, publish);
+                        receive(
+                            &root,
+                            matcher,
+                            receiver,
+                            &worker_stopped,
+                            (started_at, startup_until),
+                            publish,
+                        );
                     }
                     Err(error) => publish(Err(error)),
                 }
@@ -99,8 +108,10 @@ fn receive(
     mut matcher: IgnoreMatcher,
     receiver: Receiver<Message>,
     stopped: &AtomicBool,
+    startup: (SystemTime, Instant),
     mut publish: impl FnMut(notify::Result<ProjectEvent>),
 ) {
+    let (started_at, startup_until) = startup;
     let mut batch = Batch::default();
     let mut deadline: Option<Instant> = None;
     while !stopped.load(Ordering::Relaxed) {
@@ -111,12 +122,29 @@ fn receive(
             None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
         match message {
-            Ok(Message::Event(Ok(event))) => {
+            Ok(Message::Event(received_at, Ok(mut event))) => {
+                // Native backends can replay writes from just before registration.
+                if received_at <= startup_until
+                    && matches!(
+                        event.kind,
+                        EventKind::Create(_)
+                            | EventKind::Modify(
+                                ModifyKind::Any | ModifyKind::Data(_) | ModifyKind::Metadata(_)
+                            )
+                    )
+                {
+                    event.paths.retain(|path| {
+                        !fs::symlink_metadata(path).is_ok_and(|metadata| {
+                            metadata.is_file()
+                                && metadata.modified().is_ok_and(|mtime| mtime < started_at)
+                        })
+                    });
+                }
                 if batch.add(root, &matcher, event) {
                     deadline = Some(Instant::now() + DEBOUNCE);
                 }
             }
-            Ok(Message::Event(Err(error))) => publish(Err(error)),
+            Ok(Message::Event(_, Err(error))) => publish(Err(error)),
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
                 std::mem::take(&mut batch).flush(root, &mut matcher, &mut publish);
