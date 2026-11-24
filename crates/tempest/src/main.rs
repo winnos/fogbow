@@ -163,7 +163,8 @@ fn align_window_origin(mut bounds: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, px, size};
+    use gpui::{point, size};
+    use tempest_ui::theme_adapter::length;
 
     #[test]
     fn centered_window_origins_use_whole_points_without_changing_size() {
@@ -172,17 +173,23 @@ mod tests {
             (1513., 950., 36., 58.),
             (1512., 950., 36., 58.),
         ] {
-            let visible = Bounds::new(point(px(0.), px(33.)), size(px(width), px(height)));
+            let visible = Bounds::new(
+                point(length(0.), length(33.)),
+                size(length(width), length(height)),
+            );
             let centered = Bounds::centered_at(visible.center(), theme_adapter::capture_size());
             let aligned = align_window_origin(centered);
-            assert_eq!(aligned.origin, point(px(x), px(y)));
+            assert_eq!(aligned.origin, point(length(x), length(y)));
             assert_eq!(aligned.size, theme_adapter::capture_size());
         }
     }
 
     #[test]
     fn integer_window_origins_are_unchanged() {
-        let bounds = Bounds::new(point(px(-4.), px(58.)), theme_adapter::capture_size());
+        let bounds = Bounds::new(
+            point(length(-4.), length(58.)),
+            theme_adapter::capture_size(),
+        );
         assert_eq!(align_window_origin(bounds), bounds);
     }
 }
