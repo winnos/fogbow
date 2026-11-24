@@ -2,10 +2,13 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fs, io,
-    os::unix::fs::PermissionsExt,
+    io::Write as _,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::{Child, Command, Output, Stdio},
     sync::OnceLock,
+    thread,
+    time::{Duration, Instant},
 };
 
 use tempest_git::{Repository, discover};
@@ -95,13 +98,12 @@ impl Fixture {
     pub fn commit_at(&self, message: &str, unix_time: i64) {
         self.git(&["add", "-A"]);
         let timestamp = format!("@{unix_time} +0000");
-        let output = self
-            .git_command()
+        let mut command = self.git_command();
+        command
             .env("GIT_AUTHOR_DATE", &timestamp)
             .env("GIT_COMMITTER_DATE", &timestamp)
-            .args(["commit", "-m", message])
-            .output()
-            .unwrap();
+            .args(["commit", "-m", message]);
+        let output = fixture_output(&mut command);
         assert!(
             output.status.success(),
             "{}",
@@ -114,7 +116,7 @@ impl Fixture {
     }
 
     pub fn git_output(&self, args: &[impl AsRef<OsStr>]) -> Output {
-        self.git_command().args(args).output().unwrap()
+        fixture_output(self.git_command().args(args))
     }
 
     fn git_command(&self) -> Command {
@@ -156,6 +158,77 @@ impl Fixture {
             &self.path_env,
         )
         .unwrap()
+    }
+}
+
+fn fixture_output(command: &mut Command) -> Output {
+    // File output lets us reap the leader even if a descendant inherits its output.
+    let stdout = tempfile::NamedTempFile::new().unwrap();
+    let stderr = tempfile::NamedTempFile::new().unwrap();
+    let child = command
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(stdout.reopen().unwrap())
+        .stderr(stderr.reopen().unwrap())
+        .spawn()
+        .unwrap();
+    let mut group = FixtureGroup(child);
+    let status = group.0.wait().unwrap();
+    drop(group);
+    Output {
+        status,
+        stdout: fs::read(stdout.path()).unwrap(),
+        stderr: fs::read(stderr.path()).unwrap(),
+    }
+}
+
+struct FixtureGroup(Child);
+
+impl Drop for FixtureGroup {
+    fn drop(&mut self) {
+        let pgid = self.0.id() as libc::pid_t;
+        if self.0.try_wait().is_ok_and(|status| status.is_some()) && wait_for_exit(-pgid, || {}) {
+            return;
+        }
+        terminate_survivor(-pgid, "Git fixture process group", || {
+            let _ = self.0.try_wait();
+        });
+    }
+}
+
+fn process_gone(target: libc::pid_t) -> bool {
+    // SAFETY: signal zero probes the fixture's PID or process group.
+    (unsafe { libc::kill(target, 0) }) == -1
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+fn wait_for_exit(target: libc::pid_t, mut reap: impl FnMut()) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        reap();
+        if process_gone(target) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn terminate_survivor(target: libc::pid_t, name: &str, reap: impl FnMut()) {
+    if process_gone(target) {
+        return;
+    }
+    // SAFETY: the target identifies a fixture-owned child or process group.
+    unsafe { libc::kill(target, libc::SIGKILL) };
+    let exited = wait_for_exit(target, reap);
+    let id = target.abs();
+    let message = format!("{name} {id} survived teardown (exited after SIGKILL: {exited})");
+    if thread::panicking() {
+        let _ = writeln!(io::stderr().lock(), "{message}");
+    } else {
+        panic!("{message}");
     }
 }
 
@@ -239,32 +312,47 @@ impl SleepingHook {
     }
 
     pub fn assert_gone(&self) {
-        use std::{
-            io, thread,
-            time::{Duration, Instant},
-        };
-
         let pid = self.pid().expect("hook must record its PID");
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline {
-            // SAFETY: signal zero checks the fixture's positive PID without sending a signal.
-            if unsafe { libc::kill(pid, 0) } == -1
-                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-            {
-                fs::remove_file(&self.pid_file).unwrap();
-                return;
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        panic!("hook process {pid} survived");
+        assert!(wait_for_exit(pid, || {}), "hook process {pid} survived");
+        fs::remove_file(&self.pid_file).unwrap();
     }
 }
 
 impl Drop for SleepingHook {
     fn drop(&mut self) {
         if let Some(pid) = self.pid() {
-            // SAFETY: the PID belongs to the fixture's hook, which execs the sleep process.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+            terminate_survivor(pid, "hook process", || {});
         }
     }
+}
+
+#[test]
+fn sleeping_hook_drop_reports_a_survivor_and_waits_for_exit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let hook = SleepingHook {
+        pid_file: tmp.path().join("hook.pid"),
+    };
+    let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let pid = child.id() as libc::pid_t;
+    if let Err(error) = fs::write(&hook.pid_file, pid.to_string()) {
+        child.kill().unwrap();
+        child.wait().unwrap();
+        panic!("could not record hook PID: {error}");
+    }
+    let reap = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        child.wait().unwrap()
+    });
+    let result = std::panic::catch_unwind(|| drop(hook));
+    // SAFETY: signal zero checks the PID of the child just created by this test.
+    let exited = unsafe { libc::kill(pid, 0) } == -1
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    if !exited {
+        // SAFETY: clean up the fixture process even if the guard regresses.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    let status = reap.join().unwrap();
+    assert!(!status.success());
+    assert!(result.is_err(), "drop did not report the survivor");
+    assert!(exited, "drop returned before the child exited");
 }

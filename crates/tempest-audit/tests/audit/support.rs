@@ -1,6 +1,7 @@
 use std::{
     cell::RefCell,
     fs, io,
+    io::Write as _,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     thread,
@@ -125,11 +126,26 @@ impl ChildGuard {
     }
 
     pub(super) fn pids(&self) -> Vec<libc::pid_t> {
-        read_marker(&self.marker)
-            .lines()
-            .map(|line| line.parse::<libc::pid_t>().unwrap())
-            .filter(|&pid| pid > 0)
-            .collect()
+        let (pids, malformed) = self.read_pids().unwrap();
+        assert!(!malformed, "fake package-manager PID marker is malformed");
+        pids
+    }
+
+    fn read_pids(&self) -> io::Result<(Vec<libc::pid_t>, bool)> {
+        let contents = match fs::read_to_string(&self.marker) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error),
+        };
+        let mut pids = Vec::new();
+        let mut malformed = false;
+        for line in contents.lines() {
+            match line.parse::<libc::pid_t>() {
+                Ok(pid) if pid > 1 => pids.push(pid),
+                _ => malformed = true,
+            }
+        }
+        Ok((pids, malformed))
     }
 
     pub(super) fn assert_gone(&self) {
@@ -147,8 +163,18 @@ impl ChildGuard {
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
+        let (pids, malformed) = match self.read_pids() {
+            Ok(result) => result,
+            Err(error) => {
+                report_cleanup_failure(&format!(
+                    "could not read {}: {error}",
+                    self.marker.display()
+                ));
+                return;
+            }
+        };
         let mut survivors = Vec::new();
-        for pid in self.pids() {
+        for pid in pids {
             if !self.checked.get_mut().contains(&pid) && !wait_for_exit(pid) {
                 // A failure or panic still cleans up the process before the
                 // sandbox and its PID record are removed.
@@ -156,12 +182,19 @@ impl Drop for ChildGuard {
                 survivors.push((pid, wait_for_exit(pid)));
             }
         }
-        if !thread::panicking() {
-            assert!(
-                survivors.is_empty(),
-                "fake package-manager processes survived: {survivors:?}"
-            );
+        if malformed || !survivors.is_empty() {
+            report_cleanup_failure(&format!(
+                "fake package-manager PID marker malformed: {malformed}, survivors (PID, exited after SIGKILL): {survivors:?}"
+            ));
         }
+    }
+}
+
+fn report_cleanup_failure(message: &str) {
+    if thread::panicking() {
+        let _ = writeln!(io::stderr().lock(), "{message}");
+    } else {
+        panic!("{message}");
     }
 }
 
