@@ -98,6 +98,10 @@ pub enum BookmarkError {
     OutsideProject,
     LineOutOfRange,
     UnknownBookmark,
+    UnknownList,
+    InvalidListName,
+    DuplicateListName,
+    DefaultList,
     Io(io::Error),
 }
 
@@ -108,6 +112,10 @@ impl fmt::Display for BookmarkError {
             Self::OutsideProject => f.write_str("Bookmark path is outside the project"),
             Self::LineOutOfRange => f.write_str("Bookmark line is outside the document"),
             Self::UnknownBookmark => f.write_str("Unknown bookmark"),
+            Self::UnknownList => f.write_str("Unknown bookmark list"),
+            Self::InvalidListName => f.write_str("Bookmark list name is empty"),
+            Self::DuplicateListName => f.write_str("Bookmark list name is already in use"),
+            Self::DefaultList => f.write_str("Cannot delete the default bookmark list"),
             Self::Io(error) => error.fmt(f),
         }
     }
@@ -265,7 +273,7 @@ impl BookmarkStore {
             data.release_mnemonic(id, bookmark.mnemonic, bookmark.replace)?;
             let new = Bookmark {
                 id,
-                list: data.default_list,
+                list: existing.map_or(data.default_list, |index| data.bookmarks[index].list),
                 path: path.clone(),
                 target: bookmark.target,
                 mnemonic: bookmark.mnemonic,
@@ -328,6 +336,88 @@ impl BookmarkStore {
 
     pub fn bookmarks(&self) -> &[Bookmark] {
         &self.data.active().bookmarks
+    }
+
+    /// Lists in display order for the active set.
+    pub fn lists(&self) -> &[List] {
+        &self.data.active().lists
+    }
+
+    /// The list that receives new bookmarks in the active set.
+    pub fn default_list(&self) -> ListId {
+        self.data.active().default_list
+    }
+
+    /// Bookmarks in display order within the list. An unknown list is empty.
+    pub fn in_list(&self, list: ListId) -> Vec<&Bookmark> {
+        self.bookmarks()
+            .iter()
+            .filter(|bookmark| bookmark.list == list)
+            .collect()
+    }
+
+    /// Append a named list to the active set and return its persistent ID.
+    pub fn create_list(&mut self, name: &str) -> Result<ListId, BookmarkError> {
+        self.update(|data| {
+            let name = data.active().validate_list_name(name, None)?;
+            let id = ListId(data.next_list_id);
+            data.next_list_id = data
+                .next_list_id
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("Bookmark list IDs exhausted"))?;
+            data.active_mut().lists.push(List {
+                id,
+                name: name.to_owned(),
+            });
+            Ok(id)
+        })
+    }
+
+    /// Change a list's display name without changing its ID or position.
+    pub fn rename_list(&mut self, id: ListId, name: &str) -> Result<(), BookmarkError> {
+        self.transaction(|data| {
+            let set = data.active_mut();
+            let index = set.list_index(id)?;
+            let name = set.validate_list_name(name, Some(id))?;
+            let list = &mut set.lists[index];
+            if list.name == name {
+                return Ok(((), false));
+            }
+            list.name = name.to_owned();
+            Ok(((), true))
+        })
+    }
+
+    /// Route subsequent new bookmarks to this list.
+    pub fn set_default_list(&mut self, id: ListId) -> Result<(), BookmarkError> {
+        self.transaction(|data| {
+            let set = data.active_mut();
+            set.list_index(id)?;
+            let changed = set.default_list != id;
+            set.default_list = id;
+            Ok(((), changed))
+        })
+    }
+
+    /// Delete a list and its bookmarks. Choose another default before deleting the current one.
+    pub fn delete_list(&mut self, id: ListId) -> Result<(), BookmarkError> {
+        self.update(|data| {
+            let set = data.active_mut();
+            let index = set.list_index(id)?;
+            if set.default_list == id {
+                return Err(BookmarkError::DefaultList);
+            }
+            set.lists.remove(index);
+            set.bookmarks.retain(|bookmark| {
+                if bookmark.list == id {
+                    set.lines.remove(&bookmark.id);
+                    false
+                } else {
+                    true
+                }
+            });
+            Ok(())
+        })
     }
 
     pub fn in_file(&self, path: &Path) -> Vec<&Bookmark> {
@@ -644,6 +734,32 @@ impl BookmarkSet {
                 bookmark.state = local.state;
             }
         }
+    }
+
+    fn list_index(&self, id: ListId) -> Result<usize, BookmarkError> {
+        self.lists
+            .iter()
+            .position(|list| list.id == id)
+            .ok_or(BookmarkError::UnknownList)
+    }
+
+    fn validate_list_name<'a>(
+        &self,
+        name: &'a str,
+        except: Option<ListId>,
+    ) -> Result<&'a str, BookmarkError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(BookmarkError::InvalidListName);
+        }
+        if self
+            .lists
+            .iter()
+            .any(|list| Some(list.id) != except && list.name == name)
+        {
+            return Err(BookmarkError::DuplicateListName);
+        }
+        Ok(name)
     }
 
     fn index(&self, id: BookmarkId) -> Result<usize, BookmarkError> {

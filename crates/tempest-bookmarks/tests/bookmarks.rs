@@ -6,6 +6,8 @@ use tempfile::TempDir;
 mod anchor;
 #[path = "bookmarks/lifecycle.rs"]
 mod lifecycle;
+#[path = "bookmarks/lists.rs"]
+mod lists;
 #[path = "bookmarks/migrate.rs"]
 mod migrate;
 #[path = "bookmarks/mnemonic.rs"]
