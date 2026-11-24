@@ -940,5 +940,47 @@ class SnippetTests(unittest.TestCase):
         self.assertEqual(len(rows), 3)
 
 
+def check_foreground_trace(ticks, target_pid, next_pid=None):
+    active = False
+    for tick in ticks:
+        if tick['target_pid'] != target_pid:
+            raise AssertionError(f'wrong watched process, expected PID {target_pid}')
+        foreground = tick['frontmost_pid']
+        active |= foreground == target_pid and tick['onscreen']
+        if active and next_pid is not None and foreground == next_pid:
+            return
+    if not active:
+        raise AssertionError(f'Tempest PID {target_pid} never appeared as frontmost and onscreen')
+    if next_pid is not None:
+        raise AssertionError(f'foreground never changed from Tempest to PID {next_pid}')
+
+
+class ForegroundTraceTests(unittest.TestCase):
+    def test_foreground_trace_rejects_a_stale_pid(self):
+        stale = {'target_pid': 42, 'frontmost_pid': 7, 'onscreen': True}
+        active = {**stale, 'frontmost_pid': 42}
+        departed = {**stale, 'frontmost_pid': 11}
+        with self.assertRaisesRegex(AssertionError, 'never appeared as frontmost'):
+            check_foreground_trace([stale, stale], 42)
+        with self.assertRaisesRegex(AssertionError, 'foreground never changed'):
+            check_foreground_trace([stale, active, active], 42, 11)
+        check_foreground_trace([stale, active, departed], 42, 11)
+
+
 if __name__ == '__main__':
-    unittest.main()
+    import sys
+
+    if sys.argv[1:2] == ['--check-foreground-trace']:
+        import argparse
+        import json
+
+        parser = argparse.ArgumentParser()
+        parser.add_argument('--check-foreground-trace', type=Path, required=True)
+        parser.add_argument('target_pid', type=int)
+        parser.add_argument('--next-pid', type=int)
+        args = parser.parse_args()
+        with args.check_foreground_trace.open() as trace:
+            check_foreground_trace(map(json.loads, trace), args.target_pid, args.next_pid)
+        print('foreground trace matches the observed activation')
+    else:
+        unittest.main()

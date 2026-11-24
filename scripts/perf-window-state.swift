@@ -1,19 +1,47 @@
 // Metadata only: no window titles, command arguments or screen content.
-import AppKit
 import CoreGraphics
 import Darwin
+import Foundation
 
 enum ProbeError: Error {
     case usage, sourceUnavailable
 }
 
-func state(pid: Int32, strict: Bool) throws -> [String: Any] {
+func launchServices(_ args: [String]) throws -> String {
+    let command = Process()
+    let output = Pipe()
+    command.executableURL = URL(fileURLWithPath: "/usr/bin/lsappinfo")
+    command.arguments = args
+    command.standardOutput = output
+    command.standardError = FileHandle.nullDevice
+    try command.run()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    command.waitUntilExit()
+    guard command.terminationStatus == 0 else { throw ProbeError.sourceUnavailable }
+    return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+func foregroundPID() throws -> Int32 {
+    // Look up the active application in LaunchServices on every tick. A long-lived
+    // NSWorkspace can retain the activation from before the watch began.
+    for _ in 0..<2 {
+        let front = try launchServices(["front"])
+        guard front.hasPrefix("ASN:"),
+              let info = try? launchServices(["info", "-only", "pid", front]),
+              info.hasPrefix("\"pid\"="),
+              let pid = Int32(info.dropFirst(6)), pid > 0
+        else { continue }
+        return pid
+    }
+    throw ProbeError.sourceUnavailable
+}
+
+func state(pid: Int32, front: Int32, strict: Bool) throws -> [String: Any] {
     let windowInfo = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-    let front = NSWorkspace.shared.frontmostApplication
     let windows = windowInfo as? [[String: Any]]
-    if strict && (front == nil || windows == nil) { throw ProbeError.sourceUnavailable }
+    if strict && windows == nil { throw ProbeError.sourceUnavailable }
     let windowsOnScreen = windows ?? []
-    var result: [String:Any] = ["frontmost_pid": front?.processIdentifier ?? -1, "target_pid": pid]
+    var result: [String:Any] = ["frontmost_pid": front, "target_pid": pid]
     if let index = windowsOnScreen.firstIndex(where: { ($0[kCGWindowOwnerPID as String] as? Int32)==pid && ($0[kCGWindowLayer as String] as? Int)==0 }),
        let dictionary = windowsOnScreen[index][kCGWindowBounds as String] as? [String:Any],
        let bounds = CGRect(dictionaryRepresentation:dictionary as CFDictionary) {
@@ -52,6 +80,7 @@ func emit(_ result: [String: Any]) throws {
 }
 
 func watchState(pid: Int32) throws -> [String: Any] {
+    let front = try foregroundPID()
     // Use the latest event across all physical input classes, excluding lifecycle events.
     let input: [CGEventType] = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
         .mouseMoved, .leftMouseDragged, .rightMouseDragged, .keyDown, .keyUp, .flagsChanged,
@@ -59,9 +88,7 @@ func watchState(pid: Int32) throws -> [String: Any] {
     guard let idle = input.map({ CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }).min(),
           idle.isFinite, idle >= 0, idle < Double(UInt64.max) / 1e9
     else { throw ProbeError.sourceUnavailable }
-    let target = pid == 0 ? NSWorkspace.shared.frontmostApplication?.processIdentifier : pid
-    guard let target else { throw ProbeError.sourceUnavailable }
-    var result = try state(pid: target, strict: true)
+    var result = try state(pid: pid == 0 ? front : pid, front: front, strict: true)
     result["at_ns"] = DispatchTime.now().uptimeNanoseconds
     result["hid_idle_ns"] = UInt64(idle * 1e9)
     return result
@@ -74,11 +101,13 @@ do {
     } else if args.count == 3, args[0] == "--watch",
               let pid = Int32(args[1]), pid > 0, let milliseconds = Int(args[2]), milliseconds > 0 {
         while true {
+            let started = DispatchTime.now().uptimeNanoseconds
             try emit(watchState(pid: pid))
-            Thread.sleep(forTimeInterval: Double(milliseconds) / 1000)
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9
+            Thread.sleep(forTimeInterval: max(0, Double(milliseconds) / 1000 - elapsed))
         }
     } else if args.count == 1, let pid = Int32(args[0]) {
-        try emit(state(pid: pid, strict: false))
+        try emit(state(pid: pid, front: (try? foregroundPID()) ?? -1, strict: false))
     } else {
         throw ProbeError.usage
     }
