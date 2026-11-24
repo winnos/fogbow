@@ -1,22 +1,11 @@
 use std::time::Duration;
 
-use tempest_db::{ResultSet, RunOutcome, SafeMode, Service, StatementStatus, Value, live_threads};
+use tempest_db::{ResultSet, RunOutcome, StatementStatus, Value, live_threads};
 
-use crate::support::{Project, with_thread_check};
-
-fn with_sqlite(test: impl FnOnce(&Project, &Service) + std::panic::UnwindSafe) {
-    with_thread_check(|| {
-        let project = Project::sqlite();
-        let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
-        test(&project, &service);
-    });
-}
+use crate::support::{expect_rows, with_sqlite};
 
 fn last_rows(outcome: RunOutcome) -> ResultSet {
-    let StatementStatus::Rows(rows) = outcome.statements.into_iter().last().unwrap().status else {
-        panic!("the last statement must return rows");
-    };
-    rows
+    expect_rows(outcome.statements.into_iter().last().unwrap().status)
 }
 
 #[test]
@@ -26,7 +15,10 @@ fn statements_run_in_script_order() {
         let outcome = session.console().run(
             "CREATE TEMP TABLE batch (n); INSERT INTO batch VALUES (1); UPDATE batch SET n = 7; SELECT n FROM batch;",
         ).unwrap();
-        assert_eq!(last_rows(outcome).rows, [vec![Value::Int(7)]]);
+        assert_eq!(
+            last_rows(outcome).next_page(10).unwrap().rows,
+            [vec![Value::Int(7)]]
+        );
     });
 }
 
@@ -54,7 +46,7 @@ fn each_outcome_carries_its_span_and_row_count() {
         ));
         let rows = last_rows(outcome);
         assert_eq!(rows.columns, ["s"]);
-        assert_eq!(rows.rows.len(), 2);
+        assert_eq!(rows.next_page(10).unwrap().rows.len(), 2);
     });
 }
 
@@ -67,7 +59,7 @@ fn sqlite_values_arrive_natively_typed() {
             .run("SELECT NULL, 42, 1.5, '雪', x'00fe', '';")
             .unwrap();
         assert_eq!(
-            last_rows(outcome).rows,
+            last_rows(outcome).next_page(10).unwrap().rows,
             [vec![
                 Value::Null,
                 Value::Int(42),
@@ -111,6 +103,8 @@ fn a_failing_statement_reports_its_error_and_the_rest_are_skipped() {
         ));
         assert!(
             last_rows(console.run("SELECT n FROM batch;").unwrap())
+                .next_page(10)
+                .unwrap()
                 .rows
                 .is_empty()
         );

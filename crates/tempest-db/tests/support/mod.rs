@@ -7,7 +7,8 @@ use std::{
 };
 
 use tempest_db::{
-    Credentials, DataSource, EngineKind, Secret, Service, Session, Sources, live_threads,
+    Credentials, DataSource, EngineKind, ResultSet, SafeMode, Secret, Service, Session, Sources,
+    StatementStatus, live_threads,
 };
 use tempest_project::TrustStore;
 
@@ -81,6 +82,21 @@ pub fn seed_sqlite(path: &Path) {
         .unwrap()
         .execute_batch(include_str!("../../../../fixtures/db/sample.sql"))
         .unwrap();
+}
+
+pub fn with_sqlite(test: impl FnOnce(&Project, &Service) + UnwindSafe) {
+    with_thread_check(|| {
+        let project = Project::sqlite();
+        let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+        test(&project, &service);
+    });
+}
+
+pub fn expect_rows(status: StatementStatus) -> ResultSet {
+    let StatementStatus::Rows(result) = status else {
+        panic!("expected a result set, got {status:?}");
+    };
+    result
 }
 
 static THREAD_TESTS: Mutex<()> = Mutex::new(());

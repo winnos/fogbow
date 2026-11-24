@@ -102,15 +102,19 @@ impl Worker {
         command: impl FnOnce(mpsc::Sender<T>) -> Command,
     ) -> Result<T, Error> {
         let (reply, receiver) = mpsc::channel();
+        self.send(command(reply))?;
+        receiver.recv().map_err(|_| Error::SessionClosed)
+    }
+
+    pub(crate) fn send(&self, command: Command) -> Result<(), Error> {
         self.0
             .lock()
             .expect("session lock poisoned")
             .as_ref()
             .ok_or(Error::SessionClosed)?
             .commands
-            .send(command(reply))
-            .map_err(|_| Error::SessionClosed)?;
-        receiver.recv().map_err(|_| Error::SessionClosed)
+            .send(command)
+            .map_err(|_| Error::SessionClosed)
     }
 
     pub(crate) fn is_open(&self) -> bool {

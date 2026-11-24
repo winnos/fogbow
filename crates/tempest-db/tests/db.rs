@@ -4,6 +4,9 @@ mod execute;
 #[path = "db/gate.rs"]
 mod gate;
 
+#[path = "db/paging.rs"]
+mod paging;
+
 #[path = "db/redaction.rs"]
 mod redaction;
 

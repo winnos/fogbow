@@ -14,7 +14,9 @@ mod session;
 mod sources;
 mod split;
 
-pub use console::{Console, ResultSet, Run, RunOutcome, StatementOutcome, StatementStatus};
+pub use console::{
+    Console, Page, PageError, ResultSet, Run, RunOutcome, StatementOutcome, StatementStatus,
+};
 pub use error::Error;
 pub use gate::{Admission, Gate};
 pub use model::{QueryError, Value};
