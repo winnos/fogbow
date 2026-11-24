@@ -1,0 +1,311 @@
+use crate::{
+    PreviewError, port, preferred_port,
+    route::{self, Refusal, Target},
+};
+use bytes::Bytes;
+use futures_util::stream;
+use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Frame, Incoming},
+    header::{self, HeaderValue},
+    server::conn::http1,
+    service::service_fn,
+};
+use hyper_util::rt::TokioIo;
+use std::{
+    convert::Infallible,
+    fs::File,
+    future::{Future, poll_fn},
+    io::{self, Read},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    path::{Component, Path},
+    sync::Arc,
+    task::Poll,
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+use tokio::{net, runtime, sync::oneshot, task::JoinSet};
+use url::Url;
+
+const FILE_CHUNK_SIZE: u64 = 64 * 1024;
+type Body = UnsyncBoxBody<Bytes, io::Error>;
+
+pub struct PreviewServer {
+    addr: SocketAddr,
+    shutdown: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl PreviewServer {
+    /// Serves a folder on IPv4 loopback at its first available preview port.
+    pub fn start(root: &Path) -> Result<Self, PreviewError> {
+        let root = root.canonicalize().map_err(PreviewError::Root)?;
+        if !root.metadata().map_err(PreviewError::Root)?.is_dir() {
+            return Err(PreviewError::Root(io::ErrorKind::NotADirectory.into()));
+        }
+        let listener = port::claim(
+            preferred_port(&root),
+            |port| {
+                let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+                TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_ok()
+            },
+            |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)),
+        )?;
+        let addr = listener.local_addr().map_err(PreviewError::Io)?;
+        listener.set_nonblocking(true).map_err(PreviewError::Io)?;
+
+        let runtime = runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(PreviewError::Io)?;
+        let listener = {
+            let _entered = runtime.enter();
+            net::TcpListener::from_std(listener).map_err(PreviewError::Io)?
+        };
+        let (shutdown, stop) = oneshot::channel();
+        let root = Arc::<Path>::from(root);
+        let thread = thread::Builder::new()
+            .name("tempest-preview".into())
+            .spawn(move || runtime.block_on(serve(listener, stop, root, addr.port())))
+            .map_err(PreviewError::Io)?;
+        Ok(Self {
+            addr,
+            shutdown: Some(shutdown),
+            thread: Some(thread),
+        })
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Builds an IPv4 loopback URL from a root-relative UTF-8 path.
+    pub fn url(&self, relative: &Path) -> Option<Url> {
+        use std::fmt::Write;
+
+        let mut text = format!("http://{}/", self.addr);
+        for (index, part) in relative.components().enumerate() {
+            let Component::Normal(segment) = part else {
+                return None;
+            };
+            let segment = segment.to_str()?;
+            if segment.contains(['\\', '\0']) || (cfg!(windows) && segment.contains(':')) {
+                return None;
+            }
+            if index != 0 {
+                text.push('/');
+            }
+            write!(text, "{}", route::encode_segment(segment)).ok()?;
+        }
+        if relative.to_str()?.ends_with(std::path::is_separator) && !text.ends_with('/') {
+            text.push('/');
+        }
+        Url::parse(&text).ok()
+    }
+}
+
+impl Drop for PreviewServer {
+    fn drop(&mut self) {
+        let _ = self.shutdown.take().unwrap().send(());
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+async fn serve(
+    listener: net::TcpListener,
+    stop: oneshot::Receiver<()>,
+    root: Arc<Path>,
+    port: u16,
+) {
+    let numeric = format!("127.0.0.1:{port}");
+    let localhost = format!("localhost:{port}");
+    let hosts = Arc::new([numeric, localhost]);
+    let mut connections = JoinSet::new();
+    tokio::pin!(stop);
+    while let Some(accepted) = poll_fn(|cx| {
+        if stop.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        while let Poll::Ready(Some(_)) = connections.poll_join_next(cx) {}
+        listener.poll_accept(cx).map(Some)
+    })
+    .await
+    {
+        let (stream, _) = match accepted {
+            Ok(connection) => connection,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+        };
+        let root = Arc::clone(&root);
+        let hosts = Arc::clone(&hosts);
+        connections.spawn(async move {
+            let service =
+                service_fn(move |request| respond(request, Arc::clone(&root), Arc::clone(&hosts)));
+            let _ = http1::Builder::new()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+    }
+    drop(listener);
+    connections.shutdown().await;
+}
+
+async fn respond(
+    request: Request<Incoming>,
+    root: Arc<Path>,
+    hosts: Arc<[String; 2]>,
+) -> Result<Response<Body>, Infallible> {
+    let mut response = handle(request, root, &hosts).await;
+    response.headers_mut().insert(
+        "cross-origin-resource-policy",
+        HeaderValue::from_static("same-origin"),
+    );
+    Ok(response)
+}
+
+async fn handle(
+    request: Request<Incoming>,
+    root: Arc<Path>,
+    hosts: &[String; 2],
+) -> Response<Body> {
+    let mut host_headers = request.headers().get_all(header::HOST).iter();
+    let valid_host = host_headers
+        .next()
+        .is_some_and(|host| hosts.iter().any(|expected| host == expected.as_str()));
+    if !valid_host || host_headers.next().is_some() {
+        return empty(StatusCode::MISDIRECTED_REQUEST);
+    }
+
+    let is_navigation = request
+        .headers()
+        .get("sec-fetch-mode")
+        .is_some_and(|mode| mode == "navigate");
+    if !is_navigation
+        && request
+            .headers()
+            .get_all("sec-fetch-site")
+            .iter()
+            .any(|site| site != "same-origin" && site != "none")
+    {
+        return empty(StatusCode::FORBIDDEN);
+    }
+
+    let head = request.method() == Method::HEAD;
+    if !head && request.method() != Method::GET {
+        return Response::builder()
+            .status(StatusCode::METHOD_NOT_ALLOWED)
+            .header(header::ALLOW, "GET, HEAD")
+            .body(full(Bytes::new()))
+            .unwrap();
+    }
+
+    let target = request.uri().to_string();
+    match tokio::task::spawn_blocking(move || match route::resolve(&root, &target) {
+        Ok(Target::Redirect(location)) => Response::builder()
+            .status(StatusCode::FOUND)
+            .header(header::LOCATION, location)
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(full(Bytes::new()))
+            .unwrap(),
+        Ok(Target::File { path, mime }) => match open_file(&path) {
+            Ok((file, length)) => file_response(file, length, mime, head),
+            Err(_) => empty(StatusCode::NOT_FOUND),
+        },
+        Err(Refusal::BadRequest) => empty(StatusCode::BAD_REQUEST),
+        Err(Refusal::NotFound) => empty(StatusCode::NOT_FOUND),
+    })
+    .await
+    {
+        Ok(response) => response,
+        Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+fn open_file(path: &Path) -> io::Result<(File, u64)> {
+    let file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok((file, metadata.len()))
+}
+
+fn file_response(file: File, length: u64, mime: &'static str, head: bool) -> Response<Body> {
+    let body = if head || length == 0 {
+        full(Bytes::new())
+    } else {
+        stream_file(file, length)
+    };
+    Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, length)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(body)
+        .unwrap()
+}
+
+fn stream_file(file: File, length: u64) -> Body {
+    let frames = stream::unfold(Some((file, length)), |state| async {
+        let (mut file, remaining) = state?;
+        if remaining == 0 {
+            return None;
+        }
+        let read = tokio::task::spawn_blocking(move || {
+            let size = remaining.min(FILE_CHUNK_SIZE) as usize;
+            let mut bytes = vec![0; size];
+            file.read_exact(&mut bytes)?;
+            Ok((
+                Frame::data(Bytes::from(bytes)),
+                (file, remaining - size as u64),
+            ))
+        })
+        .await
+        .map_err(io::Error::other)
+        .and_then(|read| read);
+        Some(match read {
+            Ok((frame, next)) => (Ok(frame), Some(next)),
+            Err(error) => (Err(error), None),
+        })
+    });
+    StreamBody::new(frames).boxed_unsync()
+}
+
+fn full(bytes: Bytes) -> Body {
+    Full::new(bytes)
+        .map_err(|never| match never {})
+        .boxed_unsync()
+}
+
+fn empty(status: StatusCode) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .body(full(Bytes::new()))
+        .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streams_non_html_response_in_fixed_size_frames() {
+        let file = tempfile::tempfile().unwrap();
+        let tail = 13;
+        let length = FILE_CHUNK_SIZE * 2 + tail;
+        file.set_len(length).unwrap();
+        let runtime = runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(async {
+            let mut body =
+                file_response(file, length, "application/octet-stream", false).into_body();
+            for size in [FILE_CHUNK_SIZE, FILE_CHUNK_SIZE, tail] {
+                let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+                assert_eq!(frame.len() as u64, size);
+            }
+            assert!(body.frame().await.is_none());
+        });
+    }
+}

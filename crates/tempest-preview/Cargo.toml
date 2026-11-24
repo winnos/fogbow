@@ -13,6 +13,7 @@ hyper = { workspace = true, features = ["server"] }
 http-body-util = { workspace = true, features = ["channel"] }
 hyper-util.workspace = true
 bytes.workspace = true
+futures-util = { version = "=0.3.34", default-features = false }
 percent-encoding.workspace = true
 url.workspace = true
 sha2.workspace = true

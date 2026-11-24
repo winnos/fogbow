@@ -3,8 +3,10 @@
 mod mime;
 mod port;
 mod route;
+mod server;
 
 pub use port::{PORT_WINDOW, preferred_port};
+pub use server::PreviewServer;
 
 use std::{fmt, io};
 
