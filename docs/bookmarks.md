@@ -16,8 +16,8 @@ live at `~/Library/Application Support/Tempest/bookmarks/v1/<hash>.json`, where
 `<hash>` is the SHA-256 digest of the canonical project root. Each snapshot
 records the root, project-relative bookmark paths, descriptions and anchor
 metadata. It stores hashes of trimmed lines and their immediate neighbours,
-with no source text. Writes are atomic and protected by a lock. Concurrent
-store instances are last-writer-wins. The core has no network access and
+with no source text. Writes are atomic. Each persistent mutation reloads the latest snapshot
+under the write lock before checking conflicts or assigning IDs. The core has no network access and
 requires no folder trust. [Storage implementation](../crates/tempest-bookmarks/src/store.rs)
 
 ## Line anchoring

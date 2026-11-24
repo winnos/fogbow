@@ -115,7 +115,7 @@ impl From<io::Error> for BookmarkError {
     }
 }
 
-/// Per-user bookmarks for one project. Concurrent stores are last-writer-wins.
+/// Per-user bookmarks for one project. Persistent mutations use the latest snapshot.
 pub struct BookmarkStore {
     root: PathBuf,
     file: PathBuf,
@@ -123,7 +123,6 @@ pub struct BookmarkStore {
     live_end_columns: HashMap<PathBuf, Vec<usize>>,
 }
 
-#[derive(Clone)]
 struct StoreData {
     next_id: u64,
     bookmarks: Vec<Bookmark>,
@@ -359,34 +358,32 @@ impl BookmarkStore {
     pub fn reconcile(&mut self, path: &Path, text: &str) -> Result<(), BookmarkError> {
         let path = self.relative_path(path)?;
         let lines = Lines::new(text);
-        let mut data = self.data.clone();
-        let mut changed = false;
-        for bookmark in data
-            .bookmarks
-            .iter_mut()
-            .filter(|bookmark| bookmark.path == path)
-        {
-            let Some(saved) = data.lines.get_mut(&bookmark.id) else {
-                continue;
-            };
-            let (row, state) = match lines.locate(saved.row, saved.context) {
-                Some(row) => (row, AnchorState::Exact),
-                None => (saved.row.min(lines.last()), AnchorState::Approximate),
-            };
-            let resolved = StoredLine {
-                row,
-                state,
-                ..*saved
-            };
-            changed |= *saved != resolved;
-            *saved = resolved;
-            bookmark.target = Target::Line(row);
-            bookmark.state = state;
-        }
-        if changed {
-            self.persist(&data)?;
-        }
-        self.data = data;
+        self.transaction(|data| {
+            let mut changed = false;
+            for bookmark in data
+                .bookmarks
+                .iter_mut()
+                .filter(|bookmark| bookmark.path == path)
+            {
+                let Some(saved) = data.lines.get_mut(&bookmark.id) else {
+                    continue;
+                };
+                let (row, state) = match lines.locate(saved.row, saved.context) {
+                    Some(row) => (row, AnchorState::Exact),
+                    None => (saved.row.min(lines.last()), AnchorState::Approximate),
+                };
+                let resolved = StoredLine {
+                    row,
+                    state,
+                    ..*saved
+                };
+                changed |= *saved != resolved;
+                *saved = resolved;
+                bookmark.target = Target::Line(row);
+                bookmark.state = state;
+            }
+            Ok(((), changed))
+        })?;
         self.remember_line_ends(path, &lines);
         Ok(())
     }
@@ -406,9 +403,20 @@ impl BookmarkStore {
         &mut self,
         change: impl FnOnce(&mut StoreData) -> Result<T, BookmarkError>,
     ) -> Result<T, BookmarkError> {
-        let mut data = self.data.clone();
-        let result = change(&mut data)?;
-        self.persist(&data)?;
+        self.transaction(|data| Ok((change(data)?, true)))
+    }
+
+    fn transaction<T>(
+        &mut self,
+        change: impl FnOnce(&mut StoreData) -> Result<(T, bool), BookmarkError>,
+    ) -> Result<T, BookmarkError> {
+        let _lock = lock(&self.file)?;
+        let mut data = StoreData::load(&self.file, &self.root)?;
+        data.restore_live_lines(&self.data);
+        let (result, changed) = change(&mut data)?;
+        if changed {
+            self.persist(&data)?;
+        }
         if !self.live_end_columns.is_empty() {
             let anchored_paths: HashSet<_> = data
                 .bookmarks
@@ -442,7 +450,6 @@ impl BookmarkStore {
                 })
                 .collect(),
         };
-        let _lock = lock(&self.file)?;
         atomic::write(&self.file, &serde_json::to_vec(&snapshot)?)
     }
 
@@ -506,6 +513,27 @@ impl StoreData {
         }
         quarantine(file)?;
         Ok(empty)
+    }
+
+    fn restore_live_lines(&mut self, previous: &Self) {
+        let live: HashMap<_, _> = previous
+            .bookmarks
+            .iter()
+            .filter_map(|bookmark| {
+                let saved = previous.lines.get(&bookmark.id)?;
+                Some((bookmark.id, (bookmark, saved)))
+            })
+            .collect();
+
+        // Keep unsaved positions only where another store has not changed the saved anchor.
+        for bookmark in &mut self.bookmarks {
+            if let Some(&(local, saved)) = live.get(&bookmark.id)
+                && self.lines.get(&bookmark.id) == Some(saved)
+            {
+                bookmark.target = local.target;
+                bookmark.state = local.state;
+            }
+        }
     }
 
     fn index(&self, id: BookmarkId) -> Result<usize, BookmarkError> {

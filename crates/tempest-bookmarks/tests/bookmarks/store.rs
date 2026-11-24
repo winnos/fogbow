@@ -231,3 +231,64 @@ fn removing_a_bookmark_persists() {
         [other]
     );
 }
+
+#[test]
+fn stale_stores_keep_both_bookmarks_and_allocate_distinct_ids() {
+    let project = Project::new();
+    let mut first = project.open();
+    let mut second = project.open();
+
+    let a = first.add(file("a.ts")).unwrap();
+    let b = second.add(file("b.ts")).unwrap();
+    assert_ne!(a, b);
+    first.set_description(b, "added by another store").unwrap();
+    second.remove(a).unwrap();
+
+    let reopened = project.open();
+    assert_eq!(reopened.bookmarks().len(), 1);
+    let bookmark = &reopened.bookmarks()[0];
+    assert_eq!(bookmark.id, b);
+    assert_eq!(bookmark.description, "added by another store");
+}
+
+#[test]
+fn stale_store_checks_new_conflicts_before_writing() {
+    let project = Project::new();
+    let mut first = project.open();
+    let mut second = project.open();
+    let mnemonic = Mnemonic::new('A');
+    let a = first
+        .add(NewBookmark {
+            mnemonic,
+            ..file("a.ts")
+        })
+        .unwrap();
+    for request in [
+        file("a.ts"),
+        NewBookmark {
+            mnemonic,
+            ..file("b.ts")
+        },
+    ] {
+        assert!(matches!(
+            second.add(request),
+            Err(BookmarkError::Conflict { existing }) if existing == a
+        ));
+    }
+}
+
+#[test]
+fn stale_store_reconcile_keeps_another_stores_bookmark() {
+    let project = Project::new();
+    let mut first = project.open();
+    first.add(line("main.ts", 1, "a\nb")).unwrap();
+    let other = project.open().add(file("other.ts")).unwrap();
+
+    first.reconcile(Path::new("main.ts"), "b\na").unwrap();
+    let reopened = project.open();
+    assert_eq!(
+        reopened.in_file(Path::new("main.ts"))[0].target,
+        Target::Line(0)
+    );
+    assert_eq!(reopened.in_file(Path::new("other.ts"))[0].id, other);
+}
