@@ -860,3 +860,136 @@ project-load progress began. With both fixed, the signature phase completes
 natively; the usage phase then timed out under the shared 30 s scenario
 deadline while full answers kept arriving (informational, recorded in the PR-5
 test report).
+
+
+## PR-6 record — 2026-11-24, formal batches NOT RUN
+
+All three full native slots are **NOT RUN under CL.6's standing native
+deferral in decisions-autonomy.md**. The controlled display prerequisite is
+also unmet: **Color LCD, 3024×1964 Retina, is main**; the attached DELL P2425H
+reports 100 Hz but is secondary, alongside the DELL P2319H at 60 Hz.
+system_profiler does not report a fixed refresh for the main Retina display.
+No display configuration was changed and no perf driver was launched.
+
+Release built at source `9f0717e286ce5777051b6d9285cfba7718d50372` and held
+fixed at `target/release/tempest`, SHA-256 recorded before any measurement slot:
+`e518ec6250f638f2baa2d6bb6e5375709bffe69f9e52a050651009e01502cf8a`.
+The same hash was checked at each slot. This is also the byte-identical release
+used for the untouched 2× visual originals. Documentation-only commits do not
+change it. No frozen binary under the reports directory was touched, and native
+scripts built no application. One existing cargo target directory was used.
+The large fixture is clean at approved pin
+`c63de15a992d37f0d6cec03ac7631872838602cb`.
+
+| Formal batch | Required full-set command | Preflight load1 from uptime | Status / CL.6 reason |
+|---|---|---:|---|
+| pr6-a | `scripts/perf.sh pr6-a` | 29.07 | NOT RUN — standing native deferral; not launched |
+| pr6-b | `scripts/perf.sh pr6-b` | 28.34 | NOT RUN — standing native deferral; not launched |
+| pr6-c | `scripts/perf.sh pr6-c` | 28.34 | NOT RUN — standing native deferral; not launched |
+
+All three load1 snapshots were **below 30 on the first check**. These are
+preflight observations, not measurements or a claimed 60-minute load timeout.
+The deferral/display prerequisite applies independently of load. Before a
+future launch, read uptime; when load1 is at least 30, sample every two minutes
+for at most 60 minutes. If low load never arrives, record NOT RUN under CL.6's
+standing deferral and retain the slot in the PR-6 manual checklist. Do not
+stop unrelated workloads. Also require the controlled main display, 45 seconds
+HID idle, foreground and unobscured app, and preserve interruptions.
+
+Per-slot UTC time, literal uptime output, load1, binary hash, fixture pin and
+cleanliness, display inventory, HID idle and thermal snapshots are in
+`<plans>/reports/cook-b46-evidence/formal-perf-preflight.json`;
+kernel process names are in `kernel-processes.txt` beside it.
+No timing sample, comparator table, count, visible-frame share or phase result
+exists for these unlaunched slots. The one complete three-batch re-run remains
+unused. All three full-set slots are appended within the PR-6 section of the
+external `manual-checks.md` for the user's final M2 review.
+
+The required future set is the complete default scenario set, not completion
+alone: `perf-open`, `perf-tree`, `perf-file`, `perf-memory`, `perf-busy`,
+`perf-palette`, `perf-carets`, `perf-find`, `perf-lsp`, `perf-completion`.
+Each scenario retains both launches and reports its warm second run.
+
+### PR-6 formal measurement slots
+
+Every NOT RUN cell below has the CL.6 standing-deferral reason above.
+These are all 33 unchanged rows of `scripts/perf-targets.txt`; absence of a
+reading establishes neither a pass nor a regression.
+
+| Metric | Limit | pr6-a | pr6-b | pr6-c |
+|---|---|---|---|---|
+| folder_interactive | 400 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_over_sample | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| folder_listings_before_interactive | 1 count | NOT RUN | NOT RUN | NOT RUN |
+| huge_directory_expand | 250 ms | NOT RUN | NOT RUN | NOT RUN |
+| input_frame_max | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_open | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| minified_open | 300 ms | NOT RUN | NOT RUN | NOT RUN |
+| huge_open | 800 ms | NOT RUN | NOT RUN | NOT RUN |
+| checker_coloured | 3000 ms | NOT RUN | NOT RUN | NOT RUN |
+| typescript_coloured | 10000 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_frame_max | 20 ms | NOT RUN | NOT RUN | NOT RUN |
+| scroll_ticks_missed | 1 percent | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident | 300 MB | NOT RUN | NOT RUN | NOT RUN |
+| idle_resident_over_sample | 30 MB | NOT RUN | NOT RUN | NOT RUN |
+| source_tabs_resident | 700 MB | NOT RUN | NOT RUN | NOT RUN |
+| performance_tabs_resident | 1200 MB | NOT RUN | NOT RUN | NOT RUN |
+| closed_tabs_resident_over_idle | 100 MB | NOT RUN | NOT RUN | NOT RUN |
+| tsserver_memory_default | 4096 MB | NOT RUN | NOT RUN | NOT RUN |
+| keystroke_submitted_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| palette_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| quick_open_results_p95 | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| multi_caret_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| find_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| find_results_p95 | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+| signature_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| usage_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| symbol_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| structure_results_p95 | 150 ms | NOT RUN | NOT RUN | NOT RUN |
+| completion_keystroke_p95 | 10 ms | NOT RUN | NOT RUN | NOT RUN |
+| completion_filter_p95 | 50 ms | NOT RUN | NOT RUN | NOT RUN |
+
+The two completion rows require **3/3** met batches. Completion uses checker.ts
+at line 1481 inside createTypeChecker, seed a, a real manual list of at least
+1000 underlying items and alternating d/Backspace while the query stays
+nonempty. Phase 1 needs at least 100 key-to-matching-version submitted-frame
+samples and popup visibility on at least 90% of sampled frames. Phase 2 keeps
+a separate bucket, waits for each ranked query revision to paint, and needs at
+least 100 unique correct-revision samples, each within its 1 s deadline.
+Missing, duplicate, wrong-revision or incomplete phases are failures; superseded
+filter jobs in phase 1 are permitted. Neither phase is inferred from UNIT tests.
+
+Earlier picker, multi-caret, find and language-feature rows retain their
+approved acceptance rules. A row previously met 3/3 may not be missed in two
+or more of the three current batches. Existing M1 misses (`input_frame_max`,
+the three scroll rows and `closed_tabs_resident_over_idle`) remain reported
+without being treated as new regressions. Completion acceptance and all
+continued-acceptance/no-regression decisions are **not evaluated** here.
+Preserve every attempt and comparator table. One full three-batch re-run is
+allowed; if a gated row still fails afterward, stop and retain all six tables.
+A product defect, driver crash or comparator bug is a failure, never NOT RUN.
+No target or fixture pin is relaxed.
+
+### PR-6 informational measurement slots
+
+All five CL.5 readings are absent for the same CL.6 standing-deferral reason.
+Server response and resolve times never gate.
+
+| Metric | Report threshold / endpoint | pr6-a | pr6-b | pr6-c |
+|---|---|---|---|---|
+| completion_response_ms | 500 ms; request to answer | NOT RUN | NOT RUN | NOT RUN |
+| completion_show_ms | 16 ms; answer to submitted list paint | NOT RUN | NOT RUN | NOT RUN |
+| completion_accept_ms | 16 ms; resolved-row accept to submitted paint | NOT RUN | NOT RUN | NOT RUN |
+| completion_resolve_ms | 500 ms; resolve request to answer | NOT RUN | NOT RUN | NOT RUN |
+| completion_doc_show_ms | 16 ms; resolve answer to submitted documentation paint | NOT RUN | NOT RUN | NOT RUN |
+
+Earlier caret/find/replace/hover/language informational readings are also
+NOT RUN for these three slots. No 10/16/50/250/500/1000 ms informational
+comparison, apply/undo duration, match count, server CPU or memory observation
+is inferred. The 10 ms completion-keystroke and 50 ms completion-filter targets
+and all 16/500 ms CL.5 comparisons remain unevaluated. Physical-key p95,
+Gõ Nhanh/Telex, ⌃Space and candidate-window behavior remain pending-user in
+[the PR-6 visual record](visual-review.md#pr-6-completion-review--2026-11-24).
