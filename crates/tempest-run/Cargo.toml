@@ -9,6 +9,19 @@ license.workspace = true
 tempest-process = { path = "../tempest-process" }
 tempest-project = { path = "../tempest-project" }
 
+[target.'cfg(unix)'.dependencies]
+tempest-interpreter = { path = "../tempest-interpreter" }
+
 [dev-dependencies]
 tempfile.workspace = true
 libc.workspace = true
+serde_json.workspace = true
+bytes.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["server"] }
+hyper-util.workspace = true
+rcgen.workspace = true
+rustls.workspace = true
+rustls-pki-types = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["net"] }
+tokio-rustls.workspace = true

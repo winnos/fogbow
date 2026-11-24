@@ -202,6 +202,7 @@ Post-M6 adds named lists and per-branch sets to `tempest-bookmarks`. [Bookmarks 
 - `tempest-cssmodules` extracts CSS Modules exports for completion and definition lookup. [CSS Modules core](docs/css-modules.md)
 - `tempest-langlevel` resolves JavaScript language levels from project settings and folder overrides. [JavaScript language level](docs/language-level.md)
 - `tempest-docker` connects to Docker engines and manages containers, images, and logs. [Docker core](docs/docker.md)
+- `tempest-interpreter` runs Node tooling through local, Docker, and SSH interpreters. [Remote interpreters](docs/remote-interpreters.md)
 - `tempest-preview` serves local project files with live reload. [Preview server](docs/preview-server.md)
 - `tempest-runany` suggests and runs project scripts, configurations, and shell commands. [Run Anything core](docs/run-anything.md)
 - `tempest-db` manages database sources, query consoles, editable grids, transfer and schema models. [Database tools core](docs/database-tools.md)

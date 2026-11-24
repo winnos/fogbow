@@ -6982,6 +6982,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-interpreter"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "tempest-docker",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
 name = "tempest-langlevel"
 version = "0.1.0"
 dependencies = [
@@ -7076,10 +7097,21 @@ dependencies = [
 name = "tempest-run"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "tempest-interpreter",
  "tempest-process",
  "tempest-project",
  "tempfile",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
@@ -7125,13 +7157,24 @@ dependencies = [
 name = "tempest-test"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "globset",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
+ "tempest-interpreter",
  "tempest-process",
  "tempest-project",
  "tempest-syntax",
  "tempfile",
+ "tokio",
+ "tokio-rustls",
  "tree-sitter",
 ]
 

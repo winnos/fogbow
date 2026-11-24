@@ -61,12 +61,16 @@ Paths in the table follow the negotiated `/vMAJOR.MINOR` prefix.
 | `pull` | `POST /images/create?fromImage=…&tag=…` pulls an image. The default tag is `latest`. Digest pulls omit the tag. Requests carry `X-Registry-Auth`. |
 | `push` | `POST /images/{name}/push?tag=…` pushes an image tag. The default tag is `latest`. Requests carry `X-Registry-Auth`. |
 | `exec` | Runs `docker <connection flags> exec -it [-e TERM=<term>] <container> <argv…>` in a [Tempest PTY](process-and-pty.md). |
+| `cli_spec` | Builds a trusted pipe-spawn command spec with the resolved endpoint flags and Docker CLI environment. |
 
 Lifecycle calls map HTTP 304, 404 and 409 to `DockerError::AlreadyInState`, `DockerError::NotFound` and `DockerError::Conflict`. Stop and restart add the grace period to the request deadline. Without an explicit grace period, they use the inspected container shutdown timeout for the deadline and leave the daemon in charge of shutdown timing. A missing or indefinite timeout adds ten seconds to the deadline. Restart adds another ten seconds for the start.
 
 Read `Logs::events` or `Progress::events` regularly. Each bounded `Receiver` holds 64 data events and reserves a slot for a terminal event. `LogEvent` separates stdout and stderr for non-TTY containers and returns raw terminal bytes for TTY containers. Pull and push use `ProgressEvent` to report status and optional byte counts and end with a finish or failure event. Dropping a stream handle closes its connection. Dropping `Docker` closes every open stream with a client-closed failure and joins its worker. Buffered HTTP responses have a 16 MiB limit. Each multiplexed log frame and JSON progress line has a 1 MiB limit.
 
 For `exec`, supply the container, command arguments, optional terminal type and initial size in `ExecRequest`. The PTY session accepts input and terminal resize requests. Dropping the session terminates only the local Docker CLI. The daemon manages the process inside the container.
+
+Remote scripts and tests use pipe-based execution with cancellation inside the
+container. [Remote interpreters](remote-interpreters.md)
 
 ## Registry credentials and limits
 

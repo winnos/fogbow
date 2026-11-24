@@ -49,6 +49,10 @@ or the failed tests returned by `TestTree::failed`. It reloads persisted
 folder trust before resolving the runner and again before starting it.
 The installed runner starts in the package directory, with Node.js on PATH.
 
+Use `run_on` with a selected interpreter to run Jest, Vitest or Mocha remotely.
+Test results, file markers and failure locations map back to local project paths.
+[Remote interpreters](remote-interpreters.md)
+
 ```text
 jest --json --outputFile=<file> --testLocationInResults --reporters=<reporter.cjs>
 vitest run --reporter=<reporter.mjs> --reporter=json --outputFile.json=<file> --includeTaskLocation

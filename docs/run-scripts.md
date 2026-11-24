@@ -40,6 +40,10 @@ The canonical package directory must be inside the approved project root.
 The manager starts in that package directory with the supplied PATH.
 [Execution implementation](../crates/tempest-run/src/run.rs)
 
+Use `run_script_on` or `run_command_on` to run through a selected interpreter.
+Output streams through the same process events, and cancellation also stops the
+remote workload. [Remote interpreters](remote-interpreters.md)
+
 The returned process streams stdout and stderr separately and sends the exit
 code or signal after both streams drain. Drain events regularly. Its kill
 handle and dropping the process both request termination of the group, with
