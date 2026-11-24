@@ -9,6 +9,11 @@ use tempest_project::{DocumentKey, FileState, OpenedFile, SaveError};
 use tempest_text::{AppliedTransaction, Buffer, EditKind, SelectionSet, Transaction, UndoHistory};
 
 pub type DocumentId = u64;
+
+#[cfg(test)]
+thread_local! {
+    static TAB_ID_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 pub enum DocumentEdit<'a> {
     Transaction(&'a Transaction),
     Accept(&'a Transaction, &'a [Option<usize>]),
@@ -231,6 +236,7 @@ pub enum CloseGroupDecision {
 #[derive(Default)]
 pub struct Documents {
     pub(crate) history_edits: HistoryEdits,
+    /// Tabs are kept in strictly increasing document-id order for binary lookup.
     pub tabs: Vec<Document>,
     pub active: Option<DocumentId>,
     next: DocumentId,
@@ -271,6 +277,7 @@ impl Documents {
         if let Some(id) = remove {
             self.prepare_document(id);
             self.tabs.retain(|doc| doc.id != id);
+            debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         }
         self.active = active;
     }
@@ -327,6 +334,7 @@ impl Documents {
             lsp_edits: None,
             editorconfig: None,
         });
+        debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
         Some(OpenRequest { id, path })
     }
@@ -395,11 +403,21 @@ impl Documents {
             doc.editorconfig = Some(config);
         }
     }
+    fn index_of(&self, id: DocumentId) -> Option<usize> {
+        let tab_id = |tab: &Document| {
+            #[cfg(test)]
+            TAB_ID_PROBES.set(TAB_ID_PROBES.get() + 1);
+            tab.id
+        };
+        let index = self.tabs.binary_search_by_key(&id, tab_id).ok();
+        debug_assert!(index.is_some() || self.tabs.iter().all(|tab| tab.id != id));
+        index
+    }
     pub fn get(&self, id: DocumentId) -> Option<&Document> {
-        self.tabs.iter().find(|d| d.id == id)
+        self.index_of(id).map(|index| &self.tabs[index])
     }
     pub fn get_mut(&mut self, id: DocumentId) -> Option<&mut Document> {
-        self.tabs.iter_mut().find(|d| d.id == id)
+        self.index_of(id).map(|index| &mut self.tabs[index])
     }
     pub fn active(&self) -> Option<&Document> {
         self.get(self.active?)
@@ -622,6 +640,73 @@ mod tests {
             .unwrap();
         assert_eq!(*doc.find.ranges, [2..3, 4..5]);
     }
+
+    #[test]
+    fn tabs_stay_sorted_by_id_through_open_and_close() {
+        let mut docs = Documents::default();
+        let mut opened = Vec::new();
+        let mut seed = 0x0375_105b_abe1_aabb_u64;
+        for step in 0..1_000 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            let draw = (seed >> 32) as usize;
+            if opened.is_empty() || !draw.is_multiple_of(3) {
+                let path = PathBuf::from(format!("tab-{step}.ts"));
+                opened.push(docs.request_open(path, None).unwrap().id);
+            } else {
+                let index = (draw / 3) % opened.len();
+                docs.close(opened.remove(index));
+            }
+            assert_eq!(
+                docs.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>(),
+                opened,
+                "tab order after step {step}"
+            );
+        }
+    }
+
+    #[test]
+    fn lookups_find_present_ids_and_miss_absent_ids_after_removals() {
+        let mut docs = Documents::default();
+        let [first, middle, last] = ["first.ts", "middle.ts", "last.ts"]
+            .map(|file| docs.request_open(file.into(), None).unwrap().id);
+        docs.switch(middle);
+        assert_eq!(docs.active().unwrap().id, middle);
+        docs.close(middle);
+        assert!(docs.get(middle).is_none());
+        assert!(docs.get_mut(middle).is_none());
+        assert_eq!(docs.get(first).unwrap().id, first);
+        docs.get_mut(last).unwrap().error = Some("last tab".into());
+        assert_eq!(docs.active().unwrap().id, last);
+        assert_eq!(docs.active().unwrap().error.as_deref(), Some("last tab"));
+
+        docs.close(last);
+        assert_eq!(docs.active().unwrap().id, first);
+        assert!(docs.get(last).is_none());
+        assert!(docs.get_mut(last).is_none());
+        docs.close(first);
+        assert!(docs.active().is_none());
+        assert!(docs.get(first).is_none());
+        assert!(docs.get_mut(first).is_none());
+    }
+
+    #[test]
+    fn lookup_by_id_probes_logarithmically() {
+        let mut docs = Documents::default();
+        for index in 0..1_024 {
+            docs.request_open(format!("tab-{index}.ts").into(), None)
+                .unwrap();
+        }
+        let last = docs.active.unwrap();
+        TAB_ID_PROBES.set(0);
+        assert_eq!(docs.get(last).unwrap().id, last);
+        let probes = TAB_ID_PROBES.get();
+        println!("tab id lookup: {} tabs, {probes} probes", docs.tabs.len());
+        assert!(
+            (1..=11).contains(&probes),
+            "expected at most 11 probes, got {probes}"
+        );
+    }
+
     fn open(docs: &mut Documents, path: &Path) -> DocumentId {
         let req = docs.request_open(path.into(), None).unwrap();
         docs.complete_open(
