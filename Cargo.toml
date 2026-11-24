@@ -20,6 +20,7 @@ members = [
     "crates/tempest-resolve",
     "crates/tempest-npm",
     "crates/tempest-watchers",
+    "crates/tempest-frameworks",
 ]
 resolver = "3"
 
