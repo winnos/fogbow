@@ -6,6 +6,12 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
+#[cfg(unix)]
+use std::{
+    net::Shutdown,
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    sync::Arc,
+};
 
 use crate::{ProcessError, Spec, Stream};
 
@@ -51,19 +57,58 @@ pub fn collect(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    #[cfg(unix)]
+    let (wake, stop) = UnixStream::pair().map_err(ProcessError::Io)?;
+    #[cfg(unix)]
+    let wake = WakeOnDrop(wake);
     let mut child = command.spawn().map_err(ProcessError::Spawn)?;
-    let mut input = child.stdin.take().expect("piped stdin");
+    let input = child.stdin.take().expect("piped stdin");
     let stdout_pipe = child.stdout.take().expect("piped stdout");
     let stderr_pipe = child.stderr.take().expect("piped stderr");
     let stdin = stdin.to_vec();
+    #[cfg(unix)]
+    let stop = Arc::new(stop);
+    #[cfg(unix)]
+    let writer = {
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || write_stdin(input, &stdin, &stop))
+    };
+    #[cfg(not(unix))]
+    let mut input = input;
+    #[cfg(not(unix))]
     let writer = thread::spawn(move || match input.write_all(&stdin) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result.map_err(ProcessError::Io),
     });
     let (overflow_tx, overflow_rx) = mpsc::channel();
     let stdout_overflow = overflow_tx.clone();
+    #[cfg(unix)]
+    let stdout = {
+        let stop = Arc::clone(&stop);
+        thread::spawn(move || {
+            drain(
+                stdout_pipe,
+                limits.stdout,
+                Stream::Stdout,
+                stdout_overflow,
+                &stop,
+            )
+        })
+    };
+    #[cfg(unix)]
+    let stderr = thread::spawn(move || {
+        drain(
+            stderr_pipe,
+            limits.stderr,
+            Stream::Stderr,
+            overflow_tx,
+            &stop,
+        )
+    });
+    #[cfg(not(unix))]
     let stdout =
         thread::spawn(move || drain(stdout_pipe, limits.stdout, Stream::Stdout, stdout_overflow));
+    #[cfg(not(unix))]
     let stderr =
         thread::spawn(move || drain(stderr_pipe, limits.stderr, Stream::Stderr, overflow_tx));
 
@@ -72,9 +117,12 @@ pub fn collect(
     if !matches!(result, Err(ProcessError::Io(_))) {
         stop_process_group(&mut child, result.is_err(), termination);
     }
-    // The same deadline applies if a descendant has inherited one of the pipes.
     result?;
     let status = child.wait().map_err(ProcessError::Io)?;
+    // After the group is killed, only outside processes can keep the pipes open.
+    // Drain buffered output without waiting for those processes to close them.
+    #[cfg(unix)]
+    drop(wake);
     while !(writer.is_finished() && stdout.is_finished() && stderr.is_finished()) {
         check_overflow(&overflow_rx)?;
         if !pause(started, timeout) {
@@ -140,6 +188,142 @@ fn pause(started: Instant, timeout: Duration) -> bool {
     true
 }
 
+#[cfg(unix)]
+struct WakeOnDrop(UnixStream);
+
+#[cfg(unix)]
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+        // Signal the peer even if a concurrent spawn inherited a copy of this socket.
+        let _ = self.0.shutdown(Shutdown::Write);
+    }
+}
+
+#[cfg(unix)]
+fn write_stdin(
+    mut input: impl Write + AsRawFd,
+    mut bytes: &[u8],
+    stop: &UnixStream,
+) -> Result<(), ProcessError> {
+    set_nonblocking(&input)?;
+    let mut fds = pipe_and_stop(&input, libc::POLLOUT, stop);
+    while !bytes.is_empty() {
+        poll(&mut fds, -1)?;
+        if fds[1].revents != 0 {
+            break;
+        }
+        match input.write(bytes) {
+            Ok(0) => return Err(ProcessError::Io(io::ErrorKind::WriteZero.into())),
+            Ok(written) => bytes = &bytes[written..],
+            Err(error) => match error.kind() {
+                io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock => continue,
+                io::ErrorKind::BrokenPipe => break,
+                _ => return Err(ProcessError::Io(error)),
+            },
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn drain(
+    mut pipe: impl Read + AsRawFd,
+    limit: u64,
+    stream: Stream,
+    overflow: Sender<Stream>,
+    stop: &UnixStream,
+) -> Result<Vec<u8>, ProcessError> {
+    set_nonblocking(&pipe)?;
+    let mut fds = pipe_and_stop(&pipe, libc::POLLIN, stop);
+    let mut final_bytes = None;
+    let mut buffer = [0; 8192];
+    let mut bytes = Vec::new();
+    loop {
+        let remaining = limit - bytes.len() as u64;
+        if final_bytes.is_none() {
+            poll(&mut fds, -1)?;
+            if fds[1].revents != 0 {
+                // Read only what is queued now, even if a detached writer keeps writing.
+                let mut queued: libc::c_int = 0;
+                if unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &raw mut queued) } == -1 {
+                    return Err(ProcessError::Io(io::Error::last_os_error()));
+                }
+                final_bytes = Some(queued as usize);
+            }
+        }
+        let available = final_bytes.unwrap_or(buffer.len()).min(buffer.len());
+        if available == 0 {
+            break;
+        }
+        let read_size = remaining.saturating_add(1).min(available as u64) as usize;
+        match pipe.read(&mut buffer[..read_size]) {
+            Ok(0) => break,
+            Ok(size) if size as u64 > remaining => {
+                let _ = overflow.send(stream);
+                return Err(ProcessError::OutputLimit(stream));
+            }
+            Ok(size) => {
+                bytes.extend_from_slice(&buffer[..size]);
+                if let Some(queued) = &mut final_bytes {
+                    *queued -= size;
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if final_bytes.is_some() {
+                    break;
+                }
+            }
+            Err(error) => return Err(ProcessError::Io(error)),
+        }
+    }
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn set_nonblocking(pipe: &impl AsRawFd) -> Result<(), ProcessError> {
+    let fd = pipe.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(ProcessError::Io(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn pipe_and_stop(
+    pipe: &impl AsRawFd,
+    events: libc::c_short,
+    stop: &UnixStream,
+) -> [libc::pollfd; 2] {
+    [
+        libc::pollfd {
+            fd: pipe.as_raw_fd(),
+            events,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: stop.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ]
+}
+
+#[cfg(unix)]
+fn poll(fds: &mut [libc::pollfd; 2], timeout: libc::c_int) -> Result<(), ProcessError> {
+    loop {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) } >= 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(ProcessError::Io(error));
+        }
+    }
+}
+
+#[cfg(not(unix))]
 fn drain(
     mut pipe: impl Read,
     limit: u64,
@@ -183,9 +367,22 @@ mod tests {
     use super::*;
 
     fn stub(root: &Path, script: &str) -> Spec {
+        stub_with_startup_delay(root, script, 0)
+    }
+
+    fn stub_with_startup_delay(root: &Path, script: &str, startup_delay_secs: u64) -> Spec {
         let cwd = root.canonicalize().unwrap();
         let bin = cwd.join("test-tool");
-        fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let delay = if startup_delay_secs == 0 {
+            String::new()
+        } else {
+            format!("/bin/sleep {startup_delay_secs}\n")
+        };
+        fs::write(
+            &bin,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$$\" > group.pid\n{delay}{script}\n"),
+        )
+        .unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         // A newly written executable can take seconds to start under load on
         // macOS, so the shell reads the script instead of the kernel executing it.
@@ -202,9 +399,63 @@ mod tests {
         stdout: 64 * 1024 * 1024,
         stderr: 1024 * 1024,
     };
+    const SUCCESS_TIMEOUT: Duration = Duration::from_secs(30);
+    const BACKGROUND_LIFETIME_SECS: u64 = 60;
+
+    const QUEUED_BYTES: usize = 1536 * 1024;
+
+    fn drain_stopped_socket(limit: u64) -> Result<Vec<u8>, ProcessError> {
+        let (mut writer, reader) = UnixStream::pair().unwrap();
+        let buffer_size: libc::c_int = 4 * 1024 * 1024;
+        for (socket, option) in [(&writer, libc::SO_SNDBUF), (&reader, libc::SO_RCVBUF)] {
+            let result = unsafe {
+                libc::setsockopt(
+                    socket.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    option,
+                    (&raw const buffer_size).cast(),
+                    size_of_val(&buffer_size) as libc::socklen_t,
+                )
+            };
+            assert_eq!(
+                result,
+                0,
+                "could not raise socket buffer (option {option}): {}",
+                io::Error::last_os_error()
+            );
+        }
+        writer.set_nonblocking(true).unwrap();
+        writer
+            .write_all(&vec![b'a'; QUEUED_BYTES])
+            .unwrap_or_else(|error| panic!("could not queue {QUEUED_BYTES} socket bytes: {error}"));
+
+        let (wake, stop) = UnixStream::pair().unwrap();
+        drop(WakeOnDrop(wake));
+        let (overflow, _rx) = mpsc::channel();
+        drain(reader, limit, Stream::Stdout, overflow, &stop)
+    }
+
+    #[test]
+    fn stopped_drain_reads_all_queued_output() {
+        let output = drain_stopped_socket(2 * 1024 * 1024).unwrap();
+        assert_eq!(output.len(), QUEUED_BYTES);
+        assert!(output.iter().all(|&byte| byte == b'a'));
+    }
+
+    #[test]
+    fn stopped_drain_rejects_queued_output_over_limit() {
+        let result = drain_stopped_socket(1280 * 1024);
+        assert!(
+            matches!(result, Err(ProcessError::OutputLimit(Stream::Stdout))),
+            "expected OutputLimit, got {} bytes",
+            result.as_ref().map_or(0, Vec::len)
+        );
+    }
 
     fn run(tool: &Spec, stdin: &[u8], timeout: Duration) -> Result<Collected, ProcessError> {
-        collect(tool, stdin, timeout, LIMITS, Termination::Immediate)
+        let result = collect(tool, stdin, timeout, LIMITS, Termination::Immediate);
+        assert_group_gone(&tool.cwd);
+        result
     }
 
     #[test]
@@ -215,39 +466,65 @@ mod tests {
             "/usr/bin/head -c 1048576 /dev/zero >&2\n/bin/cat",
         );
         let input = vec![b'a'; 4 * 1024 * 1024];
-        let output = run(&tool, &input, Duration::from_secs(3)).unwrap();
+        let output = run(&tool, &input, SUCCESS_TIMEOUT).unwrap();
         assert_eq!(output.code, Some(0));
         assert_eq!(output.stdout, input);
         assert_eq!(output.stderr, vec![0; LIMITS.stderr as usize]);
     }
 
-    fn child_pid(root: &Path) -> ChildPid {
-        let marker = root.join("child.pid");
-        let started = Instant::now();
+    fn read_pid(root: &Path, marker: &str) -> Option<libc::pid_t> {
+        // A concurrent read must not accept a partially written PID.
+        fs::read_to_string(root.join(marker))
+            .ok()?
+            .strip_suffix('\n')?
+            .parse::<libc::pid_t>()
+            .ok()
+            .filter(|&pid| pid > 0)
+    }
+
+    fn child_pid(root: &Path) -> Option<ProcessGuard> {
+        read_pid(root, "child.pid").map(|pid| ProcessGuard(Some(pid)))
+    }
+
+    fn wait_for_child_pid<T>(
+        root: &Path,
+        job: &thread::ScopedJoinHandle<'_, T>,
+    ) -> Option<ProcessGuard> {
         loop {
-            if let Some(pid) = fs::read_to_string(&marker)
-                .ok()
-                .and_then(|text| text.trim().parse::<libc::pid_t>().ok())
-                .filter(|&pid| pid > 0)
-            {
-                return ChildPid(Some(pid));
+            if job.is_finished() {
+                return child_pid(root);
             }
-            assert!(
-                started.elapsed() < Duration::from_millis(2500),
-                "test tool did not publish a descendant PID in {}",
-                marker.display()
-            );
+            if let Some(pid) = child_pid(root) {
+                return Some(pid);
+            }
             thread::sleep(Duration::from_millis(10));
         }
     }
 
-    struct ChildPid(Option<libc::pid_t>);
+    fn assert_group_gone(root: &Path) {
+        // The shell publishes its group before it can spawn any fixture children.
+        if let Some(group) = read_pid(root, "group.pid") {
+            // A negative PID addresses the entire process group.
+            let mut group = ProcessGuard(Some(-group));
+            assert!(group.gone(), "process group survived");
+        }
+    }
 
-    impl ChildPid {
+    fn assert_descendant_gone(root: &Path, result: &Result<Collected, ProcessError>) {
+        let pid = child_pid(root);
+        assert_group_gone(root);
+        let mut pid =
+            pid.unwrap_or_else(|| panic!("test tool did not publish a descendant PID: {result:?}"));
+        assert!(pid.gone(), "process group descendant survived");
+    }
+
+    struct ProcessGuard(Option<libc::pid_t>);
+
+    impl ProcessGuard {
         fn gone(&mut self) -> bool {
             let pid = self.0.unwrap();
             let started = Instant::now();
-            while started.elapsed() < Duration::from_secs(2) {
+            while started.elapsed() < SUCCESS_TIMEOUT {
                 if unsafe { libc::kill(pid, 0) } == -1
                     && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
                 {
@@ -260,7 +537,7 @@ mod tests {
         }
     }
 
-    impl Drop for ChildPid {
+    impl Drop for ProcessGuard {
         fn drop(&mut self) {
             if let Some(pid) = self.0 {
                 unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -272,23 +549,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tool = stub(
             dir.path(),
-            &format!("/bin/sleep 60 &\nprintf '%s' \"$!\" > child.pid\n{script}\nwait"),
+            &format!(
+                "/bin/sleep {BACKGROUND_LIFETIME_SECS} &\nprintf '%s\\n' \"$!\" > child.pid\n{script}\nwait"
+            ),
         );
         let limits = Limits {
             stdout: 32,
             stderr: 64,
         };
-        let result = collect(
-            &tool,
-            &[],
-            Duration::from_secs(3),
-            limits,
-            Termination::Immediate,
-        );
-        assert!(
-            child_pid(dir.path()).gone(),
-            "process group descendant survived"
-        );
+        let result = collect(&tool, &[], SUCCESS_TIMEOUT, limits, Termination::Immediate);
+        assert_descendant_gone(dir.path(), &result);
         let Err(error) = result else {
             panic!("accepted oversized {stream}");
         };
@@ -310,22 +580,61 @@ mod tests {
 
     #[test]
     fn timeout_kills_the_whole_process_group() {
-        let dir = tempfile::tempdir().unwrap();
-        let tool = stub(
-            dir.path(),
-            "/bin/sleep 60 &\nprintf '%s' \"$!\" > child.pid\nwait",
+        assert_timeout_kills_the_whole_process_group(0);
+    }
+
+    fn assert_timeout_kills_the_whole_process_group(startup_delay_secs: u64) {
+        let (_, elapsed) = collect_until_started_and_timed_out(
+            &format!(
+                "/bin/sleep {BACKGROUND_LIFETIME_SECS} &\nprintf '%s\\n' \"$!\" > child.pid\nwait"
+            ),
+            startup_delay_secs,
+            &[],
+            Termination::Immediate,
         );
-        let started = Instant::now();
-        let timeout = Duration::from_secs(3);
-        let (mut pid, result) = thread::scope(|scope| {
-            let job = scope.spawn(|| run(&tool, &[], timeout));
-            let pid = child_pid(dir.path());
-            (pid, job.join().unwrap())
-        });
-        let elapsed = started.elapsed();
-        assert!(pid.gone(), "process group descendant survived");
-        assert!(matches!(result, Err(ProcessError::TimedOut)));
-        assert!(elapsed < timeout * 5);
+        assert!(elapsed < Duration::from_secs(BACKGROUND_LIFETIME_SECS / 2));
+    }
+
+    fn collect_until_started_and_timed_out(
+        script: &str,
+        startup_delay_secs: u64,
+        stdin: &[u8],
+        termination: Termination,
+    ) -> (tempfile::TempDir, Duration) {
+        const ATTEMPTS: usize = 4;
+        let mut timeout = Duration::from_secs(2);
+        let mut attempt = 1;
+        loop {
+            let dir = tempfile::tempdir().unwrap();
+            let tool = stub_with_startup_delay(dir.path(), script, startup_delay_secs);
+            let started = Instant::now();
+            let (pid, result) = thread::scope(|scope| {
+                let job = scope.spawn(|| collect(&tool, stdin, timeout, LIMITS, termination));
+                let pid = wait_for_child_pid(dir.path(), &job);
+                (pid, job.join())
+            });
+            let elapsed = started.elapsed();
+            assert_group_gone(dir.path());
+            let published_pid = pid.is_some();
+            if let Some(mut pid) = pid {
+                assert!(pid.gone(), "process group child survived");
+            }
+            let result = result.unwrap();
+            assert!(
+                matches!(result, Err(ProcessError::TimedOut)),
+                "expected TimedOut, got {result:?}"
+            );
+            if published_pid && !dir.path().join("early-term").exists() {
+                return (dir, elapsed);
+            }
+            // An attempt that timed out before the fixture was ready proves nothing.
+            assert!(
+                attempt < ATTEMPTS,
+                "test tool was not ready at the deadline after {ATTEMPTS} attempts: {result:?}"
+            );
+            attempt += 1;
+            timeout *= 2;
+        }
     }
 
     #[test]
@@ -333,23 +642,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tool = stub(
             dir.path(),
-            "/bin/sleep 60 &\nprintf '%s' \"$!\" > child.pid\nexit 0",
+            &format!(
+                "/bin/sleep {BACKGROUND_LIFETIME_SECS} &\nprintf '%s\\n' \"$!\" > child.pid\nexit 0"
+            ),
         );
-        let timeout = Duration::from_secs(3);
         let started = Instant::now();
-        let result = run(&tool, &[], timeout);
+        let result = collect(&tool, &[], SUCCESS_TIMEOUT, LIMITS, Termination::Immediate);
         let elapsed = started.elapsed();
-        let gone = child_pid(dir.path()).gone();
+        assert_descendant_gone(dir.path(), &result);
         assert_eq!(result.unwrap().code, Some(0));
-        assert!(gone);
-        assert!(elapsed < timeout * 5);
+        assert!(elapsed < Duration::from_secs(BACKGROUND_LIFETIME_SECS / 2));
     }
 
     #[test]
     fn nonzero_exit_keeps_the_code_and_stderr() {
+        assert_nonzero_exit_keeps_the_code_and_stderr(0);
+    }
+
+    fn assert_nonzero_exit_keeps_the_code_and_stderr(startup_delay_secs: u64) {
         let dir = tempfile::tempdir().unwrap();
-        let tool = stub(dir.path(), "printf 'reason\\n' >&2\nexit 7");
-        let output = run(&tool, &[], Duration::from_secs(2)).unwrap();
+        let tool = stub_with_startup_delay(
+            dir.path(),
+            "printf 'reason\\n' >&2\nexit 7",
+            startup_delay_secs,
+        );
+        let output = run(&tool, &[], SUCCESS_TIMEOUT).unwrap();
         assert_eq!(output.code, Some(7));
         assert_eq!(output.stderr, b"reason\n");
     }
@@ -363,7 +680,7 @@ mod tests {
         let mut tool = stub(dir.path(), "pwd\nprintf '%s\\n' \"$PATH\"");
         let path = "/some/path:/usr/bin:/bin";
         tool.env[0].1 = path.into();
-        let output = run(&tool, &[], Duration::from_secs(2)).unwrap();
+        let output = run(&tool, &[], SUCCESS_TIMEOUT).unwrap();
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
             format!("{}\n{}\n", tool.cwd.display(), path)
@@ -372,13 +689,14 @@ mod tests {
 
     #[test]
     fn stub_that_never_reads_stdin_does_not_hang_the_writer() {
-        let dir = tempfile::tempdir().unwrap();
-        let tool = stub(dir.path(), "/bin/sleep 1");
-        let started = Instant::now();
-        let timeout = Duration::from_millis(250);
-        let result = run(&tool, &vec![0; 4 * 1024 * 1024], timeout);
-        assert!(matches!(result, Err(ProcessError::TimedOut)));
-        assert!(started.elapsed() < timeout * 5);
+        const LIFETIME_SECS: u64 = 30;
+        let (_, elapsed) = collect_until_started_and_timed_out(
+            &format!("printf '%s\\n' \"$$\" > child.pid\nexec /bin/sleep {LIFETIME_SECS}"),
+            0,
+            &vec![0; 4 * 1024 * 1024],
+            Termination::Immediate,
+        );
+        assert!(elapsed < Duration::from_secs(LIFETIME_SECS * 2 / 3));
     }
 
     #[test]
@@ -400,7 +718,7 @@ mod tests {
         spec.args.clear();
         spec.env.clear();
         assert!(env::var_os("PATH").is_some());
-        let inherited = run(&spec, &[], Duration::from_secs(2)).unwrap();
+        let inherited = run(&spec, &[], SUCCESS_TIMEOUT).unwrap();
         assert!(
             inherited
                 .stdout
@@ -409,7 +727,7 @@ mod tests {
         );
 
         spec.env_remove.push(OsString::from("PATH"));
-        let scrubbed = run(&spec, &[], Duration::from_secs(2)).unwrap();
+        let scrubbed = run(&spec, &[], SUCCESS_TIMEOUT).unwrap();
         assert!(
             !scrubbed
                 .stdout
@@ -430,28 +748,130 @@ mod tests {
 
     #[test]
     fn graceful_timeout_allows_cleanup_then_kills_a_term_ignoring_descendant() {
+        let (dir, _) = collect_until_started_and_timed_out(
+            r#"trap '
+    if [ -s child.pid ] && read -r pid < child.pid; then
+        printf cleaned > cleanup
+    else
+        : > early-term
+    fi
+    exit 0
+' TERM
+/bin/sh -c 'trap "" TERM; printf "%s\n" "$$" > child.pid; exec /bin/sleep 60' &
+wait"#,
+            0,
+            &[],
+            Termination::Graceful,
+        );
+        assert_eq!(fs::read(dir.path().join("cleanup")).unwrap(), b"cleaned");
+    }
+
+    #[test]
+    fn delayed_startup_preserves_success_and_timeout_checks() {
+        assert_nonzero_exit_keeps_the_code_and_stderr(3);
+        assert_timeout_kills_the_whole_process_group(3);
+    }
+
+    struct DetachedHolderCleanup(String);
+
+    impl Drop for DetachedHolderCleanup {
+        fn drop(&mut self) {
+            let started = Instant::now();
+            loop {
+                let output = std::process::Command::new("/bin/ps")
+                    .args(["-axww", "-o", "pid=", "-o", "command="])
+                    .output()
+                    .expect("list detached holder processes");
+                assert!(output.status.success(), "ps failed: {:?}", output.status);
+                let commands = String::from_utf8_lossy(&output.stdout);
+                let pids: Vec<libc::pid_t> = commands
+                    .lines()
+                    .filter_map(|line| {
+                        let (pid, command) = line.trim_start().split_once(char::is_whitespace)?;
+                        (command.split_ascii_whitespace().last() == Some(self.0.as_str()))
+                            .then(|| pid.parse().expect("process PID"))
+                    })
+                    .collect();
+                if pids.is_empty() {
+                    return;
+                }
+                for &pid in &pids {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+                assert!(
+                    started.elapsed() < SUCCESS_TIMEOUT,
+                    "detached holder processes survived: {pids:?}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// Runs a tool that starts a sleeper in its own session, outside the
+    /// process group that `collect` kills, with `streams` naming the standard
+    /// streams the sleeper inherits from the tool.
+    fn collect_with_detached_holder(
+        streams: &str,
+        stdin: &[u8],
+        script: &str,
+    ) -> (Result<Collected, ProcessError>, Duration) {
         let dir = tempfile::tempdir().unwrap();
+        // Both processes carry this token even before the launcher publishes child.pid.
+        let token = format!(
+            "tempest-collect-holder-{}",
+            dir.path().file_name().unwrap().to_str().unwrap()
+        );
+        let cleanup = DetachedHolderCleanup(token.clone());
         let tool = stub(
             dir.path(),
-            r#"trap 'printf cleaned > cleanup; exit 0' TERM
-/bin/sh -c 'trap "" TERM; printf "%s" "$$" > child.pid; exec /bin/sleep 60' &
-wait"#,
+            &format!(
+                r#"python3 -c 'import pathlib, subprocess, sys; child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep({BACKGROUND_LIFETIME_SECS})", sys.argv[1]], start_new_session=True, {streams}); pathlib.Path("child.pid").write_text("%d\n" % child.pid)' '{token}'
+{script}"#
+            ),
         );
-        let (mut pid, result) = thread::scope(|scope| {
-            let job = scope.spawn(|| {
-                collect(
-                    &tool,
-                    &[],
-                    Duration::from_secs(3),
-                    LIMITS,
-                    Termination::Graceful,
-                )
-            });
-            let pid = child_pid(dir.path());
-            (pid, job.join().unwrap())
-        });
-        assert!(matches!(result, Err(ProcessError::TimedOut)));
-        assert_eq!(fs::read(dir.path().join("cleanup")).unwrap(), b"cleaned");
-        assert!(pid.gone(), "process group descendant survived");
+        let started = Instant::now();
+        let result = collect(
+            &tool,
+            stdin,
+            SUCCESS_TIMEOUT,
+            LIMITS,
+            Termination::Immediate,
+        );
+        let elapsed = started.elapsed();
+        let pid = read_pid(dir.path(), "child.pid")
+            .unwrap_or_else(|| panic!("test tool did not publish the detached PID: {result:?}"));
+        let held = unsafe { libc::kill(pid, 0) } == 0;
+        drop(cleanup);
+        assert_group_gone(dir.path());
+        assert!(held, "detached holder exited before collect returned");
+        (result, elapsed)
+    }
+
+    #[test]
+    fn exited_leader_returns_while_a_detached_process_holds_the_output_pipes() {
+        let (result, elapsed) = collect_with_detached_holder(
+            "stdin=subprocess.DEVNULL",
+            &[],
+            "printf out\nprintf err >&2\nexit 7",
+        );
+        let output = result.unwrap();
+        assert_eq!(output.code, Some(7));
+        assert_eq!(output.stdout, b"out");
+        assert_eq!(output.stderr, b"err");
+        assert!(elapsed < Duration::from_secs(BACKGROUND_LIFETIME_SECS / 2));
+    }
+
+    #[test]
+    fn exited_leader_returns_while_a_detached_process_holds_stdin() {
+        let (result, elapsed) = collect_with_detached_holder(
+            "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL",
+            &vec![0; 4 * 1024 * 1024],
+            "exit 0",
+        );
+        let output = result.unwrap();
+        assert_eq!(output.code, Some(0));
+        assert_eq!(output.stdout, b"");
+        assert_eq!(output.stderr, b"");
+        assert!(elapsed < Duration::from_secs(BACKGROUND_LIFETIME_SECS / 2));
     }
 }
