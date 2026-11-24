@@ -16,7 +16,8 @@ use crate::support::{
 const PLAIN: &str = include_str!("../../../../fixtures/docker/container-inspect-plain.json");
 const TTY: &str = include_str!("../../../../fixtures/docker/container-inspect-tty.json");
 const INSPECT: &str = "/v1.47/containers/web/json";
-const FOLLOW: &str = "/v1.47/containers/web/logs?follow=1&stdout=1&stderr=1&timestamps=1&tail=";
+const FOLLOW: &str =
+    "/v1.47/containers/4bed2ccf5299/logs?follow=1&stdout=1&stderr=1&timestamps=1&tail=";
 const WAIT: Duration = Duration::from_secs(2);
 
 fn daemon(inspect: &'static str, stream: impl Fn() -> TestBody + Send + Sync + 'static) -> Engine {
@@ -77,7 +78,7 @@ fn streams_multiplexed_stdout_and_stderr() {
 }
 
 #[test]
-fn streams_raw_output_for_a_tty_container() {
+fn follows_the_inspected_id_and_streams_raw_output_for_a_tty_container() {
     let engine = daemon(TTY, || body(b"\x1b[0mtty\r\n".as_slice()));
     let docker = connect(&engine);
     let logs = docker.logs("web", Tail::All).unwrap();

@@ -57,7 +57,7 @@ Paths in the table follow the negotiated `/vMAJOR.MINOR` prefix.
 | `stop` | `POST /containers/{id}/stop`, optionally with `t` for the grace period |
 | `restart` | `POST /containers/{id}/restart`, optionally with `t` for the grace period |
 | `remove` | `DELETE /containers/{id}?force=…&v=…` using `RemoveOptions` |
-| `logs` | `GET /containers/{id}/json` checks `Config.Tty`, then `GET /containers/{id}/logs?follow=1&stdout=1&stderr=1&timestamps=1&tail=…` opens a `Logs` stream. `Tail` selects all or the last N lines. |
+| `logs` | `GET /containers/{reference}/json` reads `Config.Tty` and the container ID. The `Logs` stream opens with `GET /containers/{id}/logs?follow=1&stdout=1&stderr=1&timestamps=1&tail=…`. `Tail` selects all or the last N lines. |
 | `pull` | `POST /images/create?fromImage=…&tag=…` pulls an image. The default tag is `latest`. Digest pulls omit the tag. Requests carry `X-Registry-Auth`. |
 | `push` | `POST /images/{name}/push?tag=…` pushes an image tag. The default tag is `latest`. Requests carry `X-Registry-Auth`. |
 | `exec` | Runs `docker <connection flags> exec -it [-e TERM=<term>] <container> <argv…>` in a [Tempest PTY](process-and-pty.md). |

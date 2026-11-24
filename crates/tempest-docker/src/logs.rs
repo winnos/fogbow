@@ -35,6 +35,8 @@ impl Docker {
     pub fn logs(&self, container: &str, tail: Tail) -> Result<Logs, DockerError> {
         #[derive(Deserialize)]
         struct Inspect {
+            #[serde(rename = "Id")]
+            id: String,
             #[serde(rename = "Config")]
             config: Config,
         }
@@ -48,12 +50,14 @@ impl Docker {
         let inspect: Inspect = self
             .get_json(&format!("/containers/{container}/json"))
             .map_err(container_error)?;
+        validate_container(&inspect.id)?;
         let tail = match tail {
             Tail::All => "all".into(),
             Tail::Last(count) => count.to_string(),
         };
         let path = format!(
-            "/containers/{container}/logs?follow=1&stdout=1&stderr=1&timestamps=1&tail={tail}"
+            "/containers/{}/logs?follow=1&stdout=1&stderr=1&timestamps=1&tail={tail}",
+            inspect.id
         );
         let request = self.make_request(Method::GET, &path)?;
         let decoder = if inspect.config.tty {
