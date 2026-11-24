@@ -170,6 +170,7 @@ Five gpui-free crates provide the M4 backend services.
 - `tempest-history` stores, compares and restores file revisions. [Local history core](docs/local-history.md)
 - `tempest-run` discovers and runs project scripts. [Project script core](docs/run-scripts.md)
 - `tempest-dap` launches and attaches Node.js debug sessions. [Debugger core](docs/debugger.md)
+- `tempest-test` lists and runs Jest and Vitest tests. [Test-runner core](docs/test-runner.md)
 
 Major dependencies include GPUI/gpui-component (Apache-2.0), Ropey (MIT),
 tree-sitter and its JS/TS/JSON grammars (MIT), and Tokio (MIT).
