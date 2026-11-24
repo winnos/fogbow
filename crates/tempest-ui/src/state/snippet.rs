@@ -171,7 +171,7 @@ impl SnippetSession {
             }
             let buffer_end = record.before.len_bytes();
             sweep.advance(buffer_end, buffer_end.checked_add_signed(delta).unwrap());
-            sweep.finish_empty_ranges();
+            sweep.finish_cursor_ranges();
             let mapped_active = sweep.mapped;
 
             // A right-affine point captured by an edit lands at the next
@@ -274,77 +274,106 @@ impl SnippetSession {
     }
 }
 
-// Ranges left behind by the edit cursor are final. At the cursor there can
-// be an ending nonempty range, a range with an untouched suffix, and several
-// empty ranges. Keep the empty ranges together because a non-owning edit
-// moves all of them to its new end, where they may own a later insertion.
+// Visit each original endpoint in document order. Open ranges still contain
+// untouched bytes ahead of the cursor. Ending and empty ranges can own an
+// insertion at the cursor even after their original endpoints were visited.
+// Starts at the cursor and empty ranges share its position until a gap
+// fixes their position or an owning edit changes their affinity.
 struct ActiveRangeSweep<'a> {
     original: &'a [Range<usize>],
-    remaining: std::slice::Iter<'a, usize>,
+    starts: std::slice::Iter<'a, usize>,
+    ends: std::vec::IntoIter<usize>,
     mapped: Vec<Range<usize>>,
     cursor: usize,
-    open: Option<usize>,
-    ending: Option<usize>,
+    open: BTreeSet<usize>,
+    starts_at_cursor: BTreeSet<usize>,
+    ending: BTreeSet<usize>,
     empty: BTreeSet<usize>,
 }
 
 impl<'a> ActiveRangeSweep<'a> {
     fn new(original: &'a [Range<usize>], order: &'a [usize]) -> Self {
+        let mut ends: Vec<_> = order
+            .iter()
+            .copied()
+            .filter(|&ordinal| !original[ordinal].is_empty())
+            .collect();
+        ends.sort_unstable_by_key(|&ordinal| original[ordinal].end);
         Self {
             original,
-            remaining: order.iter(),
+            starts: order.iter(),
+            ends: ends.into_iter(),
             mapped: vec![0..0; original.len()],
             cursor: 0,
-            open: None,
-            ending: None,
+            open: BTreeSet::new(),
+            starts_at_cursor: BTreeSet::new(),
+            ending: BTreeSet::new(),
             empty: BTreeSet::new(),
         }
     }
 
-    fn finish_empty_ranges(&mut self) {
+    fn finish_cursor_ranges(&mut self) {
+        for ordinal in std::mem::take(&mut self.starts_at_cursor) {
+            self.mapped[ordinal].start = self.cursor;
+        }
         for ordinal in std::mem::take(&mut self.empty) {
             self.mapped[ordinal] = self.cursor..self.cursor;
         }
     }
 
-    fn close(&mut self, ordinal: usize, end: usize) {
-        let range = &mut self.mapped[ordinal];
-        range.end = end;
-        if end == self.cursor {
-            if range.start == range.end {
-                self.empty.insert(ordinal);
-            } else {
-                self.ending = Some(ordinal);
-            }
-        }
-    }
-
     fn advance(&mut self, old: usize, new: usize) {
         if new > self.cursor {
-            self.finish_empty_ranges();
-            self.ending = None;
+            self.finish_cursor_ranges();
+            self.ending.clear();
             self.cursor = new;
         }
         // The gap before this edit contains only untouched bytes.
         let map = |byte| new - (old - byte);
-        if let Some(ordinal) = self.open
-            && self.original[ordinal].end <= old
-        {
-            self.close(ordinal, map(self.original[ordinal].end));
-            self.open = None;
-        }
-        while let Some(&ordinal) = self.remaining.as_slice().first() {
+        self.open_through(old, map);
+        self.close_through(old, |_, byte| map(byte));
+    }
+
+    fn open_through(&mut self, through: usize, map: impl Fn(usize) -> usize) {
+        while let Some(&ordinal) = self.starts.as_slice().first() {
             let range = &self.original[ordinal];
-            if range.start > old {
+            if range.start > through {
                 break;
             }
-            self.remaining.next();
-            self.mapped[ordinal].start = map(range.start);
-            if range.end > old {
-                self.open = Some(ordinal);
+            self.starts.next();
+            let start = map(range.start);
+            if range.is_empty() {
+                self.mapped[ordinal] = start..start;
+                if start == self.cursor {
+                    self.empty.insert(ordinal);
+                }
+            } else {
+                self.open.insert(ordinal);
+                if start == self.cursor {
+                    self.starts_at_cursor.insert(ordinal);
+                } else {
+                    self.mapped[ordinal].start = start;
+                }
+            }
+        }
+    }
+
+    fn close_through(&mut self, through: usize, map: impl Fn(usize, usize) -> usize) {
+        while let Some(&ordinal) = self.ends.as_slice().first() {
+            let old_end = self.original[ordinal].end;
+            if old_end > through {
                 break;
             }
-            self.close(ordinal, map(range.end));
+            self.ends.next();
+            self.open.remove(&ordinal);
+            let end = map(ordinal, old_end);
+            self.mapped[ordinal].end = end;
+            if end == self.cursor {
+                if self.starts_at_cursor.remove(&ordinal) {
+                    self.empty.insert(ordinal);
+                } else {
+                    self.ending.insert(ordinal);
+                }
+            }
         }
     }
 
@@ -353,41 +382,58 @@ impl<'a> ActiveRangeSweep<'a> {
         let owner = if old.is_empty() {
             caret_owner
                 .filter(|&i| {
-                    self.open == Some(i) || self.ending == Some(i) || self.empty.contains(&i)
+                    self.open.contains(&i) || self.ending.contains(&i) || self.empty.contains(&i)
                 })
                 .or_else(|| {
                     // Without a paired caret, the first containing range in
                     // snippet order owns the insertion.
-                    [self.open, self.ending, self.empty.first().copied()]
+                    [self.open.first(), self.ending.first(), self.empty.first()]
                         .into_iter()
                         .flatten()
+                        .copied()
                         .min()
                 })
         } else {
-            self.open.filter(|&i| old.end <= self.original[i].end)
+            // These endpoints are consumed by this edit. A range ending
+            // inside the edit cannot own it, even when it was open at the start.
+            for &ordinal in self
+                .ends
+                .as_slice()
+                .iter()
+                .take_while(|&&i| self.original[i].end < old.end)
+            {
+                self.open.remove(&ordinal);
+            }
+            self.open.first().copied()
         };
         let Some(owner) = owner else {
             return false;
         };
 
-        if let Some(open) = self.open
-            && open != owner
-            && self.mapped[open].start == new.start
-        {
-            self.mapped[open].start = new.end;
-        }
         if new.end > new.start {
-            if self.empty.remove(&owner) {
+            if self.starts_at_cursor.remove(&owner) {
                 self.mapped[owner].start = new.start;
-                self.ending = Some(owner);
             }
-            if self.ending == Some(owner) {
+            let owns_ending = self.ending.contains(&owner);
+            self.ending.clear();
+            if self.empty.remove(&owner) {
+                self.mapped[owner] = new.clone();
+                self.ending.insert(owner);
+            } else if owns_ending {
                 self.mapped[owner].end = new.end;
-            } else {
-                self.ending = None;
+                self.ending.insert(owner);
             }
         }
         self.cursor = new.end;
+        if !old.is_empty() {
+            self.open_through(old.end, |_| new.end);
+            self.close_through(
+                old.end,
+                |ordinal, _| {
+                    if ordinal == owner { new.end } else { new.start }
+                },
+            );
+        }
         true
     }
 }
@@ -857,6 +903,27 @@ mod tests {
         ((*seed >> 32) as usize) % max
     }
 
+    fn seeded_dense_edits(seed: &mut u64, range: &Range<usize>) -> Vec<Change> {
+        let mut edits = Vec::new();
+        let mut start = range.start;
+        while start < range.end {
+            if seeded_choice(seed, 2) == 0 {
+                edits.push(Change::new(start..start, "z"));
+            }
+            let end = start + 1 + seeded_choice(seed, range.end - start);
+            match seeded_choice(seed, 4) {
+                0 => {}
+                1 => edits.push(Change::new(start..end, "")),
+                length => edits.push(Change::new(start..end, &"xxx"[..length])),
+            }
+            start = end;
+        }
+        for _ in 0..seeded_choice(seed, 3) {
+            edits.push(Change::new(start..start, "y"));
+        }
+        edits
+    }
+
     #[test]
     fn batched_snippet_mapping_matches_the_sequential_mapper() {
         let mut seed = 0x6137_AA12_E29B_075C;
@@ -864,7 +931,9 @@ mod tests {
         let mut status_mismatches = 0;
         let mut first = None;
         let mut first_validity = None;
-        for case in 0..25_000 {
+        for case in 0..100_000 {
+            // Preserve the original seeded corpus before adding denser edits.
+            let dense = case >= 25_000;
             let mut s = 0;
             let active: Vec<_> = (0..1 + seeded_choice(&mut seed, 6))
                 .map(|_| {
@@ -877,9 +946,13 @@ mod tests {
             let mut selected = SelectionSet {
                 selections: active
                     .iter()
-                    .map(|r| Selection {
-                        anchor: r.start,
-                        head: r.end,
+                    .map(|r| match (dense, case % 3) {
+                        (true, 1) => Selection::caret(r.start),
+                        (true, 2) => Selection::caret(r.end),
+                        _ => Selection {
+                            anchor: r.start,
+                            head: r.end,
+                        },
                     })
                     .collect(),
             };
@@ -894,13 +967,28 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             let final_byte = seeded_choice(&mut seed, s + 1);
-            let mut stops = vec![active.clone()];
+            let mut stored = active.clone();
+            if case >= 90_000 {
+                // A previous transaction can leave overlapping active ranges
+                // that still have one selection per range.
+                for range in &mut stored {
+                    range.end += seeded_choice(&mut seed, (s - range.end).min(3) + 1);
+                }
+            }
+            if dense {
+                let primary = stored.remove(primary);
+                stored.insert(0, primary);
+            }
+            let mut stops = vec![stored];
             stops.extend(other);
             stops.push(vec![final_byte..final_byte]);
             let original = SnippetSession::start(stops, &selected).unwrap();
             let changes: Vec<_> = active
                 .iter()
                 .flat_map(|r| {
+                    if dense {
+                        return seeded_dense_edits(&mut seed, r);
+                    }
                     let start = r.start + seeded_choice(&mut seed, r.len() + 1);
                     let end = start + seeded_choice(&mut seed, r.end - start + 1);
                     let n = seeded_choice(&mut seed, 4);
@@ -941,11 +1029,52 @@ mod tests {
             }
         }
         eprintln!(
-            "25,000 batches: {mismatches} range differences, {status_mismatches} success/refusal differences"
+            "100,000 batches: {mismatches} range differences, {status_mismatches} success/refusal differences"
         );
         eprintln!("first range difference: {first:?}");
         eprintln!("first validity difference: {first_validity:?}");
         assert_eq!((mismatches, status_mismatches), (0, 0));
+    }
+
+    #[test]
+    fn overlapping_mapped_edges_keep_the_first_owner() {
+        let mut buffer = Buffer::new("abc");
+        let mut selections = SelectionSet {
+            selections: vec![
+                Selection { anchor: 0, head: 1 },
+                Selection { anchor: 1, head: 3 },
+            ],
+        };
+        let mut session =
+            SnippetSession::start(vec![vec![0..1, 1..3], vec![3..3]], &selections).unwrap();
+        let record = Transaction::new(
+            vec![
+                Change::new(0..1, ""),
+                Change::new(1..2, "x"),
+                Change::new(2..2, "y"),
+                Change::new(2..3, ""),
+                Change::new(3..3, "z"),
+            ],
+            selections.clone(),
+            SelectionSet {
+                selections: vec![Selection::caret(3), Selection::caret(0)],
+            },
+        )
+        .apply(&mut buffer, &mut selections)
+        .unwrap();
+        assert!(session.edited(&[record]));
+        assert_eq!(session.stops, [vec![1..3, 0..2], vec![3..3]]);
+        assert!(session.mirror_complete(&selections));
+
+        let record = Transaction::new(
+            vec![Change::new(1..2, "ww")],
+            selections.clone(),
+            SelectionSet::caret(0),
+        )
+        .apply(&mut buffer, &mut selections)
+        .unwrap();
+        assert!(session.edited(&[record]));
+        assert_eq!(session.stops, [vec![1..4, 0..1], vec![4..4]]);
     }
 
     fn many_caret_session(participants: usize) -> (Buffer, SelectionSet, SnippetSession) {
