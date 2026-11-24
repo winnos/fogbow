@@ -215,9 +215,8 @@ fn block_prelude<'a>(
         && let Some(name) = name.ident()
     {
         return match name {
-            "media" | "supports" | "container" | "layer" | "document" => {
-                Prelude::Group { inherit: true }
-            }
+            "media" | "supports" | "container" | "layer" | "document" | "starting-style"
+            | "scope" => Prelude::Group { inherit: true },
             "include" | "if" | "else" | "each" | "for" | "while" if dialect == Dialect::Scss => {
                 Prelude::Group { inherit: true }
             }

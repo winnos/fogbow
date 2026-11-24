@@ -167,3 +167,25 @@ fn keeps_semicolons_inside_balanced_less_mixin_parameters() {
         ["shown"]
     );
 }
+
+#[test]
+fn scans_starting_style_and_scope_as_group_rules() {
+    assert_eq!(
+        names("@starting-style { .enter { opacity: 0; } } @scope (.outer) { .child {} }"),
+        ["enter", "child"]
+    );
+}
+
+#[test]
+fn nested_starting_style_and_scope_keep_the_parent_selector() {
+    let module = CssModule::parse(
+        ".widget { @starting-style { &-enter {} } @scope (.outer) { &-child {} } }",
+        Dialect::Scss,
+    );
+    let names: Vec<_> = module
+        .classes()
+        .iter()
+        .map(|class| class.name.as_str())
+        .collect();
+    assert_eq!(names, ["widget", "widget-enter", "widget-child"]);
+}
