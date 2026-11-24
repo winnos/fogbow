@@ -159,6 +159,7 @@ impl Repository {
                 _ => return Err(GitError::Parse("invalid ref record".into())),
             }
         }
+        starts.extend(self.resolve_commit("HEAD")?);
         starts.sort_unstable();
         starts.dedup();
         Ok(starts)

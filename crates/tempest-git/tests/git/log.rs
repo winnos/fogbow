@@ -344,3 +344,15 @@ fn two_branches_merged_with_the_same_commit_keep_both_paths_to_it() {
         assert_eq!(landing(&rows, index, edge.to), Some(x.commit.oid.as_str()));
     }
 }
+
+#[test]
+fn all_includes_a_commit_reachable_only_from_detached_head() {
+    let f = Fixture::new();
+    assert!(page(&f, LogRefs::All, 10).rows.is_empty());
+    commit(&f, "file", "attached", 1);
+    f.git(&["switch", "--detach"]);
+    commit(&f, "detached", "detached", 2);
+    let result = page(&f, LogRefs::All, 10);
+    assert_eq!(subjects(&result), ["detached", "attached"]);
+    assert!(result.rows[0].commit.refs.contains(&"HEAD".into()));
+}
