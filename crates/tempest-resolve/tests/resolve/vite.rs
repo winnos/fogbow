@@ -293,3 +293,28 @@ fn assert_unsupported(
         assert_eq!(&source[entry.range.clone()], text);
     }
 }
+
+#[test]
+fn slash_prefixed_alias_uses_the_config_directory_when_not_absolute() {
+    let project = Project::trusted();
+    let absolute = project.file("absolute/util.ts", "");
+    let config = project.file(
+        "src/vite.config.js",
+        &format!(
+            "export default {{ resolve: {{ alias: {{ '@': '/src', 'absolute': '{}' }} }} }};",
+            absolute.parent().unwrap().display(),
+        ),
+    );
+    let relative = project.file("src/src/util.ts", "");
+    for (specifier, path) in [("@/util", relative), ("absolute/util", absolute)] {
+        assert_eq!(
+            project.resolve(specifier).unwrap(),
+            Resolution {
+                path,
+                via: Via::BundlerAlias {
+                    config: config.clone(),
+                },
+            }
+        );
+    }
+}

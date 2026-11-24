@@ -130,7 +130,7 @@ impl<'a, 'tree> ConfigSyntax<'a, 'tree> {
             };
             let target = value
                 .filter(|_| !entry.has_error())
-                .and_then(|node| self.target(node, &path_imports));
+                .and_then(|node| self.target(node, &path_imports, webpack));
             let (Some(key), Some(target)) = (key.as_deref(), target) else {
                 self.unsupported(unsupported, entry, key);
                 continue;
@@ -280,12 +280,19 @@ impl<'a, 'tree> ConfigSyntax<'a, 'tree> {
         &self,
         node: Node<'tree>,
         path_imports: &HashMap<&str, PathMethod>,
+        webpack: bool,
     ) -> Option<PathBuf> {
         if matches!(node.kind(), "string" | "template_string") {
-            return Some(
-                self.directory
-                    .join(self.string(node, self.directory.to_str())?),
-            );
+            let replacement = self.string(node, self.directory.to_str())?;
+            let target = Path::new(&replacement);
+            if !webpack
+                && replacement.starts_with('/')
+                && !target.exists()
+                && probe(target).is_none()
+            {
+                return Some(self.directory.join(replacement.trim_start_matches('/')));
+            }
+            return Some(self.directory.join(target));
         }
 
         let function = field_expression(node, "function")?;

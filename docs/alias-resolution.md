@@ -18,7 +18,9 @@ requests. The editor UI is a later milestone.
    or to the configuration that defines `paths`.
 2. **Bundler aliases.** Look for Vite configs first, then webpack configs.
    For each bundler, search from the importer's directory up to the root.
-   Relative alias targets are based at the config file's directory.
+   Relative alias targets are based at the config file's directory. For Vite,
+   a slash-prefixed string target also uses that directory when the absolute
+   path has no file or directory on disk.
 3. **TypeScript or JavaScript `baseUrl`.** Try the bare specifier relative to
    `baseUrl`, which is relative to the config file that defines it.
 
