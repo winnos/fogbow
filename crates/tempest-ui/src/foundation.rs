@@ -1559,16 +1559,16 @@ impl Render for Foundation {
                 }
                 if event.keystroke.key == "escape"
                     && this.composition().is_none()
-                    && this.end_snippet(cx)
+                    && hover_was_shown
                 {
+                    this.close_signature();
                     cx.stop_propagation();
                     return;
                 }
                 if event.keystroke.key == "escape"
                     && this.composition().is_none()
-                    && hover_was_shown
+                    && this.end_snippet(cx)
                 {
-                    this.close_signature();
                     cx.stop_propagation();
                     return;
                 }

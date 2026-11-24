@@ -3242,6 +3242,76 @@ fn clicking_a_row_accepts_it(cx: &mut TestAppContext) {
     h.shutdown();
 }
 
+#[gpui::test]
+fn escape_closes_signature_help_before_ending_the_snippet_session(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "f", true, false);
+    h.caret(1);
+    h.items(
+        serde_json::json!([{"label":"f","insertText":"f(${1:a}, ${2:b})$0","insertTextFormat":2}]),
+    );
+    h.open();
+    h.v.simulate_keystrokes("tab");
+    h.signature();
+    let state = |v: &Foundation| {
+        (
+            v.signature.showing.is_some(),
+            v.documents.active().unwrap().snippet.is_some(),
+        )
+    };
+    assert_eq!(h.owner.read_with(&h.v, |v, _| state(v)), (true, true));
+    h.v.simulate_keystrokes("escape");
+    assert_eq!(h.owner.read_with(&h.v, |v, _| state(v)), (false, true));
+    h.v.simulate_keystrokes("escape");
+    assert_eq!(h.owner.read_with(&h.v, |v, _| state(v)), (false, false));
+    h.shutdown();
+}
+
+#[gpui::test]
+fn escape_closes_hover_before_ending_a_mirrored_snippet_session(cx: &mut TestAppContext) {
+    use crate::state::{diagnostics::Target, hover::WordKey};
+    let mut h = Harness::with_resolve(cx, "f\nf", true, false);
+    h.caret(1);
+    h.v.simulate_keystrokes("alt-cmd-down");
+    h.items(serde_json::json!([{"label":"f","insertText":"f(${1:a})$0","insertTextFormat":2}]));
+    h.open();
+    h.v.simulate_keystrokes("tab");
+    h.owner.update(&mut h.v, |view, cx| {
+        let doc = view.documents.active().unwrap();
+        let word = WordKey {
+            document: doc.id,
+            version: doc.version,
+            range: 0..1,
+            selections: doc.selections.clone(),
+        };
+        let target = Target {
+            document: doc.id,
+            version: doc.version,
+            diagnostic: doc.diagnostics.entries[0].clone(),
+            related: vec![],
+            bounds: Default::default(),
+        };
+        view.diagnostic_hover
+            .show_at_caret(Some(target), Some(word), 0);
+        cx.notify();
+    });
+    h.v.run_until_parked();
+    let state = |v: &Foundation| {
+        (
+            v.diagnostic_hover_visible(),
+            v.documents.active().unwrap().snippet.is_some(),
+        )
+    };
+    let before = h.selections();
+    assert_eq!(before.selections.len(), 2);
+    assert_eq!(h.owner.read_with(&h.v, |v, _| state(v)), (true, true));
+    h.v.simulate_keystrokes("escape");
+    assert_eq!(h.owner.read_with(&h.v, |v, _| state(v)), (false, true));
+    h.v.simulate_keystrokes("escape");
+    assert_eq!(h.owner.read_with(&h.v, |v, _| state(v)), (false, false));
+    assert_eq!(h.selections(), before);
+    h.shutdown();
+}
+
 fn before_displaced_list_sync(cx: &mut TestAppContext) -> Harness {
     let mut h = Harness::new(cx, "a\na", true);
     h.caret(1);

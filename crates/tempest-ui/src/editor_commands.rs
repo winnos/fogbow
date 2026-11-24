@@ -110,6 +110,15 @@ impl Foundation {
         match id {
             ActionId::Indent => self.step_snippet(false, cx),
             ActionId::Outdent => self.step_snippet(true, cx),
+            ActionId::CollapseSelections
+                if self.diagnostic_hover_visible() || self.signature.showing.is_some() =>
+            {
+                self.tooltips.hide_on_input();
+                self.diagnostic_hover.hide();
+                self.close_signature();
+                cx.notify();
+                true
+            }
             ActionId::CollapseSelections => self.end_snippet(cx),
             _ => false,
         }
