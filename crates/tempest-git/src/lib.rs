@@ -51,6 +51,7 @@ pub use operation::{
     Availability, OperationContext, OperationId, OperationInfo, OperationInput, OperationOutcome,
     OperationRequest, Selection, available, execute, operations,
 };
+pub use rebase::{PlanAction, PlanError, PlanStep, RebasePlan};
 pub use repo::Repository;
 pub use sequence::{Sequence, SequenceOutcome, StopReason, TodoLine};
 pub use stash::{ApplyOutcome, PopOutcome, Stash, StashDropError};
