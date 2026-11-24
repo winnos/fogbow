@@ -324,7 +324,9 @@ pub fn plan(
             .iter()
             .any(|ranges| ranges.len() + skipped > SelectionSet::MAX)
     }) {
-        warnings.push(Warning::MirrorLimit);
+        if skipped == 0 {
+            warnings.push(Warning::MirrorLimit);
+        }
         stops = None;
     }
     let mut after = Vec::new();
@@ -691,6 +693,30 @@ mod tests {
         assert_eq!(accepted.warnings, [Warning::SkippedCaret]);
         assert!(accepted.stops.is_none());
         assert!(doc.snippet.is_none());
+    }
+    #[test]
+    fn skipped_caret_takes_precedence_when_the_snippet_exceeds_the_mirror_limit() {
+        use super::super::completion::ResolveState;
+
+        let mut doc = document("fo bar");
+        doc.selections = SelectionSet {
+            selections: vec![Selection::caret(2), Selection::caret(6)],
+        };
+        let snippet = format!("${{1:x}}{}$0", "$1".repeat(999));
+        let item = accept_item(&mut doc, &snippet, true);
+        doc.hold_pending_accept(item, ResolveState::NotRequested, Duration::ZERO, true)
+            .unwrap();
+        let accepted = doc.drain_pending_accept(Duration::ZERO).unwrap();
+
+        assert_eq!(text(&doc), "x".repeat(1000) + " bar");
+        assert_eq!(
+            doc.selections.selections,
+            [Selection::caret(1000), Selection::caret(1004)]
+        );
+        assert!(accepted.stops.is_none());
+        assert!(doc.snippet.is_none());
+        assert_eq!(doc.completion.accept_logs, 1);
+        assert_eq!(accepted.warnings, [Warning::SkippedCaret]);
     }
     #[test]
     fn the_primary_stays_index_zero() {
