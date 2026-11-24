@@ -4,6 +4,7 @@ use std::{
     fs::File,
     io::{self, Read},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use tempest_docker::{Docker, DockerError};
@@ -18,8 +19,9 @@ use crate::{
     wrap::{self, Wrapped},
 };
 
+#[derive(Clone)]
 pub struct Remote {
-    connection: Option<Connection>,
+    connection: Option<Arc<Connection>>,
 }
 
 struct Connection {
@@ -116,11 +118,11 @@ impl Remote {
             }
         };
         Ok(Self {
-            connection: Some(Connection {
+            connection: Some(Arc::new(Connection {
                 paths: PathMap::new(&root, remote_root).map_err(InterpreterError::Path)?,
                 trust_directory: trust_directory.into(),
                 target,
-            }),
+            })),
         })
     }
 

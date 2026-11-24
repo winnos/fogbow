@@ -1,3 +1,6 @@
+#[cfg(unix)]
+use tempest_interpreter::{DockerEnv, Endpoint, TlsFiles};
+
 #[path = "test/command.rs"]
 mod command;
 #[path = "test/coverage.rs"]
@@ -12,6 +15,9 @@ mod discover;
 #[cfg(unix)]
 #[path = "test/real.rs"]
 mod real;
+#[cfg(unix)]
+#[path = "test/remote.rs"]
+mod remote;
 #[path = "test/report.rs"]
 mod report;
 #[path = "test/reporter.rs"]
@@ -19,5 +25,8 @@ mod reporter;
 #[cfg(unix)]
 #[path = "test/run.rs"]
 mod run;
+#[cfg(unix)]
+#[path = "../../tempest-interpreter/tests/support/mod.rs"]
+mod support;
 #[path = "test/tree.rs"]
 mod tree;

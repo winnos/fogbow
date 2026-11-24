@@ -6839,7 +6839,15 @@ dependencies = [
 name = "tempest-test"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "globset",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "tempest-interpreter",
@@ -6847,6 +6855,8 @@ dependencies = [
  "tempest-project",
  "tempest-syntax",
  "tempfile",
+ "tokio",
+ "tokio-rustls",
  "tree-sitter",
 ]
 
