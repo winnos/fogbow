@@ -1,5 +1,4 @@
 use std::{
-    collections::{HashMap, HashSet},
     env,
     ffi::OsStr,
     fmt::{self, Write as _},
@@ -7,7 +6,10 @@ use std::{
     io::{self, Read},
     os::unix::fs::PermissionsExt,
     path::{Component, Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
     thread,
 };
 
@@ -17,8 +19,10 @@ use tempest_process::{
 use tempest_project::TrustStore;
 
 use crate::{
-    DetectError, MARKER_ENV, Report, RunnerKind, Scope, StreamSplitter, TestEvent, TestReport,
-    arguments, detect, parse_report, reporter_source,
+    DetectError, FileReport, MARKER_ENV, Report, RunnerKind, Scope, StreamSplitter, TestEvent,
+    TestReport,
+    command::{Invocation, invocations},
+    detect, parse_report, reporter_source,
 };
 
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
@@ -34,6 +38,7 @@ pub struct TestRequest<'a> {
 pub enum TestError {
     Untrusted,
     OutsideProject,
+    EmptyFailedSelection,
     NoRunner,
     RunnerNotInstalled(RunnerKind),
     NodeNotFound,
@@ -46,6 +51,7 @@ impl fmt::Display for TestError {
         match self {
             Self::Untrusted => f.write_str("Project is not trusted"),
             Self::OutsideProject => f.write_str("Test scope or package is outside the project"),
+            Self::EmptyFailedSelection => f.write_str("No failed tests selected"),
             Self::NoRunner => f.write_str("No Jest or Vitest runner found"),
             Self::RunnerNotInstalled(kind) => write!(f, "{} is not installed", kind.name()),
             Self::NodeNotFound => f.write_str("Node is not on PATH"),
@@ -71,9 +77,34 @@ impl From<io::Error> for TestError {
     }
 }
 
+enum RunState {
+    Running(Killer),
+    Cancelled,
+    Finished,
+}
+
+/// Cancel the current process and any remaining invocations in a test run.
+#[derive(Clone)]
+pub struct TestKiller {
+    state: Arc<Mutex<RunState>>,
+}
+
+impl TestKiller {
+    /// Returns whether this call accepted cancellation of an active run.
+    pub fn kill(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let RunState::Running(killer) = &*state else {
+            return false;
+        };
+        killer.kill();
+        *state = RunState::Cancelled;
+        true
+    }
+}
+
 pub struct TestRun {
     events: Receiver<TestEvent>,
-    killer: Killer,
+    killer: TestKiller,
 }
 
 impl TestRun {
@@ -81,7 +112,7 @@ impl TestRun {
         &self.events
     }
 
-    pub fn killer(&self) -> Killer {
+    pub fn killer(&self) -> TestKiller {
         self.killer.clone()
     }
 }
@@ -98,7 +129,11 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         .project_root
         .canonicalize()
         .map_err(|_| TestError::Untrusted)?;
-    require_trust(trust, &root)?;
+    let trust_directory = trust.directory().to_owned();
+    require_trust(&trust_directory, &root)?;
+    if matches!(&request.scope, Scope::Failed(tests) if tests.is_empty()) {
+        return Err(TestError::EmptyFailedSelection);
+    }
     let runner = detect(&root, request.package_dir)
         .map_err(|error| match error {
             DetectError::OutsideProject => TestError::OutsideProject,
@@ -127,11 +162,28 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     let (filename, source) = reporter_source(runner.kind);
     let reporter = directory.path().join(filename);
     fs::write(&reporter, source)?;
-    let output = directory.path().join("result.json");
     let marker = new_marker()?;
-    let spec = Spec {
+    let report_directory = directory.path().to_owned();
+    let mut jobs = invocations(&scope)
+        .into_iter()
+        .enumerate()
+        .map(move |(index, invocation)| {
+            let filename = if index == 0 {
+                "result.json".into()
+            } else {
+                format!("result-{index}.json")
+            };
+            (invocation, report_directory.join(filename))
+        });
+    let (mut invocation, mut output) = jobs.next().expect("validated nonempty scope");
+    let mut aggregate = Some(Report {
+        files: Vec::new(),
+        partial: matches!(scope, Scope::Test { .. } | Scope::Failed(_)),
+        all_files: matches!(scope, Scope::All),
+    });
+    let mut spec = Spec {
         program,
-        args: arguments(runner.kind, &scope, &reporter, &output),
+        args: invocation.arguments(runner.kind, &reporter, &output),
         cwd: runner.package_dir,
         env: vec![
             ("PATH".into(), request.path_env.to_owned()),
@@ -139,25 +191,81 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         ],
         env_remove: Vec::new(),
     };
-    require_trust(trust, &root)?;
-    let running = spawn(&spec).map_err(TestError::Process)?;
-    let killer = running.killer();
+    require_trust(&trust_directory, &root)?;
+    let mut running = spawn(&spec).map_err(TestError::Process)?;
+    let state = Arc::new(Mutex::new(RunState::Running(running.killer())));
+    let killer = TestKiller {
+        state: Arc::clone(&state),
+    };
     let (sender, events) = mpsc::channel();
     thread::spawn(move || {
-        pump(
-            &running,
-            &sender,
-            &marker,
-            &output,
-            Selection::for_scope(scope),
-        );
+        let mut code = Some(0);
+        let mut signal = None;
+        loop {
+            let Some(status) = pump(&running, &sender, &marker, &invocation) else {
+                *state.lock().unwrap() = RunState::Finished;
+                aggregate = None;
+                code = None;
+                break;
+            };
+            match status {
+                ExitStatus::Code(status) if code == Some(0) => code = Some(status),
+                ExitStatus::Code(_) => {}
+                ExitStatus::Signal(status) => {
+                    code = None;
+                    signal = Some(status);
+                }
+            }
+            match (&mut aggregate, read_report(&output, &invocation)) {
+                (Some(report), Some(files)) => report.files.extend(files),
+                _ => aggregate = None,
+            }
+
+            let mut state = state.lock().unwrap();
+            let Some(next) = jobs.next() else {
+                *state = RunState::Finished;
+                break;
+            };
+            if signal.is_some() || matches!(*state, RunState::Cancelled) {
+                aggregate = None;
+                code = None;
+                *state = RunState::Finished;
+                break;
+            }
+
+            (invocation, output) = next;
+            spec.args = invocation.arguments(runner.kind, &reporter, &output);
+            match require_trust(&trust_directory, &root)
+                .and_then(|()| spawn(&spec).map_err(TestError::Process))
+            {
+                Ok(next) => {
+                    *state = RunState::Running(next.killer());
+                    running = next;
+                }
+                Err(error) => {
+                    *state = RunState::Finished;
+                    aggregate = None;
+                    code = None;
+                    let _ = sender.send(TestEvent::Output {
+                        stderr: true,
+                        bytes: format!("{error}\n").into_bytes(),
+                    });
+                    break;
+                }
+            }
+        }
+        let _ = sender.send(TestEvent::Completed {
+            report: aggregate,
+            code,
+            signal,
+        });
         drop(directory);
     });
     Ok(TestRun { events, killer })
 }
 
-fn require_trust(trust: &TrustStore, root: &Path) -> Result<(), TestError> {
-    if TrustStore::load(trust.directory()).is_trusted(root) {
+fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
+    if TrustStore::load(directory).is_trusted(root) {
         Ok(())
     } else {
         Err(TestError::Untrusted)
@@ -241,9 +349,8 @@ fn pump(
     running: &Running,
     sender: &Sender<TestEvent>,
     marker: &str,
-    output: &Path,
-    selection: Option<Selection>,
-) {
+    invocation: &Invocation,
+) -> Option<ExitStatus> {
     let mut splitter = StreamSplitter::new(marker);
     for event in running.events() {
         let (events, exit) = match event {
@@ -258,54 +365,37 @@ fn pump(
             Event::Exited(status) => (splitter.finish(), Some(status)),
         };
         for mut event in events {
-            if normalize_event(&mut event, selection.as_ref()) && sender.send(event).is_err() {
-                running.killer().kill();
-                return;
+            if normalize_event(&mut event, invocation) && sender.send(event).is_err() {
+                return None;
             }
         }
-        if let Some(status) = exit {
-            let (code, signal) = match status {
-                ExitStatus::Code(code) => (Some(code), None),
-                ExitStatus::Signal(signal) => (None, Some(signal)),
-            };
-            let report = read_report(output, selection.as_ref());
-            if sender
-                .send(TestEvent::Completed {
-                    report,
-                    code,
-                    signal,
-                })
-                .is_err()
-            {
-                running.killer().kill();
-            }
-            return;
+        if exit.is_some() {
+            return exit;
         }
     }
+    None
 }
 
-fn normalize_event(event: &mut TestEvent, selection: Option<&Selection>) -> bool {
+fn normalize_event(event: &mut TestEvent, invocation: &Invocation) -> bool {
     match event {
         TestEvent::Started { file, names } => {
             canonicalize(file);
-            selection.is_none_or(|selection| selection.includes(file, names))
+            invocation.includes(file, names)
         }
         TestEvent::Finished { file, test } => {
             canonicalize(file);
             normalize_locations(file, test);
-            selection.is_none_or(|selection| selection.includes(file, &test.names))
+            invocation.includes(file, &test.names)
         }
         TestEvent::FileFinished { file, .. } => {
             canonicalize(file);
-            selection.is_none_or(|selection| {
-                selection.whole_files.contains(file) || selection.tests.contains_key(file)
-            })
+            invocation.includes_file(file)
         }
         _ => true,
     }
 }
 
-fn read_report(output: &Path, selection: Option<&Selection>) -> Option<Report> {
+fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>> {
     let metadata = fs::metadata(output).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES {
         return None;
@@ -320,22 +410,19 @@ fn read_report(output: &Path, selection: Option<&Selection>) -> Option<Report> {
         return None;
     }
     let mut report = parse_report(&bytes).ok()?;
-    report.partial = selection.is_some_and(|selection| selection.partial);
-    report.all_files = selection.is_none();
     report.files.retain_mut(|file| {
         canonicalize(&mut file.path);
+        if !invocation.includes_file(&file.path) {
+            return false;
+        }
         let load_failed = file.failed && file.tests.is_empty();
         file.tests.retain_mut(|test| {
             normalize_locations(&file.path, test);
-            selection.is_none_or(|selection| selection.includes(&file.path, &test.names))
+            invocation.includes(&file.path, &test.names)
         });
-        selection.is_none_or(|selection| {
-            !file.tests.is_empty()
-                || selection.whole_files.contains(&file.path)
-                || (load_failed && selection.tests.contains_key(&file.path))
-        })
+        invocation.names.is_empty() || load_failed || !file.tests.is_empty()
     });
-    Some(report)
+    Some(report.files)
 }
 
 fn canonicalize(file: &mut PathBuf) {
@@ -353,45 +440,13 @@ fn normalize_locations(file: &Path, test: &mut TestReport) {
     }
 }
 
-#[derive(Default)]
-struct Selection {
-    partial: bool,
-    whole_files: HashSet<PathBuf>,
-    tests: HashMap<PathBuf, HashSet<Vec<String>>>,
-}
-
-impl Selection {
-    fn for_scope(scope: Scope) -> Option<Self> {
-        let mut selection = Self {
-            partial: !matches!(scope, Scope::File(_)),
-            ..Self::default()
-        };
-        match scope {
-            Scope::All => return None,
-            Scope::File(file) => {
-                selection.whole_files.insert(file);
-            }
-            Scope::Test { file, names } => {
-                selection.tests.entry(file).or_default().insert(names);
-            }
-            Scope::Failed(tests) => {
-                for (file, names) in tests {
-                    if names.is_empty() {
-                        selection.whole_files.insert(file);
-                    } else {
-                        selection.tests.entry(file).or_default().insert(names);
-                    }
-                }
-            }
-        }
-        Some(selection)
+impl Invocation {
+    fn includes_file(&self, file: &Path) -> bool {
+        self.file.as_deref().is_none_or(|path| path == file)
     }
 
     fn includes(&self, file: &Path, names: &[String]) -> bool {
-        self.whole_files.contains(file)
-            || self
-                .tests
-                .get(file)
-                .is_some_and(|tests| tests.contains(names))
+        self.includes_file(file)
+            && (self.names.is_empty() || self.names.iter().any(|chain| chain == names))
     }
 }

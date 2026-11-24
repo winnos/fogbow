@@ -39,12 +39,12 @@ jest --json --outputFile=<file> --testLocationInResults --reporters=<reporter.cj
 vitest run --reporter=<reporter.mjs> --reporter=json --outputFile.json=<file> --includeTaskLocation
 ```
 
-The scoped runs add the selected file paths as arguments. Jest also receives
-`--runTestsByPath` for these runs. A single test or a failed rerun with only
-named tests adds `-t` with an anchored regular expression. Name components
-are escaped and joined by a space for Jest or ` > ` for Vitest. Several name
-chains form alternatives in the same expression. A failed rerun that
-includes a whole-file failure omits the name filter.
+Scoped runs pass the selected file path. Jest also receives
+`--runTestsByPath`. An invocation for named tests adds `-t` with an anchored
+regular expression. Name components are escaped and joined by a space for
+Jest or ` > ` for Vitest. Several name chains from the same file form
+alternatives in the same expression. Whole-file invocations omit the name
+filter.
 [Command construction](../crates/tempest-test/src/command.rs)
 
 ## Streaming and the final report
@@ -88,7 +88,10 @@ back to the test's own line. [Tree implementation](../crates/tempest-test/src/tr
 Jest and Vitest mark unselected tests as pending or skipped in filtered
 reports. Tempest filters results by file and name chain and merges single-test
 and failed-rerun results into the existing tree. Rerun-failed uses the tree's
-failed selections and the same path and name filters. Jest's
+failed selections and applies the path and name filters in a separate
+invocation for each file. The invocations run sequentially and share one
+completion event. Cancellation stops the current invocation and prevents
+the remaining invocations from starting. Jest's
 `--onlyFailures` is unused.
 
 ## Limits

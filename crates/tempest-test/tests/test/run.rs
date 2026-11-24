@@ -436,11 +436,25 @@ fn a_single_test_run_drops_events_and_report_entries_for_other_tests() {
     assert_eq!(report.files[0].tests[0].names, ["selected"]);
 }
 
+const LOG_FAILED_INVOCATION: &str = r#"
+file=
+filter=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        *.test.js) file=$1 ;;
+        -t) shift; filter=$1 ;;
+    esac
+    shift
+done
+printf '%s|%s\n' "$file" "$filter" >> "$scratch/invocations"
+"#;
+
 #[test]
 fn a_failed_rerun_keeps_whole_file_selections() {
     let mut fixture = Fixture::new();
     fixture.approve();
     let broken = fixture.package.join("broken.test.js");
+    fixture.write("body", LOG_FAILED_INVOCATION);
     fixture.records(&[
         result_record(&fixture.file, "selected"),
         result_record(&fixture.file, "ignored"),
@@ -475,7 +489,15 @@ fn a_failed_rerun_keeps_whole_file_selections() {
     assert!(report.files[0].failed);
     assert_eq!(report.files[1].tests.len(), 1);
     assert_eq!(report.files[1].tests[0].names, ["selected"]);
-    assert!(!fixture.read("args").lines().any(|arg| arg == "-t"));
+    let commands = fixture.read("invocations");
+    let paths: Vec<_> = commands.lines().collect();
+    assert_eq!(
+        paths,
+        [
+            format!("{}|", broken.display()),
+            format!("{}|^selected$", fixture.file.display()),
+        ]
+    );
 }
 
 #[test]
@@ -659,4 +681,138 @@ fn a_single_file_vitest_run_drops_neighbouring_files() {
     assert_eq!(report.files[0].path, fixture.file);
     assert!(!report.partial);
     assert!(!report.all_files);
+}
+
+#[test]
+fn a_failed_rerun_pairs_each_files_names_with_that_file() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let other = fixture.package.join("other.test.js");
+    fixture.write(
+        "body",
+        format!(
+            r#"{LOG_FAILED_INVOCATION}
+case "$file" in
+    */math.test.js) cat "$scratch/report" > "$output"; exit 7 ;;
+esac
+"#
+        ),
+    );
+    fixture.records(&[
+        result_record(&fixture.file, "first"),
+        result_record(&fixture.file, "second"),
+        result_record(&other, "first"),
+        result_record(&other, "second"),
+    ]);
+    fixture.report(&[
+        report_file(
+            &fixture.file,
+            "passed",
+            &[("first", "passed"), ("second", "passed")],
+        ),
+        report_file(
+            &other,
+            "passed",
+            &[("first", "passed"), ("second", "passed")],
+        ),
+    ]);
+    let run = fixture.start(Scope::Failed(vec![
+        (fixture.file.clone(), vec!["first".into()]),
+        (other.clone(), vec!["second".into()]),
+    ]));
+    let events = until_completed(&run);
+    assert_eq!(
+        fixture.read("invocations").lines().collect::<Vec<_>>(),
+        [
+            format!("{}|^first$", fixture.file.display()),
+            format!("{}|^second$", other.display())
+        ]
+    );
+    let [
+        TestEvent::Finished {
+            file: first_file,
+            test: first_test,
+        },
+        TestEvent::Finished {
+            file: second_file,
+            test: second_test,
+        },
+        TestEvent::Completed {
+            report: Some(report),
+            code: Some(7),
+            signal: None,
+        },
+    ] = events.as_slice()
+    else {
+        panic!("Expected two selected results and one aggregated completion: {events:?}");
+    };
+    assert_eq!(first_file, &fixture.file);
+    assert_eq!(first_test.names, ["first"]);
+    assert_eq!(second_file, &other);
+    assert_eq!(second_test.names, ["second"]);
+    assert!(report.partial);
+    assert_eq!(report.files.len(), 2);
+    assert_eq!(report.files[0].path, fixture.file);
+    assert_eq!(report.files[0].tests, std::slice::from_ref(first_test));
+    assert_eq!(report.files[1].path, other);
+    assert_eq!(report.files[1].tests, std::slice::from_ref(second_test));
+    assert_eq!(
+        run.events().recv_timeout(TIMEOUT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+}
+
+#[test]
+fn an_empty_failed_rerun_does_not_spawn_a_runner() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let result = run(&fixture.request(Scope::Failed(Vec::new())), &fixture.trust);
+    if let Ok(running) = &result {
+        until_completed(running);
+    }
+    assert!(
+        !fixture.scratch.join("args").exists(),
+        "empty selection started the runner"
+    );
+    assert!(matches!(result, Err(TestError::EmptyFailedSelection)));
+}
+
+#[test]
+fn cancelling_a_failed_rerun_prevents_later_invocations() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.write(
+        "body",
+        format!("{LOG_FAILED_INVOCATION}\necho ready\nexec /bin/sleep 30\n"),
+    );
+    let other = fixture.package.join("other.test.js");
+    let run = fixture.start(Scope::Failed(vec![
+        (fixture.file.clone(), vec!["first".into()]),
+        (other, vec!["second".into()]),
+    ]));
+    assert_eq!(
+        run.events().recv_timeout(TIMEOUT).unwrap(),
+        TestEvent::Output {
+            stderr: false,
+            bytes: b"ready\n".to_vec(),
+        }
+    );
+    assert!(run.killer().kill());
+    assert!(!run.killer().kill());
+    assert!(matches!(
+        until_completed(&run).last(),
+        Some(TestEvent::Completed {
+            report: None,
+            code: None,
+            signal: Some(_),
+        })
+    ));
+    assert_eq!(
+        fixture.read("invocations"),
+        format!("{}|^first$\n", fixture.file.display())
+    );
+    assert_eq!(
+        run.events().recv_timeout(TIMEOUT),
+        Err(RecvTimeoutError::Disconnected)
+    );
 }

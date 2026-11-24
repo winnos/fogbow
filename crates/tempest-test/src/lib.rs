@@ -15,7 +15,7 @@ pub use discover::list_tests;
 pub use report::{FileReport, Report, TestReport, parse_report};
 pub use reporter::{MARKER_ENV, StreamSplitter, reporter_source};
 #[cfg(unix)]
-pub use run::{TestError, TestRequest, TestRun, run};
+pub use run::{TestError, TestKiller, TestRequest, TestRun, run};
 pub use tree::{
     Failure, FileNode, Location, Modifier, NodeKind, Status, TestEvent, TestNode, TestTree,
     TreeNode,

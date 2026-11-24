@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -45,50 +45,100 @@ pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
     }
 }
 
-/// Construct runner arguments without re-encoding file paths or using a shell.
-pub fn arguments(kind: RunnerKind, scope: &Scope, reporter: &Path, output: &Path) -> Vec<OsString> {
-    let mut args = match kind {
-        RunnerKind::Jest => vec![
-            "--json".into(),
-            path_option("--outputFile=", output),
-            "--testLocationInResults".into(),
-            path_option("--reporters=", reporter),
-        ],
-        RunnerKind::Vitest => vec![
-            "run".into(),
-            path_option("--reporter=", reporter),
-            "--reporter=json".into(),
-            path_option("--outputFile.json=", output),
-            "--includeTaskLocation".into(),
-        ],
-    };
-    if kind == RunnerKind::Jest && !matches!(scope, Scope::All) {
-        args.push("--runTestsByPath".into());
-    }
+pub(crate) struct Invocation {
+    pub(crate) file: Option<PathBuf>,
+    pub(crate) names: Vec<Vec<String>>,
+}
+
+pub(crate) fn invocations(scope: &Scope) -> Vec<Invocation> {
     match scope {
-        Scope::All => {}
-        Scope::File(file) => args.push(file.as_os_str().to_owned()),
-        Scope::Test { file, names } => {
-            args.push(file.as_os_str().to_owned());
-            args.extend([
-                "-t".into(),
-                name_filter(kind, std::slice::from_ref(names)).into(),
-            ]);
-        }
+        Scope::All => vec![Invocation {
+            file: None,
+            names: Vec::new(),
+        }],
+        Scope::File(file) => vec![Invocation {
+            file: Some(file.clone()),
+            names: Vec::new(),
+        }],
+        Scope::Test { file, names } => vec![Invocation {
+            file: Some(file.clone()),
+            names: vec![names.clone()],
+        }],
         Scope::Failed(tests) => {
-            let mut files = HashSet::new();
-            for (file, _) in tests {
-                if files.insert(file) {
-                    args.push(file.as_os_str().to_owned());
-                }
+            let mut order = Vec::new();
+            let mut by_file = HashMap::<_, Vec<_>>::new();
+            for (file, names) in tests {
+                by_file
+                    .entry(file)
+                    .or_insert_with(|| {
+                        order.push(file);
+                        Vec::new()
+                    })
+                    .push(names.clone());
             }
-            if !tests.is_empty() && tests.iter().all(|(_, names)| !names.is_empty()) {
-                let chains: Vec<_> = tests.iter().map(|(_, names)| names.clone()).collect();
-                args.extend(["-t".into(), name_filter(kind, &chains).into()]);
-            }
+            order
+                .into_iter()
+                .map(|file| {
+                    let mut names = by_file.remove(file).expect("file was grouped");
+                    if names.iter().any(Vec::is_empty) {
+                        names.clear();
+                    }
+                    Invocation {
+                        file: Some(file.clone()),
+                        names,
+                    }
+                })
+                .collect()
         }
     }
-    args
+}
+
+/// Construct argument lists for sequential runner invocations without using a shell.
+pub fn arguments(
+    kind: RunnerKind,
+    scope: &Scope,
+    reporter: &Path,
+    output: &Path,
+) -> Vec<Vec<OsString>> {
+    invocations(scope)
+        .into_iter()
+        .map(|invocation| invocation.arguments(kind, reporter, output))
+        .collect()
+}
+
+impl Invocation {
+    pub(crate) fn arguments(
+        &self,
+        kind: RunnerKind,
+        reporter: &Path,
+        output: &Path,
+    ) -> Vec<OsString> {
+        let mut args = match kind {
+            RunnerKind::Jest => vec![
+                "--json".into(),
+                path_option("--outputFile=", output),
+                "--testLocationInResults".into(),
+                path_option("--reporters=", reporter),
+            ],
+            RunnerKind::Vitest => vec![
+                "run".into(),
+                path_option("--reporter=", reporter),
+                "--reporter=json".into(),
+                path_option("--outputFile.json=", output),
+                "--includeTaskLocation".into(),
+            ],
+        };
+        if let Some(file) = &self.file {
+            if kind == RunnerKind::Jest {
+                args.push("--runTestsByPath".into());
+            }
+            args.push(file.as_os_str().to_owned());
+        }
+        if !self.names.is_empty() {
+            args.extend(["-t".into(), name_filter(kind, &self.names).into()]);
+        }
+        args
+    }
 }
 
 fn path_option(prefix: &str, path: &Path) -> OsString {

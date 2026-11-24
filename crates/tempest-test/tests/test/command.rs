@@ -17,6 +17,11 @@ const VITEST: [&str; 5] = [
 ];
 
 fn args(kind: RunnerKind, scope: &Scope) -> Vec<OsString> {
+    let [args] = invocations(kind, scope).try_into().expect("one invocation");
+    args
+}
+
+fn invocations(kind: RunnerKind, scope: &Scope) -> Vec<Vec<OsString>> {
     arguments(
         kind,
         scope,
@@ -102,58 +107,78 @@ fn name_filter_escapes_regex_characters() {
 }
 
 #[test]
-fn failed_groups_files_once_and_alternates_names() {
+fn failed_groups_and_alternates_names_per_file() {
     let scope = Scope::Failed(vec![
         ("/p/b.test.js".into(), names(&["math", "first"])),
         ("/p/a.test.js".into(), names(&["math", "first"])),
         ("/p/b.test.js".into(), names(&["math", "second"])),
     ]);
+    let [b, a] = invocations(RunnerKind::Jest, &scope)
+        .try_into()
+        .expect("two invocations");
     assert_eq!(
-        &args(RunnerKind::Jest, &scope)[JEST.len()..],
+        &b[JEST.len()..],
         [
             "--runTestsByPath",
             "/p/b.test.js",
-            "/p/a.test.js",
             "-t",
             "^(math first|math second)$"
         ]
     );
     assert_eq!(
-        &args(RunnerKind::Vitest, &scope)[VITEST.len()..],
-        [
-            "/p/b.test.js",
-            "/p/a.test.js",
-            "-t",
-            "^(math > first|math > second)$"
-        ]
+        &a[JEST.len()..],
+        ["--runTestsByPath", "/p/a.test.js", "-t", "^math first$"]
     );
+
+    let [b, a] = invocations(RunnerKind::Vitest, &scope)
+        .try_into()
+        .expect("two invocations");
+    assert_eq!(
+        &b[VITEST.len()..],
+        ["/p/b.test.js", "-t", "^(math > first|math > second)$"]
+    );
+    assert_eq!(&a[VITEST.len()..], ["/p/a.test.js", "-t", "^math > first$"]);
 }
 
 #[test]
-fn failed_with_a_whole_file_failure_omits_the_name_filter() {
+fn failed_omits_the_name_filter_only_for_whole_file_failures() {
     let scope = Scope::Failed(vec![
         ("/p/broken.test.js".into(), Vec::new()),
         ("/p/math.test.js".into(), names(&["math", "second"])),
     ]);
+    let [broken, math] = invocations(RunnerKind::Jest, &scope)
+        .try_into()
+        .expect("two invocations");
     assert_eq!(
-        &args(RunnerKind::Jest, &scope)[JEST.len()..],
-        ["--runTestsByPath", "/p/broken.test.js", "/p/math.test.js"]
+        &broken[JEST.len()..],
+        ["--runTestsByPath", "/p/broken.test.js"]
     );
     assert_eq!(
-        &args(RunnerKind::Vitest, &scope)[VITEST.len()..],
-        ["/p/broken.test.js", "/p/math.test.js"]
+        &math[JEST.len()..],
+        ["--runTestsByPath", "/p/math.test.js", "-t", "^math second$"]
+    );
+
+    let [broken, math] = invocations(RunnerKind::Vitest, &scope)
+        .try_into()
+        .expect("two invocations");
+    assert_eq!(&broken[VITEST.len()..], ["/p/broken.test.js"]);
+    assert_eq!(
+        &math[VITEST.len()..],
+        ["/p/math.test.js", "-t", "^math > second$"]
     );
 }
 
 #[test]
 fn a_path_with_spaces_stays_one_argument() {
     let scope = Scope::File("/p/a b.test.js".into());
-    let args = arguments(
+    let [args] = arguments(
         RunnerKind::Jest,
         &scope,
         Path::new("/tmp/a b.cjs"),
         Path::new("/tmp/a b.json"),
-    );
+    )
+    .try_into()
+    .expect("one invocation");
     assert_eq!(
         args,
         [
