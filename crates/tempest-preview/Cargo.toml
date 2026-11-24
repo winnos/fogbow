@@ -1,0 +1,23 @@
+[package]
+name = "tempest-preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tempest-process = { path = "../tempest-process" }
+tempest-project = { path = "../tempest-project" }
+tokio = { workspace = true, features = ["net"] }
+hyper = { workspace = true, features = ["server"] }
+http-body-util = { workspace = true, features = ["channel"] }
+hyper-util.workspace = true
+bytes.workspace = true
+percent-encoding.workspace = true
+url.workspace = true
+sha2.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+libc.workspace = true

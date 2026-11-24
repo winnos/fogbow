@@ -22,6 +22,9 @@ members = [
     "crates/tempest-resolve",
     "crates/tempest-npm",
     "crates/tempest-watchers",
+    "crates/tempest-docker",
+    "crates/tempest-preview",
+    "crates/tempest-runany",
 ]
 resolver = "3"
 
@@ -62,6 +65,7 @@ aho-corasick = { version = "=1.1.5", default-features = false, features = ["std"
 base64 = { version = "=0.23.1", default-features = false, features = ["alloc"] }
 encoding_rs = { version = "=0.8.44", default-features = false, features = ["alloc"] }
 url = { version = "=2.5.8", default-features = false, features = ["std"] }
+percent-encoding = { version = "=2.3.2", default-features = false, features = ["alloc"] }
 tower-service = { version = "=0.3.3", default-features = false }
 shlex = { version = "=2.0.1", default-features = false }
 rquickjs = { version = "=0.14.0", default-features = false }

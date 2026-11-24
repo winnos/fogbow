@@ -15,6 +15,7 @@ for package in [
     'tempest-dap', 'tempest-test', 'tempest-audit', 'tempest-http',
     'tempest-emmet', 'tempest-bookmarks', 'tempest-todo',
     'tempest-resolve', 'tempest-npm', 'tempest-watchers',
+    'tempest-docker', 'tempest-preview', 'tempest-runany',
 ]:
     tree = subprocess.check_output(['cargo', 'tree', '--locked', '--target', 'all', '--prefix', 'none', '--edges', 'normal,build,dev', '-p', package], text=True)
     names = {line.split()[0] for line in tree.splitlines() if line.strip()}
