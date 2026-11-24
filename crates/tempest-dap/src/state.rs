@@ -1,9 +1,10 @@
 use crate::event::{EndReason, OutputCategory, SessionEvent, SessionId};
 use crate::protocol::{Breakpoint, EvaluateResult, Scope, StackFrame, Thread, Variable};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
 pub const MAX_OUTPUT_ENTRIES: usize = 10_000;
+const MAX_EVALUATION_ENTRIES: usize = MAX_OUTPUT_ENTRIES;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stopped {
@@ -40,9 +41,9 @@ pub struct SessionState {
     pub frames: BTreeMap<i64, Vec<StackFrame>>,
     pub scopes: BTreeMap<i64, Vec<Scope>>,
     pub variables: BTreeMap<i64, Vec<Variable>>,
-    pub evaluations: Vec<Evaluation>,
+    pub evaluations: VecDeque<Evaluation>,
     pub breakpoints: BTreeMap<PathBuf, Vec<Breakpoint>>,
-    pub output: Vec<OutputEntry>,
+    pub output: VecDeque<OutputEntry>,
 }
 
 impl SessionState {
@@ -59,9 +60,9 @@ impl SessionState {
             frames: BTreeMap::new(),
             scopes: BTreeMap::new(),
             variables: BTreeMap::new(),
-            evaluations: Vec::new(),
+            evaluations: VecDeque::new(),
             breakpoints: BTreeMap::new(),
-            output: Vec::new(),
+            output: VecDeque::new(),
         }
     }
 
@@ -258,14 +259,14 @@ impl DebugState {
                 line,
                 ..
             } => {
-                state.output.push(OutputEntry {
+                state.output.push_back(OutputEntry {
                     category: category.clone(),
                     text: text.clone(),
                     source: source.clone(),
                     line: *line,
                 });
                 if state.output.len() > MAX_OUTPUT_ENTRIES {
-                    state.output.remove(0);
+                    state.output.pop_front();
                 }
             }
             Exited { exit_code, .. } => state.exit_code = Some(*exit_code),
@@ -326,7 +327,10 @@ impl DebugState {
 
     pub fn push_evaluation(&mut self, session: SessionId, evaluation: Evaluation) {
         if let Some(state) = self.session_mut(session) {
-            state.evaluations.push(evaluation);
+            state.evaluations.push_back(evaluation);
+            if state.evaluations.len() > MAX_EVALUATION_ENTRIES {
+                state.evaluations.pop_front();
+            }
         }
     }
 }

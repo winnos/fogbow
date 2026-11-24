@@ -243,8 +243,8 @@ fn output_is_capped_dropping_the_oldest() {
     }
     let output = &state.session(ROOT).unwrap().output;
     assert_eq!(output.len(), MAX_OUTPUT_ENTRIES);
-    assert_eq!(output.first().unwrap().text, "1");
-    assert_eq!(output.last().unwrap().text, MAX_OUTPUT_ENTRIES.to_string());
+    assert_eq!(output.front().unwrap().text, "1");
+    assert_eq!(output.back().unwrap().text, MAX_OUTPUT_ENTRIES.to_string());
 }
 
 #[test]
@@ -366,5 +366,26 @@ fn a_provisional_response_preserves_event_verification_for_the_same_id() {
     assert_eq!(
         state.session(ROOT).unwrap().breakpoints[Path::new(SOURCE)],
         [verified, breakpoint(3, false)]
+    );
+}
+
+#[test]
+fn evaluations_are_capped_dropping_the_oldest() {
+    let mut state = DebugState::new();
+    for i in 0..=MAX_OUTPUT_ENTRIES {
+        state.push_evaluation(
+            ROOT,
+            tempest_dap::Evaluation {
+                expression: i.to_string(),
+                result: Err("evaluation failed".into()),
+            },
+        );
+    }
+    let evaluations = &state.session(ROOT).unwrap().evaluations;
+    assert_eq!(evaluations.len(), MAX_OUTPUT_ENTRIES);
+    assert_eq!(evaluations[0].expression, "1");
+    assert_eq!(
+        evaluations[MAX_OUTPUT_ENTRIES - 1].expression,
+        MAX_OUTPUT_ENTRIES.to_string()
     );
 }
