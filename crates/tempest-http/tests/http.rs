@@ -1,3 +1,5 @@
+#[path = "http/curl.rs"]
+mod curl;
 #[path = "http/env.rs"]
 mod env;
 #[path = "http/history.rs"]

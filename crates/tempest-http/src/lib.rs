@@ -1,6 +1,7 @@
 //! Request-file parsing and execution for Tempest's HTTP client.
 
 mod client;
+mod curl;
 mod env;
 mod history;
 mod parse;
@@ -21,6 +22,7 @@ pub use client::{
     Canceller, CollectedResponse, EVENT_CAPACITY, Event, Exchange, Head, HttpClient, HttpError,
     RETAINED_BODY_CAPACITY, Timings,
 };
+pub use curl::{CurlError, export_curl, import_curl};
 pub use env::{EnvError, EnvValue, Environments, TlsOptions};
 pub use history::{
     HISTORY_BODY_CAPACITY, HISTORY_ENTRIES, History, HistoryEntry, HistoryRequest, HistoryResponse,
