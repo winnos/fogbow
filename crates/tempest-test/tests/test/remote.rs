@@ -3,19 +3,20 @@ use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
+    thread,
     time::Duration,
 };
 
 use serde_json::{Value, json};
 use tempest_interpreter::{Interpreter, Remote};
 use tempest_test::{
-    Location, MARKER_ENV, REPORT_ENV, RemoteTestError, Report, RunnerKind, Scope, TestEvent,
-    TestRequest, TestRun, run, run_on,
+    Location, MARKER_ENV, REPORT_ENV, RemoteTestError, Report, RunnerKind, Scope, TestError,
+    TestEvent, TestRequest, TestRun, run, run_on,
 };
 
 use crate::support::{
     cli::{quote, quoted},
-    remote::{ALL, FakeRemote, Kind, REMOTE_ROOT, WAIT, wait_until},
+    remote::{ALL, Call, FakeRemote, Kind, REMOTE_ROOT, WAIT, gone, wait_until},
 };
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -505,4 +506,259 @@ fn local_interpreter_uses_the_existing_local_run() {
     let on = fixture.results(&run_on(&request, &local, env.trust).unwrap());
     report(&events);
     assert_eq!(events, on);
+}
+
+fn held_runner(
+    fixture: &Fixture,
+    kind: Kind,
+    scope: Scope,
+    on_term: &str,
+) -> (TestRun, Call, libc::pid_t) {
+    fixture.records(&[]);
+    // The client can close the pipe before the shell reports its interrupted sleep.
+    fixture.workload(&format!(
+        "exec 2>\"$scratch/runner-stderr\"\ntrap {} TERM\n{GATE}",
+        quoted(on_term)
+    ));
+    let run = fixture.start(kind, scope);
+    wait_until(WAIT, || {
+        fixture.fake.cli.path().join("ready").exists() && !fixture.fake.remote_pids().is_empty()
+    });
+    let launch = fixture.fake.launch_calls().pop().unwrap();
+    let pid = fixture.fake.remote_pids()[0];
+    assert!(!gone(launch.pid) && !gone(-launch.pid));
+    assert_ne!(launch.pid, pid);
+    assert!(!gone(pid) && !gone(-pid));
+    (run, launch, pid)
+}
+
+fn assert_cancel_argv(fixture: &Fixture, kind: Kind, launch: &Call) {
+    let kills = fixture.fake.kill_calls();
+    let [kill] = kills.as_slice() else {
+        panic!("expected one kill for {kind:?}, got {kills:?}");
+    };
+    assert_eq!(kill.token, launch.token);
+    match kind {
+        Kind::Image => assert_eq!(
+            kill.argv,
+            ["-H", &launch.argv[1], "rm", "-f", &launch.token]
+        ),
+        Kind::Container | Kind::Compose => {
+            assert_eq!(
+                kill.argv,
+                [
+                    "-H",
+                    &launch.argv[1],
+                    "exec",
+                    &launch.target,
+                    "node",
+                    "-e",
+                    include_str!("../../../tempest-interpreter/src/remote/killer.js"),
+                    "--",
+                    &launch.token
+                ]
+            );
+        }
+        Kind::Ssh => {
+            assert_eq!(kill.target, launch.target);
+            assert_eq!(
+                kill.argv[..kill.argv.len() - 1],
+                launch.argv[..launch.argv.len() - 1]
+            );
+            assert!(
+                kill.argv
+                    .last()
+                    .unwrap()
+                    .ends_with(&format!("'--' '{}'", launch.token))
+            );
+        }
+    }
+}
+
+fn assert_signal(events: &[TestEvent]) {
+    assert!(
+        matches!(
+            events.last(),
+            Some(TestEvent::Completed {
+                code: None,
+                signal: Some(libc::SIGTERM),
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+}
+
+fn failed_scope(fixture: &Fixture) -> Scope {
+    let other = fixture.package.join("other.test.js");
+    fs::write(&other, "").unwrap();
+    Scope::Failed(vec![
+        (fixture.file.clone(), vec!["first".into()]),
+        (other, vec!["second".into()]),
+    ])
+}
+
+#[test]
+fn local_only_kill_leaves_the_remote_runner_alive() {
+    for kind in ALL {
+        let fixture = Fixture::new(RunnerKind::Jest);
+        fixture.fake.ignore_kills();
+        let (run, launch, pid) = held_runner(&fixture, kind, Scope::All, "exit 143");
+        assert!(run.killer().kill());
+        assert_signal(&collect(&run));
+        fixture
+            .fake
+            .cli
+            .children
+            .assert_pid_gone_within(launch.pid, WAIT);
+        assert!(!gone(pid) && !gone(-pid), "{kind:?}");
+        assert_cancel_argv(&fixture, kind, &launch);
+        fixture.fake.kill_remote_for_cleanup();
+        assert!(gone(pid) && gone(-pid));
+        fixture.assert_no_children();
+        assert!(fixture.staging().is_empty());
+    }
+}
+
+#[test]
+fn kill_stops_the_remote_runner_and_the_local_client() {
+    for kind in ALL {
+        let fixture = Fixture::new(RunnerKind::Jest);
+        let (run, launch, pid) = held_runner(&fixture, kind, Scope::All, "exit 143");
+        let killer = run.killer();
+        assert!(killer.kill());
+        assert_signal(&fixture.results(&run));
+        assert!(!killer.kill());
+        fixture
+            .fake
+            .cli
+            .children
+            .assert_pid_gone_within(launch.pid, WAIT);
+        assert!(gone(pid) && gone(-pid));
+        assert_cancel_argv(&fixture, kind, &launch);
+    }
+}
+
+#[test]
+fn drop_stops_the_remote_runner_and_the_local_client() {
+    for kind in ALL {
+        let fixture = Fixture::new(RunnerKind::Jest);
+        let (run, launch, pid) = held_runner(&fixture, kind, Scope::All, "exit 143");
+        let killer = run.killer();
+        drop(run);
+        wait_until(WAIT, || fixture.staging().is_empty());
+        assert!(!killer.kill());
+        fixture
+            .fake
+            .cli
+            .children
+            .assert_pid_gone_within(launch.pid, WAIT);
+        fixture.assert_no_children();
+        assert!(gone(pid) && gone(-pid));
+        assert_cancel_argv(&fixture, kind, &launch);
+    }
+}
+
+#[test]
+fn cancel_between_failed_rerun_jobs_starts_no_further_remote_process() {
+    let fixture = Fixture::new(RunnerKind::Jest);
+    let (run, _, _) = held_runner(
+        &fixture,
+        Kind::Container,
+        failed_scope(&fixture),
+        "exit 143",
+    );
+    assert!(run.killer().kill());
+    assert_signal(&fixture.results(&run));
+    assert_eq!(fixture.fake.launch_calls().len(), 1);
+}
+
+#[test]
+fn refuses_an_untrusted_root_without_spawning_for_every_interpreter() {
+    for kind in ALL {
+        let fixture = Fixture::new(RunnerKind::Jest);
+        let remote = fixture.connect(kind);
+        let trust = fixture.fake.env().trust;
+        let pids = fixture.fake.cli.children.pids();
+        let request_count = fixture.fake.engine_requests().len();
+        fs::remove_file(trust.directory().join("trust.json")).unwrap();
+        let result = run_on(&fixture.request(Scope::All), &remote, trust);
+        assert!(matches!(
+            result,
+            Err(RemoteTestError::Test(TestError::Untrusted))
+        ));
+        assert_eq!(pids, fixture.fake.cli.children.pids());
+        assert_eq!(request_count, fixture.fake.engine_requests().len());
+        assert!(fixture.staging().is_empty());
+        fixture.assert_no_children();
+    }
+}
+
+#[test]
+fn trust_revoked_between_jobs_stops_the_run_without_another_spawn() {
+    let fixture = Fixture::new(RunnerKind::Jest);
+    let (run, _, _) = held_runner(
+        &fixture,
+        Kind::Container,
+        failed_scope(&fixture),
+        "exit 143",
+    );
+    fs::remove_file(fixture.fake.env().trust.directory().join("trust.json")).unwrap();
+    fs::write(fixture.fake.cli.path().join("gate"), []).unwrap();
+    let events = fixture.results(&run);
+    assert!(matches!(
+        events.last(),
+        Some(TestEvent::Completed {
+            report: None,
+            code: None,
+            signal: None
+        })
+    ));
+    assert_eq!(stderr(&events), "Project is not trusted\n");
+    assert_eq!(fixture.fake.launch_calls().len(), 1);
+    assert!(fixture.fake.kill_calls().is_empty());
+}
+
+#[test]
+fn a_finished_remote_run_records_no_kill_argv() {
+    for kind in ALL {
+        let fixture = Fixture::new(RunnerKind::Jest);
+        fixture.records(&[]);
+        fixture.workload("");
+        let run = fixture.start(kind, Scope::All);
+        report(&fixture.results(&run));
+        assert!(!run.killer().kill());
+        drop(run);
+        assert!(fixture.fake.kill_calls().is_empty(), "{kind:?}");
+    }
+}
+
+#[test]
+fn late_remote_report_write_after_cancel_leaves_no_staging_directory() {
+    let fixture = Fixture::new(RunnerKind::Jest);
+    let (run, launch, _) = held_runner(
+        &fixture,
+        Kind::Container,
+        Scope::All,
+        r#"
+        trap '' TERM
+        /bin/sleep 0.3
+        /bin/mkdir -p "${output%/*}"
+        /bin/cat "$scratch/report" > "$output"
+        : > "$scratch/late-write"
+        exit 143
+        "#,
+    );
+    assert!(run.killer().kill());
+    let events = collect(&run);
+    assert_signal(&events);
+    thread::sleep(Duration::from_secs(1));
+    assert!(
+        fixture.fake.cli.path().join("late-write").is_file(),
+        "{events:?}, {:?}",
+        fs::read_to_string(fixture.fake.cli.path().join("runner-stderr"))
+    );
+    assert!(fixture.staging().is_empty(), "{:?}", fixture.staging());
+    assert_cancel_argv(&fixture, Kind::Container, &launch);
+    fixture.assert_no_children();
 }
