@@ -548,6 +548,22 @@ fn completion_frame(window: &mut Window, view: Entity<Foundation>, phase: usize,
         }
     });
 }
+
+enum CompletionWait {
+    ServerReadiness,
+    List,
+}
+impl CompletionWait {
+    fn description(self) -> &'static str {
+        match self {
+            Self::ServerReadiness => {
+                "NOT RUN: completion server did not settle within the scenario limit"
+            }
+            Self::List => "completion server did not return a list within the scenario limit",
+        }
+    }
+}
+
 async fn run_completion(
     view: Entity<Foundation>,
     cx: &mut gpui::AsyncWindowContext,
@@ -558,7 +574,7 @@ async fn run_completion(
         cx,
         deadline,
         |v| v.language_server_settled() && v.language_server_progress_seen(),
-        "NOT RUN: completion server did not settle within the scenario limit",
+        CompletionWait::ServerReadiness.description(),
     )
     .await;
     let text = std::fs::read_to_string(
@@ -604,7 +620,7 @@ async fn run_completion(
         cx,
         deadline,
         |view| view.completion_state().is_some_and(|state| state.visible),
-        "NOT RUN: completion server did not return a list within the scenario limit",
+        CompletionWait::List.description(),
     )
     .await;
     let count = cx
@@ -743,7 +759,20 @@ fn picker_result_frame(window: &mut Window, key: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_result_stroke, picker_result_stroke};
+    use super::{CompletionWait, find_result_stroke, picker_result_stroke};
+
+    #[test]
+    fn only_server_readiness_labels_a_completion_timeout_not_run() {
+        assert!(
+            CompletionWait::ServerReadiness
+                .description()
+                .starts_with("NOT RUN: ")
+        );
+        assert_eq!(
+            CompletionWait::List.description(),
+            "completion server did not return a list within the scenario limit"
+        );
+    }
 
     #[test]
     fn every_gated_find_key_leaves_a_nonempty_changed_query() {
