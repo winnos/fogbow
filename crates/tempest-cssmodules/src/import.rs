@@ -95,17 +95,15 @@ fn member<'a>(root: Node<'_>, source: &'a str, offset: usize) -> Option<(&'a str
                 }
             }
             "ERROR" if candidate.is_none() && leaf.kind() == "." && leaf.parent() == Some(node) => {
-                // Recovery can put only the dot in ERROR, with the object
-                // immediately before that node (for example in arguments).
-                let object = leaf
-                    .prev_named_sibling()
-                    .or_else(|| node.prev_named_sibling());
-                if let Some(object) = object
+                // The object may be inside a preceding declaration or assignment.
+                // Find its last byte through any whitespace and let the tree
+                // distinguish a plain identifier from a property or other token.
+                let before = source[..leaf.start_byte()].trim_end();
+                if leaf.end_byte() == offset
+                    && let Some((start, _)) = before.char_indices().next_back()
+                    && let Some(object) = root.descendant_for_byte_range(start, before.len())
                     && object.kind() == "identifier"
-                    && leaf.end_byte() == offset
-                    && source[object.end_byte()..leaf.start_byte()]
-                        .trim()
-                        .is_empty()
+                    && object.end_byte() == before.len()
                 {
                     candidate = Some((object, offset..offset));
                 }
