@@ -144,6 +144,7 @@ fn tunnel(cli: &Cli) -> Docker {
         ]),
     );
     let endpoint = Endpoint::parse("ssh://test@engine.example.invalid").unwrap();
+    cli.children.expect_spawns(1);
     Docker::connect(&endpoint, &cli.env()).unwrap()
 }
 
@@ -151,6 +152,7 @@ fn tunnel(cli: &Cli) -> Docker {
 fn a_dropped_log_stream_reaps_its_own_tunnel() {
     let cli = Cli::new(true);
     let docker = tunnel(&cli);
+    cli.children.expect_spawns(2);
     let logs = docker.logs("web", Tail::All).unwrap();
     let [pooled, stream] = cli.children.pids().try_into().unwrap();
     drop(logs);
@@ -179,6 +181,7 @@ fn dropping_the_client_ends_open_streams() {
 fn dropping_the_client_ends_open_streams_over_ssh() {
     let cli = Cli::new(true);
     let docker = tunnel(&cli);
+    cli.children.expect_spawns(2);
     let logs = docker.logs("web", Tail::All).unwrap();
     assert_eq!(cli.children.pids().len(), 2);
     drop(docker);

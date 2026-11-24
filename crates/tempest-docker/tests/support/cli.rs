@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt::Write as _;
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::{Path, PathBuf};
@@ -145,6 +145,7 @@ fn warm_dispatcher() -> &'static Path {
         fs::write(&path, "#!/bin/sh\nif [ \"$1\" = --warm-dispatcher ]; then\n  printf '%s\\n' \"$$\" >> \"$2\"\n  exit 0\nfi\nexec /bin/sh \"$0.body\" \"$@\"\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).unwrap();
         let children = Children::new(dir.path().join("warm-pid"));
+        children.expect_spawns(1);
         let status = Command::new(&path).arg("--warm-dispatcher").arg(&children.marker).process_group(0).status().unwrap();
         assert!(status.success());
         assert_eq!(children.pids().len(), 1);
@@ -155,6 +156,7 @@ fn warm_dispatcher() -> &'static Path {
 
 pub struct Children {
     pub marker: PathBuf,
+    expected: Cell<usize>,
     checked: RefCell<Vec<libc::pid_t>>,
 }
 
@@ -162,12 +164,38 @@ impl Children {
     pub fn new(marker: PathBuf) -> Self {
         Self {
             marker,
+            expected: Cell::new(0),
             checked: RefCell::new(Vec::new()),
         }
     }
 
+    pub fn expect_spawns(&self, count: usize) {
+        self.expected.set(count);
+    }
+
     pub fn pids(&self) -> Vec<libc::pid_t> {
-        read_pids(&self.marker)
+        let pids = self.wait_for_markers();
+        self.assert_markers(pids.len());
+        pids
+    }
+
+    fn wait_for_markers(&self) -> Vec<libc::pid_t> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let pids = read_pids(&self.marker);
+            if pids.len() >= self.expected.get() || Instant::now() >= deadline {
+                return pids;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn assert_markers(&self, actual: usize) {
+        let expected = self.expected.get();
+        assert!(
+            actual >= expected,
+            "fixture expected {expected} PID markers, saw {actual} after 5 s"
+        );
     }
 
     pub fn assert_gone(&self) {
@@ -198,7 +226,8 @@ impl Children {
 impl Drop for Children {
     fn drop(&mut self) {
         let mut survivors = Vec::new();
-        for pid in self.pids() {
+        let pids = self.wait_for_markers();
+        for &pid in &pids {
             if !self.checked.get_mut().contains(&pid) && (!gone(pid) || !gone(-pid)) {
                 // The PID is written by the child after it enters its own process group.
                 unsafe {
@@ -208,7 +237,11 @@ impl Drop for Children {
                 survivors.push(pid);
             }
         }
+        for &pid in &survivors {
+            self.assert_pid_gone(pid);
+        }
         if !thread::panicking() {
+            self.assert_markers(pids.len());
             assert!(
                 survivors.is_empty(),
                 "fixture children survived: {survivors:?}"

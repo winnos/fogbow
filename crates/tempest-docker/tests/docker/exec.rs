@@ -78,6 +78,7 @@ fn execs_through_a_pty_and_round_trips_input() {
     let cli = Cli::new(true);
     cli.install("docker", "[ -t 0 ] && [ -t 1 ] || exit 97\nprintf 'arg=<%s>\\n' \"$@\"\nprintf 'ready\\n'\nIFS= read -r line\nprintf 'relayed:<%s>\\n' \"$line\"");
     let (engine, docker) = daemon(&cli);
+    cli.children.expect_spawns(1);
     let session = exec(&docker);
     let initial = read_until(&session, b"ready\r\n");
     assert!(String::from_utf8_lossy(&initial).contains("arg=<hello world>\r\n"));
@@ -114,6 +115,7 @@ fn resizes_the_terminal() {
         "printf 'ready\\n'\nIFS= read -r line\nexec /bin/stty size",
     );
     let (_engine, docker) = daemon(&cli);
+    cli.children.expect_spawns(1);
     let session = exec(&docker);
     read_until(&session, b"ready\r\n");
     session
@@ -173,6 +175,7 @@ fn kills_the_exec_process_when_the_session_drops() {
     let cli = Cli::new(true);
     cli.install("docker", "printf 'ready\\n'\nexec /bin/sleep 60");
     let (_engine, docker) = daemon(&cli);
+    cli.children.expect_spawns(1);
     let session = exec(&docker);
     read_until(&session, b"ready\r\n");
     let [pid] = cli.children.pids().try_into().unwrap();
@@ -206,8 +209,10 @@ fn exec_keeps_the_socket_resolved_when_the_context_changes() {
             quoted(&format!("unix://{}", path.display()))
         ),
     );
+    cli.children.expect_spawns(1);
     let docker = Docker::connect(&Endpoint::context("desk").unwrap(), &cli.env()).unwrap();
     std::fs::write(&context_file, context("/replacement.sock")).unwrap();
+    cli.children.expect_spawns(2);
     let session = exec(&docker);
     let (_, status) = finish(&session);
     let [inspect, command] = cli.children.pids().try_into().unwrap();
@@ -218,4 +223,75 @@ fn exec_keeps_the_socket_resolved_when_the_context_changes() {
     );
     assert_eq!(status, ExitStatus::Code(0));
     cli.children.assert_gone();
+}
+
+#[test]
+#[should_panic(expected = "fixture expected 1 PID markers, saw 0")]
+fn fixture_guard_rejects_a_missing_pid_marker() {
+    let cli = Cli::new(false);
+    cli.children.expect_spawns(1);
+}
+
+#[test]
+fn fixture_guard_waits_for_the_killed_pid_and_group_on_unwind() {
+    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::process::Command;
+    use std::sync::mpsc;
+    use std::{panic, thread};
+
+    let cli = Cli::new(false);
+    cli.install("docker", "exec /bin/sleep 60");
+    cli.children.expect_spawns(1);
+    let mut child = Command::new(cli.path().join("bin/docker"))
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id() as libc::pid_t;
+    let children = cli.children;
+    let (finished, guard) = mpsc::channel();
+
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            let unwind = panic::catch_unwind(move || {
+                let _children = children;
+                panic!("trigger fixture cleanup");
+            });
+            finished.send(unwind.is_err()).unwrap();
+        });
+        // Observe the exit without reaping it. The PID must still exist until wait().
+        let deadline = Instant::now() + WAIT;
+        let killed_by_guard = loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+                )
+            };
+            if result == 0 && unsafe { info.si_pid() } == pid {
+                break true;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                break false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let before_reap = guard.recv_timeout(Duration::from_millis(150));
+        let status = child.wait().unwrap();
+
+        assert!(killed_by_guard, "fixture guard failed to kill its child");
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert_eq!(before_reap, Err(mpsc::RecvTimeoutError::Timeout));
+        assert!(guard.recv_timeout(WAIT).unwrap());
+        for target in [pid, -pid] {
+            assert_eq!(unsafe { libc::kill(target, 0) }, -1);
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
+    });
 }

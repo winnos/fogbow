@@ -104,6 +104,7 @@ fn pushes_with_credentials_from_a_credential_helper() {
         Response::new(body(PROGRESS))
     });
     let docker = Docker::connect(&engine.endpoint(), &cli.env()).unwrap();
+    cli.children.expect_spawns(1);
     finished(docker.push(IMAGE).unwrap());
     let [pid] = cli.children.pids().try_into().unwrap();
     assert_eq!(cli.args(pid), ["get"]);
@@ -125,6 +126,7 @@ fn prefers_a_registry_specific_helper_over_the_store() {
         Response::new(body(""))
     });
     let docker = Docker::connect(&engine.endpoint(), &cli.env()).unwrap();
+    cli.children.expect_spawns(1);
     assert!(matches!(
         next(&docker.push(IMAGE).unwrap()),
         ProgressEvent::Finished
@@ -171,6 +173,7 @@ fn reports_a_failing_helper() {
     );
     let engine = daemon(PUSH, |_| panic!("push should be refused before sending"));
     let docker = Docker::connect(&engine.endpoint(), &cli.env()).unwrap();
+    cli.children.expect_spawns(1);
     let error = docker.push(IMAGE).err().unwrap();
     assert!(
         matches!(&error, DockerError::Cli { code: Some(27), stderr } if stderr == "Docker credential helper failed")
@@ -258,6 +261,7 @@ fn pushes_to_docker_hub_with_the_index_server_key() {
         r#"{"credHelpers":{"https://index.docker.io/v1/":"fake"}}"#,
     );
     helper(&cli);
+    cli.children.expect_spawns(1);
     let engine = daemon(
         "/v1.47/images/docker.io%2Fexample%2Fweb/push?tag=latest",
         |auth| {
@@ -311,6 +315,7 @@ fn keeps_helper_output_out_of_a_malformed_helper_response() {
     );
     let engine = daemon(PUSH, |_| panic!("push should be refused before sending"));
     let docker = Docker::connect(&engine.endpoint(), &cli.env()).unwrap();
+    cli.children.expect_spawns(1);
     let error = docker.push(IMAGE).err().unwrap();
     assert!(
         matches!(&error, DockerError::Decode(message) if message == "invalid Docker credential helper response")

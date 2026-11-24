@@ -19,6 +19,7 @@ fn lists_contexts_and_marks_the_current_one() {
     let cli = Cli::new(true);
     cli.install("docker", &format!("printf '%s' {}", quoted(LIST)));
     let env = cli.env();
+    cli.children.expect_spawns(1);
     let listed = contexts(&env).unwrap();
     assert_eq!(listed[0].name, "desk");
     assert_eq!(listed[0].description, "Example desktop");
@@ -52,6 +53,7 @@ fn connects_through_a_context_that_names_a_unix_socket() {
     };
     let payload = INSPECT_UNIX.replace("/example/docker.sock", path.to_str().unwrap());
     cli.install("docker", &format!("printf '%s' {}", quoted(&payload)));
+    cli.children.expect_spawns(1);
     let _docker = Docker::connect(&Endpoint::context("desk").unwrap(), &cli.env()).unwrap();
     let [pid] = cli.children.pids().try_into().unwrap();
     assert_eq!(cli.args(pid), ["context", "inspect", "desk"]);
@@ -72,6 +74,7 @@ fn connects_through_a_context_with_tls_material() {
         .replace("127.0.0.1:2376", &format!("127.0.0.1:{port}"))
         .replace("/example/context-tls", tls.to_str().unwrap());
     cli.install("docker", &format!("printf '%s' {}", quoted(&payload)));
+    cli.children.expect_spawns(1);
     let _docker = Docker::connect(&Endpoint::context("secure").unwrap(), &cli.env()).unwrap();
     assert_eq!(engine.requests()[0].path, "/_ping");
     assert_eq!(cli.children.pids().len(), 1);
@@ -83,6 +86,7 @@ fn refuses_a_context_that_skips_tls_verification() {
     let cli = Cli::new(true);
     let payload = INSPECT_TLS.replace("false", "true");
     cli.install("docker", &format!("printf '%s' {}", quoted(&payload)));
+    cli.children.expect_spawns(1);
     let result = Docker::connect(&Endpoint::context("secure").unwrap(), &cli.env());
     assert!(
         matches!(result, Err(DockerError::Invalid(message)) if message.contains("verification"))
@@ -119,6 +123,7 @@ fn reports_a_missing_cli() {
 fn reports_a_failed_inspect_with_its_stderr() {
     let cli = Cli::new(true);
     cli.install("docker", "printf 'unknown context\\n' >&2\nexit 12");
+    cli.children.expect_spawns(1);
     let result = Docker::connect(&Endpoint::context("absent").unwrap(), &cli.env());
     assert!(
         matches!(result, Err(DockerError::Cli { code: Some(12), stderr }) if stderr == "unknown context\n")
@@ -152,6 +157,7 @@ fn prefers_docker_host_then_context_then_current_then_sockets() {
         Some(Endpoint::context("explicit").unwrap())
     );
     assert!(cli.children.pids().is_empty());
+    cli.children.expect_spawns(1);
     discovery.docker_context = None;
     assert_eq!(
         default_endpoint(&discovery, &cli.env()),
@@ -199,6 +205,7 @@ fn refuses_push_credentials_for_a_resolved_plain_remote_tcp_context() {
     )
     .unwrap();
 
+    cli.children.expect_spawns(1);
     let docker = Docker::connect(&Endpoint::context("desk").unwrap(), &cli.env()).unwrap();
     assert!(
         matches!(docker.push("registry.example.invalid:5000/demo"), Err(DockerError::Invalid(message))

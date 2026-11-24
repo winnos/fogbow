@@ -123,6 +123,9 @@ impl Live {
             .into(),
         };
         assert!(TrustStore::load(env.trust.directory()).is_trusted(&spec.cwd));
+        self.cli
+            .children
+            .expect_spawns(self.cli.children.pids().len() + 1);
         let result = collect(
             &spec,
             b"",
@@ -232,6 +235,9 @@ fn live_execs_echo() {
     let Some(live) = Live::start() else { return };
     let container = live.container(&["sleep", "120"]);
     live.docker().start(&container.name).unwrap();
+    live.cli
+        .children
+        .expect_spawns(live.cli.children.pids().len() + 1);
     let session = live
         .docker()
         .exec(&ExecRequest {
