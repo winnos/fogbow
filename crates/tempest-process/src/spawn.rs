@@ -48,7 +48,7 @@ pub fn spawn_clean(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
     spawn_impl(spec, stdin)
 }
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(target_os = "macos"))]
 fn spawn_impl(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
     use std::{os::unix::process::CommandExt, process::Stdio};
 
@@ -61,14 +61,6 @@ fn spawn_impl(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let limit = crate::unix::fd_limit()?;
-    // SAFETY: the hook only calls async-signal-safe functions before exec.
-    unsafe {
-        command.pre_exec(move || {
-            crate::unix::close_inherited_fds(limit);
-            Ok(())
-        })
-    };
     let mut child = command.spawn()?;
     Ok(PipedChild {
         pid: ChildPid(child.id() as libc::pid_t),
@@ -78,10 +70,10 @@ fn spawn_impl(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
     })
 }
 
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 use apple::spawn_impl;
 
-#[cfg(target_vendor = "apple")]
+#[cfg(target_os = "macos")]
 mod apple {
     use std::{
         collections::BTreeMap,

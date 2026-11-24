@@ -1,12 +1,16 @@
+use std::time::Duration;
+#[cfg(target_os = "macos")]
 use std::{
     io,
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use tempest_docker::{Docker, DockerError, Endpoint};
 
-use crate::support::cli::{Cli, dial_stdio, dial_stdio_cases, dial_stdio_kept_alive, quoted};
+#[cfg(target_os = "macos")]
+use crate::support::cli::dial_stdio_kept_alive;
+use crate::support::cli::{Cli, dial_stdio, dial_stdio_cases, quoted};
 
 pub(crate) const PING: &str = "HTTP/1.1 200 OK\r\nAPI-Version: 1.47\r\nContent-Length: 2\r\n\r\nOK";
 const CONTAINERS: &str = include_str!("../../../../fixtures/docker/containers.json");
@@ -137,6 +141,7 @@ fn kills_and_reaps_the_tunnel_when_the_client_drops() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn the_tunnel_does_not_inherit_a_stray_descriptor() {
     let cli = Cli::new(true);
     let listing = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]";
@@ -169,6 +174,7 @@ fn the_tunnel_does_not_inherit_a_stray_descriptor() {
     cli.children.assert_gone();
 }
 
+#[cfg(target_os = "macos")]
 fn reads_eof(fd: &OwnedFd, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
     loop {

@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use std::os::fd::OwnedFd;
 use std::{
     io,
     io::{Read, Write},
@@ -9,10 +11,7 @@ use std::{
 #[cfg(unix)]
 use std::{
     net::Shutdown,
-    os::{
-        fd::{AsRawFd, OwnedFd},
-        unix::net::UnixStream,
-    },
+    os::{fd::AsRawFd, unix::net::UnixStream},
     sync::Arc,
 };
 
@@ -51,11 +50,11 @@ pub fn collect(
 ) -> Result<Collected, ProcessError> {
     let started = Instant::now();
     let mut command = spec.command();
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "macos"))]
     command.stdin(Stdio::piped());
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     let (input, child_stdin) = UnixStream::pair().map_err(ProcessError::Io)?;
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     command.stdin(Stdio::from(OwnedFd::from(child_stdin)));
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
@@ -68,22 +67,31 @@ pub fn collect(
     #[cfg(unix)]
     let wake = WakeOnDrop(wake);
     let mut child = command.spawn().map_err(ProcessError::Spawn)?;
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     drop(command);
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "macos"))]
     let input = child.stdin.take().expect("piped stdin");
     let stdout_pipe = child.stdout.take().expect("piped stdout");
     let stderr_pipe = child.stderr.take().expect("piped stderr");
     let stdin = stdin.to_vec();
     #[cfg(unix)]
     let stop = Arc::new(stop);
+    #[cfg(target_os = "macos")]
+    let input = WakeOnDrop(input);
     #[cfg(unix)]
     let writer = if stdin.is_empty() {
-        drop(WakeOnDrop(input));
+        drop(input);
         None
     } else {
         let stop = Arc::clone(&stop);
-        Some(thread::spawn(move || write_stdin(input, &stdin, &stop)))
+        Some(thread::spawn(move || {
+            let mut input = input;
+            #[cfg(target_os = "macos")]
+            let input = &mut input.0;
+            #[cfg(not(target_os = "macos"))]
+            let input = &mut input;
+            write_stdin(input, &stdin, &stop)
+        }))
     };
     #[cfg(not(unix))]
     let mut input = input;
@@ -217,9 +225,11 @@ impl Drop for WakeOnDrop {
 }
 
 #[cfg(unix)]
-fn write_stdin(input: UnixStream, mut bytes: &[u8], stop: &UnixStream) -> Result<(), ProcessError> {
-    let mut input = WakeOnDrop(input);
-    let input = &mut input.0;
+fn write_stdin(
+    input: &mut (impl Write + AsRawFd),
+    mut bytes: &[u8],
+    stop: &UnixStream,
+) -> Result<(), ProcessError> {
     set_nonblocking(input)?;
     let mut fds = pipe_and_stop(input, libc::POLLOUT, stop);
     while !bytes.is_empty() {

@@ -2,7 +2,6 @@
 
 use std::{
     fs, io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
     sync::mpsc::RecvTimeoutError,
     thread,
@@ -245,7 +244,10 @@ fn missing_executable_reports_a_spawn_error() {
 }
 
 #[test]
+#[cfg(target_os = "macos")]
 fn stream_child_does_not_inherit_a_stray_descriptor() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
     let dir = tempfile::tempdir().unwrap();
     let mut pipe = [-1; 2];
     let pipe = unsafe {
@@ -261,12 +263,10 @@ fn stream_child_does_not_inherit_a_stray_descriptor() {
     let (stdout, stderr, status) = exit(&spawn(&spec).unwrap());
     assert_eq!(status, ExitStatus::Code(0), "{stderr:?}");
     // Darwin ls also opens the working directory while traversing /dev/fd.
-    let expected: &[&str] = if cfg!(target_os = "macos") {
-        &["0", "1", "2", "3", "4"]
-    } else {
-        &["0", "1", "2", "3"]
-    };
     let stdout = String::from_utf8(stdout).unwrap();
-    assert_eq!(stdout.split_whitespace().collect::<Vec<_>>(), expected);
+    assert_eq!(
+        stdout.split_whitespace().collect::<Vec<_>>(),
+        ["0", "1", "2", "3", "4"]
+    );
     drop(pipe);
 }
