@@ -116,7 +116,7 @@ fn reports_a_cherry_pick_sequence_after_a_manual_commit() {
     fixture.git(&["switch", "main"]);
     assert_eq!(
         fixture
-            .git_output(&["cherry-pick", "other~1", "other"])
+            .git_output(&["cherry-pick", "-x", "other~1", "other"])
             .status
             .code(),
         Some(1)
@@ -124,11 +124,27 @@ fn reports_a_cherry_pick_sequence_after_a_manual_commit() {
     fs::write(fixture.root.join("f"), "resolved\n").unwrap();
     fixture.commit_all("resolved");
     assert!(!fixture.root.join(".git/CHERRY_PICK_HEAD").exists());
+    let opts = fixture.root.join(".git/sequencer/opts");
+    assert!(
+        fs::read_to_string(&opts)
+            .unwrap()
+            .contains("record-origin = true")
+    );
     let repo = fixture.open(&fixture.root);
     assert_eq!(
         repo.sequence().unwrap(),
         Sequence::CherryPick { head: None }
     );
+    fs::remove_file(&opts).unwrap();
+    assert_eq!(
+        repo.sequence().unwrap(),
+        Sequence::CherryPick { head: None }
+    );
+    fs::create_dir(&opts).unwrap();
+    assert!(matches!(
+        repo.sequence(),
+        Err(tempest_git::GitError::Process(_))
+    ));
 }
 
 #[test]

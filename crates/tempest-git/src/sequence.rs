@@ -84,8 +84,10 @@ impl Repository {
             return Ok(Sequence::Revert { head: Some(head) });
         }
         if let Some(todo) = read_state(dir.join("sequencer/todo"))? {
-            // The todo records the verb even when no opts file was needed.
-            // Options such as mainline and strategy are shared by both verbs.
+            // A missing opts file means Git used defaults. Surface read errors
+            // for a present file that Git will need to continue the sequence.
+            let _ = read_state(dir.join("sequencer/opts"))?;
+            // The todo, rather than the options shared by both verbs, names the action.
             match todo_lines(Some(todo))
                 .first()
                 .map(|line| line.command.as_str())
