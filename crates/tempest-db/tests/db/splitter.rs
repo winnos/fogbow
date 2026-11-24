@@ -233,3 +233,45 @@ fn mysql_versioned_comments_do_not_split() {
         ]
     );
 }
+
+#[test]
+fn sqlite_backslashes_do_not_escape_quotes() {
+    let first = r"SELECT 'C:\', [a\], `b\`;";
+    assert_eq!(
+        texts(&format!("{first} SELECT 2;"), Dialect::Sqlite),
+        [first, "SELECT 2;"]
+    );
+}
+
+#[test]
+fn mysql_backslashes_do_not_escape_backticks() {
+    let first = r"SELECT `a\`;";
+    assert_eq!(
+        texts(&format!("{first} SELECT 2;"), Dialect::Mysql),
+        [first, "SELECT 2;"]
+    );
+}
+
+#[test]
+fn sqlite_and_mysql_block_comments_do_not_nest() {
+    for dialect in [Dialect::Sqlite, Dialect::Mysql] {
+        assert_eq!(
+            texts("SELECT /* /* */ 1; SELECT 2;", dialect),
+            ["SELECT /* /* */ 1;", "SELECT 2;"]
+        );
+    }
+}
+
+#[test]
+fn hash_and_unspaced_double_dash_comment_rules_belong_to_their_dialects() {
+    for dialect in [Dialect::Sqlite, Dialect::Postgres] {
+        assert_eq!(
+            texts("SELECT 1 # 2; SELECT 3;", dialect),
+            ["SELECT 1 # 2;", "SELECT 3;"]
+        );
+        assert_eq!(
+            texts("SELECT 1--2; ;\nSELECT 3;", dialect),
+            ["SELECT 1--2; ;\nSELECT 3;"]
+        );
+    }
+}

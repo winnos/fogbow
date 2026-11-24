@@ -1,9 +1,11 @@
 use std::net::TcpListener;
 
-use tempest_db::{EngineKind, Error, SafeMode, Service, Sources, live_threads};
+use tempest_db::{EngineKind, Error, PageError, SafeMode, Service, Sources, live_threads};
 use tempest_project::TrustStore;
 
-use crate::support::{Project, assert_no_live_threads, seed_sqlite, source, with_thread_check};
+use crate::support::{
+    Project, assert_no_live_threads, expect_rows, seed_sqlite, source, with_thread_check,
+};
 
 const SOURCE_ID: &str = "sample";
 const SAMPLE_FILE: &str = "sample.sqlite";
@@ -183,5 +185,37 @@ fn dropping_the_service_closes_every_session() {
         drop(service);
         assert_no_live_threads();
         assert!(!first.is_open() && !second.is_open());
+    });
+}
+
+#[test]
+fn safe_mode_closes_sessions_of_every_service_and_their_open_results() {
+    with_thread_check(|| {
+        let project = seeded();
+        trust(&project);
+        let safe_mode = SafeMode::default();
+        let first = Service::new(project.app_support.path(), safe_mode.clone()).unwrap();
+        let second = Service::new(project.app_support.path(), safe_mode.clone()).unwrap();
+        let idle = first.open(project.root.path(), SOURCE_ID).unwrap();
+        let reading = second.open(project.root.path(), SOURCE_ID).unwrap();
+        let console = reading.console();
+        let mut run = console.start("SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3;");
+        let result = expect_rows(run.next_statement().unwrap().unwrap().status);
+        assert_eq!(result.next_page(1).unwrap().rows.len(), 1);
+        assert_eq!(live_threads(), 4);
+
+        safe_mode.set_enabled(true);
+        assert_no_live_threads();
+        assert!(!idle.is_open() && !reading.is_open());
+        assert!(matches!(
+            result.next_page(1),
+            Err(PageError::Session(Error::SafeMode))
+        ));
+        for service in [&first, &second] {
+            assert!(matches!(
+                service.open(project.root.path(), SOURCE_ID),
+                Err(Error::SafeMode)
+            ));
+        }
     });
 }

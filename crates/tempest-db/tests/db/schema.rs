@@ -191,3 +191,28 @@ fn introspection_is_refused_in_safe_mode_and_when_untrusted() {
     fs::write(project.app_support.path().join("trust.json"), b"[]").unwrap();
     assert!(matches!(read(), Err(Error::Untrusted)));
 }
+
+#[test]
+fn sqlite_reports_expression_and_unique_constraint_indexes() {
+    let schema = schema(
+        "CREATE TABLE tagged (id INTEGER PRIMARY KEY, tag TEXT, UNIQUE (tag, id));
+         CREATE INDEX tagged_lower ON tagged (lower(tag), id);",
+    );
+    let indexes = &table(&schema, "tagged").indexes;
+    assert!(indexes.contains(&Index {
+        name: "tagged_lower".into(),
+        columns: vec![None, Some("id".into())],
+        unique: false,
+    }));
+    assert!(indexes.contains(&Index {
+        name: "sqlite_autoindex_tagged_1".into(),
+        columns: vec![Some("tag".into()), Some("id".into())],
+        unique: true,
+    }));
+    assert!(
+        table(&schema, "authors")
+            .indexes
+            .iter()
+            .any(|index| index.unique && index.columns == [Some("name".into())])
+    );
+}

@@ -131,3 +131,30 @@ fn a_returning_statement_runs_once_across_pages() {
         assert_eq!(total.next_page(2).unwrap().rows, [vec![Value::Int(250)]]);
     });
 }
+
+#[test]
+fn an_exact_multiple_ends_with_an_empty_page_then_closes() {
+    with_sqlite(|project, service| {
+        let session = project.open_sqlite(service);
+        let result = select(
+            &session.console(),
+            "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4;",
+        );
+        let empty = result.next_page(0).unwrap();
+        assert!(empty.rows.is_empty() && !empty.exhausted);
+        let mut rows = Vec::new();
+        loop {
+            let page = result.next_page(2).unwrap();
+            assert!(page.rows.len() <= 2);
+            rows.extend(page.rows);
+            if page.exhausted {
+                break;
+            }
+        }
+        assert_eq!(
+            rows,
+            (1..=4).map(|n| vec![Value::Int(n)]).collect::<Vec<_>>()
+        );
+        assert!(matches!(result.next_page(2), Err(PageError::Closed)));
+    });
+}
