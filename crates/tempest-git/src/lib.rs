@@ -34,7 +34,7 @@ pub use graph::{Edge, EdgeKind};
 pub use history::{PathChange, PathHistoryEntry, RangeHistory, RangeHistoryEntry};
 pub use log::{CommitSummary, GraphRow, LogCursor, LogPage, LogQuery, LogRefs};
 pub use repo::Repository;
-pub use stash::{ApplyOutcome, Stash};
+pub use stash::{ApplyOutcome, PopOutcome, Stash};
 pub use status::{Change, ConflictKind, Entry, Head, Status};
 use tempest_process::ProcessError;
 
@@ -46,8 +46,15 @@ pub enum GitError {
     UnsafeDirectory,
     OutsideProject,
     TimedOut,
-    Failed { code: Option<i32>, stderr: String },
+    Failed {
+        code: Option<i32>,
+        stderr: String,
+    },
     StalePatch,
+    StaleStash {
+        restored: bool,
+        dropped: Option<String>,
+    },
     HunkUnsupported(&'static str),
     Parse(String),
     Process(ProcessError),
@@ -66,6 +73,17 @@ impl fmt::Display for GitError {
             Self::TimedOut => f.write_str("Git timed out"),
             Self::Failed { code, stderr } => write!(f, "Git failed ({code:?}): {stderr}"),
             Self::StalePatch => f.write_str("The index changed since the patch was created"),
+            Self::StaleStash { restored, dropped } => {
+                f.write_str("The stash stack changed before the entry could be dropped")?;
+                if let Some(oid) = dropped {
+                    if *restored {
+                        write!(f, " (restored {oid})")?;
+                    } else {
+                        write!(f, " (could not restore {oid})")?;
+                    }
+                }
+                Ok(())
+            }
             Self::HunkUnsupported(reason) => write!(f, "Cannot stage this hunk: {reason}"),
             Self::Parse(reason) => write!(f, "Cannot parse Git output: {reason}"),
             Self::Process(error) => error.fmt(f),

@@ -147,3 +147,51 @@ fn stash_saved_on_detached_head_has_no_branch() {
     assert_eq!(stash.branch, None);
     assert_eq!(stash.message, "detached");
 }
+
+#[test]
+fn stash_drop_removes_the_requested_middle_entry_after_another_push() {
+    let (f, repo) = repository();
+    let first = save(&f, &repo, "first");
+    let second = save(&f, &repo, "second");
+    let third = save(&f, &repo, "third");
+    assert_eq!(second.index, 0);
+    assert_eq!(repo.stash_list().unwrap()[1].oid, second.oid);
+    repo.stash_drop(&second.oid).unwrap();
+    assert_eq!(
+        repo.stash_list().unwrap(),
+        [third, Stash { index: 1, ..first }]
+    );
+    assert!(matches!(
+        repo.stash_drop(&second.oid),
+        Err(GitError::StaleStash {
+            restored: false,
+            dropped: None
+        })
+    ));
+}
+
+#[test]
+fn stash_pop_restores_contents_and_removes_the_entry() {
+    let (f, repo) = repository();
+    let stash = save(&f, &repo, "pop");
+    let result = repo.stash_pop(&stash.oid).unwrap();
+    assert_eq!(result.apply, ApplyOutcome::Clean);
+    assert!(result.dropped);
+    assert_eq!(fs::read(f.root.join("file")).unwrap(), b"pop");
+    assert!(repo.stash_list().unwrap().is_empty());
+}
+
+#[test]
+fn stash_pop_keeps_the_entry_when_the_apply_conflicts() {
+    let (f, repo) = repository();
+    let stash = save(&f, &repo, "stashed");
+    fs::write(f.root.join("file"), "committed difference\n").unwrap();
+    f.commit_all("other");
+    let result = repo.stash_pop(&stash.oid).unwrap();
+    assert_eq!(
+        result.apply,
+        ApplyOutcome::Conflicted(vec![PathBuf::from("file")])
+    );
+    assert!(!result.dropped);
+    assert_eq!(repo.stash_list().unwrap(), [stash]);
+}

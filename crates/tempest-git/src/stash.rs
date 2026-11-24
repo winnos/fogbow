@@ -19,9 +19,28 @@ pub enum ApplyOutcome {
     Conflicted(Vec<PathBuf>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PopOutcome {
+    pub apply: ApplyOutcome,
+    pub dropped: bool,
+}
+
+struct StashRecord {
+    stash: Stash,
+    subject: String,
+}
+
 impl Repository {
     /// The stash stack is shared across the repository's worktrees.
     pub fn stash_list(&self) -> Result<Vec<Stash>, GitError> {
+        Ok(self
+            .stash_records()?
+            .into_iter()
+            .map(|record| record.stash)
+            .collect())
+    }
+
+    fn stash_records(&self) -> Result<Vec<StashRecord>, GitError> {
         let args = [
             "stash",
             "list",
@@ -108,9 +127,109 @@ impl Repository {
             Ok(ApplyOutcome::Conflicted(conflicts))
         }
     }
+
+    /// Drop the entry at its current stack position and verify the removed ID.
+    pub fn stash_drop(&self, oid: &str) -> Result<(), GitError> {
+        if !valid_oid(oid) {
+            return Err(stale_stash());
+        }
+        let records = self.stash_records()?;
+        let entry = records
+            .iter()
+            .map(|record| &record.stash)
+            .find(|entry| entry.oid.eq_ignore_ascii_case(oid))
+            .ok_or_else(stale_stash)?;
+        self.drop_at(entry.index, &entry.oid, &records)
+    }
+
+    pub fn stash_pop(&self, oid: &str) -> Result<PopOutcome, GitError> {
+        self.stash_pop_with(oid, || self.stash_drop(oid))
+    }
+
+    fn stash_pop_with(
+        &self,
+        oid: &str,
+        drop: impl FnOnce() -> Result<(), GitError>,
+    ) -> Result<PopOutcome, GitError> {
+        let apply = self.stash_apply(oid)?;
+        let dropped = apply == ApplyOutcome::Clean && drop().is_ok();
+        Ok(PopOutcome { apply, dropped })
+    }
+
+    fn drop_at(
+        &self,
+        index: usize,
+        expected: &str,
+        records: &[StashRecord],
+    ) -> Result<(), GitError> {
+        let selector = format!("stash@{{{index}}}");
+        let args = ["stash", "drop", &selector].map(OsString::from);
+        let output = self.git.invoke_raw(&args, &[], Mode::Write, None)?;
+        if output.code != Some(0) {
+            if self
+                .stash_list()?
+                .get(index)
+                .is_none_or(|stash| stash.oid != expected)
+            {
+                return Err(stale_stash());
+            }
+            return Err(GitError::Failed {
+                code: output.code,
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            });
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let prefix = format!("Dropped {selector} (");
+        let oid = text
+            .trim_end()
+            .strip_prefix(&prefix)
+            .and_then(|text| text.strip_suffix(')'))
+            .filter(|oid| valid_oid(oid))
+            .ok_or_else(|| GitError::Parse("invalid dropped stash record".into()))?;
+        if oid == expected {
+            return Ok(());
+        }
+        let subject = self.dropped_stash_subject(oid, records);
+        let args = ["stash", "store", "-m", &subject, oid].map(OsString::from);
+        let restored = self.git.invoke(&args, &[], Mode::Write, None).is_ok();
+        Err(GitError::StaleStash {
+            restored,
+            dropped: Some(oid.to_owned()),
+        })
+    }
+
+    fn dropped_stash_subject(&self, oid: &str, records: &[StashRecord]) -> String {
+        if let Some(record) = records.iter().find(|record| record.stash.oid == oid) {
+            return record.subject.clone();
+        }
+        let args = [
+            "show",
+            "--no-show-signature",
+            "--no-patch",
+            "--format=%s",
+            oid,
+            "--",
+        ]
+        .map(OsString::from);
+        self.git
+            .invoke(&args, &[], Mode::Read, None)
+            .map(|bytes| {
+                String::from_utf8_lossy(&bytes)
+                    .trim_end_matches('\n')
+                    .to_owned()
+            })
+            .unwrap_or_else(|_| format!("Recovered stash {oid}"))
+    }
 }
 
-fn parse_stash(fields: &[&[u8]]) -> Result<Stash, GitError> {
+fn stale_stash() -> GitError {
+    GitError::StaleStash {
+        restored: false,
+        dropped: None,
+    }
+}
+
+fn parse_stash(fields: &[&[u8]]) -> Result<StashRecord, GitError> {
     let [oid, selector, subject, time, parents] = fields else {
         return Err(GitError::Parse("incomplete stash record".into()));
     };
@@ -142,7 +261,7 @@ fn parse_stash(fields: &[&[u8]]) -> Result<Stash, GitError> {
                 message,
             )
         });
-    Ok(Stash {
+    let stash = Stash {
         oid: oid.into_owned(),
         index,
         message: message.to_owned(),
@@ -150,5 +269,96 @@ fn parse_stash(fields: &[&[u8]]) -> Result<Stash, GitError> {
         time,
         base: parents[0].to_owned(),
         has_untracked: parents.len() == 3,
+    };
+    Ok(StashRecord {
+        stash,
+        subject: subject.into_owned(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::test_support::Fixture;
+
+    fn stack() -> (Fixture, Repository, Stash, Stash) {
+        let fixture = Fixture::new();
+        let file = fixture.root.join("file");
+        fs::write(&file, "base\n").unwrap();
+        fixture.commit_all("base");
+        let repo = fixture.open(&fixture.root);
+        fs::write(&file, "first\n").unwrap();
+        let expected = repo.stash_save("expected", false).unwrap().unwrap();
+        fs::write(&file, "second\n").unwrap();
+        let other = repo.stash_save("other", false).unwrap().unwrap();
+        (fixture, repo, expected, other)
+    }
+
+    #[test]
+    fn stash_drop_at_restores_the_entry_at_a_stale_index_with_its_subject() {
+        let (_fixture, repo, expected, other) = stack();
+        let records = repo.stash_records().unwrap();
+        let result = repo.drop_at(0, &expected.oid, &records);
+        assert!(
+            matches!(result, Err(GitError::StaleStash { restored: true, dropped: Some(oid) }) if oid == other.oid)
+        );
+        assert_eq!(
+            repo.stash_list().unwrap(),
+            [
+                other,
+                Stash {
+                    index: 1,
+                    ..expected
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn stash_pop_reports_a_clean_apply_when_the_drop_races() {
+        let (fixture, repo, expected, other) = stack();
+        let records = repo.stash_records().unwrap();
+        let result = repo
+            .stash_pop_with(&expected.oid, || repo.drop_at(0, &expected.oid, &records))
+            .unwrap();
+        assert_eq!(
+            result,
+            PopOutcome {
+                apply: ApplyOutcome::Clean,
+                dropped: false
+            }
+        );
+        assert_eq!(fs::read(fixture.root.join("file")).unwrap(), b"first\n");
+        assert_eq!(
+            repo.stash_list().unwrap(),
+            [
+                other,
+                Stash {
+                    index: 1,
+                    ..expected
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn stash_failed_restore_reports_the_commit_id_and_attempts_restore_once() {
+        let (fixture, repo, expected, other) = stack();
+        fixture.hook("reference-transaction", &format!(
+            "if test \"$1\" = prepared; then\nwhile read -r old new ref; do\n  if test \"$ref\" = refs/stash && test \"$new\" = {}; then\n    printf attempted >> .git/restore-attempts\n    exit 1\n  fi\ndone\nfi\n",
+            expected.oid
+        ));
+        let records = repo.stash_records().unwrap();
+        let result = repo.drop_at(1, &other.oid, &records);
+        assert!(
+            matches!(result, Err(GitError::StaleStash { restored: false, dropped: Some(oid) }) if oid == expected.oid)
+        );
+        assert_eq!(
+            fs::read(fixture.root.join(".git/restore-attempts")).unwrap(),
+            b"attempted"
+        );
+        assert_eq!(repo.stash_list().unwrap(), [other]);
+    }
 }
