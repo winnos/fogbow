@@ -1,8 +1,10 @@
 //! CSS Modules class extraction and source queries.
 
+mod convention;
 mod extract;
 mod import;
 
+pub use convention::{Completion, Convention};
 pub use import::{CssModuleImport, MemberQuery, member_at};
 
 use std::ops::Range;

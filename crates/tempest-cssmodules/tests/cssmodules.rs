@@ -1,5 +1,7 @@
 #[path = "cssmodules/composes.rs"]
 mod composes;
+#[path = "cssmodules/convention.rs"]
+mod convention;
 #[path = "cssmodules/css.rs"]
 mod css;
 #[path = "cssmodules/member.rs"]
