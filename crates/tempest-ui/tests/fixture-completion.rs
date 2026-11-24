@@ -509,3 +509,162 @@ fn auto_import_against_the_project_server() {
         fixture.session.shutdown().await;
     });
 }
+
+async fn accept_tsx_completion(
+    fixture: &Fixture,
+    byte: usize,
+    label: &str,
+) -> tempest_ui::state::documents::Document {
+    use tempest_ui::state::{
+        completion::{self, ResolveState},
+        completion_accept::AcceptItem,
+        documents::Documents,
+        lsp::{Answer, Query},
+        requests::{Anchor, Current},
+        snippet::SnippetSession,
+    };
+    let (reply, incoming) = tokio::sync::oneshot::channel();
+    fixture.session.send(Command::Request {
+        key: Some(fixture.key.clone()),
+        version: fixture.version,
+        generation: fixture.connection.generation,
+        query: Query::Completion {
+            byte,
+            trigger: Trigger::Invoked,
+        },
+        reply,
+    });
+    let Answer::Completion(answer) = incoming.await.unwrap().unwrap() else {
+        panic!("expected TSX completion answer");
+    };
+    let mut documents = Documents::default();
+    let opened = documents
+        .request_open(fixture.key.path().to_owned(), None)
+        .unwrap();
+    let mut doc = documents.tabs.remove(0);
+    assert_eq!(doc.id, opened.id);
+    doc.buffer = Some(fixture.buffer.snapshot());
+    doc.version = fixture.version;
+    doc.selections = SelectionSet::caret(byte);
+    let current = Current {
+        session: 1,
+        generation: Some(fixture.connection.generation),
+        document: Some(doc.id),
+        version: doc.version,
+        anchor: Anchor::Selections(doc.selections.clone()),
+    };
+    let start = completion::word_start(doc.buffer.as_ref().unwrap(), byte).unwrap();
+    let request = doc.completion.begin(&current, start, byte, true);
+    let list = completion::List::prepare(doc.completion.next_list_id(), &request, answer);
+    let index = list
+        .payload
+        .iter()
+        .position(|item| item.label == label)
+        .unwrap() as u32;
+    let item = AcceptItem::from_list(&list, index).unwrap();
+    let (reply, incoming) = tokio::sync::oneshot::channel();
+    fixture.session.send(Command::Request {
+        key: Some(fixture.key.clone()),
+        version: fixture.version,
+        generation: fixture.connection.generation,
+        query: Query::Resolve {
+            raw: item.payload.raw.clone(),
+            identity: item.identity,
+        },
+        reply,
+    });
+    let Answer::Resolved(answer) = incoming.await.unwrap().unwrap() else {
+        panic!("expected TSX resolved answer");
+    };
+    println!("resolved TSX {label}: {answer:?}");
+    doc.hold_pending_accept(item, ResolveState::Resolved(answer), Duration::ZERO, true)
+        .unwrap();
+    let accepted = doc.drain_pending_accept(Duration::ZERO).unwrap();
+    assert!(!accepted.unresolved);
+    assert!(accepted.warnings.is_empty(), "{:?}", accepted.warnings);
+    doc.snippet = accepted
+        .stops
+        .and_then(|stops| SnippetSession::start(stops, &doc.selections));
+    doc
+}
+
+fn tsx_attribute_source() -> (String, usize) {
+    let source = VIEW.replace("title=\"Tempest\"", "tit");
+    let byte = source.find("<Card tit").unwrap() + "<Card tit".len();
+    (source, byte)
+}
+
+#[test]
+fn tsx_attribute_completion_accepts_and_its_snippet_steps() {
+    run(async {
+        let (source, byte) = tsx_attribute_source();
+        let fixture = Fixture::source("view.tsx", &source).await;
+        let mut doc = accept_tsx_completion(&fixture, byte, "title").await;
+        let expected = VIEW.replace("title=\"Tempest\"", "title=\"\"");
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), expected);
+        let first = expected.find("title=\"").unwrap() + "title=\"".len();
+        assert_eq!(doc.selections, SelectionSet::caret(first));
+        let mut session = doc
+            .snippet
+            .take()
+            .expect("attribute snippet starts a session");
+        assert_eq!(
+            session.stops,
+            vec![vec![first..first], vec![first + 1..first + 1]]
+        );
+        assert_eq!(session.current, 0);
+        assert_eq!(session.step(false), SelectionSet::caret(first + 1));
+        assert!(session.finished());
+        fixture.session.shutdown().await;
+    });
+}
+
+#[test]
+fn tsx_component_completion_adds_its_import() {
+    run(async {
+        let source = VIEW
+            .replace("import { Card } from \"./format.js\";\n\n", "")
+            .replace("<Card ", "<Car ");
+        let byte = source.find("<Car ").unwrap() + "<Car".len();
+        let fixture = Fixture::source("view.tsx", &source).await;
+        let doc = accept_tsx_completion(&fixture, byte, "Card").await;
+        let accepted = doc.buffer.as_ref().unwrap().serialize();
+        assert!(
+            doc.snippet.is_none(),
+            "a JSX tag name starts no call snippet session"
+        );
+        assert_eq!(accepted, VIEW.replacen("./format.js", "./format", 1));
+        assert_eq!(
+            accepted.lines().next(),
+            Some("import { Card } from \"./format\";")
+        );
+        fixture.session.shutdown().await;
+    });
+}
+
+#[test]
+fn tsx_source_has_no_new_error_after_completion() {
+    run(async {
+        let (source, byte) = tsx_attribute_source();
+        let mut fixture = Fixture::source("view.tsx", &source).await;
+        let before = fixture.diagnostics().await;
+        let doc = accept_tsx_completion(&fixture, byte, "title").await;
+        let accepted = doc.buffer.as_ref().unwrap().serialize();
+        fixture.change(&accepted).await;
+        let after = fixture.diagnostics().await;
+        println!("TSX diagnostics before: {before:?}; after: {after:?}");
+        let new_errors = after
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.severity == Some(1)
+                    && !before.iter().any(|old| {
+                        old.severity == diagnostic.severity
+                            && old.code == diagnostic.code
+                            && old.message == diagnostic.message
+                    })
+            })
+            .collect::<Vec<_>>();
+        assert!(new_errors.is_empty(), "new TSX errors: {new_errors:?}");
+        fixture.session.shutdown().await;
+    });
+}
