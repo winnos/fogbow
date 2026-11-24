@@ -73,6 +73,8 @@ impl<T> Drop for Pending<T> {
 
 #[derive(Debug)]
 pub(crate) enum Incoming {
+    End(crate::EndReason),
+    Process(tempest_process::Event),
     Event {
         session: SessionId,
         event: String,
