@@ -108,10 +108,17 @@ fn reports_not_a_directory_for_a_file_as_working_directory() {
 #[cfg(target_os = "macos")]
 #[test]
 fn reports_not_found_behind_an_unsearchable_path_directory() {
+    struct RestorePermissions<'a>(&'a Path, fs::Permissions);
+
+    impl Drop for RestorePermissions<'_> {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(self.0, self.1.clone());
+        }
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let blocked = dir.path().join("blocked");
     fs::create_dir(&blocked).unwrap();
-    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
     let program = "tempest-spawn-resolution-missing";
     let spec = Spec {
         program: program.into(),
@@ -124,9 +131,10 @@ fn reports_not_found_behind_an_unsearchable_path_directory() {
         )],
         env_remove: vec![],
     };
+    let _restore = RestorePermissions(&blocked, blocked.metadata().unwrap().permissions());
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
     let stat = blocked.join(program).metadata();
     let result = spawn(&spec);
-    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(stat.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
     let error = match result {
         Err(ProcessError::Spawn(error)) => error,
