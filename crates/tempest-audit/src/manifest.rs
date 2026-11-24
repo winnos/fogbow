@@ -57,14 +57,8 @@ struct Manifest {
 pub fn read_declared_dependencies(
     package_dir: &Path,
 ) -> Result<BTreeMap<String, DeclaredDependency>, ManifestError> {
-    let mut bytes = Vec::new();
-    File::open(package_dir.join("package.json"))
-        .and_then(|file| file.take(MANIFEST_LIMIT + 1).read_to_end(&mut bytes))
-        .map_err(ManifestError::Io)?;
-    if bytes.len() as u64 > MANIFEST_LIMIT {
-        return Err(ManifestError::TooLarge);
-    }
-    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(ManifestError::Json)?;
+    let manifest: Manifest =
+        serde_json::from_slice(&read_bytes(package_dir)?).map_err(ManifestError::Json)?;
     let mut declarations = BTreeMap::new();
     for (section, dependencies) in [
         (DependencySection::Dependencies, manifest.dependencies),
@@ -83,4 +77,28 @@ pub fn read_declared_dependencies(
         }
     }
     Ok(declarations)
+}
+
+#[cfg(unix)]
+pub(crate) fn read_package_manager(package_dir: &Path) -> Option<String> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ManagerDeclaration {
+        package_manager: Option<String>,
+    }
+
+    serde_json::from_slice::<ManagerDeclaration>(&read_bytes(package_dir).ok()?)
+        .ok()?
+        .package_manager
+}
+
+fn read_bytes(package_dir: &Path) -> Result<Vec<u8>, ManifestError> {
+    let mut bytes = Vec::new();
+    File::open(package_dir.join("package.json"))
+        .and_then(|file| file.take(MANIFEST_LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(ManifestError::Io)?;
+    if bytes.len() as u64 > MANIFEST_LIMIT {
+        return Err(ManifestError::TooLarge);
+    }
+    Ok(bytes)
 }
