@@ -91,7 +91,10 @@ buffer alone in that mode, so each message is printed once.
 
 The Mocha reporter turns per-test hook failures into test results and
 suite-level hook failures into file failures. Playwright forwards test
-stdout and stderr as stderr. Its final report keeps the last attempt for
+stdout and stderr as stderr. Expected failures count as passed, and unexpected
+passes count as failed. A runner-level error such as a spec syntax error
+leaves the tree incomplete and prints the error to stderr. The final report
+keeps the last attempt for
 each project and combines matching tests across projects, with failed
 ahead of passed and skipped.
 

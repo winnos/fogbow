@@ -1458,3 +1458,100 @@ fn playwright_scoped_runs_resolve_files_under_a_nested_test_dir_with_shared_titl
         },
     );
 }
+
+fn playwright_scratch(fixture: &Prepared, config: &str) -> Prepared {
+    let support = tempfile::tempdir().unwrap();
+    let root = support.path().join("project");
+    fs::create_dir_all(root.join("tests")).unwrap();
+    let root = root.canonicalize().unwrap();
+    std::os::unix::fs::symlink(fixture.root.join("node_modules"), root.join("node_modules"))
+        .unwrap();
+    fs::copy(fixture.root.join("package.json"), root.join("package.json")).unwrap();
+    fs::write(root.join("playwright.config.ts"), config).unwrap();
+    let mut trust = TrustStore::load(support.path());
+    trust.trust(&root).unwrap();
+    Prepared {
+        root,
+        path: fixture.path.clone(),
+        trust,
+        _support: support,
+    }
+}
+
+const PLAYWRIGHT_SCRATCH_CONFIG: &str = "export default { testDir: './tests', workers: 1 };";
+
+#[test]
+fn playwright_reports_expected_failures_and_unexpected_passes() {
+    with_fixture(
+        PLAYWRIGHT,
+        "playwright_reports_expected_failures_and_unexpected_passes",
+        |fixture, _| {
+            let fixture = playwright_scratch(fixture, PLAYWRIGHT_SCRATCH_CONFIG);
+            let file = fixture.root.join("tests/expectations.spec.ts");
+            fs::write(
+                &file,
+                "
+            import { expect, test } from '@playwright/test';
+            test.fail('expected failure', () => { expect(1).toBe(2); });
+            test.fail('unexpected pass', () => {});
+        ",
+            )
+            .unwrap();
+            let mut tree = TestTree::new();
+            let events = fixture.run(Scope::All, &mut tree);
+            let report = report(&events, 1);
+            let mut cases = finished(&events)
+                .iter()
+                .map(|(_, names, status)| (names[0].clone(), *status))
+                .collect::<Vec<_>>();
+            cases.sort_by(|left, right| left.0.cmp(&right.0));
+            assert_eq!(
+                cases,
+                [
+                    ("expected failure".into(), Status::Passed),
+                    ("unexpected pass".into(), Status::Failed)
+                ]
+            );
+            assert_eq!(report.files.len(), 1);
+            assert_eq!(
+                node(&tree, &file, &["expected failure"]).status,
+                Status::Passed
+            );
+            assert_eq!(
+                node(&tree, &file, &["unexpected pass"]).status,
+                Status::Failed
+            );
+        },
+    );
+}
+
+#[test]
+fn playwright_load_errors_leave_the_tree_incomplete() {
+    with_fixture(
+        PLAYWRIGHT,
+        "playwright_load_errors_leave_the_tree_incomplete",
+        |fixture, _| {
+            let fixture = playwright_scratch(fixture, PLAYWRIGHT_SCRATCH_CONFIG);
+            fs::write(
+                fixture.root.join("tests/broken.spec.ts"),
+                "export const broken = ;",
+            )
+            .unwrap();
+            let mut tree = TestTree::new();
+            let events = fixture.run(Scope::All, &mut tree);
+            assert!(
+                matches!(
+                    events.last(),
+                    Some(TestEvent::Completed {
+                        report: None,
+                        code: Some(1),
+                        ..
+                    })
+                ),
+                "{events:?}"
+            );
+            assert!(!tree.complete);
+            assert!(events.iter().any(|event| matches!(event, TestEvent::Output { stderr: true, bytes } if String::from_utf8_lossy(bytes).contains("broken.spec.ts"))));
+        },
+    );
+}

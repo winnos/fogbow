@@ -16,6 +16,7 @@ function errorText(error) {
 
 export default class TempestReporter {
   attempts = new Map();
+  hadRunError = false;
 
   onBegin(config) {
     if (config.configFile) write({ event: 'root', path: config.rootDir });
@@ -29,9 +30,9 @@ export default class TempestReporter {
     const [, project, , ...names] = test.titlePath();
     const file = test.location.file;
     const line = test.location.line;
-    const status = result.status === 'passed' || result.status === 'skipped'
-      ? result.status
-      : 'failed';
+    let status = 'failed';
+    if (result.status === 'skipped') status = 'skipped';
+    else if (result.status === test.expectedStatus) status = 'passed';
     const messages = result.errors.map(error => {
       const text = stripVTControlCharacters(errorText(error));
       return project ? `[${project}] ${text}` : text;
@@ -49,6 +50,7 @@ export default class TempestReporter {
   }
 
   onError(error) {
+    this.hadRunError = true;
     process.stderr.write(errorText(error) + '\n');
   }
 
@@ -85,6 +87,8 @@ export default class TempestReporter {
       });
     }
     const output = process.env.TEMPEST_TEST_REPORT;
-    if (output !== undefined) writeFileSync(output, JSON.stringify({ testResults }));
+    if (output !== undefined && !this.hadRunError) {
+      writeFileSync(output, JSON.stringify({ testResults }));
+    }
   }
 }
