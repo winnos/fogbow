@@ -1,0 +1,590 @@
+use std::{future::Future, path::PathBuf, pin::pin, sync::mpsc, time::Duration};
+
+use futures_util::{
+    FutureExt,
+    future::{Either, select},
+};
+use mysql_async::{
+    Conn, Opts, OptsBuilder, QueryResult, Row, SslOpts, TextProtocol, Value as MysqlValue,
+    consts::ColumnType, prelude::Queryable,
+};
+use tokio::{
+    sync::mpsc::UnboundedReceiver,
+    time::{Instant, timeout, timeout_at},
+};
+
+use crate::{
+    Admission, Credentials, DataSource, Dialect, Error, Gate, Page, PageError, QueryError,
+    ReadOnlyReason, Tls, Value,
+    cancel::{CancelControl, RunSignal, StopReason},
+    console::{Command, Execution, RunCommand, TransactionState},
+    split::top_level_tokens,
+};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
+
+type Cursor<'a> = QueryResult<'a, 'static, TextProtocol>;
+
+// The driver's Opts Debug includes its password.
+struct ConnectionOptions(Opts);
+
+fn connection_options(source: &DataSource, credentials: &Credentials) -> ConnectionOptions {
+    let ssl = (source.effective_tls() == Tls::Require).then(|| {
+        let mut valid = rustls::RootCertStore::empty();
+        let roots = rustls_native_certs::load_native_certs()
+            .certs
+            .into_iter()
+            .filter(|cert| valid.add(cert.clone()).is_ok())
+            .map(|cert| cert.to_vec().into())
+            .collect();
+        SslOpts::default()
+            .with_disable_built_in_roots(true)
+            .with_root_certs(roots)
+    });
+    ConnectionOptions(
+        OptsBuilder::default()
+            .ip_or_hostname(source.host.as_deref().unwrap_or("localhost"))
+            .tcp_port(source.port.unwrap_or(3306))
+            .user(credentials.user.as_ref().or(source.user.as_ref()).cloned())
+            .pass(credentials.password.as_ref().map(|secret| secret.expose()))
+            .db_name(source.database.clone())
+            .ssl_opts(ssl)
+            // A server-supplied @@socket must never redirect an admitted TCP connection.
+            .prefer_socket(false)
+            .into(),
+    )
+}
+
+async fn connect(admission: &Admission) -> Result<Conn, Error> {
+    let options = connection_options(admission.source(), admission.credentials());
+    if admission.safe_mode().is_enabled() {
+        return Err(Error::SafeMode);
+    }
+    timeout(CONNECT_TIMEOUT, Conn::new(options.0))
+        .await
+        .map_err(|_| Error::MysqlConnect)?
+        .map_err(|_| Error::MysqlConnect)
+}
+
+pub(crate) async fn serve(
+    gate: Gate,
+    admission: Admission,
+    source_id: String,
+    mut commands: UnboundedReceiver<Command>,
+    control: &CancelControl,
+    ready: mpsc::SyncSender<Result<(), Error>>,
+) {
+    let mut conn = match connect(&admission).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            let _ = ready.send(Err(error));
+            return;
+        }
+    };
+    let target = Target {
+        gate,
+        root: admission.project_root().to_owned(),
+        source_id,
+        source: admission.source().clone(),
+        connection_id: conn.id(),
+    };
+    drop(admission);
+    if ready.send(Ok(())).is_ok() {
+        let mut state = ConsoleState {
+            target,
+            control,
+            result_id: 0,
+            transaction: TransactionState {
+                open: false,
+                rolled_back: false,
+            },
+            stopped_page: None,
+        };
+        state.serve(&mut conn, &mut commands).await;
+    }
+    // Conn::drop schedules a drain on the runtime. Polling disconnect marks it
+    // disconnected first, so dropping the future closes even a stalled socket.
+    let _ = conn.disconnect().now_or_never();
+}
+
+struct Target {
+    gate: Gate,
+    root: PathBuf,
+    source_id: String,
+    source: DataSource,
+    connection_id: u32,
+}
+
+impl Target {
+    async fn interrupt(&self) -> Result<(), StopReason> {
+        let admission = match self.gate.admit(&self.root, &self.source_id) {
+            Ok(admission) if admission.source() == &self.source => admission,
+            Err(Error::SafeMode) => return Err(StopReason::SafeMode),
+            _ => return Err(StopReason::Cancelled),
+        };
+        interrupt(&admission, self.connection_id).await
+    }
+}
+
+async fn interrupt(admission: &Admission, connection_id: u32) -> Result<(), StopReason> {
+    let deadline = Instant::now() + CANCEL_TIMEOUT;
+    let mut side = timeout_at(deadline, connect(admission))
+        .await
+        .map_err(|_| StopReason::Cancelled)?
+        .map_err(|error| match error {
+            Error::SafeMode => StopReason::SafeMode,
+            _ => StopReason::Cancelled,
+        })?;
+    let killed = timeout_at(
+        deadline,
+        side.query_drop(format!("KILL QUERY {connection_id}")),
+    )
+    .await;
+    let _ = side.disconnect().now_or_never();
+    killed
+        .map_err(|_| StopReason::Cancelled)?
+        .map_err(|_| StopReason::Cancelled)
+}
+
+struct ConsoleState<'a> {
+    target: Target,
+    control: &'a CancelControl,
+    result_id: u64,
+    transaction: TransactionState,
+    stopped_page: Option<(u64, PageError)>,
+}
+
+enum Completion<T> {
+    Finished(T),
+    Stopped(StopReason, Option<T>),
+}
+
+impl ConsoleState<'_> {
+    async fn serve(&mut self, conn: &mut Conn, commands: &mut UnboundedReceiver<Command>) {
+        let mut command = commands.recv().await;
+        while let Some(next) = command {
+            self.transaction.rolled_back = false;
+            command = match next {
+                Command::Run(run) => self.run(conn, run, commands).await,
+                Command::NextPage { id, reply, .. } => {
+                    let page = self.take_stopped_page(id).unwrap_or(PageError::Closed);
+                    let _ = reply.send(Err(page));
+                    commands.recv().await
+                }
+                Command::TransactionOpen(reply) => {
+                    let _ = reply.send(self.transaction.open);
+                    commands.recv().await
+                }
+                Command::CloseResult(_) => commands.recv().await,
+                Command::Close => None,
+            };
+        }
+    }
+
+    fn take_stopped_page(&mut self, id: u64) -> Option<PageError> {
+        self.stopped_page
+            .take_if(|(stopped_id, _)| *stopped_id == id)
+            .map(|(_, error)| error)
+    }
+
+    async fn run(
+        &mut self,
+        conn: &mut Conn,
+        run: RunCommand,
+        commands: &mut UnboundedReceiver<Command>,
+    ) -> Option<Command> {
+        if let Some(reason) = self.control.stop(&run.signal) {
+            let _ = run
+                .reply
+                .send((Execution::Stopped(reason), self.transaction));
+            return self.next_if_open(commands, true).await;
+        }
+        self.result_id += 1;
+        let result = match self.active(&run.signal, conn.query_iter(&run.sql)).await {
+            Completion::Finished(Ok(result)) => result,
+            Completion::Finished(Err(error)) => {
+                let connected = !error.is_fatal();
+                self.update_connection(connected);
+                let _ = run
+                    .reply
+                    .send((Execution::Failed(query_error(error)), self.transaction));
+                return self.next_if_open(commands, connected).await;
+            }
+            Completion::Stopped(reason, result) => {
+                let connected = match result {
+                    Some(Ok(result)) => drain(result).await,
+                    Some(Err(error)) => !error.is_fatal(),
+                    None => false,
+                };
+                self.update_connection(connected);
+                let _ = run
+                    .reply
+                    .send((Execution::Stopped(reason), self.transaction));
+                return self.next_if_open(commands, connected).await;
+            }
+        };
+        if result.columns_ref().is_empty() {
+            let affected = result.affected_rows();
+            let (execution, connected) = match self.active(&run.signal, result.drop_result()).await
+            {
+                Completion::Finished(Ok(())) => {
+                    self.transaction.open = transaction_after(&run.sql, self.transaction.open);
+                    (Execution::Affected(affected), true)
+                }
+                Completion::Finished(Err(error)) => {
+                    let connected = !error.is_fatal();
+                    (Execution::Failed(query_error(error)), connected)
+                }
+                Completion::Stopped(reason, result) => (
+                    Execution::Stopped(reason),
+                    result.is_some_and(|result| result.is_ok_or_server_error()),
+                ),
+            };
+            self.update_connection(connected);
+            let _ = run.reply.send((execution, self.transaction));
+            return self.next_if_open(commands, connected).await;
+        }
+
+        let columns = result
+            .columns_ref()
+            .iter()
+            .map(|column| column.name_str().into_owned())
+            .collect();
+        let _ = run.reply.send((
+            Execution::Rows {
+                id: self.result_id,
+                columns,
+                editability: Err(ReadOnlyReason::MetadataUnavailable),
+            },
+            self.transaction,
+        ));
+        self.page(result, &run.signal, commands).await
+    }
+
+    async fn page(
+        &mut self,
+        mut result: Cursor<'_>,
+        signal: &RunSignal,
+        commands: &mut UnboundedReceiver<Command>,
+    ) -> Option<Command> {
+        let id = self.result_id;
+        loop {
+            let received = {
+                match select(
+                    pin!(self.control.wait_for_stop(signal)),
+                    pin!(commands.recv()),
+                )
+                .await
+                {
+                    Either::Left((reason, _)) => Err(reason),
+                    Either::Right((command, _)) => Ok(command),
+                }
+            };
+            let command = match received {
+                Err(reason) => {
+                    let (reason, connected) = self.close_result(result, reason).await;
+                    self.record_page_stop(id, signal, reason);
+                    return self.next_if_open(commands, connected).await;
+                }
+                Ok(command) => command,
+            };
+            match command {
+                Some(Command::NextPage {
+                    id: requested,
+                    limit,
+                    reply,
+                }) if requested == id => {
+                    match self.active(signal, read_page(&mut result, limit)).await {
+                        Completion::Finished(Ok((rows, exhausted))) => {
+                            let _ = reply.send(Ok(Page {
+                                rows,
+                                exhausted,
+                                transaction_open: self.transaction.open,
+                            }));
+                            if exhausted {
+                                return commands.recv().await;
+                            }
+                        }
+                        Completion::Finished(Err(error)) => {
+                            let connected = !error.is_fatal();
+                            self.update_connection(connected);
+                            signal.record_page_stop(self.transaction);
+                            let _ = reply.send(Err(PageError::Query(query_error(error))));
+                            return self.next_if_open(commands, connected).await;
+                        }
+                        Completion::Stopped(reason, outcome) => {
+                            let connected = outcome
+                                .is_some_and(|result| result.is_ok_or_server_error())
+                                && drain(result).await;
+                            self.update_connection(connected);
+                            signal.record_page_stop(self.transaction);
+                            let _ = reply.send(Err(self.page_stop(reason)));
+                            return self.next_if_open(commands, connected).await;
+                        }
+                    }
+                }
+                Some(Command::NextPage { id, reply, .. }) => {
+                    let page = self.take_stopped_page(id).unwrap_or(PageError::Closed);
+                    let _ = reply.send(Err(page));
+                }
+                Some(Command::TransactionOpen(reply)) => {
+                    let _ = reply.send(self.transaction.open);
+                }
+                Some(Command::CloseResult(requested)) if requested != id => {}
+                Some(Command::CloseResult(_)) => {
+                    let (_, connected) = self.close_result(result, StopReason::Cancelled).await;
+                    return self.next_if_open(commands, connected).await;
+                }
+                Some(command @ Command::Run(_)) => {
+                    let (reason, connected) = self.close_result(result, StopReason::Closed).await;
+                    if !connected {
+                        if let Command::Run(run) = command {
+                            let _ = run
+                                .reply
+                                .send((Execution::Stopped(reason), self.transaction));
+                        }
+                        return None;
+                    }
+                    return Some(command);
+                }
+                Some(Command::Close) | None => {
+                    self.close_result(result, StopReason::Closed).await;
+                    return None;
+                }
+            }
+        }
+    }
+
+    async fn active<T>(&self, signal: &RunSignal, work: impl Future<Output = T>) -> Completion<T> {
+        let mut work = pin!(work);
+        match select(pin!(self.control.wait_for_stop(signal)), work.as_mut()).await {
+            Either::Left((reason, _)) => match self.target.interrupt().await {
+                Ok(()) => Completion::Stopped(reason, timeout(CANCEL_TIMEOUT, work).await.ok()),
+                Err(refusal) => Completion::Stopped(prefer_safe_mode(reason, refusal), None),
+            },
+            Either::Right((outcome, _)) => match self.control.stop(signal) {
+                None => Completion::Finished(outcome),
+                Some(reason) => match self.target.interrupt().await {
+                    Ok(()) => Completion::Stopped(reason, Some(outcome)),
+                    Err(refusal) => Completion::Stopped(prefer_safe_mode(reason, refusal), None),
+                },
+            },
+        }
+    }
+
+    async fn close_result(&mut self, result: Cursor<'_>, reason: StopReason) -> (StopReason, bool) {
+        let (reason, connected) = if result.is_empty() {
+            (reason, true)
+        } else {
+            match self.target.interrupt().await {
+                Ok(()) => (reason, drain(result).await),
+                Err(refusal) => (prefer_safe_mode(reason, refusal), false),
+            }
+        };
+        self.update_connection(connected);
+        (reason, connected)
+    }
+
+    async fn next_if_open(
+        &self,
+        commands: &mut UnboundedReceiver<Command>,
+        connected: bool,
+    ) -> Option<Command> {
+        if connected && self.control.closing().is_none() {
+            commands.recv().await
+        } else {
+            None
+        }
+    }
+
+    fn update_connection(&mut self, connected: bool) {
+        if !connected {
+            self.transaction.rolled_back = self.transaction.open;
+            self.transaction.open = false;
+        }
+    }
+
+    fn record_page_stop(&mut self, id: u64, signal: &RunSignal, reason: StopReason) {
+        signal.record_page_stop(self.transaction);
+        self.stopped_page = Some((id, self.page_stop(reason)));
+    }
+
+    fn page_stop(&self, reason: StopReason) -> PageError {
+        match reason {
+            StopReason::Cancelled => PageError::Cancelled {
+                transaction_open: self.transaction.open,
+                transaction_rolled_back: self.transaction.rolled_back,
+            },
+            _ => PageError::Session(reason.close_error()),
+        }
+    }
+}
+
+fn prefer_safe_mode(reason: StopReason, refusal: StopReason) -> StopReason {
+    if matches!(refusal, StopReason::SafeMode) {
+        refusal
+    } else {
+        reason
+    }
+}
+
+trait MysqlResultExt {
+    fn is_ok_or_server_error(&self) -> bool;
+}
+
+impl<T> MysqlResultExt for mysql_async::Result<T> {
+    fn is_ok_or_server_error(&self) -> bool {
+        self.as_ref().err().is_none_or(|error| !error.is_fatal())
+    }
+}
+
+async fn drain(result: Cursor<'_>) -> bool {
+    timeout(CANCEL_TIMEOUT, result.drop_result())
+        .await
+        .is_ok_and(|result| result.is_ok_or_server_error())
+}
+
+async fn read_page(
+    result: &mut Cursor<'_>,
+    limit: usize,
+) -> mysql_async::Result<(Vec<Vec<Value>>, bool)> {
+    let mut rows = Vec::new();
+    while rows.len() < limit {
+        let Some(row) = result.next().await? else {
+            // The public result handle describes only the first rowset.
+            while !result.is_empty() {
+                let _ = result.next().await?;
+            }
+            return Ok((rows, true));
+        };
+        rows.push(decode_row(row));
+    }
+    Ok((rows, false))
+}
+
+fn decode_row(row: Row) -> Vec<Value> {
+    let columns = row.columns();
+    row.unwrap()
+        .into_iter()
+        .zip(columns.iter())
+        .map(|(value, column)| match value {
+            MysqlValue::NULL => Value::Null,
+            MysqlValue::Int(value) => Value::Int(value),
+            MysqlValue::UInt(value) => i64::try_from(value)
+                .map(Value::Int)
+                .unwrap_or_else(|_| Value::Text(value.to_string())),
+            MysqlValue::Float(value) => Value::Real(f64::from(value)),
+            MysqlValue::Double(value) => Value::Real(value),
+            MysqlValue::Bytes(bytes) => {
+                let kind = column.column_type();
+                if kind == ColumnType::MYSQL_TYPE_BIT
+                    || (column.character_set() == 63
+                        && matches!(
+                            kind,
+                            ColumnType::MYSQL_TYPE_TINY_BLOB
+                                | ColumnType::MYSQL_TYPE_MEDIUM_BLOB
+                                | ColumnType::MYSQL_TYPE_LONG_BLOB
+                                | ColumnType::MYSQL_TYPE_BLOB
+                                | ColumnType::MYSQL_TYPE_STRING
+                                | ColumnType::MYSQL_TYPE_VAR_STRING
+                                | ColumnType::MYSQL_TYPE_VARCHAR
+                                | ColumnType::MYSQL_TYPE_GEOMETRY
+                        ))
+                {
+                    return Value::Bytes(bytes);
+                }
+                let text = match String::from_utf8(bytes) {
+                    Ok(text) => text,
+                    Err(error) => return Value::Bytes(error.into_bytes()),
+                };
+                if matches!(
+                    kind,
+                    ColumnType::MYSQL_TYPE_TINY
+                        | ColumnType::MYSQL_TYPE_SHORT
+                        | ColumnType::MYSQL_TYPE_INT24
+                        | ColumnType::MYSQL_TYPE_LONG
+                        | ColumnType::MYSQL_TYPE_LONGLONG
+                        | ColumnType::MYSQL_TYPE_YEAR
+                ) {
+                    if let Ok(value) = text.parse() {
+                        return Value::Int(value);
+                    }
+                } else if matches!(
+                    kind,
+                    ColumnType::MYSQL_TYPE_FLOAT | ColumnType::MYSQL_TYPE_DOUBLE
+                ) && let Ok(value) = text.parse()
+                {
+                    return Value::Real(value);
+                }
+                Value::Text(text)
+            }
+            MysqlValue::Date(year, month, day, hour, minute, second, micros) => {
+                let date = format!("{year:04}-{month:02}-{day:02}");
+                if column.column_type() == ColumnType::MYSQL_TYPE_DATE {
+                    Value::Text(date)
+                } else {
+                    Value::Text(format!(
+                        "{date} {hour:02}:{minute:02}:{second:02}.{micros:06}"
+                    ))
+                }
+            }
+            MysqlValue::Time(negative, days, hour, minute, second, micros) => {
+                let sign = if negative { "-" } else { "" };
+                let hours = u64::from(days) * 24 + u64::from(hour);
+                Value::Text(format!(
+                    "{sign}{hours:02}:{minute:02}:{second:02}.{micros:06}"
+                ))
+            }
+        })
+        .collect()
+}
+
+fn query_error(error: mysql_async::Error) -> QueryError {
+    QueryError::Mysql(match error {
+        mysql_async::Error::Server(error) => Some(error.code),
+        _ => None,
+    })
+}
+
+fn transaction_after(sql: &str, was_open: bool) -> bool {
+    let mut words = top_level_tokens(sql, Dialect::Mysql).map(str::to_ascii_uppercase);
+    match words.next().as_deref() {
+        Some("BEGIN") => true,
+        Some("START") if words.next().as_deref() == Some("TRANSACTION") => true,
+        Some("COMMIT" | "ROLLBACK") => {
+            let mut words = words.filter(|word| word != "WORK");
+            match words.next().as_deref() {
+                Some("TO") => was_open,
+                Some("AND") => words.next().as_deref() == Some("CHAIN"),
+                _ => false,
+            }
+        }
+        _ => was_open,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EngineKind;
+
+    #[test]
+    fn mysql_options_keep_tls_connections_on_tcp() {
+        let source = DataSource {
+            name: "TLS".into(),
+            engine: EngineKind::Mysql,
+            path: None,
+            host: Some("127.0.0.1".into()),
+            port: None,
+            database: None,
+            user: None,
+            tls: Some(Tls::Require),
+        };
+        let ConnectionOptions(options) = connection_options(&source, &Credentials::default());
+        assert!(!options.prefer_socket());
+        assert!(options.socket().is_none());
+        assert!(options.local_infile_handler().is_none());
+        assert!(options.ssl_opts().unwrap().disable_built_in_roots());
+    }
+}

@@ -69,6 +69,12 @@ fn debug_and_display_never_show_the_password() {
     );
     assert!(!configs.contains(&marker));
 
+    let config = source(EngineKind::Mysql);
+    sources.save("one", &config).unwrap();
+    let admission = gate.admit(project.root.path(), "one").unwrap();
+    assert!(admission.credentials().password == credentials.password);
+    assert!(!format!("{config:?} {admission:?}").contains(&marker));
+
     with_thread_check(|| {
         let path = project.root.path().join("sample.sqlite");
         seed_sqlite(&path);
@@ -103,6 +109,8 @@ fn debug_and_display_never_show_the_password() {
         Error::SqliteOpen,
         Error::SqliteClose,
         Error::PostgresConnect,
+        Error::MysqlConnect,
+        Error::Query(QueryError::Mysql(Some(1045))),
         Error::Query(QueryError::Postgres(Some(*b"28P01"))),
         Error::Query(QueryError::Sqlite(Some(1))),
         Error::SessionClosed,

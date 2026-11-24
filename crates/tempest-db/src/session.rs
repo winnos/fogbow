@@ -7,10 +7,10 @@ use std::{
 use tokio::{sync::mpsc as async_mpsc, task::AbortHandle};
 
 use crate::{
-    Admission, Console, Dialect, Error, Gate, SafeMode,
+    Admission, Console, Dialect, EngineKind, Error, Gate, SafeMode,
     cancel::{CancelControl, StopReason},
     console::Command,
-    engine::{Engine, postgres, sqlite::Sqlite},
+    engine::{Engine, mysql, postgres, sqlite::Sqlite},
     service::{RuntimeThread, ThreadGuard},
 };
 
@@ -72,24 +72,38 @@ impl Session {
         ))
     }
 
-    pub(crate) fn open_postgres(
+    pub(crate) fn open_network(
         runtime: &RuntimeThread,
         gate: Gate,
         admission: Admission,
         source_id: String,
     ) -> Result<Self, Error> {
+        let dialect = match admission.source().engine {
+            EngineKind::Postgres => Dialect::Postgres,
+            EngineKind::Mysql => Dialect::Mysql,
+            EngineKind::Sqlite => unreachable!(),
+        };
         let (commands, receiver) = async_mpsc::unbounded_channel();
         let (ready, started) = mpsc::sync_channel(1);
         let (finished, done) = mpsc::sync_channel(1);
         let control = Arc::new(CancelControl::new(None, admission.safe_mode().clone()));
         let task_control = Arc::clone(&control);
         let handle = runtime.spawn(async move {
-            postgres::serve(gate, admission, source_id, receiver, &task_control, ready).await;
+            match dialect {
+                Dialect::Postgres => {
+                    postgres::serve(gate, admission, source_id, receiver, &task_control, ready)
+                        .await;
+                }
+                Dialect::Mysql => {
+                    mysql::serve(gate, admission, source_id, receiver, &task_control, ready).await;
+                }
+                Dialect::Sqlite => unreachable!(),
+            }
             let _ = finished.send(());
         })?;
         let join = Join::Task(handle, done);
         match started.recv() {
-            Ok(Ok(())) => Ok(Self::new(commands, join, control, Dialect::Postgres)),
+            Ok(Ok(())) => Ok(Self::new(commands, join, control, dialect)),
             Ok(Err(error)) => {
                 join.wait()?;
                 Err(error)

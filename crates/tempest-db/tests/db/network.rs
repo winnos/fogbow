@@ -5,14 +5,91 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tempest_db::{Error, PageError, PrivateStore, SafeMode, Service, Tls};
+use tempest_db::{EngineKind, Error, PageError, PrivateStore, SafeMode, Service, Tls};
 
-use crate::support::{Project, assert_no_live_threads, expect_rows, with_thread_check};
+use crate::support::{Project, SOURCE_ID, assert_no_live_threads, expect_rows, with_thread_check};
 
 const WAIT: Duration = Duration::from_secs(5);
 const SSL_REQUEST: u32 = 80877103;
 const CANCEL_REQUEST: u32 = 80877102;
 const STARTUP: u32 = 196608;
+
+#[test]
+fn mysql_a_refused_admission_opens_no_socket() {
+    with_thread_check(|| {
+        let listener = listen();
+        let project = mysql_project(&listener);
+        let safe_mode = SafeMode::default();
+        let service = Service::new(project.app_support.path(), safe_mode.clone()).unwrap();
+        let untrusted = service.open(project.root.path(), SOURCE_ID);
+        no_pending_connection(&listener);
+        assert!(matches!(untrusted, Err(Error::Untrusted)));
+
+        project.trust();
+        safe_mode.set_enabled(true);
+        let refused = service.open(project.root.path(), SOURCE_ID);
+        no_pending_connection(&listener);
+        assert!(matches!(refused, Err(Error::SafeMode)));
+
+        safe_mode.set_enabled(false);
+        with_server(
+            || {
+                drop(accept(&listener, WAIT).expect("admitted MySQL startup"));
+                no_pending_connection(&listener);
+            },
+            || {
+                assert!(matches!(
+                    service.open(project.root.path(), SOURCE_ID),
+                    Err(Error::MysqlConnect)
+                ));
+            },
+        );
+    });
+}
+
+#[test]
+fn mysql_a_connect_failure_never_shows_the_password() {
+    with_thread_check(|| {
+        let listener = listen();
+        let project = mysql_project(&listener);
+        project.trust();
+        PrivateStore::new(project.root.path(), project.app_support.path())
+            .unwrap()
+            .save(SOURCE_ID, &project.credentials())
+            .unwrap();
+        let marker = project.marker();
+        let server_marker = "server-controlled-fixture-message";
+        let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+        with_server(
+            || {
+                let mut stream = accept(&listener, WAIT).expect("MySQL startup");
+                // An ERR packet before the greeting. No authentication takes place.
+                let mut packet = vec![(3 + server_marker.len()) as u8, 0, 0, 0, 0xff, 0x15, 0x04];
+                packet.extend_from_slice(server_marker.as_bytes());
+                stream.write_all(&packet).unwrap();
+            },
+            || {
+                let error = service.open(project.root.path(), SOURCE_ID).unwrap_err();
+                assert!(!error.to_string().contains(&marker));
+                assert!(!format!("{error:?}").contains(&marker));
+                assert!(!error.to_string().contains(server_marker));
+                assert!(!format!("{error:?}").contains(server_marker));
+                assert!(matches!(error, Error::MysqlConnect));
+            },
+        );
+    });
+}
+
+fn mysql_project(listener: &TcpListener) -> Project {
+    Project::network(
+        EngineKind::Mysql,
+        "127.0.0.1",
+        listener.local_addr().unwrap().port(),
+        Tls::Disable,
+        "loopback".into(),
+        None,
+    )
+}
 
 #[test]
 fn postgres_a_refused_admission_opens_no_socket() {

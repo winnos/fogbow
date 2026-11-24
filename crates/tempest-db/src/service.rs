@@ -106,16 +106,15 @@ impl Service {
                 workers.start_runtime()?;
                 Session::open_sqlite(admission, self.safe_mode.clone())?
             }
-            EngineKind::Postgres => {
+            EngineKind::Postgres | EngineKind::Mysql => {
                 workers.start_runtime()?;
-                Session::open_postgres(
+                Session::open_network(
                     workers.runtime.as_ref().expect("runtime started"),
                     self.gate.clone(),
                     admission,
                     source_id.to_owned(),
                 )?
             }
-            EngineKind::Mysql => return Err(Error::Unsupported),
         };
         workers
             .sessions

@@ -71,8 +71,19 @@ impl Project {
         user: String,
         database: Option<String>,
     ) -> Self {
+        Self::network(EngineKind::Postgres, host, port, tls, user, database)
+    }
+
+    pub fn network(
+        engine: EngineKind,
+        host: &str,
+        port: u16,
+        tls: Tls,
+        user: String,
+        database: Option<String>,
+    ) -> Self {
         let project = Self::new();
-        let mut config = source(EngineKind::Postgres);
+        let mut config = source(engine);
         config.host = Some(host.into());
         config.port = Some(port);
         config.tls = Some(tls);

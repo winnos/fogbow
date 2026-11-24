@@ -16,6 +16,9 @@ mod gate;
 #[path = "db/json.rs"]
 mod json;
 
+#[path = "db/live_mysql.rs"]
+mod live_mysql;
+
 #[path = "db/live_postgres.rs"]
 mod live_postgres;
 

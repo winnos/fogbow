@@ -13,6 +13,7 @@ pub enum Value {
 pub enum QueryError {
     Sqlite(Option<i32>),
     Postgres(Option<[u8; 5]>),
+    Mysql(Option<u16>),
     InvalidText,
 }
 
@@ -27,6 +28,8 @@ impl fmt::Display for QueryError {
                 std::str::from_utf8(code).unwrap_or("unknown")
             ),
             Self::Postgres(None) => f.write_str("PostgreSQL statement failed"),
+            Self::Mysql(Some(code)) => write!(f, "MySQL statement failed with code {code}"),
+            Self::Mysql(None) => f.write_str("MySQL statement failed"),
             Self::InvalidText => f.write_str("The database returned invalid UTF-8 text"),
         }
     }

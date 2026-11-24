@@ -120,11 +120,6 @@ fn safe_mode_refuses_a_new_session() {
                 .unwrap()
                 .is_open()
         );
-
-        assert!(matches!(
-            service.open(project.root.path(), "mysql"),
-            Err(Error::Unsupported)
-        ));
     });
 }
 
