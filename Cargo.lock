@@ -6866,7 +6866,6 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
- "tokio-rustls",
 ]
 
 [[package]]
