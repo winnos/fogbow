@@ -45,12 +45,28 @@ pub enum ClassMode {
     Global,
 }
 
+/// The source of the names in a `composes` declaration.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ComposesFrom {
+    Local,
+    Global,
+    File(String),
+}
+
+/// A declared composition, without following references to other stylesheets.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Composition {
+    pub names: Vec<String>,
+    pub from: ComposesFrom,
+}
+
 /// A decoded class name and its occurrences in one mode, in source order.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Class {
     pub name: String,
     pub mode: ClassMode,
     pub locations: Vec<Location>,
+    pub compositions: Vec<Composition>,
 }
 
 /// The classes found in caller-supplied stylesheet text.

@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::{Class, ClassMode, Dialect, Location};
+use crate::{Class, ClassMode, ComposesFrom, Composition, Dialect, Location};
 
 pub(crate) fn classes(text: &str, _dialect: Dialect) -> Vec<Class> {
     let lines: Vec<_> = std::iter::once(0)
@@ -18,14 +18,15 @@ pub(crate) fn classes(text: &str, _dialect: Dialect) -> Vec<Class> {
             Kind::Punct('(') => parentheses += 1,
             Kind::Punct(')') => parentheses = parentheses.saturating_sub(1),
             Kind::Punct('{') if parentheses == 0 => {
-                let scanned = if blocks.last() == Some(&false) {
-                    false
+                let block = if matches!(blocks.last(), Some(Block::Skipped)) {
+                    Block::Skipped
                 } else if let Some(name) = at_rule(&prelude) {
-                    matches!(
-                        name,
-                        "media" | "supports" | "container" | "layer" | "document"
-                    )
+                    match name {
+                        "media" | "supports" | "container" | "layer" | "document" => Block::Group,
+                        _ => Block::Skipped,
+                    }
                 } else {
+                    let mut rule_classes = HashSet::new();
                     for (name, mode, range) in selector_classes(&prelude) {
                         let line = lines.partition_point(|&start| start <= range.start) - 1;
                         let location = Location {
@@ -39,23 +40,24 @@ pub(crate) fn classes(text: &str, _dialect: Dialect) -> Vec<Class> {
                                 name: name.to_owned(),
                                 mode,
                                 locations: Vec::new(),
+                                compositions: Vec::new(),
                             });
                             index
                         });
                         classes[index].locations.push(location);
+                        rule_classes.insert(index);
                     }
-                    true
+                    Block::Rule(rule_classes)
                 };
-                blocks.push(scanned);
+                blocks.push(block);
                 prelude.clear();
                 continue;
             }
-            Kind::Punct('}') if parentheses == 0 => {
-                blocks.pop();
-                prelude.clear();
-                continue;
-            }
-            Kind::Punct(';') if parentheses == 0 => {
+            Kind::Punct('}' | ';') if parentheses == 0 => {
+                record_composition(&mut classes, blocks.last(), &prelude, text);
+                if token.kind == Kind::Punct('}') {
+                    blocks.pop();
+                }
                 prelude.clear();
                 continue;
             }
@@ -63,7 +65,75 @@ pub(crate) fn classes(text: &str, _dialect: Dialect) -> Vec<Class> {
         }
         prelude.push(token);
     }
+    record_composition(&mut classes, blocks.last(), &prelude, text);
     classes
+}
+
+enum Block {
+    Skipped,
+    Group,
+    Rule(HashSet<usize>),
+}
+
+fn record_composition(classes: &mut [Class], block: Option<&Block>, tokens: &[Token], text: &str) {
+    let Some(Block::Rule(rule_classes)) = block else {
+        return;
+    };
+    let mut tokens = tokens.iter().filter(|token| token.kind != Kind::Space);
+    if tokens.next().and_then(Token::ident) != Some("composes")
+        || !tokens
+            .next()
+            .is_some_and(|token| token.kind == Kind::Punct(':'))
+    {
+        return;
+    }
+    let tokens: Vec<_> = tokens.collect();
+    let Some(composition) = composition(&tokens, text) else {
+        return;
+    };
+    for &index in rule_classes {
+        classes[index].compositions.push(composition.clone());
+    }
+}
+
+fn composition(tokens: &[&Token], text: &str) -> Option<Composition> {
+    let (names, from) = match tokens {
+        [names @ .., from, source] if !names.is_empty() && from.ident() == Some("from") => {
+            let from = if source.ident() == Some("global") {
+                ComposesFrom::Global
+            } else if source.kind == Kind::Quoted {
+                let inner = &text[source.range.start + 1..source.range.end - 1];
+                ComposesFrom::File(decode_string(inner))
+            } else {
+                return None;
+            };
+            (names, from)
+        }
+        [] => return None,
+        names => (names, ComposesFrom::Local),
+    };
+    let names = names
+        .iter()
+        .map(|token| token.ident().map(str::to_owned))
+        .collect::<Option<_>>()?;
+    Some(Composition { names, from })
+}
+
+fn decode_string(text: &str) -> String {
+    let mut lexer = Lexer { text, offset: 0 };
+    let mut decoded = String::new();
+    while let Some(ch) = lexer.bump() {
+        if ch != '\\' {
+            decoded.push(ch);
+        } else if lexer.rest().starts_with(['\r', '\n', '\x0c']) {
+            if lexer.bump() == Some('\r') && lexer.rest().starts_with('\n') {
+                lexer.bump();
+            }
+        } else {
+            decoded.push(lexer.escape());
+        }
+    }
+    decoded
 }
 
 fn at_rule(tokens: &[Token]) -> Option<&str> {
@@ -155,6 +225,7 @@ enum Kind {
     Punct(char),
     Space,
     Opaque,
+    Quoted,
 }
 
 struct Token {
@@ -208,8 +279,11 @@ impl<'a> Lexer<'a> {
         } else if css_space(ch) {
             Kind::Space
         } else if matches!(ch, '\'' | '"') {
-            self.quoted(ch);
-            Kind::Opaque
+            if self.quoted(ch) {
+                Kind::Quoted
+            } else {
+                Kind::Opaque
+            }
         } else if ch == '[' {
             self.group(']');
             Kind::Opaque
@@ -232,7 +306,7 @@ impl<'a> Lexer<'a> {
         })
     }
 
-    fn quoted(&mut self, quote: char) {
+    fn quoted(&mut self, quote: char) -> bool {
         while let Some(ch) = self.rest().chars().next() {
             match ch {
                 '\n' | '\r' | '\x0c' => break,
@@ -245,18 +319,21 @@ impl<'a> Lexer<'a> {
                 ch => {
                     self.bump();
                     if ch == quote {
-                        break;
+                        return true;
                     }
                 }
             }
         }
+        false
     }
 
     fn group(&mut self, end: char) {
         while let Some(ch) = self.bump() {
             match ch {
                 ch if ch == end => break,
-                '\'' | '"' => self.quoted(ch),
+                '\'' | '"' => {
+                    self.quoted(ch);
+                }
                 '\\' => {
                     self.bump();
                 }

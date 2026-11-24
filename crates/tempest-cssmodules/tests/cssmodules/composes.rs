@@ -1,0 +1,69 @@
+use tempest_cssmodules::{ComposesFrom, Composition, CssModule, Dialect};
+
+fn parse(text: &str) -> CssModule {
+    CssModule::parse(text, Dialect::Css)
+}
+
+#[test]
+fn records_local_names_in_order() {
+    let module = parse(".x { composes: a /* separate */ b }");
+    assert_eq!(
+        module.classes()[0].compositions,
+        [Composition {
+            names: vec!["a".into(), "b".into()],
+            from: ComposesFrom::Local
+        }]
+    );
+}
+
+#[test]
+fn records_global_and_file_sources() {
+    for (value, from) in [
+        ("a from global", ComposesFrom::Global),
+        (
+            "a from './x.module.css'",
+            ComposesFrom::File("./x.module.css".into()),
+        ),
+        (
+            "a from \"./x.module.css\"",
+            ComposesFrom::File("./x.module.css".into()),
+        ),
+    ] {
+        let module = parse(&format!(".x {{ composes: {value}; }}"));
+        assert_eq!(
+            module.classes()[0].compositions,
+            [Composition {
+                names: vec!["a".into()],
+                from
+            }]
+        );
+    }
+}
+
+#[test]
+fn attaches_a_declaration_to_each_selector_class_once() {
+    let module = parse(".x, .y .x { composes: a; } .z {}");
+    assert_eq!(module.classes()[0].compositions.len(), 1);
+    assert_eq!(
+        module.classes()[0].compositions,
+        module.classes()[1].compositions
+    );
+    assert!(module.classes()[2].compositions.is_empty());
+}
+
+#[test]
+fn composing_a_name_does_not_create_a_class() {
+    let module = parse(".x { composes: missing from \"./another.module.css\"; }");
+    assert_eq!(module.classes().len(), 1);
+    assert_eq!(module.classes()[0].name, "x");
+    assert_eq!(module.classes()[0].compositions[0].names, ["missing"]);
+}
+
+#[test]
+fn keeps_multiple_declarations_in_source_order() {
+    let module = parse(".x { composes: a; composes: b from global;");
+    let compositions = &module.classes()[0].compositions;
+    assert_eq!(compositions.len(), 2);
+    assert_eq!(compositions[0].names, ["a"]);
+    assert_eq!(compositions[1].names, ["b"]);
+}
