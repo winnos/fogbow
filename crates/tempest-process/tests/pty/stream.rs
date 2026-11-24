@@ -2,6 +2,7 @@
 
 use std::{
     fs, io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
     sync::mpsc::RecvTimeoutError,
     thread,
@@ -241,4 +242,31 @@ fn missing_executable_reports_a_spawn_error() {
     assert!(
         matches!(spawn(&spec), Err(ProcessError::Spawn(error)) if error.kind() == io::ErrorKind::NotFound)
     );
+}
+
+#[test]
+fn stream_child_does_not_inherit_a_stray_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pipe = [-1; 2];
+    let pipe = unsafe {
+        assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
+        pipe.map(|fd| OwnedFd::from_raw_fd(fd))
+    };
+    for fd in &pipe {
+        assert_eq!(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) }, 0);
+    }
+    let mut spec = shell(dir.path(), "");
+    spec.program = "/bin/ls".into();
+    spec.args = vec!["/dev/fd".into()];
+    let (stdout, stderr, status) = exit(&spawn(&spec).unwrap());
+    assert_eq!(status, ExitStatus::Code(0), "{stderr:?}");
+    // Darwin ls also opens the working directory while traversing /dev/fd.
+    let expected: &[&str] = if cfg!(target_os = "macos") {
+        &["0", "1", "2", "3", "4"]
+    } else {
+        &["0", "1", "2", "3"]
+    };
+    let stdout = String::from_utf8(stdout).unwrap();
+    assert_eq!(stdout.split_whitespace().collect::<Vec<_>>(), expected);
+    drop(pipe);
 }
