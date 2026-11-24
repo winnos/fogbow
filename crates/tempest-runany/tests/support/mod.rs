@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     fs, io,
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
@@ -101,7 +102,9 @@ printf '%s' "$PATH" > manager.path
     }
 
     pub fn run(&self, suggestion: &Suggestion) -> Result<Started, ExecuteError> {
-        execute(&self.request(suggestion), &self.trust)
+        let started = execute(&self.request(suggestion), &self.trust)?;
+        self.pids.expect_process();
+        Ok(started)
     }
 }
 
@@ -124,7 +127,7 @@ pub fn until_exit(running: &Running) -> (Vec<u8>, Vec<u8>, ExitStatus) {
 fn dispatcher() -> &'static Path {
     const SHIM: &str = r#"#!/bin/sh
 if [ "$1" = --warm-dispatcher ]; then
-    printf '%s\n' "$$" > "$2"
+    printf 'group %s\n' "$$" > "$2"
     exec /usr/bin/true
 fi
 exec /bin/sh "$0.body" "$@"
@@ -137,6 +140,7 @@ exec /bin/sh "$0.body" "$@"
             fs::write(&path, SHIM).unwrap();
             fs::set_permissions(&path, fs::Permissions::from_mode(0o555)).unwrap();
             let mut pids = PidGuard::new(dir.path().join("warm.pid"));
+            pids.expect_process();
             let status = Command::new(&path)
                 .arg("--warm-dispatcher")
                 .arg(&pids.marker)
@@ -152,34 +156,56 @@ exec /bin/sh "$0.body" "$@"
 
 pub struct PidGuard {
     marker: PathBuf,
-    checked: bool,
+    expected: Cell<usize>,
+    checked: Cell<bool>,
+}
+
+#[derive(Debug)]
+struct MarkedProcess {
+    pid: libc::pid_t,
+    group_leader: bool,
 }
 
 impl PidGuard {
     fn new(marker: PathBuf) -> Self {
         Self {
             marker,
-            checked: false,
+            expected: Cell::new(0),
+            checked: Cell::new(false),
         }
     }
 
+    pub fn expect_process(&self) {
+        self.expected.set(self.expected.get() + 1);
+        self.checked.set(false);
+    }
+
     pub fn mark(&self) -> String {
-        self.mark_pid("$$")
+        self.mark_process("group", "$$")
     }
 
     pub fn mark_pid(&self, expression: &str) -> String {
-        let marker = shlex::try_quote(self.marker.to_str().unwrap()).unwrap();
-        format!("printf '%s\\n' \"{expression}\" >> {marker}")
+        self.mark_process("child", expression)
     }
 
-    fn pids(&self) -> Vec<libc::pid_t> {
+    fn mark_process(&self, role: &str, expression: &str) -> String {
+        let marker = shlex::try_quote(self.marker.to_str().unwrap()).unwrap();
+        format!("printf '{role} %s\\n' \"{expression}\" >> {marker}")
+    }
+
+    fn markers(&self) -> Vec<MarkedProcess> {
         match fs::read_to_string(&self.marker) {
             Ok(text) => text
                 .lines()
                 .map(|line| {
-                    let pid = line.parse().expect("numeric fixture PID");
+                    let (role, pid) = line.split_once(' ').expect("fixture PID marker");
+                    assert!(matches!(role, "group" | "child"), "invalid fixture role");
+                    let pid = pid.parse().expect("numeric fixture PID");
                     assert!(pid > 1, "invalid fixture PID");
-                    pid
+                    MarkedProcess {
+                        pid,
+                        group_leader: role == "group",
+                    }
                 })
                 .collect(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -187,60 +213,75 @@ impl PidGuard {
         }
     }
 
-    pub fn wait_for_pids(&self, expected: usize) -> Vec<libc::pid_t> {
+    fn wait_for_markers(&self) -> Vec<MarkedProcess> {
         let deadline = Instant::now() + WAIT;
         loop {
-            let pids = self.pids();
-            if pids.len() >= expected {
-                assert_eq!(pids.len(), expected);
-                return pids;
+            let processes = self.markers();
+            if processes.len() >= self.expected.get() || Instant::now() >= deadline {
+                return processes;
             }
-            assert!(
-                Instant::now() < deadline,
-                "expected {expected} fixture PIDs, saw {pids:?}"
-            );
             thread::sleep(Duration::from_millis(5));
         }
     }
 
+    fn assert_marker_count(&self, processes: &[MarkedProcess], expected: usize) {
+        assert_eq!(
+            processes.len(),
+            expected,
+            "expected {expected} fixture PID markers, saw {processes:?}"
+        );
+    }
+
+    pub fn wait_for_pids(&self, expected: usize) -> Vec<libc::pid_t> {
+        let processes = self.wait_for_markers();
+        self.assert_marker_count(&processes, expected);
+        processes.into_iter().map(|process| process.pid).collect()
+    }
+
     pub fn assert_gone(&mut self, expected: usize) {
-        let pids = self.wait_for_pids(expected);
-        assert!(wait_for_exit(&pids), "fixture processes survived: {pids:?}");
-        self.checked = true;
+        let processes = self.wait_for_markers();
+        self.assert_marker_count(&processes, expected);
+        assert!(
+            wait_for_exit(&processes),
+            "fixture processes survived: {processes:?}"
+        );
+        self.checked.set(true);
     }
 }
 
 impl Drop for PidGuard {
     fn drop(&mut self) {
-        if self.checked {
+        if self.checked.get() {
             return;
         }
-        let pids = self.pids();
-        let Some(&leader) = pids.first() else { return };
-        if group_gone(&pids) {
-            return;
-        }
-        // The first PID is the process group leader. Also kill any recorded survivor directly.
-        unsafe {
-            if !gone(-leader) {
-                libc::kill(-leader, libc::SIGKILL);
+        let processes = self.wait_for_markers();
+        let had_survivors = !groups_gone(&processes);
+        if had_survivors {
+            for pid in signal_targets(&processes) {
+                sigkill(pid);
             }
-            for &pid in &pids {
-                if !gone(pid) {
-                    libc::kill(pid, libc::SIGKILL);
-                }
-            }
+            assert!(
+                wait_for_exit(&processes),
+                "fixture processes survived SIGKILL: {processes:?}"
+            );
         }
-        let reaped = wait_for_exit(&pids);
-        if !thread::panicking() {
-            panic!("fixture processes survived before cleanup: {pids:?} (reaped: {reaped})");
-        }
+        self.assert_marker_count(&processes, self.expected.get());
+        assert!(
+            !had_survivors || thread::panicking(),
+            "fixture processes survived before cleanup: {processes:?}"
+        );
     }
 }
 
-fn wait_for_exit(pids: &[libc::pid_t]) -> bool {
+fn sigkill(pid: libc::pid_t) {
+    if !gone(pid) {
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+fn wait_for_exit(processes: &[MarkedProcess]) -> bool {
     let deadline = Instant::now() + WAIT;
-    while !group_gone(pids) {
+    while !groups_gone(processes) {
         if Instant::now() >= deadline {
             return false;
         }
@@ -249,8 +290,76 @@ fn wait_for_exit(pids: &[libc::pid_t]) -> bool {
     true
 }
 
-fn group_gone(pids: &[libc::pid_t]) -> bool {
-    pids.first().is_none_or(|&leader| gone(-leader)) && pids.iter().copied().all(gone)
+fn signal_targets(processes: &[MarkedProcess]) -> impl Iterator<Item = libc::pid_t> {
+    let groups = processes
+        .iter()
+        .filter(|process| process.group_leader)
+        .map(|process| -process.pid);
+    groups.chain(processes.iter().map(|process| process.pid))
+}
+
+fn groups_gone(processes: &[MarkedProcess]) -> bool {
+    signal_targets(processes).all(gone)
+}
+
+#[test]
+#[should_panic(expected = "expected 1 fixture PID markers")]
+fn pid_guard_rejects_a_missing_marker() {
+    let temp = tempfile::tempdir().unwrap();
+    let guard = PidGuard::new(temp.path().join("missing.pid"));
+    guard.expect_process();
+}
+
+#[test]
+fn pid_guard_reports_a_process_still_present_after_sigkill_on_unwind() {
+    const MARKER: &str = "TEMPEST_RUNANY_TEST_UNREAPED_PID_MARKER";
+    const TEARDOWN_FAILED: i32 = 77;
+    if let Some(marker) = std::env::var_os(MARKER) {
+        // Use an exit code so the assertion during unwind cannot abort the parent harness.
+        std::panic::set_hook(Box::new(|failure| {
+            eprintln!("{failure}");
+            std::process::exit(TEARDOWN_FAILED);
+        }));
+        let _ = std::panic::catch_unwind(|| {
+            let guard = PidGuard::new(marker.into());
+            guard.expect_process();
+            std::panic::resume_unwind(Box::new(()));
+        });
+        return;
+    }
+
+    let test_binary = std::env::current_exe().unwrap();
+    let mut fixture = Fixture::new();
+    fixture.install_manager("exec /bin/sleep 60");
+    let mut child = Command::new(fixture.bin.join("pnpm"))
+        .current_dir(&fixture.member)
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    fixture.pids.expect_process();
+    let pid = child.id() as libc::pid_t;
+
+    // Keep the killed child unreaped until after the guard's deadline.
+    let output = Command::new(test_binary)
+        .args([
+            "--exact",
+            "support::pid_guard_reports_a_process_still_present_after_sigkill_on_unwind",
+            "--nocapture",
+        ])
+        .env(MARKER, &fixture.pids.marker)
+        .output();
+    sigkill(-pid);
+    sigkill(pid);
+    child.wait().unwrap();
+    fixture.pids.assert_gone(1);
+
+    let output = output.unwrap();
+    assert_eq!(output.status.code(), Some(TEARDOWN_FAILED));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("fixture processes survived SIGKILL"),
+        "{stderr}"
+    );
 }
 
 fn gone(pid: libc::pid_t) -> bool {

@@ -376,6 +376,7 @@ wait "$child""#
     ));
     let suggestion = fixture.suggestion(SCRIPT);
     let started = fixture.run(&suggestion).unwrap();
+    fixture.pids.expect_process();
     let pids = fixture.pids.wait_for_pids(2);
     assert_ne!(pids[0], pids[1]);
     assert!(started.running.killer().kill());
@@ -394,6 +395,7 @@ fn dropping_a_run_kills_a_shell_command() {
         ..fixture.request(&suggestion)
     };
     let started = execute(&request, &fixture.trust).unwrap();
+    fixture.pids.expect_process();
     let pids = fixture.pids.wait_for_pids(1);
     assert_eq!(unsafe { libc::kill(pids[0], 0) }, 0);
     drop(started.running);
@@ -430,6 +432,7 @@ fn refuses_history_opened_for_another_project_before_spawn() {
     };
     let result = execute(&request, &fixture.trust);
     if let Ok(started) = &result {
+        fixture.pids.expect_process();
         until_exit(&started.running);
         fixture.pids.assert_gone(1);
     }
