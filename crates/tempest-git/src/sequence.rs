@@ -154,3 +154,86 @@ fn todo_lines(text: Option<String>) -> Vec<TodoLine> {
         })
         .collect()
 }
+
+#[derive(Debug)]
+pub enum SequenceOutcome {
+    Completed { head: String },
+    Stopped(Sequence),
+    Failed(GitError),
+}
+
+pub(crate) const SEQUENCE_CONFIG: &[&str] = &[
+    "-c",
+    "core.commentChar=#",
+    "-c",
+    "merge.autoStash=false",
+    "-c",
+    "rebase.autoSquash=false",
+    "-c",
+    "rebase.autoStash=false",
+    "-c",
+    "rebase.updateRefs=false",
+    "-c",
+    "rebase.missingCommitsCheck=error",
+    "-c",
+    "rebase.abbreviateCommands=false",
+    "-c",
+    "rebase.rescheduleFailedExec=true",
+];
+
+impl Repository {
+    pub(crate) fn require_clean(&self, allow_untracked: bool) -> Result<(), GitError> {
+        let dirty = self
+            .status_for(None)?
+            .entries
+            .iter()
+            .any(|entry| !allow_untracked || !matches!(entry, Entry::Untracked { .. }));
+        if dirty {
+            return Err(GitError::Dirty);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn run_sequence(
+        &self,
+        args: &[&str],
+        timeout: Option<std::time::Duration>,
+        extra: &[(&str, &std::ffi::OsStr)],
+    ) -> SequenceOutcome {
+        self.run_sequence_inner(args, timeout, extra)
+            .unwrap_or_else(SequenceOutcome::Failed)
+    }
+
+    fn run_sequence_inner(
+        &self,
+        args: &[&str],
+        timeout: Option<std::time::Duration>,
+        extra: &[(&str, &std::ffi::OsStr)],
+    ) -> Result<SequenceOutcome, GitError> {
+        let args = SEQUENCE_CONFIG
+            .iter()
+            .chain(args)
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        let env = [("GIT_EDITOR", std::ffi::OsStr::new("true"))]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .collect::<Vec<_>>();
+        match self
+            .git
+            .invoke_with_env(&args, &[], Mode::Write, timeout, &env)
+        {
+            Ok(_) => {
+                let head = self
+                    .resolve_commit("HEAD")?
+                    .ok_or_else(|| GitError::Parse("missing HEAD after sequence command".into()))?;
+                Ok(SequenceOutcome::Completed { head })
+            }
+            Err(error @ GitError::Failed { .. }) => match self.sequence()? {
+                Sequence::None => Err(error),
+                sequence => Ok(SequenceOutcome::Stopped(sequence)),
+            },
+            Err(error) => Err(error),
+        }
+    }
+}

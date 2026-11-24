@@ -10,6 +10,7 @@ mod graph;
 mod history;
 mod invoke;
 mod log;
+mod merge;
 mod operation;
 mod repo;
 mod sequence;
@@ -43,12 +44,13 @@ pub use discover::{Discovered, discover};
 pub use graph::{Edge, EdgeKind};
 pub use history::{PathChange, PathHistoryEntry, RangeHistory, RangeHistoryEntry};
 pub use log::{CommitSummary, GraphRow, LogCursor, LogPage, LogQuery, LogRefs};
+pub use merge::MergeMode;
 pub use operation::{
     Availability, OperationContext, OperationId, OperationInfo, OperationInput, OperationOutcome,
     OperationRequest, Selection, available, execute, operations,
 };
 pub use repo::Repository;
-pub use sequence::{Sequence, StopReason, TodoLine};
+pub use sequence::{Sequence, SequenceOutcome, StopReason, TodoLine};
 pub use stash::{ApplyOutcome, PopOutcome, Stash, StashDropError};
 pub use status::{Change, ConflictKind, Entry, Head, Status};
 use tempest_process::ProcessError;
@@ -61,6 +63,7 @@ pub enum GitError {
     UnsafeDirectory,
     OutsideProject,
     TimedOut,
+    Dirty,
     Failed {
         code: Option<i32>,
         stderr: String,
@@ -85,6 +88,7 @@ impl fmt::Display for GitError {
             Self::GitNotFound => f.write_str("Git was not found on PATH"),
             Self::UnsafeDirectory => f.write_str("Git rejected the repository's ownership"),
             Self::OutsideProject => f.write_str("The repository does not contain the project"),
+            Self::Dirty => f.write_str("The index or worktree has changes"),
             Self::TimedOut => f.write_str("Git timed out"),
             Self::Failed { code, stderr } => write!(f, "Git failed ({code:?}): {stderr}"),
             Self::StalePatch => f.write_str("The index changed since the patch was created"),

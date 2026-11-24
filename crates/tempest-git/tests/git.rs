@@ -16,6 +16,8 @@ mod discover;
 mod history;
 #[path = "git/log.rs"]
 mod log;
+#[path = "git/merge.rs"]
+mod merge;
 #[path = "git/open.rs"]
 mod open;
 #[path = "git/operation.rs"]

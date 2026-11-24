@@ -166,3 +166,60 @@ impl Fixture {
 fn quote(path: &Path) -> String {
     format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
 }
+
+pub struct SleepingHook {
+    pid_file: PathBuf,
+}
+
+impl SleepingHook {
+    pub fn install(fixture: &Fixture, name: &str, before_sleep: &str) -> Self {
+        let pid_file = fixture.root.join(".git").join(format!("{name}.pid"));
+        fixture.hook(
+            name,
+            &format!(
+                "{before_sleep}\nprintf '%s\\n' \"$$\" > {}\nexec /bin/sleep 60",
+                quote(&pid_file)
+            ),
+        );
+        Self { pid_file }
+    }
+
+    fn pid(&self) -> Option<libc::pid_t> {
+        fs::read_to_string(&self.pid_file)
+            .ok()?
+            .trim()
+            .parse::<libc::pid_t>()
+            .ok()
+            .filter(|&pid| pid > 1)
+    }
+
+    pub fn assert_gone(&self) {
+        use std::{
+            io, thread,
+            time::{Duration, Instant},
+        };
+
+        let pid = self.pid().expect("hook must record its PID");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            // SAFETY: signal zero checks the fixture's positive PID without sending a signal.
+            if unsafe { libc::kill(pid, 0) } == -1
+                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+            {
+                fs::remove_file(&self.pid_file).unwrap();
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("hook process {pid} survived");
+    }
+}
+
+impl Drop for SleepingHook {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid() {
+            // SAFETY: the PID belongs to the fixture's hook, which execs the sleep process.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
+}
