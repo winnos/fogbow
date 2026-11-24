@@ -53,10 +53,7 @@ module.exports = class TempestReporter {
       const message = errors.length ? errors.join('\n') : null;
       write('file', file, { failed, message });
       if (output === undefined) return;
-      const report = fs.existsSync(output)
-        ? JSON.parse(fs.readFileSync(output, 'utf8'))
-        : { testResults: [] };
-      report.testResults.push({
+      const specResult = {
         name: file,
         status: failed ? 'failed' : 'passed',
         message,
@@ -66,8 +63,8 @@ module.exports = class TempestReporter {
           status,
           failureMessages: messages,
         })),
-      });
-      fs.writeFileSync(output, JSON.stringify(report));
+      };
+      fs.appendFileSync(output, JSON.stringify({ testResults: [specResult] }) + '\n');
     });
   }
 };

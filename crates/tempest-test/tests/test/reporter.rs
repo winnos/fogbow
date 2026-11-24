@@ -8,6 +8,63 @@ use super::run::Fixture;
 const MARKER: &str = "@@tempest:1234@@";
 const START: &str = r#"{"event":"start","file":"/p/test.js","names":["math","test"]}"#;
 
+#[test]
+fn cypress_reporter_appends_each_spec_without_reading_earlier_results() {
+    use std::{env, ffi::OsStr, fs, process::Command};
+
+    let path = env::var_os("PATH").unwrap_or_default();
+    let Some(node) = tempest_process::find_executable(OsStr::new("node"), &path) else {
+        eprintln!("node unavailable; skipping embedded Cypress reporter exercise");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let (filename, source) = reporter_source(RunnerKind::Cypress);
+    let reporter = directory.path().join(filename);
+    let report = directory.path().join("report.json");
+    fs::write(&reporter, source).unwrap();
+    let output = Command::new(node)
+        .args([
+            "-e",
+            r#"
+const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
+const Reporter = require(process.argv[1]);
+const read = fs.readFileSync;
+fs.readFileSync = (file, ...args) => {
+  if (file === process.env.TEMPEST_TEST_REPORT) throw Error('reporter re-read a prior spec');
+  return read(file, ...args);
+};
+for (const file of ['/sample/first.cy.js', '/sample/second.cy.js']) {
+  const runner = new EventEmitter();
+  runner.suite = { file };
+  new Reporter(runner);
+  runner.emit('pass', { titlePath: () => ['works'] });
+  runner.emit('end');
+}
+"#,
+        ])
+        .arg(reporter)
+        .env_remove("TEMPEST_TEST_MARKER")
+        .env("TEMPEST_TEST_REPORT", &report)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let files: Vec<_> = fs::read_to_string(report)
+        .unwrap()
+        .lines()
+        .flat_map(|line| tempest_test::parse_report(line.as_bytes()).unwrap().files)
+        .map(|file| file.path)
+        .collect();
+    assert_eq!(
+        files,
+        ["/sample/first.cy.js", "/sample/second.cy.js"].map(std::path::PathBuf::from)
+    );
+}
+
 fn record(json: &str) -> Vec<u8> {
     format!("{MARKER}{json}\n").into_bytes()
 }

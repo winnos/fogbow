@@ -368,7 +368,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                     }
                     (signal.is_none() && (code == Some(0) || !files.is_empty())).then_some(files)
                 } else {
-                    let files = read_report(&job.output, &job.invocation);
+                    let files = read_report(&job.output, &job.invocation, runner.kind);
                     if let Some(TestEvent::FileFinished {
                         file,
                         failed,
@@ -854,10 +854,25 @@ fn normalize_event(event: &mut TestEvent, invocation: &Invocation) -> bool {
     }
 }
 
-fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>> {
+fn read_report(
+    output: &Path,
+    invocation: &Invocation,
+    kind: RunnerKind,
+) -> Option<Vec<FileReport>> {
     let bytes = read_bounded(output, MAX_REPORT_BYTES)?;
-    let mut report = parse_report(&bytes).ok()?;
-    report.files.retain_mut(|file| {
+    let mut files = if kind == RunnerKind::Cypress {
+        let mut files = Vec::new();
+        for line in bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            files.extend(parse_report(line).ok()?.files);
+        }
+        files
+    } else {
+        parse_report(&bytes).ok()?.files
+    };
+    files.retain_mut(|file| {
         canonicalize(&mut file.path);
         if !invocation.includes_file(&file.path) {
             return false;
@@ -876,7 +891,7 @@ fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>
         }
         !file.tests.is_empty()
     });
-    Some(report.files)
+    Some(files)
 }
 
 fn read_bounded(output: &Path, limit: u64) -> Option<Vec<u8>> {
@@ -950,6 +965,7 @@ mod tests {
                     file: Some(file.clone()),
                     names: vec![vec![title.into()]],
                 },
+                RunnerKind::Playwright,
             )
             .unwrap();
             assert_eq!(files[0].tests.len(), 1);

@@ -11,6 +11,7 @@ use crate::discover::string_name;
 
 const CONFIG_EXTENSIONS: &[&str] = &["ts", "js", "mjs", "cjs", "mts", "cts"];
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+const MAX_WALK_ENTRIES: usize = 10_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -86,11 +87,16 @@ impl Config {
             return found;
         }
         let mut directories = vec![package.to_path_buf()];
-        while let Some(directory) = directories.pop() {
+        let mut remaining = MAX_WALK_ENTRIES;
+        while remaining > 0
+            && let Some(directory) = directories.pop()
+        {
             let Ok(entries) = fs::read_dir(directory) else {
                 continue;
             };
-            for entry in entries.flatten() {
+            for entry in entries.take(remaining) {
+                remaining -= 1;
+                let Ok(entry) = entry else { continue };
                 if entry.file_name() == "node_modules" {
                     continue;
                 }
@@ -99,7 +105,9 @@ impl Config {
                 };
                 let path = entry.path();
                 if kind.is_dir() {
-                    directories.push(path);
+                    if !entry.file_name().as_encoded_bytes().starts_with(b".") {
+                        directories.push(path);
+                    }
                 } else if kind.is_file()
                     && let Ok(relative) = path.strip_prefix(package)
                 {
@@ -114,10 +122,11 @@ impl Config {
                 }
             }
         }
+        // An incomplete walk cannot establish that a mode has no specs.
         self.modes
             .iter()
             .map(|entry| entry.mode)
-            .filter(|mode| found.contains(mode))
+            .filter(|mode| remaining == 0 || found.contains(mode))
             .collect()
     }
 

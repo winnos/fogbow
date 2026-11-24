@@ -120,6 +120,36 @@ fn cypress_all_keeps_computed_patterns_without_default_named_specs() {
 }
 
 #[test]
+fn cypress_all_ignores_specs_inside_hidden_directories() {
+    let fixture = Fixture::cypress();
+    config(
+        &fixture,
+        "js",
+        "module.exports = { e2e: {}, component: { specPattern: '**/*.spec.js' } };",
+    );
+    spec(&fixture, E2E);
+    spec(&fixture, ".git/private/ignored.spec.js");
+    spec(&fixture, "nested/.cache/ignored.spec.js");
+    check(&fixture, Scope::All, &[("--e2e", None)]);
+}
+
+#[test]
+fn cypress_all_keeps_literal_modes_when_the_entry_budget_runs_out() {
+    let fixture = Fixture::cypress();
+    config(
+        &fixture,
+        "js",
+        "module.exports = { component: { specPattern: '**/*.spec.js' } };",
+    );
+    let sources = fixture.package.join("sources");
+    fs::create_dir(&sources).unwrap();
+    for index in 0..10_001 {
+        fs::File::create(sources.join(format!("file-{index}"))).unwrap();
+    }
+    check(&fixture, Scope::All, &[("--component", None)]);
+}
+
+#[test]
 fn cypress_uses_component_only_from_the_first_config() {
     let fixture = Fixture::cypress();
     config(&fixture, "js", DUAL_CONFIG);

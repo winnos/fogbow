@@ -105,7 +105,9 @@ unreadable, oversized or does not expose either mode, Tempest runs e2e mode.
 A selected spec uses the matching mode, with e2e taking precedence when both
 match. An unmatched selection uses the sole declared mode when available,
 and e2e otherwise. An all-tests run starts with e2e when planned. Tempest
-skips a mode whose literal pattern matches no files outside `node_modules`.
+skips a mode whose literal pattern matches no files outside `node_modules`
+and hidden directories. If the scan reaches its 10,000-entry budget,
+Cypress resolves the spec list for all declared modes.
 For absent or computed patterns, Cypress resolves the spec list. If every
 declared mode is skipped, Tempest returns `NoCypressSpecs`.
 [Command construction](../crates/tempest-test/src/command.rs)
@@ -145,8 +147,8 @@ errors are attributed to the user config file. Tempest builds its report
 from the attributed results and emits one `FileFinished` per file at exit.
 
 Cypress starts a separate Mocha run for each spec. The embedded reporter
-resolves the root suite's spec path and appends its results to the invocation's
-JSON report while streaming test and file events.
+resolves the root suite's spec path and appends one JSON line per spec to the
+invocation's report while streaming test and file events.
 
 ## Result tree
 
