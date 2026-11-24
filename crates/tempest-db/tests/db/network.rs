@@ -341,6 +341,7 @@ fn postgres_safe_mode_close_opens_no_cancel_socket() {
                     );
                     if let Some(mut cancel) = cancel {
                         assert_eq!(request_code(&mut cancel), CANCEL_REQUEST);
+                        drop(cancel);
                         send(
                             &mut stream,
                             b'E',
@@ -492,4 +493,141 @@ fn begin_result(stream: &mut TcpStream) {
     assert_eq!(frame(stream).0, b'Q');
     send(stream, b'T', &description);
     send(stream, b'D', &[0, 1, 0, 0, 0, 1, b'1']);
+}
+
+#[test]
+fn postgres_late_cancel_is_absorbed_before_the_next_statement() {
+    for user_cancel in [false, true] {
+        with_thread_check(|| {
+            let listener = listen();
+            let project = Project::postgres(listener.local_addr().unwrap().port(), Tls::Disable);
+            project.trust();
+            let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+            with_server(
+                || {
+                    let mut stream = accept(&listener, WAIT).expect("console startup");
+                    startup(&mut stream);
+                    begin_result(&mut stream);
+                    send(&mut stream, b'C', b"SELECT 1\0");
+                    send(&mut stream, b'Z', b"I");
+                    let mut cancel = accept(&listener, WAIT).expect("read-only result cancel");
+                    assert_eq!(request_code(&mut cancel), CANCEL_REQUEST);
+                    stream
+                        .set_read_timeout(Some(Duration::from_millis(100)))
+                        .unwrap();
+                    assert!(
+                        matches!(stream.peek(&mut [0]), Err(error) if matches!(
+                            error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        )),
+                        "a barrier must wait until the cancel socket closes"
+                    );
+                    stream.set_read_timeout(Some(WAIT)).unwrap();
+                    drop(cancel);
+                    let (tag, body) = frame(&mut stream);
+                    if tag == b'S' {
+                        // The old sync does not consume the late cancel. It hits the next parse.
+                        send(&mut stream, b'Z', b"I");
+                        assert_eq!(frame(&mut stream).0, b'P');
+                        assert_eq!(frame(&mut stream).0, b'D');
+                        assert_eq!(frame(&mut stream).0, b'S');
+                        send_query_cancelled(&mut stream);
+                    } else {
+                        assert_eq!((tag, body.as_slice()), (b'Q', b"SELECT 1\0".as_slice()));
+                        send_query_cancelled(&mut stream);
+                        assert_eq!(frame(&mut stream), (b'Q', b"SELECT 1\0".to_vec()));
+                        send(&mut stream, b'C', b"SELECT 1\0");
+                        send(&mut stream, b'Z', b"I");
+                        begin_result(&mut stream);
+                        send(&mut stream, b'C', b"SELECT 1\0");
+                        send(&mut stream, b'Z', b"I");
+                    }
+                    expect_eof(&mut stream);
+                    no_pending_connection(&listener);
+                },
+                || {
+                    let session = service.open(project.root.path(), SOURCE_ID).unwrap();
+                    let mut run = session.console().start("SELECT 1;");
+                    let result = expect_rows(run.next_statement().unwrap().unwrap().status);
+                    if user_cancel {
+                        run.canceller().cancel();
+                        let page = result
+                            .next_page(10)
+                            .expect("the completed SELECT must keep its result");
+                        assert_eq!(page.rows, [vec![tempest_db::Value::Int(1)]]);
+                        assert!(page.exhausted);
+                    } else {
+                        result.close().unwrap();
+                    }
+                    let status = session
+                        .console()
+                        .start("SELECT 2;")
+                        .next_statement()
+                        .unwrap()
+                        .unwrap()
+                        .status;
+                    assert!(
+                        matches!(status, tempest_db::StatementStatus::Rows(_)),
+                        "next statement was {status:?}"
+                    );
+                    let result = expect_rows(status);
+                    assert!(result.next_page(10).unwrap().exhausted);
+                    session.close().unwrap();
+                },
+            );
+        });
+    }
+}
+
+fn send_query_cancelled(stream: &mut TcpStream) {
+    send(
+        stream,
+        b'E',
+        b"SERROR\0VERROR\0C57014\0Mquery cancelled\0\0",
+    );
+    send(stream, b'Z', b"I");
+}
+
+#[test]
+fn postgres_closing_returning_rows_drains_the_write() {
+    for (write, close) in [
+        ("INSERT INTO t VALUES (1) RETURNING 1", true),
+        (
+            "WITH added AS (INSERT INTO t VALUES (1) RETURNING 1) SELECT * FROM added",
+            false,
+        ),
+    ] {
+        with_thread_check(|| {
+            let listener = listen();
+            let project = Project::postgres(listener.local_addr().unwrap().port(), Tls::Disable);
+            project.trust();
+            let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+            with_server(
+                || {
+                    let mut stream = accept(&listener, WAIT).expect("console startup");
+                    startup(&mut stream);
+                    begin_result(&mut stream);
+                    send(&mut stream, b'C', b"INSERT 0 1\0");
+                    send(&mut stream, b'Z', b"I");
+                    // Observe the following statement before checking the side socket.
+                    begin_result(&mut stream);
+                    send(&mut stream, b'C', b"SELECT 1\0");
+                    send(&mut stream, b'Z', b"I");
+                    expect_eof(&mut stream);
+                    no_pending_connection(&listener);
+                },
+                || {
+                    let session = service.open(project.root.path(), SOURCE_ID).unwrap();
+                    let script = format!("{write}; SELECT 2;");
+                    let mut run = session.console().start(&script);
+                    let result = expect_rows(run.next_statement().unwrap().unwrap().status);
+                    if close {
+                        result.close().unwrap();
+                    }
+                    let result = expect_rows(run.next_statement().unwrap().unwrap().status);
+                    assert!(result.next_page(10).unwrap().exhausted);
+                    session.close().unwrap();
+                },
+            );
+        });
+    }
 }
