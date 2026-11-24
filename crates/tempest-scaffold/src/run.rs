@@ -15,7 +15,7 @@ use tempest_process::{
 };
 use tempest_project::TrustStore;
 
-use crate::{Language, Template, catalogue, catalogue::generator};
+use crate::{Language, Summary, Template, TemplateInfo, catalogue, catalogue::generator};
 
 pub struct ScaffoldRequest<'a> {
     pub template: Template,
@@ -36,6 +36,7 @@ pub enum ScaffoldError {
     InvalidName,
     UnsupportedLanguage,
     ParentUntrusted,
+    Untrusted,
     NpmNotFound,
     Failed {
         phase: Phase,
@@ -62,6 +63,7 @@ impl fmt::Display for ScaffoldError {
             }
             Self::UnsupportedLanguage => f.write_str("The template does not support this language"),
             Self::ParentUntrusted => f.write_str("The enclosing npm project is not trusted"),
+            Self::Untrusted => f.write_str("The target is no longer trusted"),
             Self::NpmNotFound => f.write_str("npm was not found on an absolute PATH entry"),
             Self::Failed {
                 phase,
@@ -100,13 +102,7 @@ impl From<io::Error> for ScaffoldError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Phase {
     Generate,
-}
-
-#[derive(Debug)]
-pub struct Summary {
-    pub project_dir: PathBuf,
-    pub template: Template,
-    pub files: Vec<PathBuf>,
+    Install,
 }
 
 #[derive(Debug)]
@@ -143,7 +139,7 @@ pub struct ScaffoldKiller {
 }
 
 enum State {
-    Running(Killer),
+    Running(Option<Killer>),
     Cancelled,
     Finished,
 }
@@ -155,17 +151,50 @@ impl ScaffoldKiller {
         let State::Running(killer) = &*state else {
             return false;
         };
-        killer.kill();
+        if let Some(killer) = killer {
+            killer.kill();
+        }
         *state = State::Cancelled;
         true
     }
 
-    fn finish(&self, phase: Phase, result: Result<(), ScaffoldError>) -> Result<(), ScaffoldError> {
-        let previous = std::mem::replace(&mut *self.state.lock().unwrap(), State::Finished);
-        if matches!(previous, State::Cancelled) {
+    fn finish_phase(
+        &self,
+        phase: Phase,
+        result: Result<(), ScaffoldError>,
+        has_next_phase: bool,
+    ) -> Result<(), ScaffoldError> {
+        let mut state = self.state.lock().unwrap();
+        let result = match *state {
+            State::Cancelled => Err(ScaffoldError::Cancelled { phase }),
+            _ => result,
+        };
+        *state = if has_next_phase && result.is_ok() {
+            State::Running(None)
+        } else {
+            State::Finished
+        };
+        result
+    }
+
+    fn start_install(
+        &self,
+        spec: &Spec,
+        trust_dir: &Path,
+        sender: &Sender<ScaffoldEvent>,
+    ) -> Result<Running, ScaffoldError> {
+        // Publish the new killer under the same lock as the cancellation check.
+        let mut state = self.state.lock().unwrap();
+        let phase = Phase::Install;
+        if matches!(*state, State::Cancelled) || sender.send(ScaffoldEvent::Phase(phase)).is_err() {
             return Err(ScaffoldError::Cancelled { phase });
         }
-        result
+        if !TrustStore::load(trust_dir).is_trusted(&spec.cwd) {
+            return Err(ScaffoldError::Untrusted);
+        }
+        let running = spawn(spec).map_err(ScaffoldError::Process)?;
+        *state = State::Running(Some(running.killer()));
+        Ok(running)
     }
 }
 
@@ -261,26 +290,58 @@ pub fn start(request: &ScaffoldRequest<'_>, trust: &TrustStore) -> Result<Scaffo
     let running = spawn(&spec).map_err(ScaffoldError::Process)?;
     let (sender, events) = mpsc::channel();
     let killer = ScaffoldKiller {
-        state: Arc::new(Mutex::new(State::Running(running.killer()))),
+        state: Arc::new(Mutex::new(State::Running(Some(running.killer())))),
     };
     let worker_killer = killer.clone();
-    let template = request.template;
+    let trust_dir = trust.directory().to_owned();
     thread::Builder::new().spawn(move || {
-        let phase = Phase::Generate;
-        let _ = sender.send(ScaffoldEvent::Phase(phase));
-        let result = worker_killer
-            .finish(phase, forward(running, phase, &sender))
-            .and_then(|()| {
-                let files = project_files(&target)?;
-                Ok(Summary {
-                    project_dir: target,
-                    template,
-                    files,
-                })
-            });
+        let result = complete(
+            running,
+            spec,
+            target,
+            info,
+            &trust_dir,
+            &worker_killer,
+            &sender,
+        );
         let _ = sender.send(ScaffoldEvent::Finished(result));
     })?;
     Ok(Scaffold { events, killer })
+}
+
+fn complete(
+    generator: Running,
+    mut spec: Spec,
+    target: PathBuf,
+    info: &TemplateInfo,
+    trust_dir: &Path,
+    killer: &ScaffoldKiller,
+    sender: &Sender<ScaffoldEvent>,
+) -> Result<Summary, ScaffoldError> {
+    let _ = sender.send(ScaffoldEvent::Phase(Phase::Generate));
+    let generated = forward(generator, Phase::Generate, sender);
+    killer.finish_phase(Phase::Generate, generated, info.installs)?;
+
+    let trusted = (|| {
+        if fs::symlink_metadata(&target)?.is_symlink() {
+            return Err(ScaffoldError::TargetIsSymlink);
+        }
+        TrustStore::load(trust_dir).trust(&target)?;
+        Ok(())
+    })();
+    if info.installs {
+        spec.cwd = target.clone();
+        spec.args = ["install", "--no-audit", "--no-fund"]
+            .map(Into::into)
+            .into();
+        let installed = trusted
+            .and_then(|()| killer.start_install(&spec, trust_dir, sender))
+            .and_then(|running| forward(running, Phase::Install, sender));
+        killer.finish_phase(Phase::Install, installed, false)?;
+    } else {
+        trusted?;
+    }
+    Summary::read(target, info)
 }
 
 fn valid_name(name: &str, template: Template) -> bool {
@@ -345,33 +406,4 @@ fn forward(
         code: None,
         signal: None,
     })
-}
-
-fn project_files(target: &Path) -> Result<Vec<PathBuf>, ScaffoldError> {
-    const ENTRY_LIMIT: usize = 10_000;
-    if fs::symlink_metadata(target)?.is_symlink() {
-        return Err(ScaffoldError::TargetIsSymlink);
-    }
-    let mut dirs = vec![PathBuf::new()];
-    let mut files = Vec::new();
-    let mut remaining = ENTRY_LIMIT;
-    while remaining > 0 {
-        let Some(dir) = dirs.pop() else { break };
-        for entry in fs::read_dir(target.join(&dir))?.take(remaining) {
-            remaining -= 1;
-            let entry = entry?;
-            let name = entry.file_name();
-            if name == "node_modules" || name == ".git" {
-                continue;
-            }
-            let relative = dir.join(name);
-            if entry.file_type()?.is_dir() {
-                dirs.push(relative);
-            } else {
-                files.push(relative);
-            }
-        }
-    }
-    files.sort_unstable();
-    Ok(files)
 }

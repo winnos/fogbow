@@ -33,10 +33,34 @@ A cache miss surfaces as npm's error output and a `Failed` event for
 the active phase. With `true`, the core removes any inherited
 `npm_config_offline` so npm can use the network.
 
-Events begin with `Phase(Generate)`, followed by stdout and stderr chunks
-as `Output`, then `Finished`. Calling `ScaffoldKiller::kill()` or dropping
-the handle cancels the process group. Failed or cancelled runs leave
-generated files in place. On success, the summary carries the project
-directory, template, and sorted project-relative paths. The walk skips
-`.git` and `node_modules`, treats symlinks as leaves, and visits at most
-10,000 entries.
+Events begin with `Phase(Generate)`, and both phases stream stdout and
+stderr as `Output`. Once generation succeeds, the core saves the user's
+trust approval. A failed trust write ends the run before install. For
+React, Vite, Vue, Angular, and SvelteKit, the core then emits
+`Phase(Install)`, reloads the trust store, and runs
+`npm install --no-audit --no-fund` in the target if it is still trusted.
+Playwright installs its npm dependencies during generation.
+
+`Finished` delivers the result of the flow. Calling
+`ScaffoldKiller::kill()` or dropping the handle cancels the active process
+group and prevents a pending install. Failed or cancelled runs leave the
+files generated so far in place. Trust is saved only after successful
+generation and stays in place if a later install fails or is cancelled.
+
+The summary carries the project directory, template, detected package
+manager, and sorted project-relative paths. The walk skips `.git` and
+`node_modules`, treats symlinks as leaves, and visits at most 10,000 entries.
+The dev run descriptor points to the root package's declared `dev` script,
+or `start` for Angular. The descriptor is absent if the script is missing
+or the template is Playwright. SvelteKit includes a Node debug launch
+descriptor when `node_modules/vite/bin/vite.js` exists, with argument
+`dev` and the project directory as the working directory. Playwright's
+next step is `npx playwright install` to download browsers when desired.
+The descriptors are returned as data.
+
+The default tests use a fake npm and run offline. The opt-in test exercises
+all six generators with `cargo test -p tempest-scaffold -- --ignored`.
+It downloads packages into its own temporary npm cache, checks for at
+least 12 GiB free before each template, and deletes its temporary targets
+and cache. The dependencies and cache can use 1–2 GiB, and npm needs
+network access.

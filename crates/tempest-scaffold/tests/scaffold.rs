@@ -19,11 +19,24 @@ use tempest_scaffold::{
 mod catalogue;
 #[path = "scaffold/generate.rs"]
 mod generate;
+#[path = "scaffold/install.rs"]
+mod install;
+#[path = "scaffold/real.rs"]
+mod real;
 
 const TIMEOUT: Duration = Duration::from_secs(8);
 
 const FAKE_NPM: &str = r#"
 set -eu
+if [ "$1" = install ]; then
+    printf '%s\n' "$$" > ../install.pid
+    printf 'cwd=%s\nPATH=%s\noffline=%s\nanalytics=%s\n' "$PWD" "$PATH" "${npm_config_offline-unset}" "${NG_CLI_ANALYTICS-unset}" >> ../npm.log
+    printf 'arg=%s\n' "$@" >> ../npm.log
+    printf '{}' > package-lock.json
+    printf 'install stdout\n'
+    ${install_behavior}
+    exit 0
+fi
 printf '%s\n' "$$" > npm.pid
 printf 'cwd=%s\nPATH=%s\noffline=%s\nanalytics=%s\n' "$PWD" "$PATH" "${npm_config_offline-unset}" "${NG_CLI_ANALYTICS-unset}" > npm.log
 printf 'arg=%s\n' "$@" >> npm.log
@@ -31,7 +44,7 @@ shift 4
 case "$1" in ng|sv) shift ;; esac
 target="$2"
 /bin/mkdir -p "$target/src" "$target/node_modules" "$target/.git"
-printf '{}' > "$target/package.json"
+printf '{"scripts":{"dev":"vite","start":"ng serve"}}' > "$target/package.json"
 printf 'entry' > "$target/src/entry.js"
 printf 'readme' > "$target/README.md"
 printf 'dependency' > "$target/node_modules/dependency.js"
@@ -52,6 +65,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(behavior: &str) -> Self {
+        Self::with_behaviors(behavior, "")
+    }
+
+    fn with_behaviors(generate: &str, install: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let parent = root.join("projects");
@@ -59,7 +76,12 @@ impl Fixture {
         let bin = root.join("bin");
         fs::create_dir(&parent).unwrap();
         fs::create_dir(&bin).unwrap();
-        shim_npm(&bin, &FAKE_NPM.replace("${behavior}", behavior));
+        shim_npm(
+            &bin,
+            &FAKE_NPM
+                .replace("${behavior}", generate)
+                .replace("${install_behavior}", install),
+        );
         let trust = TrustStore::load(root.join("trust"));
         Self {
             _temp: temp,
@@ -92,6 +114,10 @@ impl Fixture {
     fn finish(&self, scaffold: &Scaffold) -> (Vec<ScaffoldEvent>, Result<Summary, ScaffoldError>) {
         let result = drain(scaffold, Instant::now() + TIMEOUT);
         assert_exited(&self.parent.join("npm.pid"));
+        let install_pid = self.parent.join("install.pid");
+        if install_pid.exists() {
+            assert_exited(&install_pid);
+        }
         result
     }
 
@@ -102,8 +128,13 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        for file in ["sleep.pid", "npm.pid"] {
-            if let Some(pid) = read_pid(&self.parent.join(file)) {
+        for file in [
+            self.parent.join("sleep.pid"),
+            self.parent.join("npm.pid"),
+            self.target.join("sleep.pid"),
+            self.parent.join("install.pid"),
+        ] {
+            if let Some(pid) = read_pid(&file) {
                 unsafe { libc::kill(pid, libc::SIGKILL) };
             }
         }

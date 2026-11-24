@@ -83,7 +83,10 @@ fn generates_all_template_and_language_pairs_with_exact_arguments() {
         ));
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        for event in &events[1..] {
+        for event in events[1..]
+            .iter()
+            .take_while(|event| !matches!(event, ScaffoldEvent::Phase(Phase::Install)))
+        {
             match event {
                 ScaffoldEvent::Output {
                     stderr: false,
@@ -117,9 +120,7 @@ fn generates_all_template_and_language_pairs_with_exact_arguments() {
         assert_eq!(lines.next().unwrap(), "offline=true");
         assert_eq!(lines.next().unwrap(), format!("analytics={analytics}"));
         let pin = format!("--package={package}");
-        let argv: Vec<_> = lines
-            .map(|line| line.strip_prefix("arg=").unwrap())
-            .collect();
+        let argv: Vec<_> = lines.map_while(|line| line.strip_prefix("arg=")).collect();
         assert_eq!(
             argv,
             ["exec", "--yes", &pin, "--"]
@@ -127,9 +128,16 @@ fn generates_all_template_and_language_pairs_with_exact_arguments() {
                 .chain(args.split(' '))
                 .collect::<Vec<_>>()
         );
+        let mut files = vec!["README.md", "link", "package.json", "src/entry.js"];
+        if template != Playwright {
+            files.insert(2, "package-lock.json");
+        }
         assert_eq!(
             summary.files,
-            ["README.md", "link", "package.json", "src/entry.js"].map(std::path::PathBuf::from)
+            files
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect::<Vec<_>>()
         );
         assert!(!running.killer().kill());
     }
@@ -161,7 +169,13 @@ fn network_enabled_removes_inherited_offline_setting() {
     request.network = true;
     let running = start(&request, &fixture.trust).unwrap();
     fixture.finish(&running).1.unwrap();
-    assert!(fixture.log().lines().any(|line| line == "offline=unset"));
+    let log = fixture.log();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.starts_with("offline="))
+            .collect::<Vec<_>>(),
+        ["offline=unset", "offline=unset"]
+    );
 }
 
 #[test]
@@ -325,15 +339,12 @@ fn reports_generator_failure_and_keeps_files() {
 
 #[test]
 fn bounds_the_summary_walk() {
-    let fixture = Fixture::new(
-        r#"
-i=0
-while [ "$i" -lt 10005 ]; do
-    : > "$target/src/file-$i"
-    i=$((i+1))
-done
-"#,
-    );
+    let fixture = Fixture::new(r#"/bin/mv large "$target/src/large""#);
+    let large = fixture.parent.join("large");
+    fs::create_dir(&large).unwrap();
+    for index in 0..10_005 {
+        fs::File::create(large.join(format!("file-{index}"))).unwrap();
+    }
     let running = fixture.start();
     let files = fixture.finish(&running).1.unwrap().files;
     assert!(
@@ -344,7 +355,7 @@ done
     assert!(files.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
-const SLEEPING_CHILD: &str = r#"
+pub(super) const SLEEPING_CHILD: &str = r#"
 /bin/sleep 30 &
 child=$!
 trap 'wait "$child"; exit 143' TERM

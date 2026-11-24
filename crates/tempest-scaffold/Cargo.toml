@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 tempest-process = { path = "../tempest-process" }
 tempest-project = { path = "../tempest-project" }
+tempest-run = { path = "../tempest-run" }
 
 [dev-dependencies]
 libc.workspace = true
