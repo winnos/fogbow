@@ -19,6 +19,7 @@ trust requirement. [Public exports](../crates/tempest-emmet/src/lib.rs)
 | `$`, `$$`, `$$$` | Number repetitions from 1. The number of dollar signs sets the minimum digit width. |
 | `$@N`, `$@-`, `$@-N` | Start at `N`, count down to 1, or count down to `N`, respectively. |
 
+Explicit tag names start with a letter, including when they use numbering.
 Omitted tags default to `div`. Under `ul` or `ol` they become `li`, under
 `table`, `thead`, `tbody` or `tfoot` they become `tr`, and under `tr` they
 become `td`. `select` and `optgroup` use `option`. The inline parents `span`,

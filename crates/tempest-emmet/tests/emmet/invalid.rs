@@ -71,7 +71,6 @@ fn malformed_css_abbreviations_are_errors() {
 }
 
 #[test]
-#[ignore = "PRODUCT BUG: element names that are not valid HTML tag names expand to invalid markup"]
 fn element_name_starting_with_a_digit_or_hyphen_is_an_error() {
     for abbreviation in ["1", "9div", "-x", "$", "$$*2"] {
         for syntax in [Syntax::Html, Syntax::Jsx] {
@@ -82,5 +81,11 @@ fn element_name_starting_with_a_digit_or_hyphen_is_an_error() {
                 result.map(|expansion| expansion.snippet().to_owned())
             );
         }
+    }
+    for syntax in [Syntax::Html, Syntax::Jsx] {
+        assert_eq!(
+            expand_as("h$*2", syntax).unwrap().text(),
+            "<h1></h1>\n<h2></h2>"
+        );
     }
 }

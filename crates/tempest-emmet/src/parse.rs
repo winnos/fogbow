@@ -165,6 +165,12 @@ impl<'a> Parser<'a> {
     fn element(&mut self, parent: usize) -> Result<usize, EmmetError> {
         let offset = self.offset;
         let name = self.word();
+        // Numbering contributes digits, so an explicit name must start with a literal letter.
+        if let Some(first) = name.chars().next()
+            && !first.is_alphabetic()
+        {
+            return Err(unexpected(first, offset));
+        }
         let mut element = Element {
             name,
             ..Element::default()
