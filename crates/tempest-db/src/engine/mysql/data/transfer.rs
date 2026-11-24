@@ -40,11 +40,7 @@ impl Mysql {
             TransferError::Connection,
             move |conn| Box::pin(read_export(conn, table, send)),
         )?;
-        let written = write_export(rows, format, output, &guard);
-        let database = receive(outcome, TransferError::Connection);
-        guard.check().map_err(TransferError::Connection)?;
-        written?;
-        database
+        write_export(rows, format, output, &guard, outcome)
     }
 
     pub(crate) fn import_table(
@@ -119,17 +115,34 @@ fn write_export(
     format: TransferFormat,
     output: impl Write,
     guard: &Operation,
+    outcome: std::sync::mpsc::Receiver<Result<(), TransferError>>,
 ) -> Result<(), TransferError> {
-    let Some(ExportPart::Columns(columns)) = wait_for_channel(rows.recv()) else {
-        return Ok(());
+    let columns = match wait_for_channel(rows.recv()) {
+        Some(ExportPart::Columns(columns)) => Some(columns),
+        _ => None,
     };
-    let mut writer = RowWriter::new(format, output, &columns)?;
-    while let Some(ExportPart::Row(row)) = wait_for_channel(rows.recv()) {
-        guard.check().map_err(TransferError::Connection)?;
-        writer.write_row(&row)?;
-    }
+    let written = (|| -> Result<_, TransferError> {
+        let Some(columns) = &columns else {
+            // Opening the connection or preparing the query may have failed.
+            return Ok(None);
+        };
+        let mut writer = RowWriter::new(format, output, columns)?;
+        while let Some(ExportPart::Row(row)) = wait_for_channel(rows.recv()) {
+            guard.check().map_err(TransferError::Connection)?;
+            writer.write_row(&row)?;
+        }
+        Ok(Some(writer))
+    })();
+    // A writer error must release the producer before waiting for its outcome.
+    drop(rows);
+    let database = receive(outcome, TransferError::Connection);
     guard.check().map_err(TransferError::Connection)?;
-    writer.finish()
+    let writer = written?;
+    database?;
+    if let Some(writer) = writer {
+        writer.finish()?;
+    }
+    Ok(())
 }
 
 enum ImportPart {
@@ -373,4 +386,30 @@ mod tests {
             Err(TransferError::InvalidBinary { row: 3, .. })
         ));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn mysql_export_leaves_json_incomplete_if_the_producer_ends_early() {
+    let (sender, rows) = mpsc::channel(2);
+    sender
+        .try_send(ExportPart::Columns(vec!["item".into()]))
+        .ok()
+        .unwrap();
+    sender
+        .try_send(ExportPart::Row(vec![Value::Int(1)]))
+        .ok()
+        .unwrap();
+    // A database error drops the sender after the partial result.
+    drop(sender);
+    let mut output = Vec::new();
+    let guard = crate::SafeMode::default().operation();
+    let (done, outcome) = std::sync::mpsc::channel();
+    let error = crate::QueryError::Mysql(Some(1317));
+    done.send(Err(TransferError::Query(error))).unwrap();
+    assert!(matches!(
+        write_export(rows, TransferFormat::Json, &mut output, &guard, outcome),
+        Err(TransferError::Query(actual)) if actual == error
+    ));
+    assert!(output.ends_with(b"1}"), "expected an incomplete JSON array");
 }
