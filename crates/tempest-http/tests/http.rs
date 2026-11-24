@@ -1,3 +1,5 @@
+#[path = "http/parse.rs"]
+mod parse;
 #[path = "http/protocol.rs"]
 mod protocol;
 #[path = "http/smoke.rs"]
