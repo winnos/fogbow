@@ -6,5 +6,7 @@ mod convention;
 mod css;
 #[path = "cssmodules/member.rs"]
 mod member;
+#[path = "cssmodules/nesting.rs"]
+mod nesting;
 #[path = "cssmodules/scope.rs"]
 mod scope;

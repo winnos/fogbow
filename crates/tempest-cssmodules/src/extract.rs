@@ -1,9 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 
 use crate::{Class, ClassMode, ComposesFrom, Composition, Dialect, Location};
 
-pub(crate) fn classes(text: &str, _dialect: Dialect) -> Vec<Class> {
+pub(crate) fn classes(text: &str, dialect: Dialect) -> Vec<Class> {
     let lines: Vec<_> = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(index, _)| index + 1))
         .collect();
@@ -18,26 +19,31 @@ pub(crate) fn classes(text: &str, _dialect: Dialect) -> Vec<Class> {
             Kind::Punct('(') => parentheses += 1,
             Kind::Punct(')') => parentheses = parentheses.saturating_sub(1),
             Kind::Punct('{') if parentheses == 0 => {
+                let parent = blocks.last().and_then(Block::rule);
                 let block = if matches!(blocks.last(), Some(Block::Skipped)) {
                     Block::Skipped
                 } else if let Some(name) = at_rule(&prelude) {
                     match name {
-                        "media" | "supports" | "container" | "layer" | "document" => Block::Group,
+                        "media" | "supports" | "container" | "layer" | "document" => {
+                            Block::Group(parent.cloned())
+                        }
                         _ => Block::Skipped,
                     }
                 } else {
                     let mut rule_classes = HashSet::new();
-                    for (name, mode, range) in selector_classes(&prelude) {
+                    let (occurrences, tails) =
+                        selector_classes(&prelude, parent.map(|rule| &rule.tails), dialect);
+                    for (name, mode, range) in occurrences {
                         let line = lines.partition_point(|&start| start <= range.start) - 1;
                         let location = Location {
                             column: range.start - lines[line],
                             range,
                             line,
                         };
-                        let index = *by_name.entry((name.to_owned(), mode)).or_insert_with(|| {
+                        let index = *by_name.entry((name.to_string(), mode)).or_insert_with(|| {
                             let index = classes.len();
                             classes.push(Class {
-                                name: name.to_owned(),
+                                name: name.to_string(),
                                 mode,
                                 locations: Vec::new(),
                                 compositions: Vec::new(),
@@ -47,7 +53,10 @@ pub(crate) fn classes(text: &str, _dialect: Dialect) -> Vec<Class> {
                         classes[index].locations.push(location);
                         rule_classes.insert(index);
                     }
-                    Block::Rule(rule_classes)
+                    Block::Rule(Rc::new(Rule {
+                        tails,
+                        classes: rule_classes,
+                    }))
                 };
                 blocks.push(block);
                 prelude.clear();
@@ -71,12 +80,27 @@ pub(crate) fn classes(text: &str, _dialect: Dialect) -> Vec<Class> {
 
 enum Block {
     Skipped,
-    Group,
-    Rule(HashSet<usize>),
+    Group(Option<Rc<Rule>>),
+    Rule(Rc<Rule>),
+}
+
+impl Block {
+    fn rule(&self) -> Option<&Rc<Rule>> {
+        match self {
+            Self::Skipped => None,
+            Self::Group(rule) => rule.as_ref(),
+            Self::Rule(rule) => Some(rule),
+        }
+    }
+}
+
+struct Rule {
+    tails: Tails,
+    classes: HashSet<usize>,
 }
 
 fn record_composition(classes: &mut [Class], block: Option<&Block>, tokens: &[Token], text: &str) {
-    let Some(Block::Rule(rule_classes)) = block else {
+    let Some(rule) = block.and_then(Block::rule) else {
         return;
     };
     let mut tokens = tokens.iter().filter(|token| token.kind != Kind::Space);
@@ -91,7 +115,7 @@ fn record_composition(classes: &mut [Class], block: Option<&Block>, tokens: &[To
     let Some(composition) = composition(&tokens, text) else {
         return;
     };
-    for &index in rule_classes {
+    for &index in &rule.classes {
         classes[index].compositions.push(composition.clone());
     }
 }
@@ -146,69 +170,304 @@ fn at_rule(tokens: &[Token]) -> Option<&str> {
     }
 }
 
-fn selector_classes(tokens: &[Token]) -> Vec<(&str, ClassMode, Range<usize>)> {
-    let mut classes = Vec::new();
-    let mut scopes = vec![Some((ClassMode::Local, ClassMode::Local))];
+const MAX_PARENT_CLASSES: usize = 256;
+
+#[derive(Clone, Copy, Default)]
+struct Modes([bool; 2]);
+
+impl Modes {
+    fn only(mode: ClassMode) -> Self {
+        let mut modes = Self::default();
+        modes.insert(mode);
+        modes
+    }
+
+    fn insert(&mut self, mode: ClassMode) {
+        self.0[usize::from(mode == ClassMode::Global)] = true;
+    }
+
+    fn iter(self) -> impl Iterator<Item = ClassMode> {
+        [ClassMode::Local, ClassMode::Global]
+            .into_iter()
+            .zip(self.0)
+            .filter_map(|(mode, present)| present.then_some(mode))
+    }
+
+    fn extend(&mut self, modes: Self) {
+        for mode in modes.iter() {
+            self.insert(mode);
+        }
+    }
+}
+
+type Tail = (Rc<str>, ClassMode);
+type Occurrence = (Rc<str>, ClassMode, Range<usize>);
+
+// Only the final simple selector and trailing scope of each alternative are
+// needed to form a suffix. Retaining full resolved selectors would multiply
+// comma alternatives at every level.
+#[derive(Default)]
+struct Tails {
+    classes: Vec<Tail>,
+    seen: HashSet<Tail>,
+    modes: Modes,
+    non_class: bool,
+    overflowed: bool,
+}
+
+impl Tails {
+    fn insert(&mut self, tail: Tail) {
+        if self.overflowed || !self.seen.insert(tail.clone()) {
+            return;
+        }
+        if self.classes.len() == MAX_PARENT_CLASSES {
+            self.overflow();
+        } else {
+            self.classes.push(tail);
+        }
+    }
+
+    fn overflow(&mut self) {
+        self.overflowed = true;
+        self.classes.clear();
+        self.seen.clear();
+    }
+}
+
+enum Last<'a> {
+    Other,
+    Class(Rc<str>),
+    Parent(&'a Tails),
+    Suffix(Vec<Tail>),
+}
+
+#[derive(Clone, Copy)]
+struct Scope {
+    initial: Modes,
+    modes: Modes,
+    initial_override: Option<ClassMode>,
+    mode_override: Option<ClassMode>,
+}
+
+impl Scope {
+    fn new(modes: Modes, mode_override: Option<ClassMode>) -> Self {
+        Self {
+            initial: modes,
+            modes,
+            initial_override: mode_override,
+            mode_override,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.modes = self.initial;
+        self.mode_override = self.initial_override;
+    }
+
+    fn set(&mut self, mode: ClassMode) {
+        self.modes = Modes::only(mode);
+        self.mode_override = Some(mode);
+    }
+}
+
+fn selector_classes(
+    tokens: &[Token],
+    parent: Option<&Tails>,
+    dialect: Dialect,
+) -> (Vec<Occurrence>, Tails) {
+    let mut occurrences = Vec::new();
+    let mut tails = Tails::default();
+    let mut parentheses = 0usize;
+    let mut start = 0;
     for (index, token) in tokens.iter().enumerate() {
         match token.kind {
-            Kind::Punct('(') => {
-                let scope = scopes.last().copied().flatten().and_then(|(_, mode)| {
-                    let colon = index.checked_sub(2)?;
-                    let name = pseudo_name(tokens, colon)?;
-                    if tokens[index - 1].range.end != token.range.start {
-                        return None;
-                    }
-                    let mode = match name {
-                        "not" | "is" | "where" | "has" => mode,
-                        name => scope_mode(name)?,
-                    };
-                    Some((mode, mode))
-                });
-                scopes.push(scope);
+            Kind::Punct('(') => parentheses += 1,
+            Kind::Punct(')') => parentheses = parentheses.saturating_sub(1),
+            Kind::Punct(',') if parentheses == 0 => {
+                scan_alternative(
+                    &tokens[start..index],
+                    parent,
+                    dialect,
+                    &mut occurrences,
+                    &mut tails,
+                );
+                start = index + 1;
             }
-            Kind::Punct(')') if scopes.len() > 1 => {
+            _ => {}
+        }
+    }
+    scan_alternative(
+        &tokens[start..],
+        parent,
+        dialect,
+        &mut occurrences,
+        &mut tails,
+    );
+    (occurrences, tails)
+}
+
+fn scan_alternative(
+    tokens: &[Token],
+    parent: Option<&Tails>,
+    dialect: Dialect,
+    occurrences: &mut Vec<Occurrence>,
+    tails: &mut Tails,
+) {
+    let local = Modes::only(ClassMode::Local);
+    let parent_modes = parent.map_or(local, |parent| parent.modes);
+    let explicit = tokens.iter().any(|token| token.kind == Kind::Punct('&'));
+    let (modes, mut last) = if explicit {
+        (local, Last::Other)
+    } else {
+        (parent_modes, parent.map_or(Last::Other, Last::Parent))
+    };
+    let mut scopes = vec![Some(Scope::new(modes, None))];
+    let mut index = 0;
+    while let Some(token) = tokens.get(index) {
+        index += 1;
+        let outer = scopes.len() == 1;
+        let scope = scopes.last_mut().expect("outer selector scope");
+        let next = tokens
+            .get(index)
+            .filter(|next| token.range.end == next.range.start);
+        match token.kind {
+            Kind::Punct(')') if !outer => {
                 scopes.pop();
             }
+            Kind::Punct('(') => {
+                scopes.push(None);
+                if outer {
+                    last = Last::Other;
+                }
+            }
             _ => {
-                let Some(Some((initial, mode))) = scopes.last_mut() else {
-                    continue;
-                };
+                let Some(scope) = scope else { continue };
                 match token.kind {
-                    Kind::Punct(',') => *mode = *initial,
+                    Kind::Space => {}
+                    Kind::Punct(',') => scope.reset(),
                     Kind::Punct(':') => {
-                        if let Some(new_mode) = pseudo_name(tokens, index).and_then(scope_mode)
-                            && !tokens.get(index + 2).is_some_and(|next| {
-                                next.kind == Kind::Punct('(')
-                                    && tokens[index + 1].range.end == next.range.start
-                            })
-                        {
-                            *mode = new_mode;
+                        let name = next.and_then(Token::ident);
+                        let mode = name.and_then(scope_mode);
+                        if let Some(name) = name {
+                            index += 1;
+                            let function = tokens.get(index).is_some_and(|open| {
+                                open.kind == Kind::Punct('(')
+                                    && tokens[index - 1].range.end == open.range.start
+                            });
+                            if function {
+                                index += 1;
+                                let nested = if let Some(mode) = mode {
+                                    Some(Scope::new(Modes::only(mode), Some(mode)))
+                                } else if matches!(name, "not" | "is" | "where" | "has") {
+                                    Some(Scope::new(scope.modes, scope.mode_override))
+                                } else {
+                                    None
+                                };
+                                scopes.push(nested);
+                            } else if let Some(mode) = mode {
+                                scope.set(mode);
+                                continue;
+                            }
+                        }
+                        if outer {
+                            last = Last::Other;
                         }
                     }
                     Kind::Punct('.') => {
-                        if let Some(name) = tokens.get(index + 1)
-                            && token.range.end == name.range.start
-                            && let Some(decoded) = name.ident()
-                        {
-                            classes.push((decoded, *mode, token.range.start..name.range.end));
+                        if let Some(name) = next.and_then(Token::ident) {
+                            let name = Rc::<str>::from(name);
+                            let range = token.range.start..tokens[index].range.end;
+                            index += 1;
+                            for mode in scope.modes.iter() {
+                                occurrences.push((name.clone(), mode, range.clone()));
+                            }
+                            if outer {
+                                last = Last::Class(name);
+                            }
                         }
                     }
+                    Kind::Punct('&') => {
+                        if scope.mode_override.is_none() {
+                            scope.modes = parent_modes;
+                        }
+                        let resolved = if let Some(suffix) = next.and_then(Token::ident) {
+                            let range = token.range.start..tokens[index].range.end;
+                            index += 1;
+                            if dialect == Dialect::Css {
+                                Last::Other
+                            } else {
+                                expand_suffix(
+                                    parent,
+                                    suffix,
+                                    scope.mode_override,
+                                    range,
+                                    occurrences,
+                                )
+                            }
+                        } else {
+                            parent.map_or(Last::Other, Last::Parent)
+                        };
+                        if outer {
+                            last = resolved;
+                        }
+                    }
+                    _ if outer => last = Last::Other,
                     _ => {}
                 }
             }
         }
     }
-    classes
+    let scope = scopes[0].expect("outer selector scope");
+    tails.modes.extend(scope.modes);
+    match last {
+        Last::Class(name) => {
+            for mode in scope.modes.iter() {
+                tails.insert((name.clone(), mode));
+            }
+        }
+        Last::Parent(parent) => {
+            tails.non_class |= parent.non_class;
+            if parent.overflowed {
+                tails.overflow();
+            }
+            for (name, mode) in &parent.classes {
+                tails.insert((name.clone(), scope.mode_override.unwrap_or(*mode)));
+            }
+        }
+        Last::Suffix(expanded) => {
+            for (name, mode) in expanded {
+                tails.insert((name, scope.mode_override.unwrap_or(mode)));
+            }
+        }
+        Last::Other => tails.non_class = true,
+    }
 }
 
-fn pseudo_name(tokens: &[Token], colon: usize) -> Option<&str> {
-    let [prefix, name] = tokens.get(colon..colon + 2)? else {
-        return None;
+fn expand_suffix<'a>(
+    parent: Option<&'a Tails>,
+    suffix: &str,
+    mode_override: Option<ClassMode>,
+    range: Range<usize>,
+    occurrences: &mut Vec<Occurrence>,
+) -> Last<'a> {
+    let Some(parent) = parent.filter(|parent| !parent.overflowed) else {
+        return Last::Other;
     };
-    if prefix.kind != Kind::Punct(':') || prefix.range.end != name.range.start {
-        return None;
+    let mut expanded = Vec::new();
+    let mut seen = HashSet::new();
+    for (base, mode) in &parent.classes {
+        let mode = mode_override.unwrap_or(*mode);
+        let name = Rc::<str>::from(format!("{base}{suffix}"));
+        if seen.insert((name.clone(), mode)) {
+            occurrences.push((name.clone(), mode, range.clone()));
+            expanded.push((name, mode));
+        }
     }
-    name.ident()
+    if expanded.is_empty() {
+        Last::Other
+    } else {
+        Last::Suffix(expanded)
+    }
 }
 
 fn scope_mode(name: &str) -> Option<ClassMode> {
