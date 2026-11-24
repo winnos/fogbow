@@ -101,6 +101,7 @@ the remaining invocations from starting. Jest's
 - Jest's `it.skip` results appear in the final report only.
 - Vitest's Tempest and JSON reporters leave test `console.log` messages
   unforwarded.
+- Duplicate full name chains share a leaf, and Jest's space-joined names can be ambiguous. Jest's `-t` is case-insensitive, so extra matches can affect the exit code even when their results are filtered out.
 - The backend runs on Unix.
 
 ## Fixtures and tests
