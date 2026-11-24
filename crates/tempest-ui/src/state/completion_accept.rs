@@ -39,6 +39,7 @@ pub enum Warning {
     InvalidMainEdit,
     AdditionalEditsRejected,
     MirrorLimit,
+    SkippedCaret,
 }
 impl Warning {
     pub fn message(self) -> &'static str {
@@ -47,6 +48,9 @@ impl Warning {
             Self::AdditionalEditsRejected => "completion additional edits rejected as one set",
             Self::MirrorLimit => {
                 "completion snippet exceeds the selection limit; inserting text without a session"
+            }
+            Self::SkippedCaret => {
+                "completion skipped a caret; inserting snippet defaults without a session"
             }
         }
     }
@@ -312,6 +316,9 @@ pub fn plan(
                 .collect::<Vec<_>>()
         });
     let skipped = selections.selections.len() - participants.len();
+    if skipped != 0 && stops.is_some() {
+        warnings.push(Warning::SkippedCaret);
+    }
     if stops.as_ref().is_some_and(|stops| {
         stops
             .iter()
@@ -664,6 +671,26 @@ mod tests {
         accept(&mut doc, &item, None);
         assert_eq!(text(&doc), "format bar");
         assert_eq!(doc.selections.selections[1].head, 10);
+    }
+    #[test]
+    fn a_skipped_caret_logs_why_the_snippet_session_cannot_start() {
+        use super::super::completion::ResolveState;
+
+        let mut doc = document("fo bar");
+        doc.selections = SelectionSet {
+            selections: vec![Selection::caret(2), Selection::caret(6)],
+        };
+        let item = accept_item(&mut doc, "format(${1:value})$0", true);
+        doc.hold_pending_accept(item, ResolveState::NotRequested, Duration::ZERO, true)
+            .unwrap();
+        let accepted = doc.drain_pending_accept(Duration::ZERO).unwrap();
+        assert_eq!(text(&doc), "format(value) bar");
+        assert_eq!(doc.selections.selections[0].range(), 7..12);
+        assert_eq!(doc.selections.selections[1], Selection::caret(17));
+        assert_eq!(doc.completion.accept_logs, 1);
+        assert_eq!(accepted.warnings, [Warning::SkippedCaret]);
+        assert!(accepted.stops.is_none());
+        assert!(doc.snippet.is_none());
     }
     #[test]
     fn the_primary_stays_index_zero() {

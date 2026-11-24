@@ -137,7 +137,8 @@ is in bounds, has grapheme boundaries, contains exactly the primary's replaced
 text and does not overlap an earlier participant. Other secondary carets and
 nonempty selections are skipped and keep their text and selection, shifted
 by the transaction. Imports apply once. Snippet stops span all participating
-carets, subject to the selection limit above.
+carets, subject to the selection limit above. If completion skips any caret,
+it inserts the snippet defaults without starting a session and logs the reason.
 
 Each answer retains at most 20,000 items and 8 MiB of item text in server order.
 Labels, filter text and label details are cut to 512 bytes on character
