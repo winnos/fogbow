@@ -76,4 +76,5 @@ pub enum AuditWarning {
     GraphUnavailable,
     MalformedLine { line: usize },
     UnmappedAdvisory { package: String, id: String },
+    UnresolvedAdvisory { package: String, via: String },
 }
