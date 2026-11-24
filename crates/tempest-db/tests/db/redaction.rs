@@ -22,7 +22,11 @@ fn contains_marker(directory: &Path, marker: &str) -> bool {
 fn the_password_never_reaches_the_project_tree() {
     let project = Project::new();
     Sources::new(project.root.path())
-        .save("one", &source(EngineKind::Postgres))
+        .save(
+            project.app_support.path(),
+            "one",
+            &source(EngineKind::Postgres),
+        )
         .unwrap();
     let private = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
     private
@@ -58,7 +62,9 @@ fn debug_and_display_never_show_the_password() {
     let password = credentials.password.as_ref().unwrap();
     assert!(format!("{password:?}") == "***");
     let config = source(EngineKind::Postgres);
-    sources.save("one", &config).unwrap();
+    sources
+        .save(project.app_support.path(), "one", &config)
+        .unwrap();
     TrustStore::load(project.app_support.path())
         .trust(project.root.path())
         .unwrap();
@@ -74,7 +80,9 @@ fn debug_and_display_never_show_the_password() {
     assert!(!configs.contains(&marker));
 
     let config = source(EngineKind::Mysql);
-    sources.save("one", &config).unwrap();
+    sources
+        .save(project.app_support.path(), "one", &config)
+        .unwrap();
     assert!(matches!(
         gate.admit(project.root.path(), "one"),
         Err(Error::CredentialsEndpointChanged)
@@ -89,7 +97,9 @@ fn debug_and_display_never_show_the_password() {
         seed_sqlite(&path);
         let mut config = source(EngineKind::Sqlite);
         config.path = Some(path);
-        sources.save("one", &config).unwrap();
+        sources
+            .save(project.app_support.path(), "one", &config)
+            .unwrap();
         private.save("one", &config, &credentials).unwrap();
         let service = Service::new(project.app_support.path(), safe_mode).unwrap();
         let session = service.open(project.root.path(), "one").unwrap();

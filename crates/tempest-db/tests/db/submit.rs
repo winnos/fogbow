@@ -85,7 +85,7 @@ fn assert_grid_submit_cannot_retarget(submit_id: &str, change_endpoint: bool) {
             project.sqlite_path()
         };
         Sources::new(project.root.path())
-            .save(submit_id, &config)
+            .save(project.app_support.path(), submit_id, &config)
             .unwrap();
         let before = entries_at(&other);
         grid.update(&rows[0], 1, text("Changed")).unwrap();

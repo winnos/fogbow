@@ -48,7 +48,7 @@ impl Project {
         let mut config = source(EngineKind::Sqlite);
         config.path = Some(SAMPLE_FILE.into());
         Sources::new(project.root.path())
-            .save("sample", &config)
+            .save(project.app_support.path(), "sample", &config)
             .unwrap();
         TrustStore::load(project.app_support.path())
             .trust(project.root.path())
@@ -90,7 +90,7 @@ impl Project {
         config.user = Some(user);
         config.database = database;
         Sources::new(project.root.path())
-            .save(SOURCE_ID, &config)
+            .save(project.app_support.path(), SOURCE_ID, &config)
             .unwrap();
         project
     }

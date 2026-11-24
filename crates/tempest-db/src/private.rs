@@ -118,29 +118,7 @@ impl PrivateStore {
         source: &DataSource,
         credentials: &Credentials,
     ) -> Result<(), Error> {
-        let parent = self
-            .path
-            .parent()
-            .expect("private store has a parent directory");
-        let mut directory = fs::DirBuilder::new();
-        directory.recursive(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            directory.mode(0o700);
-        }
-        directory.create(parent)?;
-        let parent = parent.canonicalize()?;
-        if parent.starts_with(&self.project_root) {
-            return Err(Error::PrivateStoreInProject);
-        }
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(parent.join("data-sources.private.lock"))?;
-        lock.lock()?;
-
+        let (parent, _lock) = self.lock("data-sources.private.lock")?;
         let path = parent.join(PRIVATE_FILE);
         let mut entries = read(&path)?;
         entries.insert(
@@ -166,6 +144,33 @@ impl PrivateStore {
         #[cfg(unix)]
         fs::File::open(parent)?.sync_all()?;
         Ok(())
+    }
+
+    pub(crate) fn lock(&self, name: &str) -> Result<(PathBuf, fs::File), Error> {
+        let parent = self
+            .path
+            .parent()
+            .expect("private store has a parent directory");
+        let mut directory = fs::DirBuilder::new();
+        directory.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            directory.mode(0o700);
+        }
+        directory.create(parent)?;
+        let parent = parent.canonicalize()?;
+        if parent.starts_with(&self.project_root) {
+            return Err(Error::PrivateStoreInProject);
+        }
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(parent.join(name))?;
+        lock.lock()?;
+
+        Ok((parent, lock))
     }
 }
 

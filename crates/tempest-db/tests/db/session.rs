@@ -15,7 +15,7 @@ fn configured(path: &str) -> Project {
     let mut config = source(EngineKind::Sqlite);
     config.path = Some(path.into());
     Sources::new(project.root.path())
-        .save(SOURCE_ID, &config)
+        .save(project.app_support.path(), SOURCE_ID, &config)
         .unwrap();
     project
 }
@@ -108,7 +108,9 @@ fn safe_mode_refuses_a_new_session() {
             let mut config = source(engine);
             config.host = Some(address.ip().to_string());
             config.port = Some(address.port());
-            sources.save(id, &config).unwrap();
+            sources
+                .save(project.app_support.path(), id, &config)
+                .unwrap();
             assert!(matches!(
                 service.open(project.root.path(), id),
                 Err(Error::SafeMode)

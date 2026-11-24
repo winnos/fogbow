@@ -64,7 +64,7 @@ impl Gate {
 ///     name: "Sample".into(), engine: EngineKind::Sqlite, path: Some("sample.db".into()),
 ///     host: None, port: None, database: None, user: None, tls: None,
 /// };
-/// Sources::new(project.path()).save("sample", &source)?;
+/// Sources::new(project.path()).save(app_support.path(), "sample", &source)?;
 /// let gate = Gate::new(app_support.path(), SafeMode::default());
 /// let permit = gate.admit(project.path(), "sample")?;
 /// assert_eq!(permit.source(), &source);

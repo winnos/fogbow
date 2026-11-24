@@ -996,6 +996,7 @@ mod tests {
         Connection::open(root.path().join("sample.db")).unwrap();
         Sources::new(root.path())
             .save(
+                app_support.path(),
                 "sample",
                 &DataSource {
                     name: "Sample".into(),

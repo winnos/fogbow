@@ -8,7 +8,11 @@ use crate::support::{Project, source};
 fn configured() -> (Project, SafeMode, Gate) {
     let project = Project::new();
     Sources::new(project.root.path())
-        .save("one", &source(EngineKind::Sqlite))
+        .save(
+            project.app_support.path(),
+            "one",
+            &source(EngineKind::Sqlite),
+        )
         .unwrap();
     let safe_mode = SafeMode::default();
     let gate = Gate::new(project.app_support.path(), safe_mode.clone());
@@ -27,7 +31,7 @@ fn safe_mode_refuses_every_engine() {
     trust(&project);
     for engine in [EngineKind::Sqlite, EngineKind::Postgres, EngineKind::Mysql] {
         Sources::new(project.root.path())
-            .save("one", &source(engine))
+            .save(project.app_support.path(), "one", &source(engine))
             .unwrap();
         safe_mode.set_enabled(false);
         assert_eq!(

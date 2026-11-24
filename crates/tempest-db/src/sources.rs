@@ -7,7 +7,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::Error;
+use crate::{Error, PrivateStore};
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,38 +86,34 @@ pub(crate) struct EndpointFingerprint(String);
 
 #[derive(Debug)]
 pub struct Sources {
-    directory: PathBuf,
+    project_root: PathBuf,
 }
 
 impl Sources {
     pub fn new(project_root: &Path) -> Self {
         Self {
-            directory: project_root.join(".tempest"),
+            project_root: project_root.to_owned(),
         }
     }
 
     pub fn load(&self) -> Result<BTreeMap<String, DataSource>, Error> {
-        match fs::read(self.directory.join("data-sources.json")) {
+        match fs::read(self.project_root.join(".tempest/data-sources.json")) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(Error::shared_json),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
             Err(error) => Err(error.into()),
         }
     }
 
-    pub fn save(&self, id: &str, source: &DataSource) -> Result<(), Error> {
-        fs::create_dir_all(&self.directory)?;
-        // Lock a stable sibling across the read and atomic replacement.
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.directory.join("data-sources.lock"))?;
-        lock.lock()?;
+    pub fn save(&self, app_support: &Path, id: &str, source: &DataSource) -> Result<(), Error> {
+        let private = PrivateStore::new(&self.project_root, app_support)?;
+        let (_, _lock) = private.lock("data-sources.lock")?;
+        let directory = self.project_root.join(".tempest");
+        fs::create_dir_all(&directory)?;
         let mut sources = self.load()?;
         sources.insert(id.to_owned(), source.clone());
         let mut bytes = serde_json::to_vec_pretty(&sources).map_err(Error::shared_json)?;
         bytes.push(b'\n');
-        tempest_project::atomic::write(&self.directory.join("data-sources.json"), &bytes)?;
+        tempest_project::atomic::write(&directory.join("data-sources.json"), &bytes)?;
         Ok(())
     }
 }

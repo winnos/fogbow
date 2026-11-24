@@ -1,12 +1,36 @@
 use std::fs;
 
-use tempest_db::{EngineKind, Error, Sources, Tls};
+use tempest_db::{EngineKind, Error, PrivateStore, Sources, Tls};
 
-use crate::support::source;
+use crate::support::{Project, source};
+
+#[test]
+fn the_shared_save_lock_lives_in_app_support() {
+    let project = Project::new();
+    let sources = Sources::new(project.root.path());
+    sources
+        .save(
+            project.app_support.path(),
+            "local",
+            &source(EngineKind::Sqlite),
+        )
+        .unwrap();
+    assert!(
+        !project
+            .root
+            .path()
+            .join(".tempest/data-sources.lock")
+            .exists(),
+        "saving must leave the project tree free of lock files"
+    );
+    let private = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
+    assert!(private.path().with_file_name("data-sources.lock").is_file());
+}
 
 #[test]
 fn sources_round_trip_through_the_shared_file() {
     let root = tempfile::tempdir().unwrap();
+    let app_support = tempfile::tempdir().unwrap();
     let sources = Sources::new(root.path());
     let mut sqlite = source(EngineKind::Sqlite);
     sqlite.path = Some("sample.sqlite".into());
@@ -18,9 +42,11 @@ fn sources_round_trip_through_the_shared_file() {
     let mut mysql = source(EngineKind::Mysql);
     mysql.host = Some("localhost".into());
     mysql.tls = Some(Tls::Require);
-    sources.save("local", &sqlite).unwrap();
-    sources.save("server", &postgres).unwrap();
-    sources.save("mysql", &mysql).unwrap();
+    sources.save(app_support.path(), "local", &sqlite).unwrap();
+    sources
+        .save(app_support.path(), "server", &postgres)
+        .unwrap();
+    sources.save(app_support.path(), "mysql", &mysql).unwrap();
 
     let bytes = fs::read(root.path().join(".tempest/data-sources.json")).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -74,18 +100,19 @@ fn assert_invalid_shared(json: &str) {
 #[test]
 fn saving_replaces_the_file_atomically_and_keeps_other_sources() {
     let root = tempfile::tempdir().unwrap();
+    let app_support = tempfile::tempdir().unwrap();
     let sources = Sources::new(root.path());
     let mut local = source(EngineKind::Sqlite);
     let other = source(EngineKind::Postgres);
-    sources.save("local", &local).unwrap();
-    sources.save("other", &other).unwrap();
+    sources.save(app_support.path(), "local", &local).unwrap();
+    sources.save(app_support.path(), "other", &other).unwrap();
 
     let path = root.path().join(".tempest/data-sources.json");
     let old_link = root.path().join("old-sources.json");
     let old_contents = fs::read(&path).unwrap();
     fs::hard_link(&path, &old_link).unwrap();
     local.name = "Updated".into();
-    sources.save("local", &local).unwrap();
+    sources.save(app_support.path(), "local", &local).unwrap();
 
     assert!(fs::read(&old_link).unwrap() == old_contents);
     let updated = sources.load().unwrap();

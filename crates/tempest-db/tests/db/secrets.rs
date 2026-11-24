@@ -11,7 +11,7 @@ fn legacy_credentials_require_confirmation_before_admission() {
     project.trust();
     let config = source(EngineKind::Postgres);
     Sources::new(project.root.path())
-        .save("one", &config)
+        .save(project.app_support.path(), "one", &config)
         .unwrap();
     let store = PrivateStore::new(project.root.path(), project.app_support.path()).unwrap();
     fs::create_dir_all(store.path().parent().unwrap()).unwrap();

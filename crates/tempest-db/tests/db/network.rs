@@ -34,7 +34,9 @@ fn changed_credential_host_is_refused_before_opening_a_socket() {
         let mut retargeted = project.source();
         private.save(SOURCE_ID, &retargeted, &credentials).unwrap();
         retargeted.host = Some("127.0.0.1".into());
-        sources.save(SOURCE_ID, &retargeted).unwrap();
+        sources
+            .save(project.app_support.path(), SOURCE_ID, &retargeted)
+            .unwrap();
 
         let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
         let error = service.open(project.root.path(), SOURCE_ID).unwrap_err();
