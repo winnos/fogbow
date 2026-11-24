@@ -267,7 +267,11 @@ mod tests {
             .collect::<String>()
             + "${20:x}";
         let result = parse(&input);
-        assert_eq!(result.text.len(), input.len(), "the whole input stays literal");
+        assert_eq!(
+            result.text.len(),
+            input.len(),
+            "the whole input stays literal"
+        );
         assert_eq!(
             result,
             Snippet {
