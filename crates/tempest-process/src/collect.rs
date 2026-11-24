@@ -168,6 +168,10 @@ pub fn collect(
     stop_process_group(pid, result.is_err(), termination);
     #[cfg(not(unix))]
     let _ = termination;
+    #[cfg(target_os = "macos")]
+    if result.is_err() {
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+    }
     #[cfg(not(target_os = "macos"))]
     if result.is_err() {
         let _ = child.kill();
@@ -637,6 +641,47 @@ mod tests {
     #[test]
     fn timeout_kills_the_whole_process_group() {
         assert_timeout_kills_the_whole_process_group(0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn timeout_kills_the_leader_after_it_changes_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = format!(
+            "tempest-collect-regroup-{}",
+            dir.path().file_name().unwrap().to_str().unwrap()
+        );
+        let _cleanup = DetachedHolderCleanup(token.clone());
+        let tool = Spec {
+            program: "/usr/bin/python3".into(),
+            args: vec![
+                "-c".into(),
+                concat!(
+                    "import os, pathlib, time\n",
+                    "os.setpgid(0, os.getpgid(os.getppid()))\n",
+                    "pathlib.Path('child.pid').write_text(f'{os.getpid()}\\n')\n",
+                    "time.sleep(7)\n",
+                )
+                .into(),
+                token.into(),
+            ],
+            cwd: dir.path().to_owned(),
+            env: vec![],
+            env_remove: vec![],
+        };
+        let timeout = Duration::from_secs(2);
+        let started = Instant::now();
+        let result = collect(&tool, &[], timeout, LIMITS, Termination::Immediate);
+        let elapsed = started.elapsed();
+        let pid = read_pid(dir.path(), "child.pid")
+            .unwrap_or_else(|| panic!("leader never joined the other group: {result:?}"));
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "leader survived");
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        assert!(matches!(result, Err(ProcessError::TimedOut)), "{result:?}");
+        assert!(
+            elapsed < timeout + Duration::from_secs(2),
+            "collect returned after {elapsed:?} with a {timeout:?} deadline"
+        );
     }
 
     fn assert_timeout_kills_the_whole_process_group(startup_delay_secs: u64) {
