@@ -1,5 +1,6 @@
 use std::{
     io::{self, Read},
+    net::Shutdown,
     os::{
         fd::AsRawFd,
         unix::{
@@ -133,6 +134,8 @@ pub fn spawn(spec: &Spec) -> Result<Running, ProcessError> {
             *state = State::Exited;
             child.wait()
         };
+        // Wake both drains even if a concurrent spawn inherited this socket.
+        let _ = wake.shutdown(Shutdown::Write);
         drop(wake);
         let _ = stdout.join();
         let _ = stderr.join();
