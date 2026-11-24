@@ -139,7 +139,16 @@ fn large_file_document_is_never_attached_to_a_server(cx: &mut TestAppContext) {
 }
 #[gpui::test]
 fn ui_events_are_handled_while_the_server_never_replies(cx: &mut TestAppContext) {
-    let fixture = Fixture::new(true);
+    let fixture = Fixture::new(false);
+    let source = std::fs::read_to_string(&fixture.server)
+        .unwrap()
+        .replace("import json, os, sys", "import json, os, sys, time")
+        .replace(
+            "    if method == 'initialize':",
+            "    if method == 'initialize':\n        while not os.path.exists(log + '.release'):\n            time.sleep(0.01)",
+        );
+    std::fs::write(&fixture.server, source).unwrap();
+    let release = fixture.log.with_extension("jsonl.release");
     for name in ["a.ts", "b.ts"] {
         std::fs::write(fixture.root.join(name), "const n = 1;\n".repeat(200)).unwrap();
     }
@@ -163,7 +172,17 @@ fn ui_events_are_handled_while_the_server_never_replies(cx: &mut TestAppContext)
             .any(|m| m["method"] == "initialize")
     });
     let ids = owner.read_with(&v, |view, _| view.open_document_ids());
-    let input_started = Instant::now();
+    let (finished, pending) = std::sync::mpsc::channel();
+    let watchdog_release = release.clone();
+    let watchdog = std::thread::spawn(move || {
+        // Release a blocked UI so the assertion can report the failure.
+        let fired = pending.recv_timeout(Duration::from_secs(120))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        if fired {
+            std::fs::write(watchdog_release, "").unwrap();
+        }
+        fired
+    });
     v.simulate_keystrokes("h e l l o");
     owner.update(&mut v, |view, cx| {
         view.scroll_editor_by_axis(400., false, cx);
@@ -193,22 +212,28 @@ fn ui_events_are_handled_while_the_server_never_replies(cx: &mut TestAppContext)
                 .to_string()
                 .starts_with('x')
         );
+    });
+    let _ = finished.send(());
+    let watchdog_fired = watchdog.join().unwrap();
+    assert!(
+        !watchdog_fired && !release.exists(),
+        "initialize must still be pending when the UI finishes"
+    );
+    owner.read_with(&v, |view, _| {
         assert!(!view.language_server_ready());
         assert_eq!(
             view.lsp_status.presentation(view.server_trust()).1,
             "TypeScript starting…"
         );
     });
-    assert!(
-        input_started.elapsed() < Duration::from_secs(1),
-        "UI waited for a silent server"
-    );
+    let messages = fixture.messages();
     shutdown(&owner, &mut v);
     assert_eq!(
-        fixture.messages().len(),
+        messages.len(),
         1,
         "the fake server answered nothing and only got initialize"
     );
+    assert_eq!(messages[0]["method"], "initialize");
 }
 
 #[gpui::test]
