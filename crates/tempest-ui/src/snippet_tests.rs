@@ -524,3 +524,63 @@ fn placeholder_fills_and_the_active_outline_use_their_tokens_and_paint_order(
         );
     });
 }
+
+#[gpui::test]
+fn a_composition_inside_a_placeholder_keeps_tab_for_the_input_method(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"");
+    accept(&owner, &mut v, "f(${1:a}, ${2:b})$0");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "ê", None, window, cx)
+        })
+    });
+    v.simulate_keystrokes("tab->ế");
+    v.run_until_parked();
+    assert_eq!(state(&owner, &v).0, "f(ế, b)");
+    assert!(owner.read_with(&v, |view, _| view.composition().is_none()));
+    assert!(active(&owner, &v));
+    assert_eq!(ranges(&owner, &v), vec![vec![2..5], vec![7..8], vec![9..9]]);
+    v.simulate_keystrokes("tab");
+    assert_eq!(state(&owner, &v).1.range(), 7..8);
+}
+
+#[gpui::test]
+fn typing_at_two_carets_extends_both_mirrors_and_undo_redo_never_restart(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"\n");
+    v.simulate_keystrokes("alt-cmd-down");
+    accept(&owner, &mut v, "f(${1:a}, ${2:b})$0");
+    v.simulate_input("xy");
+    assert_eq!(state(&owner, &v).0, "f(xy, b)\nf(xy, b)");
+    let mut first = ranges(&owner, &v)[0].clone();
+    first.sort_by_key(|range| range.start);
+    assert_eq!(first, vec![2..4, 11..13]);
+    v.simulate_keystrokes("tab");
+    assert_eq!(state(&owner, &v).1.range(), 15..16);
+    v.simulate_keystrokes("shift-tab");
+    assert_eq!(state(&owner, &v).1.range(), 11..13);
+    // Typing over a selection is its own step, as outside a session.
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, "f(x, b)\nf(x, b)");
+    assert!(!active(&owner, &v));
+    v.simulate_keystrokes("cmd-z");
+    assert_eq!(state(&owner, &v).0, "f(a, b)\nf(a, b)");
+    v.simulate_keystrokes("cmd-shift-z cmd-shift-z");
+    assert_eq!(state(&owner, &v).0, "f(xy, b)\nf(xy, b)");
+    assert!(!active(&owner, &v));
+}
+
+#[gpui::test]
+fn adding_a_caret_outside_the_stops_ends_the_session(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"\n");
+    accept(&owner, &mut v, "f(${1:a}, ${2:b})$0");
+    v.simulate_keystrokes("alt-cmd-down");
+    v.simulate_keystrokes("tab");
+    assert!(!active(&owner, &v));
+    owner.read_with(&v, |view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().selections.selections.len(),
+            2
+        )
+    });
+    assert_ne!(state(&owner, &v).1.range(), 5..6, "tab did not step a stop");
+}
