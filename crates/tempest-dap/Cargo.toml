@@ -1,0 +1,13 @@
+[package]
+name = "tempest-dap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tempest-process = { path = "../tempest-process" }
+tempest-project = { path = "../tempest-project" }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
