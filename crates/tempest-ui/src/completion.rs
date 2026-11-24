@@ -933,7 +933,7 @@ impl Foundation {
             cx.notify();
         }
     }
-    fn move_completion_row(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn move_completion_row(&mut self, delta: isize, wrap: bool, cx: &mut Context<Self>) {
         self.flush_pending_command(cx);
         if let Some(list) = self
             .documents
@@ -942,8 +942,12 @@ impl Foundation {
             .and_then(|doc| doc.completion.showing.as_mut())
             && !list.view.is_empty()
         {
-            list.selected =
-                (list.selected as isize + delta).rem_euclid(list.view.len() as isize) as usize;
+            let next = list.selected as isize + delta;
+            list.selected = if wrap {
+                next.rem_euclid(list.view.len() as isize)
+            } else {
+                next.clamp(0, list.view.len() as isize - 1)
+            } as usize;
             self.completion_ui
                 .scroll
                 .scroll_to_item(list.selected, ScrollStrategy::Nearest);
@@ -968,11 +972,11 @@ impl Foundation {
                     true
                 }
                 ActionId::MoveUp => {
-                    self.move_completion_row(-1, cx);
+                    self.move_completion_row(-1, true, cx);
                     true
                 }
                 ActionId::MoveDown => {
-                    self.move_completion_row(1, cx);
+                    self.move_completion_row(1, true, cx);
                     true
                 }
                 ActionId::CollapseSelections => {
@@ -1006,8 +1010,8 @@ impl Foundation {
             .metric
             .completion_max_rows as isize;
         match event.keystroke.key.as_str() {
-            "pageup" => self.move_completion_row(-page, cx),
-            "pagedown" => self.move_completion_row(page, cx),
+            "pageup" => self.move_completion_row(-page, false, cx),
+            "pagedown" => self.move_completion_row(page, false, cx),
             "escape" => {
                 self.flush_pending_command(cx);
                 self.close_completion();

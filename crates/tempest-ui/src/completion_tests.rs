@@ -2907,6 +2907,27 @@ fn page_keys_move_by_one_page(cx: &mut TestAppContext) {
     assert_eq!(h.list().unwrap().selected, page);
     h.v.simulate_keystrokes("pageup");
     assert_eq!(h.list().unwrap().selected, 0);
+    for (row, key, expected) in [(20, "pagedown", 24), (3, "pageup", 0)] {
+        h.owner.update(&mut h.v, |v, _| {
+            v.documents
+                .active
+                .and_then(|id| v.documents.get_mut(id))
+                .unwrap()
+                .completion
+                .showing
+                .as_mut()
+                .unwrap()
+                .selected = row;
+        });
+        h.v.simulate_keystrokes(key);
+        assert_eq!(h.list().unwrap().selected, expected);
+        h.v.simulate_keystrokes(key);
+        assert_eq!(h.list().unwrap().selected, expected);
+    }
+    h.v.simulate_keystrokes("up");
+    assert_eq!(h.list().unwrap().selected, 24);
+    h.v.simulate_keystrokes("down");
+    assert_eq!(h.list().unwrap().selected, 0);
     assert_eq!(h.text(), "a");
     assert_eq!(h.selections(), before);
     h.shutdown();
