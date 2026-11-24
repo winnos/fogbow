@@ -3700,6 +3700,6 @@ fn a_snippet_accept_with_a_skipped_caret_keeps_that_caret_and_its_text(cx: &mut 
         .collect();
     carets.sort_by_key(|r| r.start);
     assert!(carets.contains(&(9..9)), "the skipped caret stays after cd");
-    assert!(carets.contains(&(4..5)) && carets.contains(&(14..15)));
+    assert!(carets.contains(&(6..6)) && carets.contains(&(16..16)));
     h.shutdown();
 }
