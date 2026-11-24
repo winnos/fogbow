@@ -1,9 +1,11 @@
 //! Bounded documentation model, parsed on one dedicated thread.
 use markdown::{ParseOptions, mdast::Node};
+#[cfg(test)]
+use std::sync::mpsc;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ops::Range,
-    sync::{OnceLock, mpsc},
+    sync::{Arc, Condvar, Mutex, OnceLock},
 };
 use tempest_lsp::hover::{Markup, MarkupKind};
 use tempest_syntax::Token;
@@ -497,82 +499,251 @@ const PARSE_STACK: usize = 72 << 20;
 
 type Job = Box<dyn FnOnce() + Send>;
 
-fn parse_thread() -> mpsc::Sender<Job> {
-    let (jobs, queue) = mpsc::channel::<Job>();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Feature {
+    Hover,
+    Signature,
+    Completion,
+    #[cfg(test)]
+    Test,
+}
+
+/// Capture the calling UI thread before moving work to an executor.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Caller(std::thread::ThreadId);
+
+impl Caller {
+    pub(crate) fn current() -> Self {
+        Self(std::thread::current().id())
+    }
+
+    pub(crate) fn hover(self, markup: Vec<Markup>) -> impl Future<Output = Document> + Send {
+        single_document((self, Feature::Hover), markup, false)
+    }
+
+    pub(crate) fn signature(
+        self,
+        parameter: Option<Markup>,
+        documentation: Option<Markup>,
+    ) -> impl Future<Output = [Document; 2]> + Send {
+        // The parameter has at most one part, so its input use is known before parsing.
+        submit_documents(
+            (self, Feature::Signature),
+            [parameter, documentation].map(|markup| markup.into_iter().collect()),
+            false,
+        )
+    }
+
+    /// Parse and color completion documentation in the same worker job.
+    pub(crate) fn completion(self, markup: Vec<Markup>) -> impl Future<Output = Document> + Send {
+        single_document((self, Feature::Completion), markup, true)
+    }
+}
+
+type Source = (Caller, Feature);
+
+struct Slot {
+    source: Source,
+    submission: Arc<()>,
+    job: Option<Job>,
+}
+
+#[derive(Default)]
+struct Queue {
+    pending: Mutex<VecDeque<Slot>>,
+    ready: Condvar,
+}
+
+impl Queue {
+    fn submit<T: Send + 'static, F: FnOnce() -> T + Send + 'static>(
+        self: &Arc<Self>,
+        source: Source,
+        prepare: impl FnOnce() -> F,
+    ) -> impl Future<Output = Option<T>> + Send + 'static {
+        let (reply, answer) = futures::channel::oneshot::channel();
+        let submission = Arc::new(());
+        let cancel = Cancel {
+            queue: self.clone(),
+            submission: submission.clone(),
+        };
+        let replaced = {
+            let mut pending = self.pending.lock().unwrap();
+            let replaced = pending
+                .iter()
+                .position(|slot| slot.source == source)
+                .and_then(|index| pending.remove(index));
+            // Reserve the new submission's place while its bounded input is prepared.
+            pending.push_back(Slot {
+                source,
+                submission: submission.clone(),
+                job: None,
+            });
+            replaced
+        };
+        // Dropping a reply may wake its caller. Do it outside the queue lock.
+        drop(replaced);
+        let run = prepare();
+        if let Some(slot) = self
+            .pending
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|slot| Arc::ptr_eq(&slot.submission, &submission))
+        {
+            slot.job = Some(Box::new(move || {
+                let _ = reply.send(run());
+            }));
+        }
+        self.ready.notify_one();
+        async move {
+            let _cancel = cancel;
+            answer.await.ok()
+        }
+    }
+
+    fn take(&self) -> Job {
+        let mut pending = self
+            .ready
+            .wait_while(self.pending.lock().unwrap(), |pending| {
+                pending.front().is_none_or(|slot| slot.job.is_none())
+            })
+            .unwrap();
+        pending.pop_front().unwrap().job.unwrap()
+    }
+}
+
+struct Cancel {
+    queue: Arc<Queue>,
+    submission: Arc<()>,
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        let canceled = {
+            let mut pending = self.queue.pending.lock().unwrap();
+            pending
+                .iter()
+                .position(|slot| Arc::ptr_eq(&slot.submission, &self.submission))
+                .and_then(|index| pending.remove(index))
+        };
+        if canceled.is_some() {
+            self.queue.ready.notify_one();
+        }
+    }
+}
+
+fn spawn_parser(run: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .name("markdown".into())
         .stack_size(PARSE_STACK)
-        .spawn(move || {
-            for job in queue {
+        .spawn(run)
+        .expect("start the markdown thread");
+}
+
+fn parse_queue() -> &'static Arc<Queue> {
+    static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let queue = Arc::new(Queue::default());
+        let worker = queue.clone();
+        spawn_parser(move || {
+            loop {
+                let job = worker.take();
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
             }
-        })
-        .expect("start the markdown thread");
-    jobs
+        });
+        queue
+    })
 }
 
-fn on_parse_thread<T: Send + 'static>(
-    job: impl FnOnce() -> T + Send + 'static,
-) -> impl Future<Output = Option<T>> + Send + 'static {
-    static JOBS: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
-    on_thread(JOBS.get_or_init(parse_thread), job)
+struct Prepared {
+    markup: Vec<Markup>,
+    truncated: bool,
 }
 
-fn on_thread<T: Send + 'static>(
-    jobs: &mpsc::Sender<Job>,
-    job: impl FnOnce() -> T + Send + 'static,
-) -> impl Future<Output = Option<T>> + Send + 'static {
-    let (reply, answer) = futures::channel::oneshot::channel();
-    let _ = jobs.send(Box::new(move || {
-        if !reply.is_canceled() {
-            let _ = reply.send(job());
+fn prepare(markup: Vec<Markup>, input_left: &mut usize, lines_left: &mut usize) -> Prepared {
+    let mut prepared = Prepared {
+        markup: Vec::new(),
+        truncated: false,
+    };
+    for part in markup {
+        let source = take_input(&part, input_left, lines_left);
+        prepared.truncated = source.len() < part.text.len();
+        let text = if part.text.capacity() == source.len() {
+            part.text
+        } else {
+            // Truncation alone would keep the original allocation in the slot.
+            source.to_owned()
+        };
+        prepared.markup.push(Markup {
+            kind: part.kind,
+            text,
+        });
+        if prepared.truncated {
+            break;
         }
-    }));
-    async move { answer.await.ok() }
+    }
+    prepared
 }
 
-/// Build only display data on the markdown thread; the result arrives asynchronously.
-pub fn parse(markup: Vec<Markup>) -> impl Future<Output = Document> + Send + 'static {
-    let parsed = parse_together([markup]);
+fn single_document(
+    source: Source,
+    markup: Vec<Markup>,
+    color: bool,
+) -> impl Future<Output = Document> + Send + 'static {
+    let parsed = submit_documents(source, [markup], color);
     async move {
         let [document] = parsed.await;
         document
     }
 }
 
-/// Parse and color one document in the same job on the markdown thread.
-pub fn parse_colored(markup: Vec<Markup>) -> impl Future<Output = Document> + Send + 'static {
-    let parsed = on_parse_thread(move || {
-        let mut caps = Caps {
-            input_left: INPUT_LIMIT,
-            lines_left: LINE_LIMIT,
-            markers_left: MARKER_LIMIT,
-        };
-        let mut document = parse_here(&markup, &mut caps);
-        color_code_blocks(&mut document);
-        document
-    });
-    async move { parsed.await.unwrap_or_default() }
-}
-
-/// Parse the documents of one reply under one set of input, line and marker caps, so
-/// the reply costs at most one worst case on the markdown thread.
-pub fn parse_together<const N: usize>(
+fn submit_documents<const N: usize>(
+    source: Source,
     documents: [Vec<Markup>; N],
+    color: bool,
 ) -> impl Future<Output = [Document; N]> + Send + 'static {
-    let parsed = on_parse_thread(move || {
-        let mut caps = Caps {
-            input_left: INPUT_LIMIT,
-            lines_left: LINE_LIMIT,
-            markers_left: MARKER_LIMIT,
-        };
-        documents.map(|markup| parse_here(&markup, &mut caps))
+    let parsed = parse_queue().submit(source, move || {
+        let mut input_left = INPUT_LIMIT;
+        let mut lines_left = LINE_LIMIT;
+        let documents = documents.map(|markup| prepare(markup, &mut input_left, &mut lines_left));
+        move || {
+            let mut markers_left = MARKER_LIMIT;
+            documents.map(|prepared| {
+                let mut document = parse_parts(&prepared.markup, &mut markers_left, |part| {
+                    (&part.text, false)
+                });
+                document.truncated |= prepared.truncated;
+                if color {
+                    color_code_blocks(&mut document);
+                }
+                document
+            })
+        }
     });
     async move {
         parsed
             .await
             .unwrap_or_else(|| std::array::from_fn(|_| Document::default()))
     }
+}
+
+#[cfg(test)]
+fn on_parse_thread<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = Option<T>> + Send + 'static {
+    parse_queue().submit((Caller::current(), Feature::Test), || job)
+}
+
+#[cfg(test)]
+pub fn parse(markup: Vec<Markup>) -> impl Future<Output = Document> + Send + 'static {
+    single_document((Caller::current(), Feature::Test), markup, false)
+}
+
+#[cfg(test)]
+fn parse_together<const N: usize>(
+    documents: [Vec<Markup>; N],
+) -> impl Future<Output = [Document; N]> + Send + 'static {
+    submit_documents((Caller::current(), Feature::Test), documents, false)
 }
 
 fn markdown_blocks(builder: &mut Builder, source: &str) -> Vec<Block> {
@@ -601,38 +772,51 @@ fn markdown_blocks(builder: &mut Builder, source: &str) -> Vec<Block> {
     }
 }
 
+#[cfg(test)]
 struct Caps {
     input_left: usize,
     lines_left: usize,
     markers_left: usize,
 }
 
+fn take_input<'a>(markup: &'a Markup, input_left: &mut usize, lines_left: &mut usize) -> &'a str {
+    let mut source = prefix(&markup.text, *input_left);
+    if matches!(markup.kind, MarkupKind::Markdown) {
+        let (kept, lines) = first_lines(source, *lines_left);
+        source = kept;
+        *lines_left -= lines;
+    }
+    *input_left -= source.len();
+    source
+}
+
+#[cfg(test)]
 fn parse_here(markup: &[Markup], caps: &mut Caps) -> Document {
+    parse_parts(markup, &mut caps.markers_left, |part| {
+        let source = take_input(part, &mut caps.input_left, &mut caps.lines_left);
+        (source, source.len() < part.text.len())
+    })
+}
+
+fn parse_parts<'a>(
+    markup: &'a [Markup],
+    markers_left: &mut usize,
+    mut input: impl FnMut(&'a Markup) -> (&'a str, bool),
+) -> Document {
     #[cfg(test)]
     tests::observe_parse(markup);
     let mut builder = Builder {
         remaining: PAINT_LIMIT,
         truncated: false,
     };
-    let Caps {
-        input_left,
-        lines_left,
-        markers_left,
-    } = caps;
     let mut blocks = Vec::new();
     for markup in markup {
         if builder.remaining == 0 {
             builder.truncated = true;
             break;
         }
-        let mut source = prefix(&markup.text, *input_left);
-        if matches!(markup.kind, MarkupKind::Markdown) {
-            let lines;
-            (source, lines) = first_lines(source, *lines_left);
-            *lines_left -= lines;
-        }
-        *input_left -= source.len();
-        builder.truncated |= source.len() < markup.text.len();
+        let (source, truncated) = input(markup);
+        builder.truncated |= truncated;
         match &markup.kind {
             MarkupKind::PlainText => blocks.extend(builder.plain(source)),
             MarkupKind::Code(language) => blocks.push(Block::Code {
@@ -647,7 +831,7 @@ fn parse_here(markup: &[Markup], caps: &mut Caps) -> Document {
             }
             MarkupKind::Markdown => blocks.extend(markdown_blocks(&mut builder, source)),
         }
-        if source.len() < markup.text.len() {
+        if truncated {
             break;
         }
     }
@@ -791,6 +975,209 @@ fn soft(text: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+        time::Duration,
+    };
+
+    const WAIT: Duration = Duration::from_secs(8);
+    const FEATURES: [Feature; 3] = [Feature::Hover, Feature::Signature, Feature::Completion];
+
+    struct RetainedInput {
+        bytes: Arc<AtomicUsize>,
+        markup: Prepared,
+    }
+
+    impl RetainedInput {
+        fn new(size: usize, bytes: Arc<AtomicUsize>) -> Self {
+            let markup = prepare(
+                vec![Markup {
+                    kind: MarkupKind::Markdown,
+                    text: "x".repeat(size),
+                }],
+                &mut { INPUT_LIMIT },
+                &mut { LINE_LIMIT },
+            );
+            let retained = Self { bytes, markup };
+            retained.bytes.fetch_add(retained.capacity(), SeqCst);
+            retained
+        }
+
+        fn capacity(&self) -> usize {
+            self.markup
+                .markup
+                .iter()
+                .map(|part| part.text.capacity())
+                .sum()
+        }
+    }
+
+    impl Drop for RetainedInput {
+        fn drop(&mut self) {
+            self.bytes.fetch_sub(self.capacity(), SeqCst);
+        }
+    }
+
+    #[test]
+    fn pending_markdown_jobs_do_not_grow_with_blocked_cycles() {
+        use futures::FutureExt;
+
+        for size in [INPUT_LIMIT, 100_000] {
+            for cycles in [1, 2, 4] {
+                let queue = Arc::new(Queue::default());
+                let bytes = Arc::new(AtomicUsize::new(0));
+                let caller = Caller::current();
+                let (release, blocked) = mpsc::channel();
+                let blocker = queue.submit((caller, Feature::Test), || {
+                    move || {
+                        let _ = blocked.recv();
+                    }
+                });
+                spawn_parser(queue.take());
+                let order = Arc::new(Mutex::new(Vec::new()));
+                let submit = |index| {
+                    let bytes = bytes.clone();
+                    let order = order.clone();
+                    queue.submit((caller, FEATURES[index]), move || {
+                        let retained = RetainedInput::new(size, bytes);
+                        move || {
+                            let _retained = retained;
+                            order.lock().unwrap().push(index);
+                        }
+                    })
+                };
+                let mut latest = [None, None, None];
+                let mut peak_jobs = 0;
+                let mut peak_bytes = 0;
+                // Keep the worker blocked until all the frame steps have submitted.
+                for _ in 0..cycles * 30 {
+                    for (index, current) in latest.iter_mut().enumerate() {
+                        *current = Some(submit(index));
+                        peak_jobs = peak_jobs.max(queue.pending.lock().unwrap().len());
+                        peak_bytes = peak_bytes.max(bytes.load(SeqCst));
+                    }
+                }
+                let fresh = submit(0);
+                drop(latest[0].take());
+                let ahead = queue.pending.lock().unwrap().len() - 1;
+                println!(
+                    "input={size} cycles={cycles} jobs={peak_jobs} bytes={peak_bytes} ahead={ahead}"
+                );
+                assert!(
+                    peak_jobs <= FEATURES.len(),
+                    "pending jobs exceeded source count"
+                );
+                assert!(
+                    peak_bytes <= FEATURES.len() * INPUT_LIMIT,
+                    "pending text exceeded source caps"
+                );
+                assert!(
+                    ahead < FEATURES.len(),
+                    "fresh job queued behind too many sources"
+                );
+
+                release.send(()).unwrap();
+                assert_eq!(futures::executor::block_on(blocker), Some(()));
+                for _ in 0..=ahead {
+                    queue.take()();
+                }
+                assert_eq!(*order.lock().unwrap(), [1, 2, 0]);
+                assert_eq!(fresh.now_or_never(), Some(Some(())));
+                assert!(queue.pending.lock().unwrap().is_empty());
+                assert_eq!(bytes.load(SeqCst), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn canceled_pending_jobs_are_dropped_without_running() {
+        use futures::FutureExt;
+
+        let queue = Arc::new(Queue::default());
+        let bytes = Arc::new(AtomicUsize::new(0));
+        let source = (Caller::current(), Feature::Hover);
+        let submit = || {
+            queue.submit(source, || {
+                assert_eq!(
+                    bytes.load(SeqCst),
+                    0,
+                    "replacement must drop before preparing"
+                );
+                let retained = RetainedInput::new(100_000, bytes.clone());
+                move || {
+                    let _retained = retained;
+                    panic!("a canceled job ran")
+                }
+            })
+        };
+        let previous = submit();
+        assert_eq!(bytes.load(SeqCst), INPUT_LIMIT);
+        let current = submit();
+        assert_eq!(previous.now_or_never(), Some(None::<()>));
+        assert_eq!(bytes.load(SeqCst), INPUT_LIMIT);
+        drop(current);
+        assert!(queue.pending.lock().unwrap().is_empty());
+        assert_eq!(bytes.load(SeqCst), 0);
+    }
+
+    #[test]
+    fn a_started_job_runs_to_its_end_when_its_caller_cancels() {
+        let queue = Arc::new(Queue::default());
+        let (entered, started) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (complete, completed) = mpsc::channel();
+        let running = queue.submit((Caller::current(), Feature::Hover), || {
+            move || {
+                entered.send(()).unwrap();
+                gate.recv().unwrap();
+                complete.send(()).unwrap();
+            }
+        });
+        spawn_parser(queue.take());
+        started.recv_timeout(WAIT).unwrap();
+        drop(running);
+        release.send(()).unwrap();
+        completed.recv_timeout(WAIT).unwrap();
+    }
+
+    #[test]
+    fn bounded_signature_input_keeps_rendered_documents_and_truncation() {
+        let markdown = |text| Markup {
+            kind: MarkupKind::Markdown,
+            text,
+        };
+        let plain = |text| Markup {
+            kind: MarkupKind::PlainText,
+            text,
+        };
+        let caller = Caller::current();
+        for [parameter, documentation] in [
+            [
+                markdown("# a\r\n".repeat(LINE_LIMIT + 1)),
+                plain("signature".into()),
+            ],
+            [
+                plain("a".repeat(INPUT_LIMIT - 1) + "ế"),
+                markdown("a\nsecond".into()),
+            ],
+            [plain("a".repeat(INPUT_LIMIT)), markdown("signature".into())],
+        ] {
+            let mut caps = Caps {
+                input_left: INPUT_LIMIT,
+                lines_left: LINE_LIMIT,
+                markers_left: MARKER_LIMIT,
+            };
+            let expected = [
+                parse_here(std::slice::from_ref(&parameter), &mut caps),
+                parse_here(std::slice::from_ref(&documentation), &mut caps),
+            ];
+            assert_eq!(
+                futures::executor::block_on(caller.signature(Some(parameter), Some(documentation))),
+                expected
+            );
+        }
+    }
+
     fn parse(markup: &[Markup]) -> Document {
         futures::executor::block_on(super::parse(markup.to_vec()))
     }
@@ -1121,12 +1508,13 @@ pub(crate) mod tests {
             assert_eq!(status, 0);
             std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
         }
-        futures::executor::block_on(on_thread(&parse_thread(), move || {
+        let (send, answer) = futures::channel::oneshot::channel();
+        spawn_parser(move || {
             let start = cpu_time();
             let result = job();
-            (result, cpu_time() - start)
-        }))
-        .expect("the markdown thread finished the parse")
+            let _ = send.send((result, cpu_time() - start));
+        });
+        futures::executor::block_on(answer).expect("the markdown thread finished the parse")
     }
     fn parsed_without_the_pre_scan(source: &str) -> (Document, std::time::Duration) {
         let source = source.to_owned();

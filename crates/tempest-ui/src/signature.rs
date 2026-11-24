@@ -152,6 +152,7 @@ impl Foundation {
         });
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
         self.signature_cancel = Some(cancel);
+        let markdown = crate::state::markdown::Caller::current();
         self.signature_request = Some(cx.spawn(async move |this, cx| {
             let outcome = futures::future::select(incoming, cancelled).await;
             let answer = match outcome {
@@ -178,11 +179,8 @@ impl Foundation {
                                 .or(help.active_parameter)
                                 .and_then(|i| signature.parameters.get(i))
                                 .and_then(|p| p.documentation.as_ref());
-                            let [mut parameter, mut documentation] =
-                                crate::state::markdown::parse_together([
-                                    parameter.cloned().into_iter().collect(),
-                                    signature.documentation.clone().into_iter().collect(),
-                                ])
+                            let [mut parameter, mut documentation] = markdown
+                                .signature(parameter.cloned(), signature.documentation.clone())
                                 .await;
                             crate::state::markdown::color_code_blocks(&mut parameter);
                             crate::state::markdown::color_code_blocks(&mut documentation);

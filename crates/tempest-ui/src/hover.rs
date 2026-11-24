@@ -404,6 +404,7 @@ impl Foundation {
             reply,
         });
         self.hover_documentation.requested = Some(key.clone());
+        let markdown = markdown::Caller::current();
         self.hover_request = Some(cx.spawn(async move |this, cx| {
             if let Some(answer) = hover_answer(incoming.await, invoked) {
                 if !this
@@ -415,7 +416,7 @@ impl Foundation {
                 let model = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut model = markdown::parse(answer.contents).await;
+                        let mut model = markdown.hover(answer.contents).await;
                         markdown::color_code_blocks(&mut model);
                         model
                     })
@@ -830,6 +831,7 @@ impl Foundation {
             });
             Some(incoming)
         };
+        let markdown = markdown::Caller::current();
         self.hover_request = Some(cx.spawn(async move |this, cx| {
             let answer = if let Some(incoming) = incoming {
                 hover_answer(incoming.await, false)
@@ -849,7 +851,7 @@ impl Foundation {
                 let model = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut model = markdown::parse(answer.contents).await;
+                        let mut model = markdown.hover(answer.contents).await;
                         markdown::color_code_blocks(&mut model);
                         model
                     })

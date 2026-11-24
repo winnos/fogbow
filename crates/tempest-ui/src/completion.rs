@@ -1414,8 +1414,9 @@ impl Foundation {
                 .set_offset(point(length(0.), length(0.)));
             if let Some((key, answer)) = self.completion_ui.resolved_view.clone() {
                 let markup = answer.documentation.clone().into_iter().collect();
+                let markdown = markdown::Caller::current();
                 self.completion_ui.documentation_task = Some(cx.spawn(async move |this, cx| {
-                    let document = markdown::parse_colored(markup).await;
+                    let document = markdown.completion(markup).await;
                     let _ = this.update(cx, |this, cx| {
                         this.completion_ui.documentation_ready = Some((key, document));
                         cx.notify();
