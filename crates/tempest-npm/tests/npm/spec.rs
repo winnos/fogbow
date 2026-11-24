@@ -28,7 +28,7 @@ fn workspace_file_link_git_and_url_specs_are_not_registry() {
             hint.installed,
             Installed::Version {
                 version: "3.0.0".into(),
-                satisfies: true
+                satisfies: Some(true)
             }
         );
     }
@@ -76,7 +76,7 @@ fn npm_alias_looks_up_the_target_package() {
         hint.installed,
         Installed::Version {
             version: "1.9.0".into(),
-            satisfies: true
+            satisfies: Some(true)
         }
     );
     assert!(hint.private_registry);

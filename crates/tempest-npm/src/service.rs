@@ -182,7 +182,6 @@ impl NpmHints {
         }
 
         let selector = spec.selector();
-        hint.installed = installed::find(root, dir, &dependency.name, selector);
         if let Some(selector) = selector {
             let registry = npmrc.registry(package);
             hint.private_registry = registry != DEFAULT_REGISTRY;
@@ -194,6 +193,13 @@ impl NpmHints {
                 hint.latest = entry.dist_tags.get("latest").cloned();
             }
         }
+        hint.installed = installed::find(
+            root,
+            dir,
+            &dependency.name,
+            selector,
+            hint.compatible.as_deref(),
+        );
         hint
     }
 

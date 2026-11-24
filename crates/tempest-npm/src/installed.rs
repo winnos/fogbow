@@ -7,7 +7,11 @@ use crate::{manifest, spec::Selector};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Installed {
     NotInstalled,
-    Version { version: String, satisfies: bool },
+    Version {
+        version: String,
+        /// Unknown when the declared dist-tag's version is unavailable.
+        satisfies: Option<bool>,
+    },
 }
 
 pub(crate) fn find(
@@ -15,6 +19,7 @@ pub(crate) fn find(
     manifest_dir: &Path,
     name: &str,
     selector: Option<&Selector<'_>>,
+    compatible: Option<&str>,
 ) -> Installed {
     manifest_dir
         .ancestors()
@@ -26,7 +31,9 @@ pub(crate) fn find(
             )
         })
         .map_or(Installed::NotInstalled, |version| Installed::Version {
-            satisfies: selector.is_none_or(|selector| selector.satisfies(&version)),
+            satisfies: selector.map_or(Some(true), |selector| {
+                selector.satisfies(&version, compatible)
+            }),
             version,
         })
 }

@@ -5,6 +5,9 @@ and `optionalDependencies` in `package.json`. It reports the registry's
 `latest` tag, the highest version matching a declared range or the version
 for a declared tag, and the installed version when present.
 It checks `node_modules` from the manifest directory up to the project root.
+For a declared dist-tag, an installed version satisfies the declaration
+only if it equals the version recorded for that tag in cached metadata.
+The match is unknown (`satisfies: None`) when the tag version is unavailable.
 An `npm:` alias looks up its target in the registry and checks installation
 under the declared dependency key. Non-registry specs such as workspace,
 file and Git dependencies are handled locally. The editor UI is a later

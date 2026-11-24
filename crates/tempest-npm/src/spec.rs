@@ -108,12 +108,12 @@ impl<'a> Selector<'a> {
         }
     }
 
-    pub(crate) fn satisfies(&self, version: &str) -> bool {
+    pub(crate) fn satisfies(&self, version: &str, compatible: Option<&str>) -> Option<bool> {
         match self {
             Self::Range(range) => {
-                Version::parse(version).is_ok_and(|version| range.satisfies(&version))
+                Some(Version::parse(version).is_ok_and(|version| range.satisfies(&version)))
             }
-            Self::Tag(_) => true,
+            Self::Tag(_) => compatible.map(|tag_version| version == tag_version),
         }
     }
 }
