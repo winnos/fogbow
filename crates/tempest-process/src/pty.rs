@@ -166,7 +166,6 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     }
     let mut child = command.spawn().map_err(ProcessError::Spawn)?;
     drop(command);
-    drop(slave);
     drop(guard);
 
     let (input, pending) = mpsc::sync_channel(INPUT_CAPACITY);
@@ -187,6 +186,7 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     let read_stop = Arc::clone(&stop);
     thread::spawn(move || {
         let final_output = read_output(&read_master, &read_stop, &sender);
+        drop(slave);
         drop(read_master);
         for event in final_output {
             if sender.send(event).is_err() {
