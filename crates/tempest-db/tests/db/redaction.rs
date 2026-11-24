@@ -140,3 +140,23 @@ fn debug_and_display_never_show_the_password() {
         assert!(!format!("{error} {error:?}").contains(&marker));
     }
 }
+#[test]
+fn database_sources_do_not_log() {
+    use std::process::{Command, Stdio};
+
+    const LOGGING: &str =
+        r"(^|[^A-Za-z0-9_])(tracing|log)::|(^|[^A-Za-z0-9_])(println|eprintln|print|eprint|dbg)!";
+    let status = Command::new("grep")
+        .args(["-rqE", LOGGING, "src"])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("LC_ALL", "C")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("run the database source logging scan");
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "database source logging scan must find no logging calls"
+    );
+}
