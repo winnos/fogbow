@@ -94,6 +94,23 @@ impl Fixture {
         self.git(&["commit", "-m", message]);
     }
 
+    pub fn commit_at(&self, message: &str, unix_time: i64) {
+        self.git(&["add", "-A"]);
+        let timestamp = format!("@{unix_time} +0000");
+        let output = self
+            .git_command()
+            .env("GIT_AUTHOR_DATE", &timestamp)
+            .env("GIT_COMMITTER_DATE", &timestamp)
+            .args(["commit", "-m", message])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     pub fn hook(&self, name: &str, body: &str) {
         let path = self.root.join(".git/hooks").join(name);
         fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -101,6 +118,10 @@ impl Fixture {
     }
 
     pub fn git_output(&self, args: &[impl AsRef<OsStr>]) -> Output {
+        self.git_command().args(args).output().unwrap()
+    }
+
+    fn git_command(&self) -> Command {
         let mut command = Command::new(&self.git);
         for (name, _) in env::vars_os() {
             if name.as_encoded_bytes().starts_with(b"GIT_") {
@@ -110,10 +131,8 @@ impl Fixture {
         command
             .current_dir(&self.root)
             .envs(self.environment())
-            .env("LC_ALL", "C")
-            .args(args)
-            .output()
-            .unwrap()
+            .env("LC_ALL", "C");
+        command
     }
 
     pub fn environment(&self) -> [(OsString, OsString); 3] {

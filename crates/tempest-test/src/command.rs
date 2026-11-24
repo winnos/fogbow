@@ -17,8 +17,9 @@ pub enum Scope {
 /// Build the runner's anchored name pattern for the supplied chains.
 pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
     let joiner = match kind {
-        RunnerKind::Jest => " ",
+        RunnerKind::Jest | RunnerKind::Mocha => " ",
         RunnerKind::Vitest => " > ",
+        RunnerKind::Playwright => " › ",
     };
     let mut patterns = Vec::new();
     for names in chains {
@@ -27,12 +28,7 @@ pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
             if index != 0 {
                 pattern.push_str(joiner);
             }
-            for ch in name.chars() {
-                if r"\^$.|?*+()[]{}".contains(ch) {
-                    pattern.push('\\');
-                }
-                pattern.push(ch);
-            }
+            regex_literal(&mut pattern, name);
         }
         if !patterns.contains(&pattern) {
             patterns.push(pattern);
@@ -94,15 +90,21 @@ pub(crate) fn invocations(scope: &Scope) -> Vec<Invocation> {
 }
 
 /// Construct argument lists for sequential runner invocations without using a shell.
+/// Scoped Playwright arguments use the report path with a `test-list` extension.
 pub fn arguments(
     kind: RunnerKind,
     scope: &Scope,
     reporter: &Path,
     output: &Path,
+    coverage: Option<&Path>,
 ) -> Vec<Vec<OsString>> {
     invocations(scope)
         .into_iter()
-        .map(|invocation| invocation.arguments(kind, reporter, output))
+        .map(|invocation| {
+            let list = (kind == RunnerKind::Playwright && invocation.file.is_some())
+                .then(|| output.with_extension("test-list"));
+            invocation.arguments(kind, reporter, output, list.as_deref(), coverage)
+        })
         .collect()
 }
 
@@ -112,7 +114,28 @@ impl Invocation {
         kind: RunnerKind,
         reporter: &Path,
         output: &Path,
+        test_list: Option<&Path>,
+        coverage: Option<&Path>,
     ) -> Vec<OsString> {
+        if kind == RunnerKind::Playwright {
+            let mut args = playwright_arguments(reporter);
+            if let Some(list) = test_list {
+                args.push(path_option("--test-list=", list));
+            } else if let Some(file) = self
+                .file
+                .as_deref()
+                .and_then(Path::to_str)
+                .filter(|path| !path.contains(['\n', '\r', '\u{2028}', '\u{2029}']))
+            {
+                // A positional path regex selects the whole file. The exact
+                // title filter is still applied to the resulting events.
+                let mut pattern = String::from("/^");
+                regex_literal(&mut pattern, file);
+                pattern.push_str("$(?![\\s\\S])/");
+                args.push(pattern.into());
+            }
+            return args;
+        }
         let mut args = match kind {
             RunnerKind::Jest => vec![
                 "--json".into(),
@@ -127,6 +150,8 @@ impl Invocation {
                 path_option("--outputFile.json=", output),
                 "--includeTaskLocation".into(),
             ],
+            RunnerKind::Mocha => vec!["--reporter".into(), reporter.as_os_str().to_owned()],
+            RunnerKind::Playwright => unreachable!("Playwright uses test lists"),
         };
         if let Some(file) = &self.file {
             if kind == RunnerKind::Jest {
@@ -135,9 +160,113 @@ impl Invocation {
             args.push(file.as_os_str().to_owned());
         }
         if !self.names.is_empty() {
-            args.extend(["-t".into(), name_filter(kind, &self.names).into()]);
+            let flag = if kind == RunnerKind::Mocha {
+                "--grep"
+            } else {
+                "-t"
+            };
+            args.extend([flag.into(), name_filter(kind, &self.names).into()]);
+        }
+        if let Some(directory) = coverage {
+            match kind {
+                RunnerKind::Jest => args.extend([
+                    "--coverage".into(),
+                    "--coverageReporters=json".into(),
+                    path_option("--coverageDirectory=", directory),
+                ]),
+                RunnerKind::Vitest => args.extend([
+                    "--coverage.enabled=true".into(),
+                    "--coverage.reporter=json".into(),
+                    path_option("--coverage.reportsDirectory=", directory),
+                    "--coverage.reportOnFailure=true".into(),
+                ]),
+                RunnerKind::Mocha | RunnerKind::Playwright => {}
+            }
         }
         args
+    }
+
+    pub(crate) fn playwright_list(&self, root: &Path) -> Option<String> {
+        let relative = self.file.as_ref()?.strip_prefix(root).ok()?.to_str()?;
+        let location_suffix = relative.rsplit_once(':').is_some_and(|(_, digits)| {
+            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        });
+        if relative.is_empty()
+            || relative.trim() != relative
+            || relative.starts_with(['[', '#'])
+            || relative.contains(['\n', '\r', '›', '>'])
+            || location_suffix
+        {
+            return None;
+        }
+
+        if self.names.is_empty()
+            || self.names.iter().flatten().any(|name| {
+                name.is_empty() || name.trim() != name || name.contains(['›', '\n', '\r'])
+            })
+        {
+            return Some(format!("{relative}\n"));
+        }
+
+        let mut list = String::new();
+        for names in &self.names {
+            list.push_str(relative);
+            for name in names {
+                list.push_str(" › ");
+                list.push_str(name);
+            }
+            list.push('\n');
+        }
+        Some(list)
+    }
+}
+
+pub(crate) fn playwright_arguments(reporter: &Path) -> Vec<OsString> {
+    vec!["test".into(), path_option("--reporter=", reporter)]
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MochaCoverage {
+    C8,
+    Nyc,
+}
+
+impl MochaCoverage {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::C8 => "c8",
+            Self::Nyc => "nyc",
+        }
+    }
+
+    pub(crate) fn wrap(
+        self,
+        mocha: &Path,
+        directory: &Path,
+        args: impl IntoIterator<Item = OsString>,
+    ) -> Vec<OsString> {
+        let raw_option = match self {
+            Self::C8 => "--temp-directory=",
+            Self::Nyc => "--temp-dir=",
+        };
+        [
+            "--reporter=json".into(),
+            path_option("--report-dir=", directory),
+            path_option(raw_option, &directory.join("raw")),
+            mocha.as_os_str().to_owned(),
+        ]
+        .into_iter()
+        .chain(args)
+        .collect()
+    }
+}
+
+fn regex_literal(pattern: &mut String, literal: &str) {
+    for ch in literal.chars() {
+        if r"\^$.|?*+()[]{}".contains(ch) {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
     }
 }
 

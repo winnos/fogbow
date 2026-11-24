@@ -48,33 +48,12 @@ struct Descendant(Option<libc::pid_t>);
 
 impl Descendant {
     fn read(dir: &Path) -> Self {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(pid) = fs::read_to_string(dir.join("child.pid"))
-                .ok()
-                .and_then(|text| text.trim().parse().ok())
-                .filter(|&pid| pid > 0)
-            {
-                return Self(Some(pid));
-            }
-            assert!(Instant::now() < deadline, "child did not publish its PID");
-            thread::sleep(Duration::from_millis(10));
-        }
+        Self(Some(read_pid(dir, "child.pid")))
     }
 
     fn assert_gone(&mut self) {
-        let pid = self.0.unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if unsafe { libc::kill(pid, 0) } == -1
-                && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-            {
-                self.0 = None;
-                return;
-            }
-            assert!(Instant::now() < deadline, "descendant {pid} survived");
-            thread::sleep(Duration::from_millis(10));
-        }
+        assert_gone(self.0.unwrap());
+        self.0 = None;
     }
 }
 
@@ -83,6 +62,34 @@ impl Drop for Descendant {
         if let Some(pid) = self.0 {
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
+    }
+}
+
+fn read_pid(dir: &Path, file: &str) -> libc::pid_t {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(pid) = fs::read_to_string(dir.join(file))
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .filter(|&pid| pid > 1)
+        {
+            return pid;
+        }
+        assert!(Instant::now() < deadline, "process did not publish {file}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn assert_gone(pid: libc::pid_t) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if unsafe { libc::kill(pid, 0) } == -1
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        {
+            return;
+        }
+        assert!(Instant::now() < deadline, "process {pid} survived");
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -171,19 +178,59 @@ fn a_term_ignoring_leader_is_killed_after_the_grace() {
     assert!(started.elapsed() >= Duration::from_secs(2));
 }
 
+struct ProcessGroup(Option<libc::pid_t>);
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        if let Some(leader) = self.0 {
+            // The fixture is spawned as the leader of its own process group.
+            unsafe { libc::kill(-leader, libc::SIGKILL) };
+        }
+    }
+}
+
+fn backpressured_group(dir: &Path) -> (Running, ProcessGroup) {
+    let running = spawn(&shell(
+        dir,
+        "echo $$ > leader.pid; while [ ! -f proceed ]; do sleep 0.01; done; trap '' TERM; sleep 60 & echo $! > child.pid; exec head -c 16777216 /dev/zero",
+    ))
+    .unwrap();
+    let group = ProcessGroup(Some(read_pid(dir, "leader.pid")));
+    // Install cleanup before the leader starts ignoring TERM.
+    fs::write(dir.join("proceed"), b"").unwrap();
+    (running, group)
+}
+
 #[test]
 fn drop_does_not_wait_for_the_grace_or_a_reader_and_cleans_up_the_group() {
     let dir = tempfile::tempdir().unwrap();
-    let running = spawn(&shell(
-        dir.path(),
-        "trap '' TERM; sleep 60 & echo $! > child.pid; exec yes",
-    ))
-    .unwrap();
+    let (running, mut group) = backpressured_group(dir.path());
     let mut child = Descendant::read(dir.path());
+    assert!(matches!(next(&running), Event::Stdout(_)));
     let started = Instant::now();
     drop(running);
     assert!(started.elapsed() < Duration::from_millis(100));
     child.assert_gone();
+    assert_gone(-group.0.unwrap());
+    group.0 = None;
+}
+
+#[test]
+fn backpressured_group_is_killed_on_unwind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (running, group) = backpressured_group(dir.path());
+    let leader = group.0.unwrap();
+    let mut child = Descendant::read(dir.path());
+    assert!(matches!(next(&running), Event::Stdout(_)));
+    let result = std::panic::catch_unwind(move || {
+        let _group = group;
+        panic!("simulated test assertion failure");
+    });
+    assert!(result.is_err());
+    // Keep Running alive to require cleanup from the unwind itself.
+    assert_gone(-leader);
+    child.assert_gone();
+    assert_eq!(exit(&running).2, ExitStatus::Signal(libc::SIGKILL));
 }
 
 #[test]

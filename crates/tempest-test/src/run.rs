@@ -8,9 +8,10 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex,
-        mpsc::{self, Receiver, Sender},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use tempest_process::{
@@ -19,18 +20,24 @@ use tempest_process::{
 use tempest_project::TrustStore;
 
 use crate::{
-    DetectError, FileReport, MARKER_ENV, Report, RunnerKind, Scope, StreamSplitter, TestEvent,
-    TestReport,
-    command::{Invocation, invocations},
-    detect, parse_report, reporter_source,
+    Coverage, DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope,
+    StreamSplitter, TestEvent, TestReport,
+    command::{Invocation, MochaCoverage, invocations, playwright_arguments},
+    coverage::MAX_COVERAGE_BYTES,
+    detect,
+    detect::{ancestry, binary},
+    detect_all, parse_istanbul, parse_report, reporter_source,
 };
 
+const PLAYWRIGHT_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct TestRequest<'a> {
     pub project_root: &'a Path,
     pub package_dir: &'a Path,
     pub scope: Scope,
+    pub runner: Option<RunnerKind>,
+    pub coverage: bool,
     pub path_env: &'a OsStr,
 }
 
@@ -41,6 +48,7 @@ pub enum TestError {
     EmptyFailedSelection,
     NoRunner,
     RunnerNotInstalled(RunnerKind),
+    CoverageUnavailable(RunnerKind),
     NodeNotFound,
     Io(io::Error),
     Process(ProcessError),
@@ -52,8 +60,11 @@ impl fmt::Display for TestError {
             Self::Untrusted => f.write_str("Project is not trusted"),
             Self::OutsideProject => f.write_str("Test scope or package is outside the project"),
             Self::EmptyFailedSelection => f.write_str("No failed tests selected"),
-            Self::NoRunner => f.write_str("No Jest or Vitest runner found"),
+            Self::NoRunner => f.write_str("No test runner found"),
             Self::RunnerNotInstalled(kind) => write!(f, "{} is not installed", kind.name()),
+            Self::CoverageUnavailable(kind) => {
+                write!(f, "Coverage is unavailable for {}", kind.name())
+            }
             Self::NodeNotFound => f.write_str("Node is not on PATH"),
             Self::Io(error) => error.fmt(f),
             Self::Process(error) => error.fmt(f),
@@ -134,15 +145,36 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     if matches!(&request.scope, Scope::Failed(tests) if tests.is_empty()) {
         return Err(TestError::EmptyFailedSelection);
     }
-    let runner = detect(&root, request.package_dir)
-        .map_err(|error| match error {
-            DetectError::OutsideProject => TestError::OutsideProject,
-            DetectError::Io(error) => TestError::Io(error),
-        })?
-        .ok_or(TestError::NoRunner)?;
+    let runner = match request.runner {
+        None => detect(&root, request.package_dir),
+        Some(kind) => detect_all(&root, request.package_dir)
+            .map(|runners| runners.into_iter().find(|runner| runner.kind == kind)),
+    }
+    .map_err(|error| match error {
+        DetectError::OutsideProject => TestError::OutsideProject,
+        DetectError::Io(error) => TestError::Io(error),
+    })?
+    .ok_or(TestError::NoRunner)?;
+    let (wrapper, vitest_istanbul) = if request.coverage {
+        match runner.kind {
+            RunnerKind::Jest => (None, false),
+            RunnerKind::Vitest => (None, vitest_uses_istanbul(&runner.package_dir, &root)?),
+            RunnerKind::Mocha => (
+                Some(mocha_coverage_wrapper(&runner.package_dir, &root)?),
+                false,
+            ),
+            RunnerKind::Playwright => return Err(TestError::CoverageUnavailable(runner.kind)),
+        }
+    } else {
+        (None, false)
+    };
     let program = runner
         .bin
         .ok_or(TestError::RunnerNotInstalled(runner.kind))?;
+    let (program, mocha) = match wrapper {
+        Some((wrapper, tool)) => (tool, Some((wrapper, program))),
+        None => (program, None),
+    };
     if find_executable_in(OsStr::new("node"), request.path_env, &runner.package_dir).is_none() {
         return Err(TestError::NodeNotFound);
     }
@@ -164,6 +196,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     fs::write(&reporter, source)?;
     let marker = new_marker()?;
     let report_directory = directory.path().to_owned();
+    let coverage_requested = request.coverage;
     let mut jobs = invocations(&scope)
         .into_iter()
         .enumerate()
@@ -173,9 +206,16 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             } else {
                 format!("result-{index}.json")
             };
-            (invocation, report_directory.join(filename))
+            Job {
+                invocation,
+                output: report_directory.join(filename),
+                vitest_istanbul,
+                coverage: coverage_requested
+                    .then(|| report_directory.join(format!("coverage-{index}"))),
+            }
         });
-    let (mut invocation, mut output) = jobs.next().expect("validated nonempty scope");
+    let mut job = jobs.next().expect("validated nonempty scope");
+    let mut preflight = runner.kind == RunnerKind::Playwright && !matches!(scope, Scope::All);
     let mut aggregate = Some(Report {
         files: Vec::new(),
         partial: matches!(scope, Scope::Test { .. } | Scope::Failed(_)),
@@ -183,7 +223,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     });
     let mut spec = Spec {
         program,
-        args: invocation.arguments(runner.kind, &reporter, &output),
+        args: Vec::new(),
         cwd: runner.package_dir,
         env: vec![
             ("PATH".into(), request.path_env.to_owned()),
@@ -191,8 +231,36 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         ],
         env_remove: Vec::new(),
     };
-    require_trust(&trust_directory, &root)?;
-    let mut running = spawn(&spec).map_err(TestError::Process)?;
+    if preflight {
+        spec.args = playwright_arguments(&reporter);
+        spec.args.push("--list".into());
+        set_report_path(&mut spec, &job.output.with_file_name("preflight.json"));
+    } else {
+        prepare_invocation(
+            &mut spec,
+            &job,
+            runner.kind,
+            &reporter,
+            None,
+            mocha.as_ref(),
+        )?;
+    }
+    let mut running = match spawn_checked(&spec, &trust_directory, &root) {
+        Err(TestError::Process(_)) if preflight => {
+            preflight = false;
+            prepare_invocation(
+                &mut spec,
+                &job,
+                runner.kind,
+                &reporter,
+                None,
+                mocha.as_ref(),
+            )?;
+            spawn_checked(&spec, &trust_directory, &root)?
+        }
+        result => result?,
+    };
+    let mut preflight_deadline = preflight.then(|| Instant::now() + PLAYWRIGHT_PREFLIGHT_TIMEOUT);
     let state = Arc::new(Mutex::new(RunState::Running(running.killer())));
     let killer = TestKiller {
         state: Arc::clone(&state),
@@ -201,42 +269,99 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     thread::spawn(move || {
         let mut code = Some(0);
         let mut signal = None;
+        let mut playwright_root = None;
+        let mut coverage = coverage_requested.then(|| Coverage {
+            files: Vec::new(),
+            complete: true,
+        });
         loop {
-            let Some(status) = pump(&running, &sender, &marker, &invocation) else {
+            let Some((status, discovered_root)) = pump(
+                &running,
+                &sender,
+                &marker,
+                (!preflight).then_some(&job.invocation),
+                preflight_deadline.take(),
+            ) else {
                 *state.lock().unwrap() = RunState::Finished;
                 aggregate = None;
+                coverage = None;
                 code = None;
                 break;
             };
-            match status {
-                ExitStatus::Code(status) if code == Some(0) => code = Some(status),
-                ExitStatus::Code(_) => {}
-                ExitStatus::Signal(status) => {
-                    code = None;
-                    signal = Some(status);
+            if !preflight {
+                match status {
+                    ExitStatus::Code(status) if code == Some(0) => code = Some(status),
+                    ExitStatus::Code(_) => {}
+                    ExitStatus::Signal(status) => {
+                        code = None;
+                        signal = Some(status);
+                    }
                 }
-            }
-            match (&mut aggregate, read_report(&output, &invocation)) {
-                (Some(report), Some(files)) => report.files.extend(files),
-                _ => aggregate = None,
+                match (&mut aggregate, read_report(&job.output, &job.invocation)) {
+                    (Some(report), Some(files)) => report.files.extend(files),
+                    _ => aggregate = None,
+                }
+                if let Some(coverage) = &mut coverage {
+                    let incoming = job
+                        .coverage
+                        .as_ref()
+                        .and_then(|directory| {
+                            read_bounded(&directory.join("coverage-final.json"), MAX_COVERAGE_BYTES)
+                        })
+                        .and_then(|bytes| parse_istanbul(&bytes, &spec.cwd, &root).ok());
+                    if let Some(incoming) = incoming {
+                        coverage.merge(incoming);
+                    } else {
+                        coverage.complete = false;
+                    }
+                    coverage.complete &= signal.is_none();
+                }
             }
 
             let mut state = state.lock().unwrap();
-            let Some(next) = jobs.next() else {
-                *state = RunState::Finished;
-                break;
-            };
-            if signal.is_some() || matches!(*state, RunState::Cancelled) {
-                aggregate = None;
-                code = None;
-                *state = RunState::Finished;
-                break;
+            if matches!(*state, RunState::Cancelled) {
+                coverage = None;
+            }
+            if preflight {
+                preflight = false;
+                if matches!(*state, RunState::Cancelled) {
+                    code = None;
+                    aggregate = None;
+                    if let ExitStatus::Signal(status) = status {
+                        signal = Some(status);
+                    }
+                    *state = RunState::Finished;
+                    break;
+                }
+                if status == ExitStatus::Code(0) {
+                    playwright_root = discovered_root
+                        .filter(|path| path.is_absolute())
+                        .and_then(|path| path.canonicalize().ok());
+                }
+            } else {
+                let Some(next) = jobs.next() else {
+                    *state = RunState::Finished;
+                    break;
+                };
+                if signal.is_some() || matches!(*state, RunState::Cancelled) {
+                    aggregate = None;
+                    code = None;
+                    *state = RunState::Finished;
+                    break;
+                }
+                job = next;
             }
 
-            (invocation, output) = next;
-            spec.args = invocation.arguments(runner.kind, &reporter, &output);
-            match require_trust(&trust_directory, &root)
-                .and_then(|()| spawn(&spec).map_err(TestError::Process))
+            match prepare_invocation(
+                &mut spec,
+                &job,
+                runner.kind,
+                &reporter,
+                playwright_root.as_deref(),
+                mocha.as_ref(),
+            )
+            .map_err(TestError::Io)
+            .and_then(|()| spawn_checked(&spec, &trust_directory, &root))
             {
                 Ok(next) => {
                     *state = RunState::Running(next.killer());
@@ -245,6 +370,9 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 Err(error) => {
                     *state = RunState::Finished;
                     aggregate = None;
+                    if let Some(coverage) = &mut coverage {
+                        coverage.complete = false;
+                    }
                     code = None;
                     let _ = sender.send(TestEvent::Output {
                         stderr: true,
@@ -254,6 +382,9 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 }
             }
         }
+        if let Some(coverage) = coverage {
+            let _ = sender.send(TestEvent::Coverage(coverage));
+        }
         let _ = sender.send(TestEvent::Completed {
             report: aggregate,
             code,
@@ -262,6 +393,101 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         drop(directory);
     });
     Ok(TestRun { events, killer })
+}
+
+struct Job {
+    invocation: Invocation,
+    output: PathBuf,
+    coverage: Option<PathBuf>,
+    vitest_istanbul: bool,
+}
+
+fn prepare_invocation(
+    spec: &mut Spec,
+    job: &Job,
+    kind: RunnerKind,
+    reporter: &Path,
+    playwright_root: Option<&Path>,
+    mocha: Option<&(MochaCoverage, PathBuf)>,
+) -> io::Result<()> {
+    let list = if kind == RunnerKind::Playwright {
+        playwright_root
+            .and_then(|root| job.invocation.playwright_list(root))
+            .map(|contents| {
+                let list = job.output.with_extension("test-list");
+                fs::write(&list, contents)?;
+                Ok::<_, io::Error>(list)
+            })
+            .transpose()?
+    } else {
+        None
+    };
+    if let Some(directory) = &job.coverage {
+        fs::create_dir(directory)?;
+    }
+    spec.args = job.invocation.arguments(
+        kind,
+        reporter,
+        &job.output,
+        list.as_deref(),
+        job.coverage.as_deref(),
+    );
+    if job.vitest_istanbul {
+        spec.args.push("--coverage.provider=istanbul".into());
+    }
+    if let (Some((wrapper, program)), Some(directory)) = (mocha, &job.coverage) {
+        spec.args = wrapper.wrap(program, directory, std::mem::take(&mut spec.args));
+    }
+    if matches!(kind, RunnerKind::Mocha | RunnerKind::Playwright) {
+        set_report_path(spec, &job.output);
+    }
+    Ok(())
+}
+
+fn mocha_coverage_wrapper(
+    package: &Path,
+    root: &Path,
+) -> Result<(MochaCoverage, PathBuf), TestError> {
+    [MochaCoverage::C8, MochaCoverage::Nyc]
+        .into_iter()
+        .find_map(|tool| {
+            ancestry(root, package)
+                .find_map(|directory| binary(directory, tool.name()))
+                .map(|program| (tool, program))
+        })
+        .ok_or(TestError::CoverageUnavailable(RunnerKind::Mocha))
+}
+
+fn vitest_uses_istanbul(package: &Path, root: &Path) -> Result<bool, TestError> {
+    let installed = |provider: &str| {
+        ancestry(root, package).any(|directory| {
+            directory
+                .join("node_modules/@vitest")
+                .join(provider)
+                .is_dir()
+        })
+    };
+    if installed("coverage-v8") {
+        Ok(false)
+    } else if installed("coverage-istanbul") {
+        Ok(true)
+    } else {
+        Err(TestError::CoverageUnavailable(RunnerKind::Vitest))
+    }
+}
+
+fn set_report_path(spec: &mut Spec, output: &Path) {
+    let path = output.as_os_str().to_owned();
+    if let Some((_, value)) = spec.env.iter_mut().find(|(name, _)| name == REPORT_ENV) {
+        *value = path;
+    } else {
+        spec.env.push((REPORT_ENV.into(), path));
+    }
+}
+
+fn spawn_checked(spec: &Spec, trust_directory: &Path, root: &Path) -> Result<Running, TestError> {
+    require_trust(trust_directory, root)?;
+    spawn(spec).map_err(TestError::Process)
 }
 
 fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
@@ -293,7 +519,7 @@ fn scoped_paths(mut scope: Scope, package: &Path, root: &Path) -> Result<Scope, 
     Ok(scope)
 }
 
-fn resolve_path(path: &Path, links_left: u8) -> io::Result<PathBuf> {
+pub(crate) fn resolve_path(path: &Path, links_left: u8) -> io::Result<PathBuf> {
     match path.canonicalize() {
         Ok(path) => return Ok(path),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -349,10 +575,30 @@ fn pump(
     running: &Running,
     sender: &Sender<TestEvent>,
     marker: &str,
-    invocation: &Invocation,
-) -> Option<ExitStatus> {
+    invocation: Option<&Invocation>,
+    mut deadline: Option<Instant>,
+) -> Option<(ExitStatus, Option<PathBuf>)> {
     let mut splitter = StreamSplitter::new(marker);
-    for event in running.events() {
+    let mut timed_out = false;
+    loop {
+        let events = running.events();
+        let next = match deadline {
+            Some(at) => match at.checked_duration_since(Instant::now()) {
+                Some(remaining) => events.recv_timeout(remaining),
+                None => Err(RecvTimeoutError::Timeout),
+            },
+            None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        let event = match next {
+            Ok(event) => event,
+            Err(RecvTimeoutError::Disconnected) => return None,
+            Err(RecvTimeoutError::Timeout) => {
+                running.killer().kill();
+                timed_out = true;
+                deadline = None;
+                continue;
+            }
+        };
         let (events, exit) = match event {
             Event::Stdout(bytes) => (splitter.push(&bytes), None),
             Event::Stderr(bytes) => (
@@ -365,15 +611,23 @@ fn pump(
             Event::Exited(status) => (splitter.finish(), Some(status)),
         };
         for mut event in events {
-            if normalize_event(&mut event, invocation) && sender.send(event).is_err() {
+            let include = match invocation {
+                Some(invocation) => normalize_event(&mut event, invocation),
+                None => matches!(event, TestEvent::Output { .. }),
+            };
+            if include && sender.send(event).is_err() {
                 return None;
             }
         }
-        if exit.is_some() {
-            return exit;
+        if let Some(status) = exit {
+            return Some((
+                status,
+                (!timed_out)
+                    .then(|| splitter.take_playwright_root())
+                    .flatten(),
+            ));
         }
     }
-    None
 }
 
 fn normalize_event(event: &mut TestEvent, invocation: &Invocation) -> bool {
@@ -396,19 +650,7 @@ fn normalize_event(event: &mut TestEvent, invocation: &Invocation) -> bool {
 }
 
 fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>> {
-    let metadata = fs::metadata(output).ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_REPORT_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    File::open(output)
-        .ok()?
-        .take(MAX_REPORT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > MAX_REPORT_BYTES {
-        return None;
-    }
+    let bytes = read_bounded(output, MAX_REPORT_BYTES)?;
     let mut report = parse_report(&bytes).ok()?;
     report.files.retain_mut(|file| {
         canonicalize(&mut file.path);
@@ -423,6 +665,20 @@ fn read_report(output: &Path, invocation: &Invocation) -> Option<Vec<FileReport>
         invocation.names.is_empty() || load_failed || !file.tests.is_empty()
     });
     Some(report.files)
+}
+
+fn read_bounded(output: &Path, limit: u64) -> Option<Vec<u8>> {
+    let metadata = fs::metadata(output).ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    File::open(output)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
 fn canonicalize(file: &mut PathBuf) {
