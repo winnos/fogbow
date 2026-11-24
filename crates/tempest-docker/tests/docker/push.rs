@@ -278,3 +278,67 @@ fn pushes_to_docker_hub_with_the_index_server_key() {
     assert_eq!(cli.children.pids().len(), 1);
     cli.children.assert_gone();
 }
+
+#[test]
+fn keeps_the_secret_out_of_a_malformed_progress_line() {
+    let cli = Cli::new(false);
+    config(&cli, AUTHS);
+    let engine = daemon(PUSH, |auth| {
+        // serde reports the offending string in an invalid-type error.
+        Response::new(body(format!(
+            "{}\n",
+            json!({"status": "Pushing", "progressDetail": {"current": auth["password"]}})
+        )))
+    });
+    let docker = Docker::connect(&engine.endpoint(), &cli.env()).unwrap();
+    let progress = docker.push(IMAGE).unwrap();
+    let event = next(&progress);
+    assert!(
+        matches!(&event, ProgressEvent::Failed(DockerError::Decode(message)) if message == "invalid authenticated push response"),
+        "{event:?}"
+    );
+    assert!(!format!("{event:?}").contains("pass"));
+    cli.children.assert_gone();
+}
+
+#[test]
+fn keeps_helper_output_out_of_a_malformed_helper_response() {
+    let cli = Cli::new(true);
+    config(&cli, HELPERS);
+    cli.install(
+        "docker-credential-fake",
+        "printf '%s' '{\"Username\":\"u\",\"Secret\":\"synthetic-secrecy-fixture\"'",
+    );
+    let engine = daemon(PUSH, |_| panic!("push should be refused before sending"));
+    let docker = Docker::connect(&engine.endpoint(), &cli.env()).unwrap();
+    let error = docker.push(IMAGE).err().unwrap();
+    assert!(
+        matches!(&error, DockerError::Decode(message) if message == "invalid Docker credential helper response")
+    );
+    assert!(!format!("{error:?} {error}").contains("synthetic-secrecy-fixture"));
+    assert_eq!(engine.requests().len(), 1);
+    assert_eq!(cli.children.pids().len(), 1);
+    cli.children.assert_gone();
+}
+
+#[test]
+fn keeps_a_malformed_auths_entry_out_of_errors() {
+    let cli = Cli::new(false);
+    for auths in [
+        r#"{"auths":{"registry.example.invalid:5000":{"auth":"not base64 synthetic-secrecy-fixture"}}}"#,
+        // "synthetic-secrecy-fixture" without a colon separator, base64-encoded.
+        r#"{"auths":{"registry.example.invalid:5000":{"auth":"c3ludGhldGljLXNlY3JlY3ktZml4dHVyZQ=="}}}"#,
+        r#"{"auths":{"registry.example.invalid:5000":{"auth":"synthetic-secrecy-fixture"}"#,
+    ] {
+        config(&cli, auths);
+        let engine = daemon(PUSH, |_| panic!("push should be refused before sending"));
+        let docker = Docker::connect(&engine.endpoint(), &cli.env()).unwrap();
+        let error = docker.push(IMAGE).err().unwrap();
+        assert!(matches!(&error, DockerError::Decode(_)), "{auths}");
+        let text = format!("{error:?} {error}");
+        assert!(!text.contains("synthetic-secrecy-fixture"), "{text}");
+        assert!(!text.contains("c3ludGhl"), "{text}");
+        assert_eq!(engine.requests().len(), 1);
+    }
+    cli.children.assert_gone();
+}

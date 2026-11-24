@@ -171,3 +171,63 @@ fn dropping_the_client_ends_open_progress() {
     );
     engine.wait_for_idle();
 }
+
+fn until_terminal(progress: &Progress) -> ProgressEvent {
+    loop {
+        match next(progress) {
+            ProgressEvent::Status { .. } => continue,
+            event => return event,
+        }
+    }
+}
+
+#[test]
+fn reports_a_malformed_progress_line() {
+    for line in [
+        "{\"status\":\"Pulling\"}\nnot json\n",
+        "{\"status\":\"Pulling\"}\n{\"status\":\"Download\"",
+        "{\"progressDetail\":{\"current\":-1},\"status\":\"x\"}\n",
+    ] {
+        let (_engine, docker) = daemon(format!("{BASE}fromImage=alpine&tag=latest"), move || {
+            Response::new(body(line))
+        });
+        let progress = docker.pull("alpine").unwrap();
+        assert!(
+            matches!(
+                until_terminal(&progress),
+                ProgressEvent::Failed(DockerError::Decode(_))
+            ),
+            "{line:?}"
+        );
+        assert_eq!(
+            progress.events().recv_timeout(WAIT).unwrap_err(),
+            std::sync::mpsc::RecvTimeoutError::Disconnected
+        );
+    }
+}
+
+#[test]
+fn refuses_a_progress_line_over_one_mib_without_a_newline() {
+    let (engine, docker) = daemon(format!("{BASE}fromImage=alpine&tag=latest"), || {
+        let line = format!("{{\"status\":\"{}", "x".repeat(1024 * 1024));
+        Response::new(chunks([Bytes::from(line)], true))
+    });
+    let progress = docker.pull("alpine").unwrap();
+    assert!(matches!(
+        until_terminal(&progress),
+        ProgressEvent::Failed(DockerError::Decode(message)) if message.contains("1 MiB")
+    ));
+    engine.wait_for_connections(1);
+}
+
+#[test]
+fn ignores_blank_lines_and_status_free_rows() {
+    let (_engine, docker) = daemon(format!("{BASE}fromImage=alpine&tag=latest"), || {
+        Response::new(body(
+            "\n\r\n   \n{\"id\":\"layer\"}\n{\"status\":\"Done\"}\n\n",
+        ))
+    });
+    let progress = docker.pull("alpine").unwrap();
+    assert!(matches!(next(&progress), ProgressEvent::Status { status, .. } if status == "Done"));
+    assert!(matches!(next(&progress), ProgressEvent::Finished));
+}
