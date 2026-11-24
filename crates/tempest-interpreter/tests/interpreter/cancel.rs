@@ -1,6 +1,8 @@
 use std::{
     fs,
+    os::unix::process::CommandExt,
     path::Path,
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
@@ -10,10 +12,53 @@ use tempest_process::{Event, ExitStatus};
 
 use crate::support::{
     cli::{quote, quoted},
-    remote::{ALL, Call, FakeRemote, Kind, REMOTE_ROOT, WAIT, gone, wait_until},
+    remote::{ALL, Call, FakeRemote, Kind, REMOTE_ROOT, RemoteGuard, WAIT, gone, wait_until},
 };
 
 const KILLER: &str = include_str!("../../src/remote/killer.js");
+
+#[test]
+fn remote_guard_preserves_the_original_panic_when_cleanup_times_out() {
+    const FIXTURE_DIR: &str = "TEMPEST_TEST_REMOTE_GUARD_DIR";
+    const TEST: &str = "cancel::remote_guard_preserves_the_original_panic_when_cleanup_times_out";
+    if let Some(dir) = std::env::var_os(FIXTURE_DIR) {
+        let original = std::panic::catch_unwind(|| {
+            let _guard = RemoteGuard(dir.into());
+            panic!("original test panic");
+        })
+        .unwrap_err();
+        assert_eq!(
+            original.downcast_ref::<&str>(),
+            Some(&"original test panic")
+        );
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    // Keep the child waitable while the guard in the other process tries to clean up.
+    let mut child = Command::new("/usr/bin/true")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let result = (|| {
+        fs::write(dir.path().join("remote-waitable.pid"), pid.to_string())?;
+        Command::new(std::env::current_exe()?)
+            .args(["--exact", TEST, "--nocapture"])
+            .env(FIXTURE_DIR, dir.path())
+            .output()
+    })();
+    child.wait().unwrap();
+    let pid = i32::try_from(pid).unwrap();
+    assert!(gone(pid) && gone(-pid));
+    let output = result.unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
 
 fn start(fake: &FakeRemote, kind: Kind, command: Option<RemoteCommand>) -> RemoteRunning {
     let remote = Remote::connect(&fake.interpreter(kind), &fake.env()).unwrap();

@@ -271,7 +271,7 @@ fn recorded_pids(dir: &Path, prefix: &str) -> Vec<libc::pid_t> {
         .collect()
 }
 
-struct RemoteGuard(PathBuf);
+pub(crate) struct RemoteGuard(pub(crate) PathBuf);
 
 impl RemoteGuard {
     fn active(&self) -> Vec<libc::pid_t> {
@@ -313,10 +313,14 @@ impl Drop for RemoteGuard {
                 libc::kill(pid, libc::SIGKILL);
             }
         }
-        wait_until(WAIT, || {
+        let stopped = poll_until(WAIT, || {
             survivors.iter().all(|&pid| gone(pid) && gone(-pid))
         });
         if !thread::panicking() {
+            assert!(
+                stopped,
+                "fake remote did not stop within {WAIT:?}: {survivors:?}"
+            );
             assert!(survivors.is_empty(), "fake remote survived: {survivors:?}");
         }
     }
@@ -327,13 +331,20 @@ pub fn gone(pid: libc::pid_t) -> bool {
         && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
-pub fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) {
+pub fn wait_until(timeout: Duration, predicate: impl FnMut() -> bool) {
+    assert!(
+        poll_until(timeout, predicate),
+        "condition did not hold within {timeout:?}"
+    );
+}
+
+fn poll_until(timeout: Duration, mut predicate: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + timeout;
     while !predicate() {
-        assert!(
-            Instant::now() < deadline,
-            "condition did not hold within {timeout:?}"
-        );
+        if Instant::now() >= deadline {
+            return false;
+        }
         thread::sleep(Duration::from_millis(5));
     }
+    true
 }
