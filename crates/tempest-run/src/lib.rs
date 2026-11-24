@@ -9,7 +9,7 @@ mod scripts;
 
 pub use manager::{PackageManager, command_line, detect_package_manager};
 #[cfg(unix)]
-pub use remote::{RemoteRunError, run_script_on};
+pub use remote::{CommandRequest, RemoteRunError, run_command_on, run_script_on};
 #[cfg(unix)]
 pub use run::{RunError, RunRequest, run_script};
 pub use scripts::{Package, Script, discover_scripts};

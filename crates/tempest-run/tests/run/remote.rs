@@ -296,3 +296,158 @@ fn local_interpreter_delegates_to_run_script() {
         assert_clients_and_workload_gone(fake);
     });
 }
+
+mod command {
+    use std::{ffi::OsStr, os::unix::fs::symlink};
+
+    use tempest_run::{CommandRequest, run_command_on};
+
+    use super::*;
+    use crate::support::cli::Children;
+
+    fn with_command(line: &str, test: impl FnOnce(&FakeRemote, CommandRequest<'_>)) {
+        let fake = FakeRemote::new(true);
+        let env = fake.env();
+        test(
+            &fake,
+            CommandRequest {
+                project_root: env.project_root,
+                cwd: &env.project_root.join("member"),
+                line,
+                path_env: env.path_env,
+            },
+        );
+    }
+
+    #[test]
+    fn runs_a_shell_line_through_each_remote_interpreter() {
+        let line = r#"printf '%s' "a 'quote'" | /bin/cat; exit 7"#;
+        for kind in ALL {
+            with_command(line, |fake, request| {
+                fake.workload(r#"exec "$0" "$@""#);
+                let remote = connect(fake, kind);
+                let running = run_command_on(&request, &remote, fake.env().trust).unwrap();
+                assert_eq!(
+                    output(&running),
+                    (b"a 'quote'".to_vec(), vec![], ExitStatus::Code(7))
+                );
+                let calls = fake.launch_calls();
+                assert_eq!(calls.len(), 1);
+                assert_eq!(calls[0].program, "/bin/sh");
+                assert_eq!(calls[0].args, ["-c", line]);
+                assert_eq!(calls[0].cwd, Path::new(REMOTE_ROOT).join("member"));
+                assert!(calls[0].environment.is_empty());
+                assert_clients_and_workload_gone(fake);
+            });
+        }
+    }
+
+    #[test]
+    fn refuses_a_cwd_outside_the_project_without_spawning() {
+        for kind in ALL {
+            with_command("exit 0", |fake, request| {
+                let remote = connect(fake, kind);
+                let outside = fake.cli.path().join("outside");
+                fs::create_dir(&outside).unwrap();
+                let escape = request.project_root.join("escape");
+                symlink(&outside, &escape).unwrap();
+                let file = request.project_root.join("file");
+                fs::write(&file, []).unwrap();
+                let pids = fake.cli.children.pids();
+                for cwd in [&outside, &escape, &file] {
+                    assert!(matches!(
+                        run_command_on(
+                            &CommandRequest { cwd, ..request },
+                            &remote,
+                            fake.env().trust
+                        ),
+                        Err(RemoteRunError::OutsideProject)
+                    ));
+                    assert_eq!(fake.cli.children.pids(), pids);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn refuses_an_untrusted_root_without_spawning_for_every_interpreter() {
+        for kind in ALL {
+            with_command("exit 0", |fake, request| {
+                let remote = connect(fake, kind);
+                let trust = fake.env().trust;
+                let requests = fake.engine_requests().len();
+                let pids = fake.cli.children.pids();
+                fs::remove_file(trust.directory().join("trust.json")).unwrap();
+                assert!(matches!(
+                    run_command_on(&request, &remote, trust),
+                    Err(RemoteRunError::Run(RunError::Untrusted))
+                ));
+                assert_eq!(fake.engine_requests().len(), requests);
+                assert_eq!(fake.cli.children.pids(), pids);
+            });
+        }
+    }
+
+    #[test]
+    fn kill_stops_the_remote_command_and_the_local_client() {
+        for kind in ALL {
+            with_command("/bin/sleep 600", |fake, request| {
+                let remote = connect(fake, kind);
+                assert_stopped(
+                    fake,
+                    kind,
+                    || run_command_on(&request, &remote, fake.env().trust).unwrap(),
+                    kill_running,
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn drop_stops_the_remote_command_and_the_local_client() {
+        for kind in ALL {
+            with_command("/bin/sleep 600", |fake, request| {
+                let remote = connect(fake, kind);
+                assert_stopped(
+                    fake,
+                    kind,
+                    || run_command_on(&request, &remote, fake.env().trust).unwrap(),
+                    drop,
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn local_interpreter_runs_the_line_with_the_supplied_path() {
+        with_command("", |fake, request| {
+            let env = fake.env();
+            let remote = Remote::connect(&Interpreter::Local, &env).unwrap();
+            let children = Children::new(fake.cli.path().join("shell.pid"));
+            children.expect_spawns(1);
+            let line = format!(
+                r#"printf '%s\n' "$$" > {}; printf '%s' "$PATH""#,
+                quote(&children.marker)
+            );
+            let path = OsStr::new("/a custom/bin:/another/bin");
+            let request = CommandRequest {
+                line: &line,
+                path_env: path,
+                ..request
+            };
+            let running = run_command_on(&request, &remote, env.trust).unwrap();
+            assert_eq!(
+                output(&running),
+                (
+                    path.as_encoded_bytes().to_vec(),
+                    vec![],
+                    ExitStatus::Code(0)
+                )
+            );
+            assert_eq!(children.pids().len(), 1);
+            children.assert_gone();
+            assert!(fake.cli.children.pids().is_empty());
+            assert!(fake.launch_calls().is_empty());
+        });
+    }
+}
