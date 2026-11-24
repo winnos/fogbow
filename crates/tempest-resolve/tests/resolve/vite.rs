@@ -318,3 +318,29 @@ fn slash_prefixed_alias_uses_the_config_directory_when_not_absolute() {
         );
     }
 }
+
+#[test]
+fn alias_declaration_order_applies_to_vite_objects_and_lists() {
+    let project = Project::trusted();
+    let path = project.file("src/lib/item.ts", "");
+    project.file("other/item.ts", "");
+    project.file("other/missing.ts", "");
+    for aliases in [
+        "{ '@': './unused', '@/lib': './other', '@': './src' }",
+        "[{ find: '@', replacement: './src' }, { find: '@/lib', replacement: './other' }]",
+    ] {
+        let config = project.file(
+            "vite.config.js",
+            &format!("export default {{ resolve: {{ alias: {aliases} }} }};"),
+        );
+        assert_eq!(
+            project.resolve("@/lib/item").unwrap(),
+            Resolution {
+                path: path.clone(),
+                via: Via::BundlerAlias { config },
+            },
+            "{aliases}"
+        );
+        assert_not_found(project.resolve("@/lib/missing"));
+    }
+}

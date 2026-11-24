@@ -121,46 +121,81 @@ impl<'a, 'tree> ConfigSyntax<'a, 'tree> {
 
         let path_imports = self.path_imports();
         let object_aliases = aliases.kind() == "object";
-        let mut best = None;
-        for entry in nodes(aliases) {
-            let (key, value) = if object_aliases {
-                (self.key(entry), field_expression(entry, "value"))
+        // A duplicate object key keeps its original position and takes the last value.
+        let mut object_entries = HashMap::new();
+        if object_aliases {
+            object_entries
+                .extend(nodes(aliases).filter_map(|entry| Some((self.key(entry)?, entry))));
+        }
+        let mut matched = false;
+        let mut candidate = None;
+        for mut entry in nodes(aliases) {
+            let (key, value, only_module) = if object_aliases {
+                let key = self.key(entry);
+                if let Some(key) = &key {
+                    let Some(last) = object_entries.remove(key) else {
+                        continue;
+                    };
+                    entry = last;
+                }
+                let value = field_expression(entry, "value");
+                (key, value, None)
             } else {
-                self.array_entry(entry)
+                self.array_entry(entry, webpack)
             };
             let target = value
                 .filter(|_| !entry.has_error())
                 .and_then(|node| self.target(node, &path_imports, webpack));
-            let (Some(key), Some(target)) = (key.as_deref(), target) else {
-                self.unsupported(unsupported, entry, key);
-                continue;
-            };
-            if let Some(suffix) = alias_suffix(key, specifier, webpack)
-                && best.as_ref().is_none_or(|(length, _)| {
-                    key.len() > *length || object_aliases && key.len() == *length
-                })
+            if key.is_none() || target.is_none() {
+                self.unsupported(unsupported, entry, key.clone());
+            }
+            if !matched
+                && let Some(suffix) = key
+                    .as_deref()
+                    .and_then(|key| alias_suffix(key, specifier, webpack, only_module))
             {
-                let mut path = target.into_os_string();
-                path.push(suffix);
-                best = Some((key.len(), PathBuf::from(path)));
+                matched = true;
+                candidate = target.map(|target| {
+                    let mut path = target.into_os_string();
+                    path.push(suffix);
+                    PathBuf::from(path)
+                });
             }
         }
-        best.map(|(_, path)| path)
+        candidate
     }
 
-    fn array_entry(&self, entry: Node<'tree>) -> (Option<String>, Option<Node<'tree>>) {
+    fn array_entry(
+        &self,
+        entry: Node<'tree>,
+        webpack: bool,
+    ) -> (Option<String>, Option<Node<'tree>>, Option<bool>) {
         if entry.kind() != "object" {
-            return (None, None);
+            return (None, None, None);
         }
+        let native_webpack = webpack && self.property(entry, "name").is_some();
+        let (key_field, target_field) = if native_webpack {
+            ("name", "alias")
+        } else {
+            ("find", "replacement")
+        };
         let key = self
-            .property(entry, "find")
+            .property(entry, key_field)
             .and_then(|pair| field_expression(pair, "value"))
             .and_then(|node| self.string(node, None));
-        let value = self
-            .property(entry, "replacement")
+        let mut value = self
+            .property(entry, target_field)
             .and_then(|pair| field_expression(pair, "value"))
             .filter(|_| nodes(entry).all(|field| self.key(field).is_some()));
-        (key, value)
+        let mut only_module = false;
+        if native_webpack && let Some(flag) = self.property(entry, "onlyModule") {
+            match field_expression(flag, "value").map(|node| node.kind()) {
+                Some("true") => only_module = true,
+                Some("false") => {}
+                _ => value = None,
+            }
+        }
+        (key, value, native_webpack.then_some(only_module))
     }
 
     fn unsupported(&self, unsupported: &mut Vec<Unsupported>, node: Node<'_>, key: Option<String>) {
@@ -465,9 +500,20 @@ fn arguments(node: Node<'_>) -> Option<Vec<Node<'_>>> {
         .then(|| nodes(args).map(expression).collect())
 }
 
-fn alias_suffix<'a>(key: &str, specifier: &'a str, webpack: bool) -> Option<&'a str> {
-    if webpack && let Some(key) = key.strip_suffix('$') {
-        return (specifier == key).then_some("");
+fn alias_suffix<'a>(
+    key: &str,
+    specifier: &'a str,
+    webpack: bool,
+    only_module: Option<bool>,
+) -> Option<&'a str> {
+    match only_module {
+        Some(true) => return (specifier == key).then_some(""),
+        None if webpack => {
+            if let Some(key) = key.strip_suffix('$') {
+                return (specifier == key).then_some("");
+            }
+        }
+        _ => {}
     }
     let suffix = specifier.strip_prefix(key)?;
     (suffix.is_empty() || key.ends_with('/') || suffix.starts_with('/')).then_some(suffix)

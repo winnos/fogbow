@@ -54,9 +54,12 @@ config code. It reads literal objects from `export default` or
 `module.exports`, including literal objects passed to `defineConfig` or
 returned directly by a simple config function. `resolve.alias` can be an
 object map or an array of `{ find, replacement }` entries with string `find`
-values. The longest matching key wins. A webpack key ending in `$` requires
-an exact match. Other keys can match a whole specifier or a slash-delimited
-prefix.
+values. The first match in declaration order wins for both Vite and webpack.
+Webpack also accepts ordered `{ name, alias, onlyModule? }` entries with a
+string target. A webpack object key ending in `$` or a list entry with
+`onlyModule: true` requires an exact match. Other keys can match a whole
+specifier or a slash-delimited prefix.
+[Vite alias options](https://vite.dev/config/shared-options.html#resolve-alias) · [webpack alias options](https://webpack.js.org/configuration/resolve/#resolvealias) · [webpack resolver alias order](https://github.com/webpack/enhanced-resolve/blob/main/lib/AliasUtils.js)
 
 Supported targets include string literals, template literals with only
 `${__dirname}` substitutions, `path.resolve(__dirname, …)` and
