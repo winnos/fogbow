@@ -1148,6 +1148,37 @@ fn deleting_the_query_closes(cx: &mut TestAppContext) {
     close_cause(cx, "delete");
 }
 #[gpui::test]
+fn idle_completion_closes_only_the_owner_once_with_many_tabs(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.owner.update(&mut h.v, |v, _| {
+        let original = v.documents.active.unwrap();
+        for index in 0..64 {
+            v.documents
+                .request_open(h.fixture.root.join(format!("extra-{index}.ts")), None);
+        }
+        v.documents.switch(original);
+        assert_eq!(v.documents.tabs.len(), 65);
+    });
+    h.caret(1);
+    h.open();
+    let before = completion::CLOSE_CALLS.with(|count| count.get());
+    h.v.simulate_keystrokes("cmd-f");
+    h.frame();
+    assert!(!h.shown());
+    assert_eq!(
+        completion::CLOSE_CALLS.with(|count| count.get()),
+        before + 1
+    );
+    for _ in 0..20 {
+        h.frame();
+    }
+    assert_eq!(
+        completion::CLOSE_CALLS.with(|count| count.get()),
+        before + 1
+    );
+    h.shutdown();
+}
+#[gpui::test]
 fn focus_loss_closes(cx: &mut TestAppContext) {
     close_cause(cx, "focus");
 }

@@ -95,21 +95,36 @@ impl Foundation {
             .resolving
             .as_ref()
             .is_some_and(|request| {
-                self.documents.tabs.iter().any(|doc| {
-                    Some(doc.id) == request.ticket.document
-                        && doc
-                            .completion
+                request
+                    .ticket
+                    .document
+                    .and_then(|id| self.documents.get(id))
+                    .is_some_and(|doc| {
+                        doc.completion
                             .pending
                             .as_ref()
                             .is_some_and(|p| p.identity == request.identity)
-                })
+                    })
             });
         if !pending {
             self.cancel_completion_resolve();
         }
         self.completion_ui.cancel();
-        for doc in &mut self.documents.tabs {
-            doc.completion.close();
+        let previous = self
+            .completion_ui
+            .seen
+            .as_ref()
+            .and_then(|seen| seen.document);
+        // A transition can leave state on the previous owner before the next sync.
+        for id in previous
+            .into_iter()
+            .chain(self.documents.active.filter(|id| Some(*id) != previous))
+        {
+            if let Some(doc) = self.documents.get_mut(id)
+                && doc.completion.has_state()
+            {
+                doc.completion.close();
+            }
         }
     }
 
@@ -175,7 +190,7 @@ impl Foundation {
         }
         let previous = self.completion_ui.seen.take();
         self.completion_ui.seen = current.clone();
-        let Some(current) = current else { return };
+        let Some(mut current) = current else { return };
         self.receive_completion_resolve(&current);
         if self.documents.active().is_some_and(|doc| {
             doc.completion.pending.as_ref().is_some_and(|pending| {
@@ -185,11 +200,12 @@ impl Foundation {
                 )
             })
         }) {
-            self.drain_pending_accept(cx);
+            if self.drain_pending_accept(cx) {
+                let doc = self.documents.active().unwrap();
+                current.version = doc.version;
+                current.anchor = crate::state::requests::Anchor::Selections(doc.selections.clone());
+            }
         }
-        let Some(current) = self.signature_current() else {
-            return;
-        };
         if self
             .completion_ui
             .answer

@@ -483,12 +483,20 @@ impl Completion {
         request
     }
     pub fn close(&mut self) {
+        #[cfg(test)]
+        CLOSE_CALLS.with(|count| count.set(count.get() + 1));
         self.slots.completion.cancel();
         self.slots.resolve.cancel();
         self.showing = None;
         self.requesting = None;
         self.armed = None;
         self.note = None;
+    }
+    pub fn has_state(&self) -> bool {
+        self.showing.is_some()
+            || self.requesting.is_some()
+            || self.armed.is_some()
+            || self.note.is_some()
     }
     pub fn adopt(
         &mut self,
@@ -565,6 +573,7 @@ impl Completion {
 #[cfg(test)]
 thread_local! {
     pub(crate) static NOTE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static CLOSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 impl super::documents::Document {
     pub fn hold_pending_accept(
