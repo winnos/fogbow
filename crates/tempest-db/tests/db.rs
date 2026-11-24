@@ -1,3 +1,6 @@
+#[path = "db/gate.rs"]
+mod gate;
+
 #[path = "db/redaction.rs"]
 mod redaction;
 

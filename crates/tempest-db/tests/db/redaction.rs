@@ -1,6 +1,7 @@
 use std::{fs, io, path::Path};
 
-use tempest_db::{EngineKind, Error, PrivateStore, Sources, Tls};
+use tempest_db::{EngineKind, Error, Gate, PrivateStore, SafeMode, Sources, Tls};
+use tempest_project::TrustStore;
 
 use crate::support::{Project, source};
 
@@ -51,8 +52,16 @@ fn debug_and_display_never_show_the_password() {
     let password = credentials.password.as_ref().unwrap();
     assert!(format!("{password:?}") == "***");
     let config = source(EngineKind::Postgres);
+    sources.save("one", &config).unwrap();
+    TrustStore::load(project.app_support.path())
+        .trust(project.root.path())
+        .unwrap();
+    let safe_mode = SafeMode::default();
+    let gate = Gate::new(project.app_support.path(), safe_mode.clone());
+    let admission = gate.admit(project.root.path(), "one").unwrap();
+    assert!(admission.credentials().password == credentials.password);
     let configs = format!(
-        "{config:?} {:?} {:?} {sources:?} {private:?} {credentials:?} {password:?}",
+        "{config:?} {:?} {:?} {sources:?} {private:?} {credentials:?} {password:?} {gate:?} {safe_mode:?} {admission:?}",
         EngineKind::Postgres,
         Tls::Require,
     );
@@ -64,6 +73,9 @@ fn debug_and_display_never_show_the_password() {
         Error::PrivateJson { line: 1, column: 2 },
         Error::InvalidGitMarker,
         Error::PrivateStoreInProject,
+        Error::SafeMode,
+        Error::Untrusted,
+        Error::UnknownSource,
     ] {
         assert!(!format!("{error} {error:?}").contains(&marker));
     }

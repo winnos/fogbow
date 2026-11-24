@@ -7,6 +7,9 @@ pub enum Error {
     PrivateJson { line: usize, column: usize },
     InvalidGitMarker,
     PrivateStoreInProject,
+    SafeMode,
+    Untrusted,
+    UnknownSource,
 }
 
 impl fmt::Display for Error {
@@ -26,6 +29,9 @@ impl fmt::Display for Error {
             Self::PrivateStoreInProject => {
                 f.write_str("Private data sources must be outside the project")
             }
+            Self::SafeMode => f.write_str("Database connections are disabled in Safe Mode"),
+            Self::Untrusted => f.write_str("The project is not trusted"),
+            Self::UnknownSource => f.write_str("Unknown data source"),
         }
     }
 }
