@@ -1141,17 +1141,21 @@ impl Foundation {
         };
         let document = doc.id;
         let identity = item.identity;
+        let displaced = list.displaced;
         let can_resolve = self
             .lsp_status
             .connection
             .as_ref()
             .and_then(|c| c.capabilities.completion.as_ref())
             .is_some_and(|c| c.resolve);
-        let mut resolve = list
-            .resolve
-            .get(&row.item)
-            .cloned()
-            .unwrap_or(ResolveState::NotRequested);
+        let mut resolve = if displaced {
+            ResolveState::Failed(ResolveFailure::Displaced)
+        } else {
+            list.resolve
+                .get(&row.item)
+                .cloned()
+                .unwrap_or(ResolveState::NotRequested)
+        };
         if can_resolve && matches!(resolve, ResolveState::NotRequested) {
             self.cancel_completion_resolve();
             let Some(current) = self.signature_current() else {

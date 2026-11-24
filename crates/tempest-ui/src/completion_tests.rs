@@ -3241,6 +3241,106 @@ fn clicking_a_row_accepts_it(cx: &mut TestAppContext) {
     assert!(!h.shown());
     h.shutdown();
 }
+
+fn before_displaced_list_sync(cx: &mut TestAppContext) -> Harness {
+    let mut h = Harness::new(cx, "a\na", true);
+    h.caret(1);
+    h.v.simulate_keystrokes("alt-cmd-down");
+    h.resolve_mode("hold");
+    h.open();
+    h
+}
+
+fn type_before_displaced_list_sync(
+    view: &mut Foundation,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<Foundation>,
+) {
+    use crate::state::completion::ResolveState;
+    view.replace_text_in_range(None, "l", window, cx);
+    let list = view
+        .documents
+        .active()
+        .unwrap()
+        .completion
+        .showing
+        .as_ref()
+        .unwrap();
+    assert!(list.displaced);
+    let row = &list.view[list.selected];
+    assert!(matches!(
+        list.resolve.get(&row.item),
+        None | Some(ResolveState::NotRequested)
+    ));
+}
+
+#[gpui::test]
+fn clicking_before_displaced_list_sync_must_not_resolve_old_context(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+    let mut h = before_displaced_list_sync(cx);
+    let position = h.v.debug_bounds("completion-row-0").unwrap().center();
+    h.v.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            type_before_displaced_list_sync(view, window, cx)
+        });
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                click_count: 1,
+                ..Default::default()
+            }),
+            app,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                click_count: 1,
+                ..Default::default()
+            }),
+            app,
+        );
+        assert!(
+            h.owner
+                .read(app)
+                .documents
+                .active()
+                .unwrap()
+                .completion
+                .pending
+                .is_none(),
+            "displaced data must not start a resolve wait"
+        );
+    });
+    assert_eq!(h.text(), "alpha\nalpha");
+    h.shutdown();
+    assert_eq!(h.count("completionItem/resolve"), 0);
+}
+
+#[gpui::test]
+fn immediate_accept_uses_only_the_label_after_displacement(cx: &mut TestAppContext) {
+    let mut h = before_displaced_list_sync(cx);
+    h.v.update(|window, app| {
+        h.owner.update(app, |view, cx| {
+            type_before_displaced_list_sync(view, window, cx);
+            assert!(view.accept_completion(window, cx));
+            assert!(
+                view.documents
+                    .active()
+                    .unwrap()
+                    .completion
+                    .pending
+                    .is_none(),
+                "a displaced item must use the immediate unresolved fallback"
+            );
+        });
+    });
+    assert_eq!(h.text(), "alpha\nalpha");
+    h.shutdown();
+    assert_eq!(h.count("completionItem/resolve"), 0);
+}
+
 #[gpui::test]
 fn clicking_a_row_during_a_composition_commits_and_closes_without_accepting(
     cx: &mut TestAppContext,
