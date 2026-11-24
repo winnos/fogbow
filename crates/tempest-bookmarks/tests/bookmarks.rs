@@ -16,6 +16,8 @@ mod migrate;
 mod mnemonic;
 #[path = "bookmarks/store.rs"]
 mod store;
+#[cfg(unix)]
+mod support;
 #[path = "bookmarks/track.rs"]
 mod track;
 

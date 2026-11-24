@@ -6519,10 +6519,12 @@ dependencies = [
 name = "tempest-bookmarks"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempest-git",
+ "tempest-process",
  "tempest-project",
  "tempest-text",
  "tempfile",
