@@ -344,3 +344,27 @@ fn late_inspection_cannot_populate_a_new_stop() {
     assert!(root.scopes.is_empty(), "stale scopes were applied");
     assert!(root.variables.is_empty(), "stale variables were applied");
 }
+
+#[test]
+fn a_provisional_response_preserves_event_verification_for_the_same_id() {
+    let mut state = DebugState::new();
+    let mut verified = breakpoint(1, true);
+    verified.line = Some(8);
+    state.apply(&breakpoints(vec![
+        breakpoint(1, false),
+        breakpoint(2, true),
+    ]));
+    state.apply(&SessionEvent::BreakpointChanged {
+        session: ROOT,
+        reason: "changed".into(),
+        breakpoint: verified.clone(),
+    });
+    state.apply(&breakpoints(vec![
+        breakpoint(1, false),
+        breakpoint(3, false),
+    ]));
+    assert_eq!(
+        state.session(ROOT).unwrap().breakpoints[Path::new(SOURCE)],
+        [verified, breakpoint(3, false)]
+    );
+}

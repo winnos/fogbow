@@ -229,9 +229,23 @@ impl DebugState {
                 if breakpoints.is_empty() {
                     state.breakpoints.remove(source);
                 } else {
-                    state
-                        .breakpoints
-                        .insert(source.clone(), breakpoints.clone());
+                    let breakpoints = breakpoints
+                        .iter()
+                        .map(|breakpoint| {
+                            if !breakpoint.verified
+                                && let Some(id) = breakpoint.id
+                                && let Some(verified) = state
+                                    .breakpoints
+                                    .values()
+                                    .flatten()
+                                    .find(|entry| entry.id == Some(id) && entry.verified)
+                            {
+                                return verified.clone();
+                            }
+                            breakpoint.clone()
+                        })
+                        .collect();
+                    state.breakpoints.insert(source.clone(), breakpoints);
                 }
             }
             BreakpointChanged {
