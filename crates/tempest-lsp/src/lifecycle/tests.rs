@@ -6,6 +6,7 @@ fn run(future: impl Future<Output = ()>) {
     run_with_budget(Duration::from_secs(10), future);
 }
 fn run_with_budget(budget: Duration, future: impl Future<Output = ()>) {
+    process_peer_launcher();
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -362,15 +363,76 @@ fn a_failed_configuration_notification_fails_the_handshake() {
 
 // A real subprocess with framed stdio; no Node installation is needed for these tests.
 fn process_peer(root: &Path, encoding: &str, flood: bool) -> Found {
-    use std::os::unix::fs::PermissionsExt;
-    let path = root.join("server");
+    write_process_peer(root, encoding, flood);
+    Found {
+        command: process_peer_launcher(),
+        forced_tsserver_path: None,
+    }
+}
+
+fn process_peer_launcher() -> PathBuf {
+    use std::{io::Write, os::unix::fs::PermissionsExt, sync::OnceLock, time::Instant};
+
+    static DIRECTORY: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let directory = DIRECTORY.get_or_init(|| {
+        let directory = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let launcher = directory.path().join("server");
+        let mut staged = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+        staged
+            .write_all(
+                b"#!/bin/sh\n\
+            if [ \"$1\" = --warm-launcher ]; then\n\
+                printf 'ready\\n' >> warm-starts\n\
+                exit 0\n\
+            fi\n\
+            exec /usr/bin/python3 -B ./server.py \"$@\"\n",
+            )
+            .unwrap();
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o500))
+            .unwrap();
+        staged.persist(&launcher).unwrap();
+
+        // Pay the first execution cost before the peer's protocol watchdog starts.
+        let started = Instant::now();
+        let mut child = std::process::Command::new(&launcher)
+            .arg("--warm-launcher")
+            .current_dir(directory.path())
+            .spawn()
+            .unwrap();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "server launcher warm-up failed: {status}");
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(60) {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("server launcher warm-up timed out");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        directory
+    });
+    directory.path().join("server")
+}
+
+fn process_peer_source(root: &Path) -> PathBuf {
+    root.join("server.py")
+}
+
+fn write_process_peer(root: &Path, encoding: &str, flood: bool) -> PathBuf {
+    let path = process_peer_source(root);
     std::fs::write(
         root.join("config.json"),
         json!({"encoding":encoding,"flood":flood}).to_string(),
     )
     .unwrap();
-    std::fs::write(&path, r#"#!/usr/bin/env python3
-import sys, json, os, time
+    std::fs::write(&path, r#"import sys, json, os, time
 config = json.load(open('config.json'))
 open('pid', 'w').write(str(os.getpid()))
 def send(message):
@@ -412,11 +474,7 @@ while True:
         open('exited', 'w').write('yes')
         sys.exit(0)
 "#).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    Found {
-        command: path,
-        forced_tsserver_path: None,
-    }
+    path
 }
 async fn ready(events: &mut mpsc::UnboundedReceiver<Event>, id: ServerId, generation: u64) {
     assert_eq!(
@@ -437,6 +495,55 @@ async fn ready(events: &mut mpsc::UnboundedReceiver<Event>, id: ServerId, genera
         }
     );
 }
+#[test]
+fn shared_launcher_is_one_file_for_every_peer() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    run(async {
+        let first_root = tempfile::tempdir().unwrap();
+        let second_root = tempfile::tempdir().unwrap();
+        let first = process_peer(first_root.path(), "silent", false);
+        let first_file = std::fs::File::open(&first.command).unwrap();
+        let first_id = first_file.metadata().unwrap();
+        let second = process_peer(second_root.path(), "silent", false);
+        let second_id = std::fs::metadata(&second.command).unwrap();
+        assert_eq!(
+            (first_id.dev(), first_id.ino()),
+            (second_id.dev(), second_id.ino()),
+            "trusted peers must share the launcher inode"
+        );
+        let setup = first.command.parent().unwrap();
+        assert_eq!(
+            setup.metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::read_to_string(setup.join("warm-starts")).unwrap(),
+            "ready\n"
+        );
+
+        for (root, peer, label) in [
+            (first_root.path(), first, "first peer"),
+            (second_root.path(), second, "second peer"),
+        ] {
+            let path = process_peer_source(root);
+            let source = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(
+                path,
+                format!("open('source-ran', 'w').write({label:?})\n{source}"),
+            )
+            .unwrap();
+            let (mut server, mut events) = Server::start(Discovery::Found(peer), options(root));
+            ready(&mut events, server.id(), 1).await;
+            assert_eq!(
+                std::fs::read_to_string(root.join("source-ran")).unwrap(),
+                label
+            );
+            server.shutdown().await;
+        }
+    });
+}
+
 #[test]
 fn state_goes_starting_then_ready() {
     run(async {
@@ -867,18 +974,17 @@ fn untrusted_launch_excludes_project_interpreters_and_relative_path() {
 }
 
 fn check_untrusted_typescript_verification(source: &str) {
-    use std::os::unix::fs::PermissionsExt;
     let budget = Duration::from_secs(if source == "missing" { 20 } else { 10 });
     run_with_budget(budget, async {
         let external = tempfile::tempdir().unwrap();
         let project = tempfile::tempdir().unwrap();
-        let mut peer = process_peer(external.path(), "silent", false);
-        let mut script = std::fs::read_to_string(&peer.command).unwrap();
+        let path = write_process_peer(external.path(), "silent", false);
+        let mut script = std::fs::read_to_string(&path).unwrap();
         script = script.replace("'source':'user-setting'", &format!("'source':'{source}'"));
         if source == "missing" {
             script = script.replace("send({'jsonrpc':'2.0','method':'$/typescriptVersion','params':{'version':'5.9.3','source':'missing'}})", "pass");
         }
-        std::fs::write(&peer.command, script).unwrap();
+        std::fs::write(&path, script).unwrap();
         let lib = external.path().join("typescript/lib");
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("tsserver.js"), "").unwrap();
@@ -887,10 +993,11 @@ fn check_untrusted_typescript_verification(source: &str) {
             r#"{"version":"5.9.3"}"#,
         )
         .unwrap();
-        peer.forced_tsserver_path = Some(lib.join("tsserver.js"));
-        let node = external.path().join("node");
-        std::fs::write(&node, "#!/bin/sh\nexec /usr/bin/python3 \"$@\"\n").unwrap();
-        std::fs::set_permissions(node, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let peer = Found {
+            command: path,
+            forced_tsserver_path: Some(lib.join("tsserver.js")),
+        };
+        link_python_node(external.path());
         let mut opts = options(project.path());
         opts.path =
             std::env::join_paths([external.path(), Path::new("/usr/bin"), Path::new("/bin")])
@@ -918,6 +1025,53 @@ fn check_untrusted_typescript_verification(source: &str) {
     });
 }
 
+fn link_python_node(external: &Path) {
+    std::os::unix::fs::symlink("/usr/bin/python3", external.join("node")).unwrap();
+}
+
+#[test]
+fn forced_peers_execute_the_same_installed_interpreter() {
+    use std::os::unix::fs::MetadataExt;
+
+    run(async {
+        let project = tempfile::tempdir().unwrap();
+        let first_root = tempfile::tempdir().unwrap();
+        let second_root = tempfile::tempdir().unwrap();
+        let mut executables = Vec::new();
+        for (external, label) in [
+            (first_root.path(), "first peer"),
+            (second_root.path(), "second peer"),
+        ] {
+            link_python_node(external);
+            let path = process_peer_source(external);
+            std::fs::write(
+                &path,
+                format!("import os\nprint({label:?})\nprint(os.getcwd())\n"),
+            )
+            .unwrap();
+            let found = Found {
+                command: path,
+                forced_tsserver_path: Some(external.join("tsserver.js")),
+            };
+            let mut cmd = launch_command(&found, project.path(), external.as_os_str()).unwrap();
+            let metadata = std::fs::metadata(cmd.as_std().get_program()).unwrap();
+            executables.push((metadata.dev(), metadata.ino()));
+            let output = cmd.kill_on_drop(true).output().await.unwrap();
+            assert!(output.status.success());
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("{label}\n{}\n", external.canonicalize().unwrap().display())
+            );
+        }
+        assert_eq!(
+            executables[0], executables[1],
+            "forced peers must share the interpreter inode"
+        );
+        let installed = std::fs::metadata("/usr/bin/python3").unwrap();
+        assert_eq!(executables[0], (installed.dev(), installed.ino()));
+    });
+}
+
 #[test]
 fn untrusted_server_rejects_unverified_typescript_before_ready() {
     check_untrusted_typescript_verification("workspace");
@@ -937,8 +1091,9 @@ fn server_cleanup_kills_descendants_on_drop_shutdown_and_restart() {
         for action in ["drop", "shutdown", "restart"] {
             let root = tempfile::tempdir().unwrap();
             let peer = process_peer(root.path(), "silent", false);
-            let script = std::fs::read_to_string(&peer.command).unwrap().replace("config = json.load", "import subprocess\ndescendant = subprocess.Popen(['/bin/sleep', '60'])\nwith open('descendants', 'a') as out: out.write(str(descendant.pid) + '\\n')\nconfig = json.load");
-            std::fs::write(&peer.command, script).unwrap();
+            let path = process_peer_source(root.path());
+            let script = std::fs::read_to_string(&path).unwrap().replace("config = json.load", "import subprocess\ndescendant = subprocess.Popen(['/bin/sleep', '60'])\nwith open('descendants', 'a') as out: out.write(str(descendant.pid) + '\\n')\nconfig = json.load");
+            std::fs::write(&path, script).unwrap();
             let (mut server, mut events) =
                 Server::start(Discovery::Found(peer), options(root.path()));
             ready(&mut events, server.id(), 1).await;
@@ -996,11 +1151,12 @@ fn ready_connection_carries_the_server_capabilities() {
     run(async {
         let root = tempfile::tempdir().unwrap();
         let peer = process_peer(root.path(), "silent", false);
-        let script = std::fs::read_to_string(&peer.command).unwrap().replace(
+        let path = process_peer_source(root.path());
+        let script = std::fs::read_to_string(&path).unwrap().replace(
             "caps = {} if config['encoding'] == 'silent' else {'positionEncoding':config['encoding']}",
             "caps = {'hoverProvider': True}",
         );
-        std::fs::write(&peer.command, script).unwrap();
+        std::fs::write(&path, script).unwrap();
         let (mut server, mut events) = Server::start(Discovery::Found(peer), options(root.path()));
         ready(&mut events, server.id(), 1).await;
         let capabilities = server.connection().unwrap().capabilities;
