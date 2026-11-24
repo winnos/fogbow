@@ -95,7 +95,7 @@ fn item(raw: Value) -> Result<Item, Error> {
         label: wire.label,
         label_detail,
         label_description,
-        kind: wire.kind.unwrap_or(1),
+        kind: wire.kind.unwrap_or(0),
         detail: wire.detail,
         documentation: hover::documentation(wire.documentation)?,
         deprecated: wire.deprecated || wire.tags.contains(&1),
@@ -262,6 +262,27 @@ mod tests {
                 assert_eq!(actual.incomplete, incomplete);
                 assert_eq!(actual.items.len(), count);
             }
+        });
+    }
+    #[test]
+    fn an_absent_completion_kind_is_unknown() {
+        run(async {
+            let actual = list(json!([
+                {"label":"absent"},
+                {"label":"null","kind":null},
+                {"label":"text","kind":1},
+                {"label":"unknown","kind":999}
+            ]))
+            .await
+            .unwrap();
+            assert_eq!(
+                actual
+                    .items
+                    .iter()
+                    .map(|item| item.kind)
+                    .collect::<Vec<_>>(),
+                [0, 0, 1, 999]
+            );
         });
     }
     #[test]
