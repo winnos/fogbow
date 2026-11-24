@@ -24,6 +24,7 @@ use crate::{
     StreamSplitter, TestEvent, TestReport,
     command::{Invocation, MochaCoverage, invocations, playwright_arguments},
     coverage::MAX_COVERAGE_BYTES,
+    cypress::{self, Mode},
     detect,
     detect::{ancestry, binary},
     detect_all, karma, parse_istanbul, parse_report, reporter_source,
@@ -202,6 +203,25 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         &root,
         runner.kind,
     )?;
+    let planned = planned_invocations(runner.kind, &runner.package_dir, &scope);
+    if planned.is_empty() {
+        let (sender, events) = mpsc::channel();
+        let _ = sender.send(TestEvent::Completed {
+            report: Some(Report {
+                files: Vec::new(),
+                partial: false,
+                all_files: true,
+            }),
+            code: Some(0),
+            signal: None,
+        });
+        return Ok(TestRun {
+            events,
+            killer: TestKiller {
+                state: Arc::new(Mutex::new(RunState::Finished)),
+            },
+        });
+    }
     let temp_root = env::temp_dir().canonicalize()?;
     if temp_root.starts_with(&root) {
         return Err(io::Error::new(
@@ -220,27 +240,24 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     let marker = new_marker()?;
     let report_directory = directory.path().to_owned();
     let coverage_requested = request.coverage;
-    let mut jobs = invocations(if karma_config.is_some() {
-        &Scope::All
-    } else {
-        &scope
-    })
-    .into_iter()
-    .enumerate()
-    .map(move |(index, invocation)| {
-        let filename = if index == 0 {
-            "result.json".into()
-        } else {
-            format!("result-{index}.json")
-        };
-        Job {
-            invocation,
-            output: report_directory.join(filename),
-            vitest_istanbul,
-            coverage: coverage_requested
-                .then(|| report_directory.join(format!("coverage-{index}"))),
-        }
-    });
+    let mut jobs = planned
+        .into_iter()
+        .enumerate()
+        .map(move |(index, (invocation, mode))| {
+            let filename = if index == 0 {
+                "result.json".into()
+            } else {
+                format!("result-{index}.json")
+            };
+            Job {
+                invocation,
+                mode,
+                output: report_directory.join(filename),
+                vitest_istanbul,
+                coverage: coverage_requested
+                    .then(|| report_directory.join(format!("coverage-{index}"))),
+            }
+        });
     let mut job = jobs.next().expect("validated nonempty scope");
     let mut preflight = runner.kind == RunnerKind::Playwright && !matches!(scope, Scope::All);
     let mut aggregate = Some(Report {
@@ -464,9 +481,54 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
 
 struct Job {
     invocation: Invocation,
+    mode: Option<Mode>,
     output: PathBuf,
     coverage: Option<PathBuf>,
     vitest_istanbul: bool,
+}
+
+fn planned_invocations(
+    kind: RunnerKind,
+    package: &Path,
+    scope: &Scope,
+) -> Vec<(Invocation, Option<Mode>)> {
+    if kind != RunnerKind::Cypress {
+        let scope = if kind == RunnerKind::Karma {
+            &Scope::All
+        } else {
+            scope
+        };
+        return invocations(scope)
+            .into_iter()
+            .map(|invocation| (invocation, None))
+            .collect();
+    }
+    let config = cypress::Config::read(package);
+    if matches!(scope, Scope::All) {
+        return config
+            .all_modes(package)
+            .into_iter()
+            .map(|mode| {
+                (
+                    Invocation {
+                        file: None,
+                        names: Vec::new(),
+                    },
+                    Some(mode),
+                )
+            })
+            .collect();
+    }
+    invocations(scope)
+        .into_iter()
+        .map(|invocation| {
+            let mode = invocation
+                .file
+                .as_deref()
+                .map(|file| config.mode_for(package, file));
+            (invocation, mode)
+        })
+        .collect()
 }
 
 fn prepare_invocation(
@@ -492,13 +554,16 @@ fn prepare_invocation(
     if let Some(directory) = &job.coverage {
         fs::create_dir(directory)?;
     }
-    spec.args = job.invocation.arguments(
-        kind,
-        reporter,
-        &job.output,
-        list.as_deref(),
-        job.coverage.as_deref(),
-    );
+    spec.args = match job.mode {
+        Some(mode) => job.invocation.cypress_arguments(reporter, mode),
+        None => job.invocation.arguments(
+            kind,
+            reporter,
+            &job.output,
+            list.as_deref(),
+            job.coverage.as_deref(),
+        ),
+    };
     if job.vitest_istanbul {
         spec.args.push("--coverage.provider=istanbul".into());
     }

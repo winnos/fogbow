@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::RunnerKind;
+use crate::{RunnerKind, cypress::Mode};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Scope {
@@ -91,6 +91,7 @@ pub(crate) fn invocations(scope: &Scope) -> Vec<Invocation> {
 
 /// Construct argument lists for sequential runner invocations without using a shell.
 /// Scoped Playwright arguments use the report path with a `test-list` extension.
+/// Cypress arguments use e2e mode. `run` selects the mode from the project config.
 pub fn arguments(
     kind: RunnerKind,
     scope: &Scope,
@@ -156,7 +157,7 @@ impl Invocation {
             RunnerKind::Mocha => vec!["--reporter".into(), reporter.as_os_str().to_owned()],
             RunnerKind::Karma => return karma_arguments(reporter),
             RunnerKind::Playwright => unreachable!("Playwright uses test lists"),
-            RunnerKind::Cypress => return self.cypress_arguments(reporter),
+            RunnerKind::Cypress => return self.cypress_arguments(reporter, Mode::E2e),
         };
         if let Some(file) = &self.file {
             if kind == RunnerKind::Jest {
@@ -194,10 +195,10 @@ impl Invocation {
         args
     }
 
-    fn cypress_arguments(&self, reporter: &Path) -> Vec<OsString> {
+    pub(crate) fn cypress_arguments(&self, reporter: &Path, mode: Mode) -> Vec<OsString> {
         let mut args = vec![
             "run".into(),
-            "--e2e".into(),
+            mode.flag().into(),
             "--reporter".into(),
             reporter.as_os_str().to_owned(),
         ];

@@ -556,7 +556,9 @@ impl<'a> FixtureProcesses<'a> {
         let temp_prefix = env::temp_dir().canonicalize()?.join("tempest-test-");
         let temp_prefix = temp_prefix.to_str().unwrap();
         for process in &processes {
-            if process.command.contains(fixture) {
+            let cypress =
+                self.kind == RunnerKind::Cypress && process.command.contains("Cypress.app");
+            if process.command.contains(fixture) || cypress {
                 self.tracked.insert(process.pid);
                 if let Some((_, suffix)) = process.command.split_once(temp_prefix)
                     && let Some((id, _)) = suffix.split_once('/')
@@ -572,9 +574,6 @@ impl<'a> FixtureProcesses<'a> {
                         .is_some_and(|name| name.starts_with("karma-"))
                 })
             {
-                self.tracked.insert(process.pid);
-            }
-            if self.kind == RunnerKind::Cypress && process.command.contains("Cypress.app") {
                 self.tracked.insert(process.pid);
             }
         }
@@ -714,6 +713,7 @@ fn with_cypress(test: &str, check: impl FnOnce(&Prepared)) {
     let _guard = CYPRESS_LOCK
         .lock()
         .unwrap_or_else(|error| error.into_inner());
+    let _slot = other_runner_slot();
     let Some(fixture) = prepared(
         test,
         Path::new("cypress-sample"),
@@ -787,7 +787,12 @@ fn copy_cypress_fixture(fixture: &Prepared) -> Prepared {
     }
 }
 
-fn cypress_run(fixture: &Prepared, scope: Scope, tree: &mut TestTree) -> Vec<TestEvent> {
+fn cypress_run(
+    fixture: &Prepared,
+    scope: Scope,
+    tree: &mut TestTree,
+    cancel_while_serving: bool,
+) -> Vec<TestEvent> {
     let before = cypress_fixture_contents(&fixture.root);
     let mut children = FixtureProcesses::snapshot(&fixture.root, RunnerKind::Cypress);
     let running = run(
@@ -803,7 +808,37 @@ fn cypress_run(fixture: &Prepared, scope: Scope, tree: &mut TestTree) -> Vec<Tes
     )
     .unwrap();
     children.remaining().unwrap();
-    let events = drain(&running, tree, TIMEOUT);
+    let mut events = Vec::new();
+    let deadline = Instant::now() + TIMEOUT;
+    if cancel_while_serving {
+        loop {
+            let event = running
+                .events()
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|error| {
+                    panic!("Cypress did not start the cancellation case: {error}; {events:?}")
+                });
+            assert!(
+                !matches!(event, TestEvent::Completed { .. }),
+                "Cypress exited before the cancellation case: {events:?}"
+            );
+            let holding = matches!(&event, TestEvent::Started { file, names: chain }
+                if file == &fixture.root.join("src/Button.cy.jsx")
+                    && chain == &names(&["cancellation", "holds the browser open"]));
+            tree.apply(&event);
+            events.push(event);
+            if holding {
+                assert!(!children.remaining().unwrap().is_empty());
+                assert!(running.killer().kill());
+                break;
+            }
+        }
+    }
+    events.extend(drain(
+        &running,
+        tree,
+        deadline.saturating_duration_since(Instant::now()),
+    ));
     drop(running);
     children.assert_exited();
     assert_eq!(cypress_fixture_contents(&fixture.root), before);
@@ -818,6 +853,7 @@ fn cypress_e2e_streams_results_and_appends_each_specs_report() {
         |fixture| {
             let before = cypress_fixture_contents(&fixture.root);
             let copied = copy_cypress_fixture(fixture);
+            fs::remove_file(copied.root.join("src/Button.cy.jsx")).unwrap();
             let extra = copied.root.join("cypress/e2e/second.cy.js");
             fs::write(
                 &extra,
@@ -828,7 +864,7 @@ fn cypress_e2e_streams_results_and_appends_each_specs_report() {
             let pass = &["sample page", "shows the heading"];
             let fail = &["sample page", "has a deliberately wrong title"];
             let mut tree = TestTree::new();
-            let events = cypress_run(&copied, Scope::All, &mut tree);
+            let events = cypress_run(&copied, Scope::All, &mut tree, false);
             let final_report = report(&events, 1);
             assert!(final_report.all_files && !final_report.partial);
             assert_eq!(final_report.files.len(), 2);
@@ -885,7 +921,7 @@ fn cypress_e2e_runs_file_and_exact_test_scopes() {
     with_cypress("cypress_e2e_runs_file_and_exact_test_scopes", |fixture| {
         let page = fixture.root.join("cypress/e2e/page.cy.js");
         let mut tree = TestTree::new();
-        let events = cypress_run(fixture, Scope::File(page.clone()), &mut tree);
+        let events = cypress_run(fixture, Scope::File(page.clone()), &mut tree, false);
         let file = report(&events, 1);
         assert!(!file.all_files && !file.partial);
         assert_eq!(file.files.len(), 1);
@@ -901,6 +937,7 @@ fn cypress_e2e_runs_file_and_exact_test_scopes() {
                 names: pass.clone(),
             },
             &mut tree,
+            false,
         );
         let exact = report(&events, 1);
         assert!(exact.partial && !exact.all_files);
@@ -918,6 +955,99 @@ fn cypress_e2e_runs_file_and_exact_test_scopes() {
             .collect();
         assert_eq!(finished, [(&page, &pass)]);
     });
+}
+
+#[test]
+#[ignore = "requires the pinned Cypress binary"]
+fn cypress_all_reports_both_modes_and_component_file_passes() {
+    with_cypress(
+        "cypress_all_reports_both_modes_and_component_file_passes",
+        |fixture| {
+            let page = fixture.root.join("cypress/e2e/page.cy.js");
+            let button = fixture.root.join("src/Button.cy.jsx");
+            let label = &["Button", "renders its label"];
+            let mut tree = TestTree::new();
+            let events = cypress_run(fixture, Scope::All, &mut tree, false);
+            let both = report(&events, 1);
+            assert!(both.all_files && !both.partial);
+            assert_eq!(
+                both.files.iter().map(|file| &file.path).collect::<Vec<_>>(),
+                [&page, &button]
+            );
+            assert_eq!(
+                node(
+                    &tree,
+                    &page,
+                    &["sample page", "has a deliberately wrong title"]
+                )
+                .status,
+                Status::Failed
+            );
+            assert_eq!(node(&tree, &button, label).status, Status::Passed);
+            let finished: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    TestEvent::FileFinished { file, .. } => Some(file),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(finished, [&page, &button]);
+
+            let events = cypress_run(fixture, Scope::File(button.clone()), &mut tree, false);
+            let component = report(&events, 0);
+            assert!(!component.all_files && !component.partial);
+            let [file] = component.files.as_slice() else {
+                panic!("Expected only the component spec: {component:?}");
+            };
+            assert_eq!(file.path, button);
+            assert!(!file.failed);
+            assert_eq!(file.tests.len(), 1);
+            assert_eq!(file.tests[0].names, names(label));
+            assert_eq!(file.tests[0].status, Status::Passed);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Cypress binary"]
+fn cypress_component_cancels_while_vite_is_serving() {
+    with_cypress(
+        "cypress_component_cancels_while_vite_is_serving",
+        |fixture| {
+            let before = cypress_fixture_contents(&fixture.root);
+            let copied = copy_cypress_fixture(fixture);
+            let button = copied.root.join("src/Button.cy.jsx");
+            let mut source = fs::read_to_string(&button).unwrap();
+            source.push_str(
+                "\ndescribe('cancellation', () => {\n  it('holds the browser open', () => cy.wait(20_000));\n});\n",
+            );
+            fs::write(&button, source).unwrap();
+            let mut tree = TestTree::new();
+            let events = cypress_run(&copied, Scope::File(button.clone()), &mut tree, true);
+            assert_eq!(
+                node(&tree, &button, &["Button", "renders its label"]).status,
+                Status::Passed
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, TestEvent::Finished { test, .. }
+                if test.names == names(&["cancellation", "holds the browser open"])))
+            );
+            assert!(
+                matches!(
+                    events.last(),
+                    Some(TestEvent::Completed {
+                        code: None,
+                        signal: Some(_),
+                        report: None
+                    })
+                ),
+                "{events:?}"
+            );
+            assert_eq!(cypress_fixture_contents(&fixture.root), before);
+        },
+    );
 }
 
 #[test]

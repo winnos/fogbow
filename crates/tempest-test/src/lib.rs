@@ -2,6 +2,7 @@
 
 mod command;
 mod coverage;
+mod cypress;
 mod detect;
 mod discover;
 mod karma;

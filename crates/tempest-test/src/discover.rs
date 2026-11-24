@@ -163,7 +163,7 @@ fn build_node(
     })
 }
 
-fn string_name(node: Node<'_>, source: &str) -> Option<String> {
+pub(crate) fn string_name(node: Node<'_>, source: &str) -> Option<String> {
     match node.kind() {
         "string" => {}
         "template_string" => {

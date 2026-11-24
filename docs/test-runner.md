@@ -55,7 +55,7 @@ vitest run --reporter=<reporter.mjs> --reporter=json --outputFile.json=<file> --
 karma start <karma.conf.cjs> --single-run --no-auto-watch
 mocha --reporter <reporter.cjs> [<file>] [--grep <pattern>]
 playwright test --reporter=<reporter.mjs> [--test-list=<file>]
-cypress run --e2e --reporter <reporter.cjs> [--spec <file>]
+cypress run [--e2e | --component] --reporter <reporter.cjs> [--spec <file>]
 ```
 
 Scoped Jest, Vitest and Mocha runs pass the selected path. Jest also
@@ -94,6 +94,18 @@ of globs, paths containing `*`, `?`, `[`, `]`, `{`, `}`, `!`, `(`, `)`, `,` or
 `\` return `UnselectablePath` before any invocation. Tempest applies exact name
 chains to events and reports after Cypress runs the selected file. The project's
 video and screenshot settings apply.
+
+Tempest reads the first `cypress.config.*` in the package directory in
+`ts`, `js`, `mjs`, `cjs`, `mts`, `cts` order. It scans the exported object or
+the object passed to `defineConfig` for `e2e`, `component` and their literal
+`specPattern` strings or string arrays. It defaults to
+`cypress/e2e/**/*.cy.{js,jsx,ts,tsx}` and `**/*.cy.{js,jsx,ts,tsx}`,
+respectively, when a pattern is absent or computed. If the config is absent,
+unreadable, oversized or does not expose either mode, Tempest runs e2e mode.
+A selected spec uses the matching mode, with e2e taking precedence when both
+match. An unmatched selection uses the sole declared mode when available,
+and e2e otherwise. An all-tests run starts each declared mode that has matching
+files outside `node_modules`, starting with e2e.
 [Command construction](../crates/tempest-test/src/command.rs)
 
 ## Streaming and the final report
@@ -223,6 +235,9 @@ result incomplete while valid records are retained. [Coverage implementation](..
   test name. Tempest runs the whole file for a single-test selection. A failed
   rerun launches Cypress once per file. Linux requires Xvfb. Launchpad and
   `cypress open` are outside the backend.
+- Tempest does not evaluate Cypress configs to choose a testing mode. Computed
+  mode declarations fall back to e2e, and computed spec patterns use the mode's
+  default for file classification.
 - The backend runs on Unix.
 
 ## Fixtures and tests
