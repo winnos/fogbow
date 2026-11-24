@@ -99,18 +99,57 @@ fn string_name(node: Node<'_>, source: &str) -> Option<String> {
     if node.has_error() || literal.len() < 2 {
         return None;
     }
-    let mut input = literal.get(1..literal.len() - 1)?.chars();
+    let mut input = literal.get(1..literal.len() - 1)?.chars().peekable();
     let mut name = String::new();
     while let Some(ch) = input.next() {
-        name.push(if ch == '\\' {
-            match input.next()? {
-                'n' => '\n',
-                't' => '\t',
-                escaped => escaped,
+        if ch != '\\' {
+            name.push(ch);
+            continue;
+        }
+        let escaped = match input.next()? {
+            'b' => '\u{8}',
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'v' => '\u{b}',
+            '0' if !input.peek().is_some_and(char::is_ascii_digit) => '\0',
+            '0'..='9' => return None,
+            '\r' => {
+                input.next_if_eq(&'\n');
+                continue;
             }
-        } else {
-            ch
-        });
+            '\n' | '\u{2028}' | '\u{2029}' => continue,
+            'x' => char::from_u32(read_hex(&mut input, 2)?)?,
+            'u' if input.next_if_eq(&'{').is_some() => {
+                let mut value = input.next()?.to_digit(16)?;
+                while let Some(digit) = input.next_if(|ch| *ch != '}') {
+                    value = value.checked_mul(16)?.checked_add(digit.to_digit(16)?)?;
+                }
+                input.next_if_eq(&'}')?;
+                char::from_u32(value)?
+            }
+            'u' => {
+                let high = read_hex(&mut input, 4)?;
+                if (0xd800..=0xdbff).contains(&high) {
+                    input.next_if_eq(&'\\')?;
+                    input.next_if_eq(&'u')?;
+                    let low = read_hex(&mut input, 4)?;
+                    if !(0xdc00..=0xdfff).contains(&low) {
+                        return None;
+                    }
+                    char::from_u32(0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00))?
+                } else {
+                    char::from_u32(high)?
+                }
+            }
+            escaped => escaped,
+        };
+        name.push(escaped);
     }
     Some(name)
+}
+
+fn read_hex(input: &mut impl Iterator<Item = char>, digits: usize) -> Option<u32> {
+    (0..digits).try_fold(0, |value, _| Some(value * 16 + input.next()?.to_digit(16)?))
 }

@@ -156,3 +156,19 @@ fn an_unsupported_extension_lists_nothing() {
         assert!(list_tests(Path::new(file), "it('case', fn)").is_empty());
     }
 }
+
+#[test]
+fn decodes_unicode_hex_and_simple_name_escapes() {
+    let nodes = js(r#"test('caf\u00e9 \u{1F680} \x21 \uD83D\uDE00', fn);
+test('a\b\f\n\r\t\v\0z', fn);
+test('\uD800', fn);
+test('\u{110000}', fn);"#);
+    assert_eq!(nodes.len(), 4);
+    check(&nodes[0], "café 🚀 ! 😀", 1, None, false);
+    check(&nodes[1], "a\u{8}\u{c}\n\r\t\u{b}\0z", 2, None, false);
+    assert!(
+        nodes[2..]
+            .iter()
+            .all(|node| node.dynamic && node.name.is_none())
+    );
+}
