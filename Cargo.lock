@@ -6528,6 +6528,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-cssmodules"
+version = "0.1.0"
+dependencies = [
+ "tempest-syntax",
+ "tempfile",
+ "tree-sitter",
+]
+
+[[package]]
 name = "tempest-dap"
 version = "0.1.0"
 dependencies = [
@@ -6626,6 +6635,16 @@ dependencies = [
  "tokio-rustls",
  "tower-service",
  "url",
+]
+
+[[package]]
+name = "tempest-langlevel"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempest-project",
+ "tempfile",
 ]
 
 [[package]]

@@ -24,6 +24,8 @@ members = [
     "crates/tempest-watchers",
     "crates/tempest-frameworks",
     "crates/tempest-scaffold",
+    "crates/tempest-cssmodules",
+    "crates/tempest-langlevel",
 ]
 resolver = "3"
 
