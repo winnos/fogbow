@@ -308,3 +308,112 @@ fn streams_large_non_html_files_with_the_original_length() {
     assert_eq!(response.headers["content-length"], bytes.len().to_string());
     assert_eq!(response.body, bytes);
 }
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_directory_symlink_that_leaves_the_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("secret.txt"), "outside marker").unwrap();
+    fs::write(outside.join("index.html"), "outside marker").unwrap();
+    let root = dir.path().join("root");
+    fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+    let (server, _lock) = start(&root);
+    for target in ["/escape/secret.txt", "/escape/", "/escape/index.html"] {
+        let response = get(&server, target);
+        assert_eq!(response.status, 404, "{target}");
+        assert!(response.body.is_empty(), "{target}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_symlink_created_after_the_server_started() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("secret.txt"), "outside marker").unwrap();
+    let root = dir.path().join("root");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("late.txt"), "inside").unwrap();
+    let (server, _lock) = start(&root);
+    assert_eq!(get(&server, "/late.txt").body, b"inside");
+    fs::remove_file(root.join("late.txt")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("secret.txt"), root.join("late.txt")).unwrap();
+    let response = get(&server, "/late.txt");
+    assert_eq!(response.status, 404);
+    assert!(response.body.is_empty());
+}
+
+#[test]
+fn refuses_double_encoded_overlong_and_backslash_traversal() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("secret"), "outside marker").unwrap();
+    let root = dir.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let (server, _lock) = start(&root);
+    for (target, status) in [
+        // Decoded once, these name a literal "%2e%2e" segment that does not exist.
+        ("/%252e%252e/secret", 404),
+        ("/%252e%252e%252fsecret", 404),
+        ("/%2E%2e/secret", 400),
+        ("/%c0%ae%c0%ae/secret", 400),
+        ("/..%5csecret", 400),
+        ("/..%5Csecret", 400),
+        ("/.%2e/secret", 400),
+        ("/%2e./secret", 400),
+    ] {
+        let response = get(&server, target);
+        assert_eq!(response.status, status, "{target}");
+        assert!(response.body.is_empty(), "{target}");
+    }
+}
+
+#[test]
+fn rejects_rebinding_and_alias_host_headers_on_every_route() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("index.html"), "hello").unwrap();
+    let (server, _lock) = start(root.path());
+    let addr = server.addr();
+    let port = addr.port();
+    for host in [
+        format!("[::1]:{port}"),
+        format!("0.0.0.0:{port}"),
+        format!("127.1:{port}"),
+        format!("127.0.0.2:{port}"),
+        format!("localhost.:{port}"),
+        format!("127.0.0.1.attacker.example:{port}"),
+        format!("user@127.0.0.1:{port}"),
+        "127.0.0.1".to_owned(),
+        format!("127.0.0.1:{port}0"),
+    ] {
+        for target in [
+            "/",
+            "/index.html",
+            "/__tempest/reload",
+            "/__tempest/reload.js",
+        ] {
+            let raw = format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+            let response = request(addr, &raw);
+            assert_eq!(response.status, 421, "{host} {target}");
+            assert!(response.body.is_empty(), "{host} {target}");
+        }
+    }
+}
+
+#[test]
+fn two_servers_for_the_same_root_take_different_ports() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("index.html"), "hello").unwrap();
+    let (first, _lock) = start(root.path());
+    let second = PreviewServer::start(root.path()).unwrap();
+    assert_ne!(first.addr(), second.addr());
+    for server in [&first, &second] {
+        assert!(PORT_WINDOW.contains(&server.addr().port()));
+        assert_eq!(get(server, "/").status, 200);
+    }
+    let addr = second.addr();
+    drop(second);
+    wait_for_listener_to_close(addr);
+    assert_eq!(get(&first, "/").status, 200);
+}
