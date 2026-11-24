@@ -278,3 +278,50 @@ fn revoking_trust_mid_file_stops_later_handlers() {
         );
     });
 }
+
+#[test]
+fn a_commented_file_runs_with_its_variables_and_the_selected_environment() {
+    runtime(async {
+        let server = Server::start(None, |req| async move {
+            let token = req
+                .headers()
+                .get("X-Token")
+                .map_or("-", |value| value.to_str().unwrap())
+                .to_owned();
+            Response::new(body(format!("{} {token}", req.uri())))
+        });
+        let f = Fixture::new(false);
+        let shared = f.root.path().join(".tempest/http-env.json");
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        std::fs::write(
+            &shared,
+            format!(
+                r#"{{"test": {{"host": "{}", "token": "shared"}}, "prod": {{"host": "http://192.0.2.1"}}}}"#,
+                server.url("")
+            ),
+        )
+        .unwrap();
+        let env = tempest_http::Environments::load(f.root.path(), f.app.path()).unwrap();
+        std::fs::create_dir_all(env.private_path().parent().unwrap()).unwrap();
+        std::fs::write(env.private_path(), r#"{"test": {"token": "private"}}"#).unwrap();
+        let source = "@kind = items\n\
+            # a hash comment\n\
+            // a slash comment\n\
+            ### list\n\
+            GET {{host}}/{{kind}}?page=1\n\
+            X-Token: {{token}}\n\
+            \n\
+            ### one\n\
+            # comment between the separator and the request line\n\
+            GET {{host}}/{{kind}}/7\n";
+        let file = parse(source);
+        assert_eq!(file.requests.len(), 2);
+        let result = events(f.session.run_all(&file, &f.path())).await;
+        assert_eq!(bodies(&result), ["/items?page=1 private", "/items/7 -"]);
+        assert!(
+            !result
+                .iter()
+                .any(|event| matches!(event, RunEvent::Failed(_)))
+        );
+    });
+}
