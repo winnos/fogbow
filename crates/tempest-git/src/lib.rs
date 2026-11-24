@@ -39,7 +39,7 @@ pub use operation::{
     OperationRequest, Selection, available, execute, operations,
 };
 pub use repo::Repository;
-pub use stash::{ApplyOutcome, PopOutcome, Stash};
+pub use stash::{ApplyOutcome, PopOutcome, Stash, StashDropError};
 pub use status::{Change, ConflictKind, Entry, Head, Status};
 use tempest_process::ProcessError;
 

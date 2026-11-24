@@ -23,6 +23,16 @@ pub enum ApplyOutcome {
 pub struct PopOutcome {
     pub apply: ApplyOutcome,
     pub dropped: bool,
+    pub drop_error: Option<StashDropError>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StashDropError {
+    Stale {
+        restored: bool,
+        dropped: Option<String>,
+    },
+    Other(String),
 }
 
 struct StashRecord {
@@ -152,8 +162,19 @@ impl Repository {
         drop: impl FnOnce() -> Result<(), GitError>,
     ) -> Result<PopOutcome, GitError> {
         let apply = self.stash_apply(oid)?;
-        let dropped = apply == ApplyOutcome::Clean && drop().is_ok();
-        Ok(PopOutcome { apply, dropped })
+        let drop_result = (apply == ApplyOutcome::Clean).then(drop);
+        let dropped = matches!(drop_result, Some(Ok(())));
+        let drop_error = drop_result.and_then(Result::err).map(|error| match error {
+            GitError::StaleStash { restored, dropped } => {
+                StashDropError::Stale { restored, dropped }
+            }
+            other => StashDropError::Other(other.to_string()),
+        });
+        Ok(PopOutcome {
+            apply,
+            dropped,
+            drop_error,
+        })
     }
 
     fn drop_at(
@@ -327,7 +348,11 @@ mod tests {
             result,
             PopOutcome {
                 apply: ApplyOutcome::Clean,
-                dropped: false
+                dropped: false,
+                drop_error: Some(StashDropError::Stale {
+                    restored: true,
+                    dropped: Some(other.oid.clone())
+                }),
             }
         );
         assert_eq!(fs::read(fixture.root.join("file")).unwrap(), b"first\n");
