@@ -107,3 +107,64 @@ fn sqlite_every_chunk_is_complete_and_no_inner_prefix_is() {
         assert_eq!(chunks.len(), 2);
     }
 }
+
+#[test]
+fn postgres_dollar_quoted_bodies_stay_whole() {
+    let body = "DO $$ BEGIN PERFORM 1; PERFORM 2; END $$;";
+    let input = format!("{body} SELECT identifier$part FROM example;");
+    assert_eq!(
+        texts(&input, Dialect::Postgres),
+        [body, "SELECT identifier$part FROM example;"]
+    );
+}
+
+#[test]
+fn postgres_tagged_dollar_quotes_nest_by_tag() {
+    let body = "SELECT $outer$inner $é_2$; nested quote $é_2$; $$; $outer$;";
+    assert_eq!(
+        texts(&format!("{body} SELECT 2;"), Dialect::Postgres),
+        [body, "SELECT 2;"]
+    );
+}
+
+#[test]
+fn postgres_a_numbered_parameter_is_not_a_dollar_quote() {
+    assert_eq!(
+        texts("SELECT $1, $2; SELECT $1$; SELECT 3;", Dialect::Postgres),
+        ["SELECT $1, $2;", "SELECT $1$;", "SELECT 3;"]
+    );
+}
+
+#[test]
+fn postgres_block_comments_nest() {
+    let first = "SELECT /* outer /* inner ; */ still outer ; */ 1;";
+    assert_eq!(
+        texts(&format!("{first} SELECT 2;"), Dialect::Postgres),
+        [first, "SELECT 2;"]
+    );
+}
+
+#[test]
+fn postgres_escape_strings_honour_backslashes() {
+    let first = r"SELECT E'it\'; escaped', e'also\'; escaped';";
+    let second = r"SELECT 'ordinary\';";
+    assert_eq!(
+        texts(&format!("{first} {second} SELECT 3;"), Dialect::Postgres),
+        [first, second, "SELECT 3;"]
+    );
+}
+
+#[test]
+fn postgres_begin_atomic_bodies_stay_whole() {
+    let first = "CREATE OR REPLACE FUNCTION f(x integer) RETURNS integer LANGUAGE SQL BEGIN /* note */ ATOMIC
+        SELECT CASE x WHEN 1 THEN 2 ELSE 3 END;
+        SELECT x;
+    END;";
+    assert_eq!(
+        texts(
+            &format!("{first} BEGIN; SELECT begin atomic; COMMIT;"),
+            Dialect::Postgres
+        ),
+        [first, "BEGIN;", "SELECT begin atomic;", "COMMIT;"]
+    );
+}

@@ -35,17 +35,31 @@ pub fn split(input: &str, dialect: Dialect) -> Vec<Statement<'_>> {
                 1
             }
             b'-' if rest.starts_with(b"--") => line_comment(rest),
-            b'/' if rest.starts_with(b"/*") => block_comment(rest),
+            b'/' if rest.starts_with(b"/*") => block_comment(rest, dialect == Dialect::Postgres),
+            b'e' | b'E' if dialect == Dialect::Postgres && rest.get(1) == Some(&b'\'') => {
+                has_sql = true;
+                body.token(dialect, &[]);
+                1 + quoted(&rest[1..], b'\'', true)
+            }
+            b'$' if dialect == Dialect::Postgres => {
+                has_sql = true;
+                body.token(dialect, &[]);
+                dollar_quote(rest).unwrap_or(1)
+            }
             b'\'' | b'"' | b'`' | b'['
                 if matches!(byte, b'\'' | b'"') || dialect == Dialect::Sqlite =>
             {
                 has_sql = true;
                 body.token(dialect, &[]);
-                quoted(rest, if byte == b'[' { b']' } else { byte })
+                quoted(rest, if byte == b'[' { b']' } else { byte }, false)
             }
             _ if byte.is_ascii_whitespace() => 1,
             _ if word_byte(byte) => {
-                let len = rest.iter().take_while(|&&byte| word_byte(byte)).count();
+                let postgres_identifier = dialect == Dialect::Postgres && !byte.is_ascii_digit();
+                let len = rest
+                    .iter()
+                    .take_while(|&&byte| word_byte(byte) || (postgres_identifier && byte == b'$'))
+                    .count();
                 has_sql = true;
                 body.token(dialect, &rest[..len]);
                 len
@@ -79,18 +93,35 @@ fn line_comment(rest: &[u8]) -> usize {
         .unwrap_or(rest.len())
 }
 
-fn block_comment(rest: &[u8]) -> usize {
-    rest[2..]
-        .windows(2)
-        .position(|pair| pair == b"*/")
-        .map_or(rest.len(), |pos| pos + 4)
+fn block_comment(rest: &[u8], nested: bool) -> usize {
+    let mut pos = 2;
+    let mut depth = 1;
+    while let Some(pair) = rest.get(pos..pos + 2) {
+        match pair {
+            b"/*" if nested => {
+                depth += 1;
+                pos += 2;
+            }
+            b"*/" => {
+                depth -= 1;
+                pos += 2;
+                if depth == 0 {
+                    return pos;
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+    rest.len()
 }
 
-fn quoted(rest: &[u8], close: u8) -> usize {
+fn quoted(rest: &[u8], close: u8, backslashes: bool) -> usize {
     let mut pos = 1;
     while let Some(&byte) = rest.get(pos) {
         pos += 1;
-        if byte == close {
+        if backslashes && byte == b'\\' {
+            pos += usize::from(pos < rest.len());
+        } else if byte == close {
             if close == b']' || rest.get(pos) != Some(&close) {
                 break;
             }
@@ -98,6 +129,24 @@ fn quoted(rest: &[u8], close: u8) -> usize {
         }
     }
     pos
+}
+
+fn dollar_quote(rest: &[u8]) -> Option<usize> {
+    let tag = &rest[1..];
+    if tag.first()?.is_ascii_digit() {
+        return None;
+    }
+    let tag_end = 1 + tag.iter().take_while(|&&byte| word_byte(byte)).count();
+    if rest.get(tag_end) != Some(&b'$') {
+        return None;
+    }
+    let marker = &rest[..=tag_end];
+    Some(
+        rest[marker.len()..]
+            .windows(marker.len())
+            .position(|window| window == marker)
+            .map_or(rest.len(), |pos| pos + 2 * marker.len()),
+    )
 }
 
 fn word_byte(byte: u8) -> bool {
@@ -108,28 +157,36 @@ fn word_byte(byte: u8) -> bool {
 enum Body {
     Start,
     Create,
+    Or,
     Temporary,
     Trigger,
+    Routine,
+    Begin,
     Open(usize),
     Plain,
 }
 
 impl Body {
     fn token(&mut self, dialect: Dialect, word: &[u8]) {
-        if dialect != Dialect::Sqlite {
-            return;
-        }
         let is = |keyword: &[u8]| word.eq_ignore_ascii_case(keyword);
-        *self = match *self {
-            Self::Start if is(b"CREATE") => Self::Create,
-            Self::Create if is(b"TEMP") || is(b"TEMPORARY") => Self::Temporary,
-            Self::Create | Self::Temporary if is(b"TRIGGER") => Self::Trigger,
-            Self::Trigger if is(b"BEGIN") => Self::Open(0),
-            Self::Trigger => Self::Trigger,
-            Self::Open(depth) if is(b"CASE") => Self::Open(depth + 1),
-            Self::Open(0) if is(b"END") => Self::Plain,
-            Self::Open(depth) if is(b"END") => Self::Open(depth - 1),
-            Self::Open(depth) => Self::Open(depth),
+        *self = match (dialect, *self) {
+            (_, Self::Start) if is(b"CREATE") => Self::Create,
+            (Dialect::Sqlite, Self::Create) if is(b"TEMP") || is(b"TEMPORARY") => Self::Temporary,
+            (Dialect::Sqlite, Self::Create | Self::Temporary) if is(b"TRIGGER") => Self::Trigger,
+            (Dialect::Postgres, Self::Create) if is(b"OR") => Self::Or,
+            (Dialect::Postgres, Self::Or) if is(b"REPLACE") => Self::Create,
+            (Dialect::Postgres, Self::Create) if is(b"FUNCTION") || is(b"PROCEDURE") => {
+                Self::Routine
+            }
+            (Dialect::Postgres, Self::Routine | Self::Begin) if is(b"BEGIN") => Self::Begin,
+            (Dialect::Postgres, Self::Begin) if is(b"ATOMIC") => Self::Open(0),
+            (Dialect::Postgres, Self::Routine | Self::Begin) => Self::Routine,
+            (_, Self::Trigger) if is(b"BEGIN") => Self::Open(0),
+            (_, Self::Trigger) => Self::Trigger,
+            (_, Self::Open(depth)) if is(b"CASE") => Self::Open(depth + 1),
+            (_, Self::Open(0)) if is(b"END") => Self::Plain,
+            (_, Self::Open(depth)) if is(b"END") => Self::Open(depth - 1),
+            (_, Self::Open(depth)) => Self::Open(depth),
             _ => Self::Plain,
         };
     }
