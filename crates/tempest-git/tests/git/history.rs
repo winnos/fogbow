@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use tempest_git::PathChange;
+use tempest_git::{GitError, PathChange};
 
 use crate::support::Fixture;
 
@@ -141,4 +141,147 @@ fn path_file_history_follows_a_rename_from_a_merged_side_branch() {
     assert_eq!(history[0].previous_path.as_deref(), Some(Path::new("old")));
     assert_eq!(history[1].commit.subject, "base");
     assert_eq!(history[1].path, Path::new("old"));
+}
+
+#[test]
+fn range_history_reports_only_commits_touching_the_range_and_pages() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    for (index, (message, text)) in [
+        ("create", "header\noriginal\nfooter\n"),
+        ("header", "new header\noriginal\nfooter\n"),
+        ("selection", "new header\nchanged\nfooter\n"),
+        ("footer", "new header\nchanged\nnew footer\n"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(f.root.join(path), text).unwrap();
+        f.commit_at(message, 1_700_000_000 + index as i64);
+    }
+    let repo = f.open(&f.root);
+    let result = repo.range_history(path, 2, 2, 0, 10).unwrap();
+    assert!(!result.uncommitted);
+    assert_eq!(
+        result
+            .entries
+            .iter()
+            .map(|entry| entry.commit.subject.as_str())
+            .collect::<Vec<_>>(),
+        ["selection", "create"]
+    );
+    let hunk = &result.entries[0].hunks[0];
+    assert_eq!((hunk.old_start, hunk.new_start), (2, 2));
+    assert_eq!(hunk.lines[0].content, b"original\n");
+    assert_eq!(hunk.lines[1].content, b"changed\n");
+    assert_eq!(
+        repo.range_history(path, 2, 2, 1, 1).unwrap().entries,
+        result.entries[1..]
+    );
+}
+
+#[test]
+fn range_history_follows_renames_and_preserves_colons_in_paths() {
+    let f = Fixture::new();
+    fs::write(f.root.join("old:file"), "header\noriginal\nfooter\n").unwrap();
+    f.commit_at("create", 1_700_000_001);
+    f.git(&["mv", "old:file", "new:file"]);
+    f.commit_at("rename", 1_700_000_002);
+    fs::write(f.root.join("new:file"), "header\nchanged\nfooter\n").unwrap();
+    f.commit_at("edit", 1_700_000_003);
+    let result = f
+        .open(&f.root)
+        .range_history(Path::new("new:file"), 2, 2, 0, 10)
+        .unwrap();
+    assert_eq!(result.entries.len(), 2);
+    assert_eq!(result.entries[0].path, Path::new("new:file"));
+    assert_eq!(result.entries[1].path, Path::new("old:file"));
+}
+
+#[test]
+fn range_history_maps_working_lines_through_insertions_and_replacements() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    fs::write(f.root.join(path), "header\noriginal\nfooter\n").unwrap();
+    f.commit_at("create", 1_700_000_001);
+    fs::write(f.root.join(path), "header\nchanged\nfooter\n").unwrap();
+    f.commit_at("edit", 1_700_000_002);
+    fs::write(f.root.join(path), "inserted\nheader\nchanged\nnew footer\n").unwrap();
+    let repo = f.open(&f.root);
+    let mapped = repo.range_history(path, 3, 3, 0, 10).unwrap();
+    assert!(!mapped.uncommitted);
+    assert_eq!(mapped.entries[0].commit.subject, "edit");
+    assert_eq!(mapped.entries[0].hunks[0].new_start, 2);
+    let mixed = repo.range_history(path, 3, 4, 0, 10).unwrap();
+    assert!(mixed.uncommitted);
+    assert_eq!(mixed.entries, mapped.entries);
+    for (path, line) in [
+        (path, 1),
+        (Path::new("untracked"), 1),
+        (Path::new("new-index"), 1),
+    ] {
+        if path != Path::new("file") {
+            fs::write(f.root.join(path), "new line\n").unwrap();
+        }
+        if path == Path::new("new-index") {
+            f.git(&["add", "new-index"]);
+        }
+        let new = repo.range_history(path, line, line, 0, 10).unwrap();
+        assert!(new.uncommitted);
+        assert!(new.entries.is_empty());
+    }
+}
+
+#[test]
+fn range_history_disables_configured_diff_drivers() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    fs::write(f.root.join(".gitattributes"), "file diff=probe\n").unwrap();
+    fs::write(f.root.join(path), "one\ntwo\n").unwrap();
+    f.commit_at("create", 1_700_000_001);
+    let mut raw = f.git(&["cat-file", "commit", "HEAD"]);
+    let header_end = raw.windows(2).position(|pair| pair == b"\n\n").unwrap();
+    raw.splice(
+        header_end..header_end,
+        b"\ngpgsig -----BEGIN PGP SIGNATURE-----\n test signature\n -----END PGP SIGNATURE-----"
+            .iter()
+            .copied(),
+    );
+    fs::write(f.root.join(".git/raw-commit"), raw).unwrap();
+    let oid = f.git(&["hash-object", "-w", "-t", "commit", ".git/raw-commit"]);
+    f.git(&[
+        "update-ref",
+        "refs/heads/main",
+        std::str::from_utf8(&oid).unwrap().trim(),
+    ]);
+    f.hook("gpg-probe", "printf invoked > .git/gpg-ran; exit 1");
+    f.hook(
+        "diff-probe",
+        "printf invoked > .git/diff-ran; printf 'converted\\n'",
+    );
+    f.git(&["config", "diff.probe.command", ".git/hooks/diff-probe"]);
+    f.git(&["config", "diff.probe.textconv", ".git/hooks/diff-probe"]);
+    f.git(&["config", "gpg.program", ".git/hooks/gpg-probe"]);
+    f.git(&["config", "log.showSignature", "true"]);
+    f.git(&["config", "log.follow", "true"]);
+    fs::write(f.root.join(path), "one\ntwo\nworking\n").unwrap();
+    let result = f.open(&f.root).range_history(path, 2, 2, 0, 10).unwrap();
+    assert_eq!(result.entries[0].hunks[0].lines[0].content, b"two\n");
+    assert!(!result.uncommitted);
+    assert!(!f.root.join(".git/diff-ran").exists());
+    assert!(!f.root.join(".git/gpg-ran").exists());
+}
+
+#[test]
+fn range_history_rejects_invalid_ranges_without_spawning_git() {
+    let f = Fixture::new();
+    let repo = f.open(&f.root);
+    fs::remove_file(&f.marker).unwrap();
+    for (start, end) in [(0, 1), (3, 2)] {
+        assert!(matches!(
+            repo.range_history(Path::new("file"), start, end, 0, 10),
+            Err(GitError::Failed { .. })
+        ));
+    }
+    assert!(!f.marker.exists());
 }

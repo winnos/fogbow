@@ -28,7 +28,7 @@ pub use conflict::{Region, ThreeWay, parse_conflict_markers};
 pub use diff::DiffTarget;
 pub use discover::{Discovered, discover};
 pub use graph::{Edge, EdgeKind};
-pub use history::{PathChange, PathHistoryEntry};
+pub use history::{PathChange, PathHistoryEntry, RangeHistory, RangeHistoryEntry};
 pub use log::{CommitSummary, GraphRow, LogCursor, LogPage, LogQuery, LogRefs};
 pub use repo::Repository;
 pub use status::{Change, ConflictKind, Entry, Head, Status};
