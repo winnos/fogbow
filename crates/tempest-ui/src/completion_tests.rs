@@ -2816,9 +2816,10 @@ fn a_second_escape_follows_the_existing_order(cx: &mut TestAppContext) {
     assert!(!h.shown());
     assert!(h.owner.read_with(&h.v, |v, _| v.find_open()));
     h.v.simulate_keystrokes("escape");
-    assert!(!h.owner.read_with(&h.v, |v, _| v.find_open()));
-    assert_eq!(h.selections(), before);
+    assert!(h.owner.read_with(&h.v, |v, _| v.find_open()));
+    assert_eq!(h.selections().selections, vec![before.selections[0]]);
     h.v.simulate_keystrokes("escape");
+    assert!(!h.owner.read_with(&h.v, |v, _| v.find_open()));
     assert_eq!(h.selections().selections, vec![before.selections[0]]);
     h.shutdown();
     let mut h = key_completion(cx);

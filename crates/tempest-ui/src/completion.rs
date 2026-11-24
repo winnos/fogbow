@@ -967,20 +967,6 @@ impl Foundation {
                 }
                 _ => false,
             }
-        } else if id == ActionId::CollapseSelections {
-            // The binding must follow the same Escape order as the unbound key.
-            self.flush_pending_command(cx);
-            if self.diagnostic_hover_visible() || self.signature.showing.is_some() {
-                self.diagnostic_hover.hide();
-                self.close_signature();
-                cx.notify();
-                true
-            } else if self.find_open() {
-                self.close_find(window, cx);
-                true
-            } else {
-                false
-            }
         } else {
             false
         }
