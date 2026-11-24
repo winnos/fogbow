@@ -344,3 +344,42 @@ fn alias_declaration_order_applies_to_vite_objects_and_lists() {
         assert_not_found(project.resolve("@/lib/missing"));
     }
 }
+
+#[test]
+fn alias_spreads_prevent_guessing_a_resolution() {
+    let project = Project::trusted();
+    project.file("src/util.ts", "");
+    project.file("other/util.ts", "");
+    for (body, spread) in [
+        (
+            "{ resolve: { alias: { '@': './src' } }, ...{ resolve: { alias: { '@': './other' } } } }",
+            "...{ resolve: { alias: { '@': './other' } } }",
+        ),
+        (
+            "{ resolve: { ...options, alias: { '@': './src' } } }",
+            "...options",
+        ),
+        (
+            "{ resolve: { alias: { '@': './src', ...{ '@': './other' } } } }",
+            "...{ '@': './other' }",
+        ),
+        (
+            "{ resolve: { alias: [...aliases, { find: '@', replacement: './src' }] } }",
+            "...aliases",
+        ),
+        (
+            "{ resolve: { alias: [{ find: 'other', ...entry, replacement: './other' }, { find: '@', replacement: './src' }] } }",
+            "{ find: 'other', ...entry, replacement: './other' }",
+        ),
+    ] {
+        let source = format!("export default {body};");
+        let config = project.file("vite.config.js", &source);
+        let result = project.resolve("@/util");
+        let Err(ResolveError::NotFound { unsupported }) = result else {
+            panic!("ambiguous alias returned {result:?} for {source}");
+        };
+        assert_eq!(unsupported.len(), 1, "{source}");
+        assert_eq!(unsupported[0].config, config);
+        assert_eq!(&source[unsupported[0].range.clone()], spread);
+    }
+}

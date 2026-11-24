@@ -69,6 +69,8 @@ and `join` imports from `path` or `node:path` are also recognized.
 
 `Unsupported` records config locations for forms the resolver could not read
 statically, such as regex `find` values, spreads and computed replacements.
-They are returned with `ResolveError::NotFound` when no lookup succeeds. To
+A spread in the config object, the `resolve` object, or the alias collection
+or its entries prevents that config from supplying an alias resolution.
+These diagnostics are returned with `ResolveError::NotFound` when no lookup succeeds. To
 make a computed alias available to the editor, declare an equivalent mapping
 in `compilerOptions.paths`. [Bundler parser](../crates/tempest-resolve/src/bundler.rs)

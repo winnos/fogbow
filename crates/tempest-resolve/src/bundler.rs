@@ -104,6 +104,9 @@ impl<'a, 'tree> ConfigSyntax<'a, 'tree> {
             self.unsupported(unsupported, exported, None);
             return None;
         };
+        if self.report_spreads(config, unsupported) {
+            return None;
+        }
         let resolve = self.property(config, "resolve")?;
         let Some(resolve_value) =
             field_expression(resolve, "value").filter(|node| node.kind() == "object")
@@ -111,6 +114,9 @@ impl<'a, 'tree> ConfigSyntax<'a, 'tree> {
             self.unsupported(unsupported, resolve, None);
             return None;
         };
+        if self.report_spreads(resolve_value, unsupported) {
+            return None;
+        }
         let alias = self.property(resolve_value, "alias")?;
         let Some(aliases) = field_expression(alias, "value")
             .filter(|node| matches!(node.kind(), "object" | "array"))
@@ -127,9 +133,12 @@ impl<'a, 'tree> ConfigSyntax<'a, 'tree> {
             object_entries
                 .extend(nodes(aliases).filter_map(|entry| Some((self.key(entry)?, entry))));
         }
+        let mut ambiguous = false;
         let mut matched = false;
         let mut candidate = None;
         for mut entry in nodes(aliases) {
+            ambiguous |= is_spread(entry)
+                || !object_aliases && entry.kind() == "object" && nodes(entry).any(is_spread);
             let (key, value, only_module) = if object_aliases {
                 let key = self.key(entry);
                 if let Some(key) = &key {
@@ -162,7 +171,15 @@ impl<'a, 'tree> ConfigSyntax<'a, 'tree> {
                 });
             }
         }
-        candidate
+        if ambiguous { None } else { candidate }
+    }
+
+    fn report_spreads(&self, object: Node<'tree>, unsupported: &mut Vec<Unsupported>) -> bool {
+        let before = unsupported.len();
+        for spread in nodes(object).filter(|&node| is_spread(node)) {
+            self.unsupported(unsupported, spread, None);
+        }
+        unsupported.len() != before
     }
 
     fn array_entry(
@@ -463,6 +480,10 @@ fn nodes(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
         Some(node)
     })
     .filter(|node| node.kind() != "comment")
+}
+
+fn is_spread(node: Node<'_>) -> bool {
+    node.kind() == "spread_element"
 }
 
 fn has_token(node: Node<'_>, kind: &str) -> bool {
