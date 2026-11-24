@@ -1,5 +1,6 @@
 """Capture only the app-owned window; build the release binary before running."""
 from pathlib import Path
+import json
 import math
 import os
 import re
@@ -14,15 +15,19 @@ BINARY = ROOT / 'target/release/tempest'
 READY = re.compile(r'^tempest-scene-ready pid=(\d+) window=(\d+) scale=([0-9.]+)$', re.M)
 
 
-def check_size(path, scale):
+def check_size(path, scale, bounds):
     if not math.isfinite(scale) or scale <= 0:
         raise RuntimeError(f'invalid display scale: {scale}')
+    values = [bounds.get(key) for key in ['X', 'Y', 'Width', 'Height']]
+    if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in values) or values[2] <= 0 or values[3] <= 0:
+        raise RuntimeError(f'invalid owned-window bounds: {bounds}')
     output = subprocess.check_output(['/usr/bin/sips', '-g', 'pixelWidth', '-g', 'pixelHeight', str(path)], text=True)
     dimensions = tuple(int(re.search(key + r':\s*(\d+)', output)[1]) for key in ['pixelWidth', 'pixelHeight'])
-    expected = (round(1440 * scale), round(900 * scale))
+    expected = (round(values[2] * scale), round(values[3] * scale))
     if dimensions != expected:
         raise RuntimeError(f'{path}: size {dimensions[0]}x{dimensions[1]}, expected {expected[0]}x{expected[1]} (scale {scale})')
-    print(f'{path}: {dimensions[0]}x{dimensions[1]} scale={scale}', flush=True)
+    print(f'{path}: {dimensions[0]}x{dimensions[1]} scale={scale} bounds={json.dumps(bounds, sort_keys=True)}', flush=True)
+    return dimensions
 
 
 def capture(label, scene, appearance):
@@ -30,7 +35,9 @@ def capture(label, scene, appearance):
     destination.mkdir(parents=True, exist_ok=True)
     log_path = destination / f'{scene}-{appearance}.log'
     shot_path = destination / f'{scene}-{appearance}.png'
+    bounds_path = shot_path.with_suffix('.capture.json')
     shot_path.unlink(missing_ok=True)
+    bounds_path.unlink(missing_ok=True)
     base = Path('/tmp/tempest-check')
     base.mkdir(parents=True, exist_ok=True)
     # Apple's Swift driver traps when TMPDIR itself contains Vietnamese letters.
@@ -41,6 +48,10 @@ def capture(label, scene, appearance):
         fixture = work / 'ts-sample'
         shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
         env = {**os.environ, 'TEMPEST_SCENE': scene, 'TEMPEST_APPEARANCE': appearance, 'TMPDIR': runtime_directory}
+        if scene.startswith('completion-') or scene == 'snippet-session':
+            protocol_path = destination / f'{scene}-{appearance}.lsp.jsonl'
+            protocol_path.unlink(missing_ok=True)
+            env['TEMPEST_LSP_LOG'] = str(protocol_path)
         if scene == 'status-not-found':
             env['PATH'] = '/usr/bin:/bin'
         with log_path.open('w') as log:
@@ -59,13 +70,16 @@ def capture(label, scene, appearance):
                 if pid != process.pid:
                     raise RuntimeError(f'wrong ready pid: {pid}, expected {process.pid}')
                 # Recheck ownership immediately before capture. Never capture the desktop.
-                actual = subprocess.check_output(['/usr/bin/swift', str(ROOT / 'scripts/window-id.swift'), str(pid)], text=True).strip()
-                if actual != window:
-                    raise RuntimeError(f'wrong capture window: ready={window}, owned={actual}')
+                owned = json.loads(subprocess.check_output(['/usr/bin/swift', str(ROOT / 'scripts/window-id.swift'), '--bounds', str(pid)], text=True))
+                if str(owned['window']) != window or owned['pid'] != pid:
+                    raise RuntimeError(f'wrong capture window: ready={window}, owned={owned}')
+                metadata = {**owned, 'scale': scale, 'scene': scene, 'appearance': appearance}
+                bounds_path.write_text(json.dumps(metadata, indent=2) + '\n')
                 result = subprocess.run(['/usr/sbin/screencapture', '-x', '-o', '-l', window, str(shot_path)], capture_output=True, text=True)
                 if result.returncode or not shot_path.is_file():
                     raise RuntimeError('Screen Recording capture refused; grant permission to this terminal or run scripts/shots.sh yourself.\n' + result.stderr)
-                check_size(shot_path, scale)
+                metadata['pixels'] = check_size(shot_path, scale, owned['bounds'])
+                bounds_path.write_text(json.dumps(metadata, indent=2) + '\n')
                 if process.poll() is not None:
                     raise RuntimeError(f'app exited during capture: {log_path}')
                 if 'panicked at' in log_path.read_text():

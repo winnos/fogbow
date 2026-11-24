@@ -29,6 +29,10 @@ pub fn start(
         let mut overlays_arranged = false;
         let mut language_document_opened = false;
         let mut language_arranged = false;
+        let completion_scene = scene.steps.contains(&tempest_ui::state::scenes::Step::Completion);
+        let mut completion_document_opened = false;
+        let mut completion_arranged = false;
+        let mut completion_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -57,7 +61,22 @@ pub fn start(
                     Err(mpsc::TryRecvError::Empty) => {}
                 }
             }
-            if !steps_arranged {
+            let foreground = cx.update(|window, cx| {
+                if window.is_window_active() { return true; }
+                cx.activate(true);
+                window.activate_window();
+                false
+            }).unwrap_or(false);
+            if !foreground {
+                if completion_arranged {
+                    eprintln!("tempest-scene-restart: completion window lost foreground");
+                    completion_arranged = false;
+                    completion_ready_frame = None;
+                }
+                language_arranged = false;
+                diagnostic_hover_arranged = false;
+            }
+            if !steps_arranged && foreground {
                 steps_arranged = cx.update(|window, cx| view.update(cx, |view, cx| {
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
                         view.answer_folder_trust(features_main(scene), cx);
@@ -69,14 +88,14 @@ pub fn start(
                     true
                 })).unwrap_or(false);
             }
-            if features_main(scene) && steps_arranged && !definition_arranged {
+            if foreground && features_main(scene) && steps_arranged && !definition_arranged {
                 definition_arranged = cx.update(|window,cx|view.update(cx,|view,cx|view.arrange_main_definition(window,cx))).unwrap_or(false);
             }
-            if features_main(scene) && definition_arranged && !overlays_arranged {
+            if foreground && features_main(scene) && definition_arranged && !overlays_arranged {
                 overlays_arranged = cx.update(|window,cx|view.update(cx,|view,cx| {arrange(scene,true,view,window,cx);(scene.name != "menu-context-editor" || view.editor_menu_visible()) && (scene.name != "menu-context-tab" || view.tab_menu_visible()) && (!features_picker(scene) || view.picker_ready())})).unwrap_or(false);
             }
             if let Some(step) = language_step(scene)
-                && overlays_arranged && !language_arranged {
+                && foreground && overlays_arranged && !language_arranged {
                 language_arranged = cx.update(|window, cx| view.update(cx, |view, cx| {
                     if matches!(step, tempest_ui::state::scenes::Step::HoverDoc | tempest_ui::state::scenes::Step::Signature | tempest_ui::state::scenes::Step::Deprecated | tempest_ui::state::scenes::Step::Targets) {
                         if !language_document_opened {
@@ -92,23 +111,63 @@ pub fn start(
                     arrange_language_scene(step, view, window, cx)
                 })).unwrap_or(false);
             }
-            if scene.name == "main" && definition_arranged && !diagnostic_hover_arranged {
-                diagnostic_hover_arranged = cx.update(|_,cx|view.update(cx,|view,cx|view.arrange_diagnostic_hover(cx))).unwrap_or(false);
+            if foreground && completion_scene && overlays_arranged && !completion_arranged {
+                completion_arranged = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !completion_document_opened {
+                        let relative = match scene.name {
+                            "completion-doc" | "completion-doc-narrow" | "completion-flip"
+                            | "completion-with-signature" | "completion-deprecated" => "src/session/backends.ts",
+                            "snippet-session" => "src/completion/format.ts",
+                            "completion-tsx" => "src/completion/view.tsx",
+                            _ => "src/completion/uses-format.ts",
+                        };
+                        let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture root"));
+                        view.open_document(root.join(relative), cx);
+                        completion_document_opened = true;
+                        return false;
+                    }
+                    if !view.documents_ready() || !view.active_syntax_ready() || !view.language_server_settled() {
+                        return false;
+                    }
+                    view.arrange_completion_scene(scene.name, window, cx)
+                })).unwrap_or(false);
+            }
+            if foreground && scene.name == "main" && definition_arranged {
+                diagnostic_hover_arranged = cx.update(|_,cx|view.update(cx,|view,cx| {
+                    if !view.diagnostic_hover_visible() { view.arrange_diagnostic_hover(cx); }
+                    view.diagnostic_hover_visible()
+                })).unwrap_or(false);
             }
             // The callback on_next_frame runs before drawing. Read the submission
             // journal instead, then wait for the scene's initial redraws to settle.
             let find_ready = find_step(scene).is_none_or(|step| overlays_arranged && cx.update(|window, cx| view.update(cx, |view, cx| view.arrange_find_ready(step, window, cx))).unwrap_or(false));
+            let completion_ready = !completion_scene || completion_arranged && cx.update(|window, cx| view.update(cx, |view, cx| view.arrange_completion_scene_ready(scene.name, window, cx))).unwrap_or(false);
+            if completion_scene {
+                if !completion_ready {
+                    completion_ready_frame = None;
+                } else if completion_ready_frame.is_none() {
+                    completion_ready_frame = Some(Instant::now());
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                }
+            }
             let language_ready = language_step(scene).is_none_or(|step| language_arranged && cx.update(|_, cx| language_scene_ready(step, view.read(cx))).unwrap_or(false));
-            let arranged = steps_arranged && find_ready && language_ready && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
+                if completion_scene {
+                    if let Ok(evidence) = cx.update(|_, cx| view.read(cx).arrange_completion_scene_evidence()) {
+                        eprintln!("tempest-scene-completion {evidence}");
+                    }
+                }
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
                 break;
             }
             if started.elapsed() >= Duration::from_secs(30) {
-                let state = cx.update(|_, cx| {
+                let state = cx.update(|window, cx| {
                     let view=view.read(cx);
-                    format!("language-arranged={language_arranged} language-ready={language_ready} steps={steps_arranged} definition={definition_arranged} hover-arranged={diagnostic_hover_arranged} documents={} tree={} syntax={} server={} codes={:?} hover={} tabs={:?}",view.documents_ready(),view.tree_scene_ready(cx),view.active_syntax_ready(),view.language_server_settled(),view.active_diagnostic_codes(),view.diagnostic_hover_visible(),view.open_document_ids())
+                    let active = window.is_window_active();
+                    if completion_scene && completion_arranged { eprintln!("tempest-scene-incomplete active={} {}", window.is_window_active(), view.arrange_completion_scene_evidence()); }
+                    format!("active={active} language-arranged={language_arranged} language-ready={language_ready} completion-arranged={completion_arranged} completion-ready={completion_ready} steps={steps_arranged} definition={definition_arranged} hover-arranged={diagnostic_hover_arranged} documents={} tree={} syntax={} server={} codes={:?} hover={} tabs={:?}",view.documents_ready(),view.tree_scene_ready(cx),view.active_syntax_ready(),view.language_server_settled(),view.active_diagnostic_codes(),view.diagnostic_hover_visible(),view.open_document_ids())
                 });
                 eprintln!("tempest-scene-failed: 30s timeout; waiting for submitted frame / idle redraws / window id: submitted={} window={window_number:?}; state={state:?}", submitted.is_some());
                 std::process::exit(1);
@@ -140,7 +199,8 @@ fn arrange(
             | Step::WorkspaceSymbols
             | Step::Targets
             | Step::Problems
-            | Step::Deprecated => {}
+            | Step::Deprecated
+            | Step::Completion => {}
             Step::FindBar
             | Step::Replace
             | Step::FindNoResults
@@ -292,6 +352,48 @@ fn base_step(step: &tempest_ui::state::scenes::Step) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[gpui::test]
+    fn completion_scenes_are_not_ready_without_a_document(cx: &mut gpui::TestAppContext) {
+        use tempest_ui::{foundation::Foundation, state::theme::Appearance, theme_adapter};
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+            theme_adapter::register_fonts(cx);
+        });
+        let window = cx.add_window(Foundation::new);
+        for name in [
+            "completion-member",
+            "completion-doc",
+            "completion-doc-narrow",
+            "completion-flip",
+            "completion-with-signature",
+            "completion-auto-import",
+            "completion-deprecated",
+            "completion-long",
+            "completion-telex",
+            "completion-multi-caret",
+            "snippet-session",
+            "completion-tsx",
+            "completion-empty",
+        ] {
+            let scene = tempest_ui::state::scenes::find(name).unwrap();
+            assert!(
+                scene
+                    .steps
+                    .contains(&tempest_ui::state::scenes::Step::Completion)
+            );
+            window
+                .update(cx, |view, window, cx| {
+                    assert!(
+                        !view.arrange_completion_scene_ready(name, window, cx),
+                        "{name}"
+                    );
+                })
+                .unwrap();
+        }
+    }
+
     #[gpui::test]
     fn language_scenes_wait_for_applied_answers(cx: &mut gpui::TestAppContext) {
         use tempest_ui::{foundation::Foundation, state::theme::Appearance, theme_adapter};

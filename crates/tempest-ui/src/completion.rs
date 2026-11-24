@@ -89,6 +89,333 @@ impl Controller {
 }
 
 impl Foundation {
+    pub fn arrange_completion_scene(
+        &mut self,
+        scene: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use tempest_text::{Selection, SelectionSet};
+        if !window.is_window_active() {
+            cx.activate(true);
+            window.activate_window();
+            return false;
+        }
+        self.unmark_text(window, cx);
+        self.close_completion();
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        let Some(buffer) = doc.buffer.as_ref() else {
+            return false;
+        };
+        let end = buffer.byte_to_utf16_offset(buffer.len_bytes());
+        let mut source = match scene {
+            "completion-doc"
+            | "completion-doc-narrow"
+            | "completion-flip"
+            | "completion-with-signature"
+            | "completion-deprecated" => {
+                include_str!("../../../fixtures/ts-sample/src/session/backends.ts")
+            }
+            "snippet-session" => {
+                include_str!("../../../fixtures/ts-sample/src/completion/format.ts")
+            }
+            "completion-tsx" => include_str!("../../../fixtures/ts-sample/src/completion/view.tsx"),
+            _ => include_str!("../../../fixtures/ts-sample/src/completion/uses-format.ts"),
+        }
+        .to_owned();
+        let mut heads = Vec::new();
+        match scene {
+            "completion-doc" | "completion-doc-narrow" => {
+                if scene == "completion-doc-narrow" {
+                    source.push_str("\ntype SessionBackendForPersistedSessionsWithAutomaticExpirationAndDirectoryBasedStorage = SessionBackend;\n");
+                    source.push_str(&format!("let preview: {}", " ".repeat(26)));
+                } else {
+                    source.push_str("\nlet preview: Session");
+                }
+                heads.push(source.len());
+            }
+            "completion-flip" | "completion-with-signature" => {
+                let Some(at) = source.rfind("loadSession(backend, id") else {
+                    return false;
+                };
+                heads.push(at + "loadSession(backend, ".len());
+            }
+            "completion-deprecated" => {
+                source = source.replacen(
+                    "export function loadSession(\n",
+                    "/** @deprecated Use backend.load instead. */\nexport function loadSession(\n",
+                    1,
+                );
+                source.push_str("\nloadS");
+                heads.push(source.len());
+            }
+            "completion-auto-import" => {
+                source = source.replacen("import { format } from \"./format.js\";\n\n", "", 1);
+                source = source.replacen("format(value, options)", "for", 1);
+                let Some(at) = source.find("= for") else {
+                    return false;
+                };
+                heads.push(at + "= for".len());
+            }
+            "completion-tsx" => {
+                source = source.replacen("title=\"Tempest\"", "tit", 1);
+                let Some(at) = source.find("<Card tit") else {
+                    return false;
+                };
+                heads.push(at + "<Card tit".len());
+            }
+            "snippet-session" => {
+                source.push_str(
+                    "\nconst value = \"Tempest\";\nconst options = { uppercase: true };\n",
+                );
+                for _ in 0..2 {
+                    source.push_str("\nfor");
+                    heads.push(source.len());
+                }
+            }
+            "completion-long" => {
+                source.push_str("\nconst sessionOperations = {\n");
+                for name in [
+                    "loadPersistedSessionAndRefreshItsExpirationWhenThePreviouslyCachedEntryHasExpired",
+                    "clearCache",
+                    "close",
+                    "deleteExpired",
+                    "evict",
+                    "flush",
+                    "get",
+                    "has",
+                    "invalidate",
+                    "refresh",
+                    "restore",
+                    "save",
+                ] {
+                    source.push_str(&format!("  {name}: () => value,\n"));
+                }
+                source.push_str("};\nsessionOperations.");
+                heads.push(source.len());
+            }
+            "completion-empty" => {
+                source.push_str("\n// No suggestions here");
+                heads.push(source.len());
+            }
+            _ => {
+                for _ in 0..if scene == "completion-multi-caret" {
+                    3
+                } else {
+                    1
+                } {
+                    source.push_str("\nvalue.");
+                    if scene == "completion-member" {
+                        source.push('a');
+                    }
+                    heads.push(source.len());
+                }
+            }
+        }
+        source.push_str(&"\n".repeat(50));
+        self.focus_editor(window, cx);
+        self.replace_text_in_range(Some(0..end), &source, window, cx);
+        let head = heads[0];
+        let id = self.documents.active.unwrap();
+        let doc = self.documents.get_mut(id).unwrap();
+        doc.selections = SelectionSet {
+            selections: heads.into_iter().map(Selection::caret).collect(),
+        };
+        doc.selections.normalize();
+        let row = doc.buffer.as_ref().unwrap().byte_to_line(head);
+        let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+        {
+            let mut viewport = doc.viewport.borrow_mut();
+            viewport.x = 0.;
+            viewport.y = if scene == "completion-flip" {
+                ((row + 1) as f32 * line - viewport.height).max(0.)
+            } else {
+                row.saturating_sub(12) as f32 * line
+            };
+            viewport.last_head = Some(head);
+            viewport.reveal_caret = false;
+        }
+        self.reset_caret(cx);
+        self.notify_selection_changed(cx);
+        if matches!(scene, "completion-flip" | "completion-with-signature") {
+            self.signature_help(cx);
+        }
+        self.trigger_completion(cx)
+    }
+
+    pub fn arrange_completion_scene_ready(
+        &mut self,
+        scene: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        if scene == "snippet-session" && doc.snippet.is_some() {
+            return self.arrange_snippet_scene_ready();
+        }
+        let Some(list) = doc.completion.showing.as_ref() else {
+            return false;
+        };
+        let bounds = self.completion_ui.bounds.get();
+        if self.composition().is_some() {
+            return scene == "completion-telex" && !list.view.is_empty() && bounds.width > 0.;
+        }
+        if self.completion_ui.rank.is_some()
+            || self.completion_ui.rank_key != Some((list.id, list.query_revision))
+            || bounds.width == 0.
+        {
+            return false;
+        }
+        if scene == "completion-empty" {
+            return list.manual && list.payload.is_empty() && list.view.is_empty();
+        }
+        let label = match scene {
+            "completion-doc" | "completion-doc-narrow" => Some("SessionBackend"),
+            "completion-auto-import" | "snippet-session" => Some("format"),
+            "completion-deprecated" => Some("loadSession"),
+            "completion-tsx" => Some("title"),
+            "completion-long" => Some(
+                "loadPersistedSessionAndRefreshItsExpirationWhenThePreviouslyCachedEntryHasExpired",
+            ),
+            _ => None,
+        };
+        if let Some(label) = label {
+            let Some(row) = list
+                .view
+                .iter()
+                .position(|row| list.payload[row.item as usize].label == label)
+            else {
+                return false;
+            };
+            if row != list.selected {
+                self.move_completion_row(row as isize - list.selected as isize, false, cx);
+                return false;
+            }
+        }
+        let Some(row) = list.view.get(list.selected) else {
+            return false;
+        };
+        let identity = ItemIdentity {
+            list: list.id,
+            index: row.item,
+        };
+        let Some(ResolveState::Resolved(answer)) = list.resolve.get(&row.item) else {
+            return false;
+        };
+        if self
+            .completion_ui
+            .resolved_view
+            .as_ref()
+            .is_none_or(|(shown, _)| *shown != identity)
+            || self.completion_ui.documentation_task.is_some()
+        {
+            return false;
+        }
+        match scene {
+            "completion-doc" | "completion-doc-narrow" => {
+                let panel = self.completion_ui.documentation_bounds.get();
+                if panel.width == 0.
+                    || self
+                        .completion_ui
+                        .documentation
+                        .as_ref()
+                        .is_none_or(|doc| doc.blocks.is_empty())
+                {
+                    return false;
+                }
+                if scene == "completion-doc-narrow"
+                    && (panel.y < bounds.y + bounds.height || panel.x != bounds.x)
+                {
+                    return false;
+                }
+            }
+            "completion-auto-import" => {
+                if !matches!(&answer.additional, completion::Additional::Valid(edits) if !edits.is_empty())
+                {
+                    return false;
+                }
+            }
+            "completion-deprecated" if !list.payload[row.item as usize].deprecated => return false,
+            "completion-long"
+                if list.view.len()
+                    <= cx
+                        .global::<ThemeAdapter>()
+                        .scales
+                        .metric
+                        .completion_max_rows as usize =>
+            {
+                return false;
+            }
+            "completion-multi-caret" if doc.selections.selections.len() != 3 => return false,
+            "completion-tsx"
+                if doc.name() != "view.tsx" || list.payload[row.item as usize].kind != 5 =>
+            {
+                return false;
+            }
+            "completion-flip" | "completion-with-signature" => {
+                let Some((anchor, _)) = self.caret_anchor_rect(list.word_start, window, cx) else {
+                    return false;
+                };
+                if self.signature.showing.is_none()
+                    || (scene == "completion-flip" && bounds.y + bounds.height > anchor.y)
+                {
+                    return false;
+                }
+            }
+            "completion-telex" => {
+                self.replace_and_mark_text_in_range(None, "ế", Some(0..1), window, cx);
+                return false;
+            }
+            "snippet-session" => {
+                if !answer.text.as_ref().is_some_and(|(_, snippet)| *snippet) {
+                    return false;
+                }
+                self.accept_completion(window, cx);
+                return false;
+            }
+            _ => {}
+        }
+        true
+    }
+
+    pub fn arrange_completion_scene_evidence(&self) -> String {
+        let doc = self
+            .documents
+            .active()
+            .expect("arranged completion document");
+        let list = doc.completion.showing.as_ref();
+        let selected = list.and_then(|list| {
+            list.view
+                .get(list.selected)
+                .map(|row| &list.payload[row.item as usize].label)
+        });
+        let resolved = list.is_some_and(|list| {
+            list.view.get(list.selected).is_some_and(|row| {
+                matches!(list.resolve.get(&row.item), Some(ResolveState::Resolved(_)))
+            })
+        });
+        format!(
+            "document={} version={} requesting={} items={} rows={} selected={selected:?} query={:?} revision={} resolved={resolved} accepted={} unresolved={} composition={} carets={} snippet={:?} source={:?}",
+            doc.name(),
+            doc.version,
+            doc.completion.requesting.is_some(),
+            list.map_or(0, |list| list.payload.len()),
+            list.map_or(0, |list| list.view.len()),
+            list.map(|list| list.query.as_str()),
+            list.map_or(0, |list| list.query_revision),
+            self.completion_ui.accepted,
+            self.completion_ui.unresolved_accepts,
+            self.composition().is_some(),
+            doc.selections.selections.len(),
+            doc.snippet.as_ref().map(|session| &session.stops),
+            doc.buffer.as_ref().unwrap().to_string()
+        )
+    }
+
     pub(crate) fn close_completion(&mut self) {
         let pending = self
             .completion_ui

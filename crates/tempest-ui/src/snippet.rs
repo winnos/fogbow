@@ -3,6 +3,19 @@ use crate::foundation::Foundation;
 use gpui::Context;
 
 impl Foundation {
+    pub fn arrange_snippet_scene_ready(&self) -> bool {
+        self.documents.active().is_some_and(|doc| {
+            doc.snippet.as_ref().is_some_and(|session| {
+                session.current == 0
+                    && session.stops.len() == 3
+                    && session.stops.iter().all(|ranges| ranges.len() == 2)
+                    && session.mirror_complete(&doc.selections)
+            }) && doc.buffer.as_ref().is_some_and(|buffer| {
+                buffer.to_string().matches("format(value, options)").count() == 2
+            })
+        }) && self.completion_ui.accepted > 0
+    }
+
     pub(crate) fn sync_snippet(&mut self) {
         if let Some(doc) = self
             .documents
