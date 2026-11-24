@@ -141,6 +141,15 @@ fn path_file_history_follows_a_rename_from_a_merged_side_branch() {
     assert_eq!(history[0].previous_path.as_deref(), Some(Path::new("old")));
     assert_eq!(history[1].commit.subject, "base");
     assert_eq!(history[1].path, Path::new("old"));
+    let repo = f.open(&f.root);
+    assert_eq!(
+        repo.file_history(Path::new("new"), 0, 1).unwrap(),
+        history[..1]
+    );
+    assert_eq!(
+        repo.file_history(Path::new("new"), 1, 1).unwrap(),
+        history[1..]
+    );
 }
 
 #[test]
@@ -316,4 +325,69 @@ fn range_history_maps_working_lines_past_a_deleted_block() {
             .collect::<Vec<_>>(),
         ["create"]
     );
+}
+
+fn merge_resolution() -> Fixture {
+    let f = Fixture::new();
+    fs::create_dir(f.root.join("folder")).unwrap();
+    let file = f.root.join("folder/file");
+    fs::write(&file, "base\n").unwrap();
+    f.commit_at("base", 1_700_000_001);
+    f.git(&["switch", "-c", "side"]);
+    fs::write(&file, "side\n").unwrap();
+    f.commit_at("side", 1_700_000_002);
+    f.git(&["switch", "main"]);
+    fs::write(&file, "main\n").unwrap();
+    f.commit_at("main", 1_700_000_003);
+    assert!(!f.git_output(&["merge", "side"]).status.success());
+    fs::write(&file, "resolution\n").unwrap();
+    f.commit_at("merge resolution", 1_700_000_004);
+    fs::write(&file, "tip\n").unwrap();
+    f.commit_at("tip", 1_700_000_005);
+    f
+}
+
+#[test]
+fn path_history_includes_merge_resolution_and_pages_across_it() {
+    let f = merge_resolution();
+    let repo = f.open(&f.root);
+    let path = Path::new("folder/file");
+    let folder = Path::new("folder");
+    for history in [
+        repo.file_history(path, 0, 10).unwrap(),
+        repo.folder_history(folder, 0, 10).unwrap(),
+    ] {
+        assert_eq!(history[0].commit.subject, "tip");
+        assert_eq!(history[1].commit.subject, "merge resolution");
+        assert_eq!(history[1].change, PathChange::Modified);
+        assert_eq!(history[1].path, path);
+    }
+    let all = repo.file_history(path, 0, 10).unwrap();
+    let folders = repo.folder_history(folder, 0, 10).unwrap();
+    for skip in 0..all.len() {
+        assert_eq!(repo.file_history(path, skip, 1).unwrap(), all[skip..=skip]);
+    }
+    for skip in 0..folders.len() {
+        assert_eq!(
+            repo.folder_history(folder, skip, 1).unwrap(),
+            folders[skip..=skip]
+        );
+    }
+}
+
+#[test]
+fn range_history_pages_across_a_merge_without_a_patch() {
+    let f = merge_resolution();
+    let path = Path::new("folder/file");
+    let repo = f.open(&f.root);
+    let all = repo.range_history(path, 1, 1, 0, 10).unwrap().entries;
+    assert_eq!(all[0].commit.subject, "tip");
+    assert_eq!(all[1].commit.subject, "merge resolution");
+    assert_eq!(all[1].path, path);
+    for skip in 0..all.len() {
+        assert_eq!(
+            repo.range_history(path, 1, 1, skip, 1).unwrap().entries,
+            all[skip..=skip]
+        );
+    }
 }

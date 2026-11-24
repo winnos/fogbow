@@ -104,7 +104,8 @@ impl Repository {
                 range,
             ]);
             let result = self.git.invoke(&args, &[], Mode::Read, None)?;
-            history.entries = parse_range_history(&result)?;
+            let path = path.strip_prefix(&self.worktree).unwrap_or(path);
+            history.entries = parse_range_history(&result, path)?;
         }
         Ok(history)
     }
@@ -152,29 +153,54 @@ impl Repository {
                 .to_vec()
         };
         args.extend(LOG_FLAGS.iter().map(OsString::from));
-        // Git only follows renames it emits. Walk the skipped commits too,
-        // so later pages keep following the old name.
-        let (git_skip, git_limit, parse_skip) = if follow {
-            (0, limit.saturating_add(skip), skip)
-        } else {
-            (skip, limit, 0)
-        };
         args.extend([
+            if follow {
+                "--cc"
+            } else {
+                "--diff-merges=first-parent"
+            }
+            .into(),
             "-M".into(),
             "--name-status".into(),
             "-z".into(),
             format!("--format={LOG_FORMAT}").into(),
+            format!("--skip={}", if follow { 0 } else { skip }).into(),
+        ]);
+        let limit_arg = args.len();
+        let wanted = if follow {
+            skip.saturating_add(limit)
+        } else {
+            limit
+        };
+        let mut git_limit = wanted;
+        args.extend([
             format!("--max-count={git_limit}").into(),
-            format!("--skip={git_skip}").into(),
             "--".into(),
             self.pathspec(path),
         ]);
-        let output = self.git.invoke(&args, &[], Mode::Read, None)?;
-        parse_path_history(&output, parse_skip)
+        loop {
+            let output = self.git.invoke(&args, &[], Mode::Read, None)?;
+            let mut commits = parse_path_history(&output)?;
+            let consumed = commits.len();
+            commits.retain(|paths| !paths.is_empty());
+            if !follow || commits.len() >= wanted || consumed < git_limit || git_limit == usize::MAX
+            {
+                return Ok(commits
+                    .into_iter()
+                    .skip(if follow { skip } else { 0 })
+                    .take(limit)
+                    .flatten()
+                    .collect());
+            }
+            // Keep walking from HEAD for rename detection. Combined diffs
+            // can count merges without printing any changed paths for them.
+            git_limit = git_limit.saturating_mul(2);
+            args[limit_arg] = format!("--max-count={git_limit}").into();
+        }
     }
 }
 
-fn parse_path_history(output: &[u8], skip: usize) -> Result<Vec<PathHistoryEntry>, GitError> {
+fn parse_path_history(output: &[u8]) -> Result<Vec<Vec<PathHistoryEntry>>, GitError> {
     if output.is_empty() {
         return Ok(Vec::new());
     }
@@ -182,23 +208,37 @@ fn parse_path_history(output: &[u8], skip: usize) -> Result<Vec<PathHistoryEntry
         .strip_suffix(b"\0")
         .ok_or_else(|| GitError::Parse("unterminated path history record".into()))?;
     let mut fields = records.split(|&byte| byte == 0).peekable();
-    let mut entries = Vec::new();
-    let mut remaining_skip = skip;
+    let mut commits = Vec::new();
     while let Some(oid) = fields.next() {
-        let emit = remaining_skip == 0;
-        remaining_skip = remaining_skip.saturating_sub(1);
         let summary: Vec<_> = std::iter::once(oid)
             .chain(fields.by_ref().take(6))
             .collect();
         let commit = parse_summary(&summary)?;
+        let mut entries = Vec::new();
         while let Some(status) = fields.next_if(|field| !is_oid(field)) {
-            let status = status.strip_prefix(b"\n").unwrap_or(status);
-            let change = match status.first() {
-                Some(b'A') => PathChange::Added,
-                Some(b'M' | b'T') => PathChange::Modified,
-                Some(b'D') => PathChange::Deleted,
-                Some(b'R') => PathChange::Renamed,
-                Some(b'C') => PathChange::Copied,
+            let status = status.trim_ascii_start();
+            if status.is_empty() {
+                continue;
+            }
+            let change = match status {
+                [b'A'] => PathChange::Added,
+                [b'M' | b'T'] => PathChange::Modified,
+                [b'D'] => PathChange::Deleted,
+                [b'R', score @ ..] if score.iter().all(u8::is_ascii_digit) => PathChange::Renamed,
+                [b'C', score @ ..] if score.iter().all(u8::is_ascii_digit) => PathChange::Copied,
+                combined
+                    if combined
+                        .iter()
+                        .all(|byte| matches!(byte, b'A' | b'D' | b'M' | b'T' | b'R' | b'C')) =>
+                {
+                    if combined.iter().all(|&byte| byte == b'A') {
+                        PathChange::Added
+                    } else if combined.iter().all(|&byte| byte == b'D') {
+                        PathChange::Deleted
+                    } else {
+                        PathChange::Modified
+                    }
+                }
                 _ => return Err(GitError::Parse("invalid path history status".into())),
             };
             let mut read_path = || {
@@ -215,17 +255,16 @@ fn parse_path_history(output: &[u8], skip: usize) -> Result<Vec<PathHistoryEntry
                 } else {
                     (first, None)
                 };
-            if emit {
-                entries.push(PathHistoryEntry {
-                    commit: commit.clone(),
-                    path,
-                    previous_path,
-                    change,
-                });
-            }
+            entries.push(PathHistoryEntry {
+                commit: commit.clone(),
+                path,
+                previous_path,
+                change,
+            });
         }
+        commits.push(entries);
     }
-    Ok(entries)
+    Ok(commits)
 }
 
 fn is_oid(bytes: &[u8]) -> bool {
@@ -275,7 +314,10 @@ impl RangeMapping {
     }
 }
 
-fn parse_range_history(output: &[u8]) -> Result<Vec<RangeHistoryEntry>, GitError> {
+fn parse_range_history(
+    output: &[u8],
+    requested_path: &Path,
+) -> Result<Vec<RangeHistoryEntry>, GitError> {
     if output.is_empty() {
         return Ok(Vec::new());
     }
@@ -292,6 +334,14 @@ fn parse_range_history(output: &[u8]) -> Result<Vec<RangeHistoryEntry>, GitError
             .and_then(|patch| patch.strip_prefix(b"\n\n"))
             .ok_or_else(|| GitError::Parse("missing range history patch".into()))?;
         let files = parse_unified(patch).map_err(|error| GitError::Parse(error.to_string()))?;
+        if files.is_empty() {
+            entries.push(RangeHistoryEntry {
+                commit,
+                path: requested_path.to_owned(),
+                hunks: Vec::new(),
+            });
+            continue;
+        }
         for file in files {
             let path = file
                 .new_path
