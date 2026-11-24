@@ -40,6 +40,8 @@ Path resolution ignores the query string and decodes each path segment independe
 
 The server injects the script into HTML up to and including 16 MiB, before the last case-insensitive `</body>` tag or at the end if the tag is absent. GET and HEAD report the injected length. Non-HTML files and HTML larger than 16 MiB stream in 64 KiB chunks and preserve their original bytes.
 
+If the closing body tag is omitted and an inline script contains a literal `</body>`, the reload client can be injected into that script and automatic reload may fail.
+
 `PreviewServer::start` waits for the existing project watcher to register at the served folder. A parent folder's `.gitignore` has no effect on that watcher. A `.gitignore` at or below the served root and the watcher's `node_modules` exclusions still suppress reloads. Serve a build folder directly when the project root ignores it. Setup failures return `PreviewError::Watch`. Subsequent watcher errors arrive as `PreviewEvent::WatchFailed` on `PreviewServer::events`.
 
 An SSE stream uses one of the browser's typically six HTTP/1 connections per origin. Several tabs on the same preview can occupy enough connections to delay other requests. Each server has its own port. The server supports full-file responses. Range requests, HTTPS and SPA fallback are outside its scope.
