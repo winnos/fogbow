@@ -1,20 +1,23 @@
 # Test-runner core
 
-`tempest-test` is a GPUI-free backend for Jest and Vitest.
+`tempest-test` is a GPUI-free backend for Jest, Vitest, Mocha and Playwright.
 [Public exports](../crates/tempest-test/src/lib.rs)
 
 ## Detection
 
 `detect` walks from the canonical package directory up to and including the
-canonical project root. The nearest `package.json` with a string entry for
-`jest` or `vitest` under `dependencies` or `devDependencies` determines the
-runner. Vitest wins when that manifest declares both.
+canonical project root. The nearest `package.json` with a string entry
+under `dependencies` or `devDependencies` determines the runner. The
+precedence within a manifest is Vitest, Jest, Mocha, then Playwright.
+Playwright's declaration is `@playwright/test` and its binary is `playwright`.
 
 Detection searches the same directories for the selected runner's executable
 under `node_modules/.bin`. A declared runner with no executable has
-`bin: None`. Without a declaration, detection tries the Vitest binary first,
-then Jest. Detection reads files without launching a process or requiring
-folder trust. [Detection implementation](../crates/tempest-test/src/detect.rs)
+`bin: None`. Without a declaration, detection tries executables in the
+same precedence order. `detect_all` lists every kind declared or installed
+in the bounded ancestry, in precedence order. Leave `TestRequest.runner`
+unset to use `detect`, or specify a kind from `detect_all`. Detection reads
+files without launching a process or requiring folder trust. [Detection implementation](../crates/tempest-test/src/detect.rs)
 
 ## Listing tests
 
@@ -23,7 +26,14 @@ the `tempest-syntax` tree-sitter grammars. It accepts unsaved editor text.
 It recognizes `describe` and `suite` as suites, `it` and `test` as tests,
 and the `.only`, `.skip` and `.todo` modifiers. A call is marked `dynamic`
 when it uses `.each` or its name must be computed at runtime. Lines are
-1-based and use the call's start line, matching the runners' locations.
+1-based and use the call's start line.
+
+`list_tests_for` applies the selected runner's syntax. Mocha adds the BDD
+`context` and `specify` aliases and supports TDD `suite` and `test`.
+Mocha's `exports` interface is outside static listing. Playwright lists
+`test.describe` and its suite modifiers, plus `test`, `test.only` and
+named `test.skip` and `test.fixme` declarations. Hooks, steps and
+configuration calls are excluded from Playwright listings.
 [Listing implementation](../crates/tempest-test/src/discover.rs)
 
 ## Running
@@ -37,20 +47,35 @@ The installed runner starts in the package directory, with Node.js on PATH.
 ```text
 jest --json --outputFile=<file> --testLocationInResults --reporters=<reporter.cjs>
 vitest run --reporter=<reporter.mjs> --reporter=json --outputFile.json=<file> --includeTaskLocation
+mocha --reporter <reporter.cjs> [<file>] [--grep <pattern>]
+playwright test --reporter=<reporter.mjs> [--test-list=<file>]
 ```
 
-Scoped runs pass the selected file path. Jest also receives
-`--runTestsByPath`. An invocation for named tests adds `-t` with an anchored
-regular expression. Name components are escaped and joined by a space for
-Jest or ` > ` for Vitest. Several name chains from the same file form
-alternatives in the same expression. Whole-file invocations omit the name
-filter.
+Scoped Jest, Vitest and Mocha runs pass the selected path. Jest also
+receives `--runTestsByPath`. For a named selection, Jest and Vitest use
+`-t` and Mocha uses `--grep`. The anchored pattern escapes name components
+and joins them with a space for Jest and Mocha or ` > ` for Vitest.
+Several name chains in a file form alternatives in the same expression.
+Whole-file runs omit the name pattern.
+
+Playwright uses one extra `playwright test --list` invocation per scoped
+run to obtain the evaluated test root from the reporter. The preflight
+uses the trusted package and supports cancellation. A test-list line
+contains a path relative to that root followed by its title chain,
+delimited by ` › `. Whole-file lines contain the path alone. Titles
+containing a delimiter, newline or surrounding whitespace use the
+whole-file form. Test lists require a Playwright config in the package
+directory. If the preflight fails or the path cannot be expressed in a
+list under the reported root, Tempest uses a whole-file selection and
+filters the results by exact path and title. Playwright's `--grep` is
+unused.
 [Command construction](../crates/tempest-test/src/command.rs)
 
 ## Streaming and the final report
 
 Tempest writes its reporter and sets the JSON report path in a private
-temporary directory outside the project. The reporter emits one JSON record
+temporary directory outside the project. Mocha and Playwright read that
+path from `TEMPEST_TEST_REPORT`. The reporter emits one JSON record
 per stdout line, prefixed by the per-run `TEMPEST_TEST_MARKER`. A test can
 read the marker and forge a record, which can only affect the displayed
 tree. The runner's JSON report is authoritative at exit. When there is no
@@ -63,6 +88,12 @@ and supplies them at the end of each file. Tempest writes those messages to
 stderr. In verbose mode, which Jest can select automatically for a single
 test file, Jest writes the messages to stderr directly. Tempest leaves the
 buffer alone in that mode, so each message is printed once.
+
+The Mocha reporter turns per-test hook failures into test results and
+suite-level hook failures into file failures. Playwright forwards test
+stdout and stderr as stderr. Its final report keeps the last attempt for
+each project and combines matching tests across projects, with failed
+ahead of passed and skipped.
 
 ## Result tree
 
@@ -85,14 +116,42 @@ back to the test's own line. [Tree implementation](../crates/tempest-test/src/tr
 
 ## Filtered runs
 
-Jest and Vitest mark unselected tests as pending or skipped in filtered
-reports. Tempest filters results by file and name chain and merges single-test
+Runners can include unselected tests in filtered reports. Tempest filters
+results by file and name chain and merges single-test
 and failed-rerun results into the existing tree. Rerun-failed uses the tree's
 failed selections and applies the path and name filters in a separate
 invocation for each file. The invocations run sequentially and share one
 completion event. Cancellation stops the current invocation and prevents
 the remaining invocations from starting. Jest's
 `--onlyFailures` is unused.
+
+## Coverage
+
+Set `TestRequest.coverage` to request per-file line and branch hit counts.
+`FileCoverage::line_state` classifies executable lines as covered, partial
+or uncovered. Branches are grouped at the decision line when the report
+provides it.
+
+| Runner | Flags and requirements |
+| --- | --- |
+| Jest | `--coverage --coverageReporters=json --coverageDirectory=<dir>` |
+| Vitest | `--coverage.enabled=true --coverage.reporter=json --coverage.reportsDirectory=<dir> --coverage.reportOnFailure=true`. Install `@vitest/coverage-v8` or `@vitest/coverage-istanbul` within the package ancestry. |
+| Mocha | Tempest starts `c8` with `--reporter=json --report-dir=<dir> --temp-directory=<dir>/raw` and the normal Mocha command. It falls back to `nyc` with `--temp-dir=<dir>/raw`. The executables must be in the ancestry from the package through the project root. |
+| Playwright | A coverage request returns `CoverageUnavailable` before any runner process starts. |
+
+The worker reads `coverage-final.json` from each invocation's temporary
+directory. The run emits one `TestEvent::Coverage` immediately before
+`Completed`, and the event leaves `TestTree` untouched. A missing or
+invalid report makes coverage incomplete and preserves the test results.
+A cancelled run omits the coverage event. Hit counts are summed across
+invocations in the same run. Under Mocha, a failed rerun can load the
+configured suite once per selected file and count shared execution more
+than once.
+
+`parse_istanbul` and `parse_lcov` import reports independently of a test
+run. Relative paths resolve against the supplied base, and only files
+inside the project root are included. An invalid lcov record makes the
+result incomplete while valid records are retained. [Coverage implementation](../crates/tempest-test/src/coverage.rs)
 
 ## Limits
 
@@ -102,20 +161,40 @@ the remaining invocations from starting. Jest's
 - Vitest's Tempest and JSON reporters leave test `console.log` messages
   unforwarded.
 - Duplicate full name chains share a leaf, and Jest's space-joined names can be ambiguous. Jest's `-t` is case-insensitive, so extra matches can affect the exit code even when their results are filtered out.
+- Mocha appends the selected file to the configured `spec` list. Extra
+  tests can make the invocation slower or change its exit code. Mocha's
+  reporter supplies stack frames for failures, and source listings supply
+  test declaration lines.
+- Playwright clears its configured output directory, usually
+  `test-results/`, at the start of each test invocation. Runs and failed
+  reruns against the same package can replace earlier artifacts.
+  Concurrent runs share that directory.
 - The backend runs on Unix.
 
 ## Fixtures and tests
 
-The fixtures pin Jest 30.5.2, Vitest 5.1.0 and Vite 8.3.7. Run each
-`prepare.sh` from the repository root to install from its lockfile.
-The Vitest script uses `--legacy-peer-deps` because npm 10.9.9 otherwise
-crashes while resolving Vitest's optional peers.
+The fixtures pin Jest 30.5.2, Vitest 5.1.0, Mocha 12.0.3 and Playwright
+1.65.0. Vitest also pins Vite 8.3.7 and its V8 coverage provider 5.1.0.
+The Mocha fixture includes c8 12.0.0. Each `prepare.sh` installs from its
+lockfile. The Mocha and Playwright scripts create and remove their own
+temporary npm caches. Playwright preparation unsets
+`PLAYWRIGHT_BROWSERS_PATH` and sets `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`.
+The Playwright fixture uses Node and HTTP requests, so it requires no
+browser. The Vitest script uses `--legacy-peer-deps` for npm 10.9.9.
 [Jest fixture](../fixtures/jest-sample/README.md)
 [Vitest fixture](../fixtures/vitest-sample/README.md)
+[Mocha fixture](../fixtures/mocha-sample/README.md)
+[Playwright fixture](../fixtures/playwright-sample/README.md)
 
 ```sh
-fixtures/jest-sample/prepare.sh
-fixtures/vitest-sample/prepare.sh
+(
+  cache=$(mktemp -d)
+  trap 'rm -rf "$cache"' EXIT
+  npm_config_cache="$cache" fixtures/jest-sample/prepare.sh
+  npm_config_cache="$cache" fixtures/vitest-sample/prepare.sh
+)
+fixtures/mocha-sample/prepare.sh
+fixtures/playwright-sample/prepare.sh
 cargo test -p tempest-test
 ```
 
@@ -129,5 +208,6 @@ case prints a `skipped:` line if a prerequisite is missing.
 
 ## Out of scope
 
-Coverage, watch mode, snapshot updates, other runners and navigation from a
-test to its subject are outside the scope of this backend.
+Watch mode, snapshot updates, Karma, Cypress, saved coverage suites,
+cross-run coverage merging and navigation from a test to its subject
+are outside the scope of this backend.
