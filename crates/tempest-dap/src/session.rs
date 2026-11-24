@@ -3,7 +3,7 @@ use crate::protocol::{EvaluateResult, Scope, SourceBreakpoint, StackFrame, Threa
 use crate::{EndReason, OutputCategory, Pending, RequestError, SessionEvent, SessionId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -90,6 +90,7 @@ impl Emitter {
 
 struct SessionConnection {
     connection: Arc<Connection>,
+    parent: Option<SessionId>,
     started: bool,
 }
 
@@ -151,6 +152,7 @@ impl Session {
                 SessionId::ROOT,
                 SessionConnection {
                     connection: Arc::clone(&root),
+                    parent: None,
                     started: true,
                 },
             )])),
@@ -477,6 +479,7 @@ impl Supervisor {
                     id,
                     SessionConnection {
                         connection: Arc::clone(&connection),
+                        parent: Some(parent),
                         started: false,
                     },
                 );
@@ -532,9 +535,18 @@ impl Supervisor {
     }
 
     fn end_child(&self, session: SessionId) {
-        let connection = self.shared.connections.lock().unwrap().remove(&session);
-        if let Some(entry) = connection {
-            entry.connection.close();
+        let mut ended = BTreeSet::new();
+        // Entries are visited by ascending ID, so each parent is visited first.
+        self.shared.connections.lock().unwrap().retain(|id, entry| {
+            if *id == session || entry.parent.is_some_and(|parent| ended.contains(&parent)) {
+                entry.connection.close();
+                ended.insert(*id);
+                false
+            } else {
+                true
+            }
+        });
+        for session in ended {
             self.shared
                 .emitter
                 .emit(SessionEvent::ChildEnded { session });
@@ -1149,6 +1161,54 @@ mod tests {
             assert!(matches!(result, Err(SessionError::Untrusted)));
         });
         assert!(fake.connection(0).received("attach").is_empty());
+    }
+
+    #[test]
+    fn ending_a_child_closes_all_descendants_and_keeps_its_sibling() {
+        let (_project, fake, session, events) = launch();
+        let root = fake.connection(0);
+        let mut parent = root.clone();
+        for (id, parent_id) in [
+            (CHILD, ROOT),
+            (SessionId(2), CHILD),
+            (SessionId(3), SessionId(2)),
+        ] {
+            start_child(&parent);
+            assert!(
+                matches!(event(&events), SessionEvent::ChildStarted { session, parent, .. }
+                if session == id && parent == parent_id)
+            );
+            parent = fake.connection(id.0 as usize);
+            parent.wait_for("launch");
+        }
+        start_child(&root);
+        assert!(matches!(
+            event(&events),
+            SessionEvent::ChildStarted {
+                session: SessionId(4),
+                parent: ROOT,
+                ..
+            }
+        ));
+        fake.connection(4).wait_for("launch");
+
+        fake.connection(1).send_event("terminated", Value::Null);
+        let mut ended = [event(&events), event(&events), event(&events)].map(|event| {
+            let SessionEvent::ChildEnded { session } = event else {
+                panic!("Expected child end: {event:?}");
+            };
+            session
+        });
+        ended.sort();
+        assert_eq!(ended, [CHILD, SessionId(2), SessionId(3)]);
+        for id in ended {
+            assert_eq!(
+                session.threads(id).wait(WAIT),
+                Err(RequestError::UnknownSession)
+            );
+        }
+        assert!(!session.threads(SessionId(4)).wait(WAIT).unwrap().is_empty());
+        assert!(!session.threads(ROOT).wait(WAIT).unwrap().is_empty());
     }
 
     #[test]
