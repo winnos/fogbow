@@ -913,7 +913,7 @@ fn read_report(
     Some(files)
 }
 
-fn read_bounded(output: &Path, limit: u64) -> Option<Vec<u8>> {
+pub(crate) fn read_bounded(output: &Path, limit: u64) -> Option<Vec<u8>> {
     let metadata = fs::metadata(output).ok()?;
     if !metadata.is_file() || metadata.len() > limit {
         return None;

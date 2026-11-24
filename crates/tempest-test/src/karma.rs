@@ -1,12 +1,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    fs,
     path::{Path, PathBuf},
 };
 
 use crate::{
     FileReport, NodeKind, RunnerKind, Scope, Status, TestEvent, TestNode, detect::ancestry,
-    list_tests_for, name_filter,
+    list_tests_for, name_filter, run::read_bounded,
 };
 
 pub(crate) const CONFIG_ENV: &str = "TEMPEST_KARMA_CONFIG";
@@ -14,6 +13,7 @@ pub(crate) const GREP_ENV: &str = "TEMPEST_KARMA_GREP";
 pub(crate) const FILE_ENV: &str = "TEMPEST_KARMA_FILE";
 pub(crate) const COVERAGE_ENV: &str = "TEMPEST_KARMA_COVERAGE";
 pub(crate) const CONFIG_SOURCE: &str = include_str!("reporter/karma.conf.cjs");
+const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 
 pub(crate) fn config_path(package: &Path) -> Option<PathBuf> {
     [
@@ -51,10 +51,7 @@ pub(crate) fn grep(scope: &Scope) -> Option<String> {
 }
 
 fn file_selection(file: &Path) -> Option<Vec<Vec<String>>> {
-    if !file.is_file() {
-        return None;
-    }
-    let source = fs::read_to_string(file).ok()?;
+    let source = read_source(file)?;
     // The config is evaluated in Karma. Before that, consider both dialects
     // for the grep and use the actual framework for attribution.
     let mut listing = Listing::default();
@@ -62,6 +59,10 @@ fn file_selection(file: &Path) -> Option<Vec<Vec<String>>> {
         listing.collect(&list_tests_for(kind, file, &source), &mut Vec::new());
     }
     (!listing.dynamic && !listing.chains.is_empty()).then_some(listing.chains)
+}
+
+fn read_source(file: &Path) -> Option<String> {
+    String::from_utf8(read_bounded(file, MAX_SOURCE_BYTES)?).ok()
 }
 
 #[derive(Default)]
@@ -123,10 +124,10 @@ impl Index {
             let Ok(path) = path.canonicalize() else {
                 continue;
             };
-            if !is_project_source(&self.root, &path) || !path.is_file() {
+            if !is_project_source(&self.root, &path) {
                 continue;
             }
-            let Ok(source) = fs::read_to_string(&path) else {
+            let Some(source) = read_source(&path) else {
                 continue;
             };
             let mut listing = Listing::default();

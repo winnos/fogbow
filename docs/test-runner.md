@@ -148,7 +148,8 @@ spec. Tempest matches those chains to declarations in the served project
 files outside `node_modules`. A file selection prefers the selected file
 when it declares an ambiguous chain or uses dynamic titles for an unmatched
 chain. Other unmatched or ambiguous chains and browser errors are
-attributed to the user config file. Tempest builds its report
+attributed to the user config file. Tempest skips indexing and grep discovery
+for source files over 1 MiB. Tempest builds its report
 from the attributed results and emits one `FileFinished` per file at exit.
 
 Cypress starts a separate Mocha run for each spec. The embedded reporter

@@ -1434,6 +1434,48 @@ fn karma_file_scope_cannot_pass_after_discarding_every_result() {
     );
 }
 
+fn oversized_karma_fixture() -> Fixture {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    fs::write(
+        &fixture.file,
+        format!(
+            "it('selected', () => {{}}); /*{}*/",
+            " ".repeat(1024 * 1024)
+        ),
+    )
+    .unwrap();
+    fixture
+}
+
+#[test]
+fn karma_oversized_served_source_falls_back_to_the_config_file() {
+    let fixture = oversized_karma_fixture();
+    let config = fixture.package.join("karma.conf.js");
+    fixture.records(&[
+        json!({ "event": "files", "paths": [&fixture.file], "frameworks": ["jasmine"] }),
+        json!({ "event": "result", "names": ["selected"], "status": "passed", "messages": [] }),
+    ]);
+    let events = until_completed(&fixture.start(Scope::All));
+    fixture.assert_karma_exited();
+    assert!(
+        matches!(events.first(), Some(TestEvent::Finished { file, .. }) if file == &config),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn karma_oversized_file_selection_runs_without_grep() {
+    let fixture = oversized_karma_fixture();
+    until_completed(&fixture.start(Scope::File(fixture.file.clone())));
+    fixture.assert_karma_exited();
+    assert_eq!(fixture.read("karma.grep"), "");
+}
+
 #[test]
 fn karma_requires_a_config_and_trust_before_spawning() {
     let fixture = Fixture::karma();
