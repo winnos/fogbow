@@ -167,6 +167,16 @@ Only `tempest` and `tempest-ui` depend on GPUI. `tempest-lsp` depends on neither
 UI nor syntax. The commands in [AGENTS.md](AGENTS.md) check build/tests,
 formatting, licences, layering and tokens.
 
+Seven crates form the application and editor foundation.
+
+- `tempest` launches the desktop application and wires its services together.
+- `tempest-ui` renders the editor and manages application UI state.
+- `tempest-text` provides text buffers, editing commands and undo history.
+- `tempest-syntax` parses source files and provides syntax highlighting and structure.
+- `tempest-lsp` discovers language servers and handles protocol communication.
+- `tempest-project` indexes, searches and watches project files. [Project search](docs/project-search.md)
+- `tempest-format` runs project-local formatters and linters. [Formatting and linting](docs/format-and-lint.md)
+
 Five gpui-free crates provide the M4 backend services.
 
 - `tempest-process` runs commands and hosts Unix terminal sessions. [Process runner and PTY core](docs/process-and-pty.md)
