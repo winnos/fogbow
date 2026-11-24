@@ -721,4 +721,68 @@ wait"#,
         assert_nonzero_exit_keeps_the_code_and_stderr(3);
         assert_timeout_kills_the_whole_process_group(3);
     }
+
+    /// Runs a tool that starts a sleeper in its own session, outside the
+    /// process group that `collect` kills, with `streams` naming the standard
+    /// streams the sleeper inherits from the tool.
+    fn collect_with_detached_holder(
+        streams: &str,
+        stdin: &[u8],
+        script: &str,
+    ) -> (Result<Collected, ProcessError>, Duration) {
+        let dir = tempfile::tempdir().unwrap();
+        let tool = stub(
+            dir.path(),
+            &format!(
+                r#"python3 -c 'import pathlib, subprocess; child = subprocess.Popen(["/bin/sleep", "{BACKGROUND_LIFETIME_SECS}"], start_new_session=True, {streams}); pathlib.Path("child.pid").write_text("%d\n" % child.pid)'
+{script}"#
+            ),
+        );
+        let started = Instant::now();
+        let result = collect(
+            &tool,
+            stdin,
+            SUCCESS_TIMEOUT,
+            LIMITS,
+            Termination::Immediate,
+        );
+        let elapsed = started.elapsed();
+        let mut holder = child_pid(dir.path())
+            .unwrap_or_else(|| panic!("test tool did not publish the detached PID: {result:?}"));
+        let pid = holder.0.unwrap();
+        let held = unsafe { libc::kill(pid, 0) } == 0;
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert!(holder.gone(), "detached holder survived");
+        assert_group_gone(dir.path());
+        assert!(held, "detached holder exited before collect returned");
+        (result, elapsed)
+    }
+
+    #[test]
+    fn exited_leader_returns_while_a_detached_process_holds_the_output_pipes() {
+        let (result, elapsed) = collect_with_detached_holder(
+            "stdin=subprocess.DEVNULL",
+            &[],
+            "printf out\nprintf err >&2\nexit 7",
+        );
+        let output = result.unwrap();
+        assert_eq!(output.code, Some(7));
+        assert_eq!(output.stdout, b"out");
+        assert_eq!(output.stderr, b"err");
+        assert!(elapsed < Duration::from_secs(BACKGROUND_LIFETIME_SECS / 2));
+    }
+
+    #[test]
+    fn exited_leader_returns_while_a_detached_process_holds_stdin() {
+        let (result, elapsed) = collect_with_detached_holder(
+            "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL",
+            &vec![0; 4 * 1024 * 1024],
+            "exit 0",
+        );
+        let output = result.unwrap();
+        assert_eq!(output.code, Some(0));
+        assert_eq!(output.stdout, b"");
+        assert_eq!(output.stderr, b"");
+        assert!(elapsed < Duration::from_secs(BACKGROUND_LIFETIME_SECS / 2));
+    }
 }
