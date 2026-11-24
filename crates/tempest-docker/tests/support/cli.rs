@@ -111,13 +111,29 @@ pub fn quoted(value: &str) -> String {
 }
 
 pub fn dial_stdio(replies: &[(&str, &str)]) -> String {
+    dial_stdio_cases(&[replies])
+}
+
+pub fn dial_stdio_cases(cases: &[&[(&str, &str)]]) -> String {
     let mut script = String::from(
         "cr=$(printf '\\r')\nread_request() {\n  IFS= read -r request || exit 90\n  while IFS= read -r line; do\n    [ \"$line\" = \"$cr\" ] && return\n  done\n  exit 91\n}\n",
     );
-    for (request, response) in replies {
-        writeln!(script, "read_request\n[ \"$request\" = {}\"$cr\" ] || {{ printf 'unexpected request: %s\\n' \"$request\" >&2; exit 92; }}\nprintf '%s' {}", quoted(request), quoted(response)).unwrap();
+    script.push_str("read_request\ncase \"$request\" in\n");
+    for replies in cases {
+        let (first, rest) = replies.split_first().unwrap();
+        writeln!(
+            script,
+            "  {}\"$cr\")\n    printf '%s' {}",
+            quoted(first.0),
+            quoted(first.1)
+        )
+        .unwrap();
+        for (request, response) in rest {
+            writeln!(script, "    read_request\n    [ \"$request\" = {}\"$cr\" ] || {{ printf 'unexpected request: %s\\n' \"$request\" >&2; exit 92; }}\n    printf '%s' {}", quoted(request), quoted(response)).unwrap();
+        }
+        script.push_str("    ;;\n");
     }
-    script.push_str("exec /bin/cat >/dev/null\n");
+    script.push_str("  *) printf 'unexpected request: %s\\n' \"$request\" >&2; exit 92;;\nesac\nexec /bin/cat >/dev/null\n");
     script
 }
 

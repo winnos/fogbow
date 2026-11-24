@@ -1,0 +1,1 @@
+{"Id":"web","Config":{"Tty":true,"Image":"example/web:latest"}}

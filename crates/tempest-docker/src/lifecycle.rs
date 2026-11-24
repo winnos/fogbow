@@ -1,7 +1,6 @@
 use std::time::Duration;
 
-use bytes::Bytes;
-use hyper::{Method, Response};
+use hyper::Method;
 
 use crate::api::{DEADLINE, api_error};
 use crate::{Docker, DockerError};
@@ -58,7 +57,7 @@ impl Docker {
         if response.status().is_success() {
             Ok(())
         } else {
-            Err(container_error(&response))
+            Err(container_error(api_error(&response)))
         }
     }
 }
@@ -80,8 +79,8 @@ pub(crate) fn validate_container(container: &str) -> Result<(), DockerError> {
     }
 }
 
-fn container_error(response: &Response<Bytes>) -> DockerError {
-    match api_error(response) {
+pub(crate) fn container_error(error: DockerError) -> DockerError {
+    match error {
         DockerError::Api { status: 304, .. } => DockerError::AlreadyInState,
         DockerError::Api {
             status: 404,

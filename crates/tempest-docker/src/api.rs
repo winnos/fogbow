@@ -1,7 +1,9 @@
 use std::ffi::OsStr;
+use std::future::poll_fn;
 use std::io;
 use std::path::Path;
 use std::sync::mpsc;
+use std::task::Poll;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -10,10 +12,12 @@ use http_body_util::Empty;
 use hyper::{Method, Request, Response, StatusCode, header};
 use serde::Deserialize;
 use tempest_project::TrustStore;
-use tokio::sync::mpsc as jobs;
+use tokio::sync::{mpsc as jobs, watch};
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::cli::CliEnv;
+use crate::stream::StreamJob;
 use crate::transport::{EngineRequest, Transport};
 use crate::{DockerError, Endpoint};
 
@@ -30,15 +34,18 @@ pub struct DockerEnv<'a> {
 }
 
 pub struct Docker {
-    commands: Option<jobs::UnboundedSender<Job>>,
+    commands: Option<jobs::UnboundedSender<Command>>,
     worker: Option<JoinHandle<()>>,
     version: Option<String>,
 }
 
-struct Job {
-    request: EngineRequest,
-    deadline: Instant,
-    reply: mpsc::SyncSender<Result<Response<Bytes>, DockerError>>,
+pub(crate) enum Command {
+    Request {
+        request: Box<EngineRequest>,
+        deadline: Instant,
+        reply: mpsc::SyncSender<Result<Response<Bytes>, DockerError>>,
+    },
+    Stream(StreamJob),
 }
 
 impl Docker {
@@ -64,23 +71,14 @@ impl Docker {
         cli: CliEnv,
         deadline: Duration,
     ) -> Result<Self, DockerError> {
-        let (commands, mut receiver) = jobs::unbounded_channel::<Job>();
+        let (commands, receiver) = jobs::unbounded_channel::<Command>();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(DockerError::Io)?;
         let worker = thread::Builder::new()
             .name("tempest-docker".into())
-            .spawn(move || {
-                runtime.block_on(async move {
-                    let mut transport = Transport::new(endpoint, cli);
-                    while let Some(job) = receiver.recv().await {
-                        let result = transport.request(job.request, job.deadline).await;
-                        let _ = job.reply.send(result);
-                    }
-                    transport.reset().await;
-                });
-            })
+            .spawn(move || runtime.block_on(run(receiver, Transport::new(endpoint, cli))))
             .map_err(DockerError::Io)?;
 
         let mut docker = Self {
@@ -103,28 +101,67 @@ impl Docker {
         path: &str,
         timeout: Duration,
     ) -> Result<Response<Bytes>, DockerError> {
+        let request = self.make_request(method, path)?;
+        let (reply, result) = mpsc::sync_channel(1);
+        self.submit(Command::Request {
+            request: Box::new(request),
+            deadline: Instant::now() + timeout,
+            reply,
+        })?;
+        result.recv().map_err(|_| closed_client())?
+    }
+
+    pub(crate) fn make_request(
+        &self,
+        method: Method,
+        path: &str,
+    ) -> Result<EngineRequest, DockerError> {
         let path = match &self.version {
             Some(version) => format!("{version}{path}"),
             None => path.to_owned(),
         };
-        let request = Request::builder()
+        Request::builder()
             .method(method)
             .uri(path)
             .header(header::HOST, "api.moby.localhost")
             .body(Empty::new())
-            .map_err(|error| DockerError::Invalid(error.to_string()))?;
-        let (reply, result) = mpsc::sync_channel(1);
+            .map_err(|error| DockerError::Invalid(error.to_string()))
+    }
+
+    pub(crate) fn submit(&self, command: Command) -> Result<(), DockerError> {
         self.commands
             .as_ref()
             .ok_or_else(closed_client)?
-            .send(Job {
-                request,
-                deadline: Instant::now() + timeout,
-                reply,
-            })
-            .map_err(|_| closed_client())?;
-        result.recv().map_err(|_| closed_client())?
+            .send(command)
+            .map_err(|_| closed_client())
     }
+}
+
+async fn run(mut commands: jobs::UnboundedReceiver<Command>, mut transport: Transport) {
+    let (shutdown, _) = watch::channel(());
+    let mut streams = JoinSet::new();
+    while let Some(command) = poll_fn(|cx| {
+        while let Poll::Ready(Some(_)) = streams.poll_join_next(cx) {}
+        commands.poll_recv(cx)
+    })
+    .await
+    {
+        match command {
+            Command::Request {
+                request,
+                deadline,
+                reply,
+            } => {
+                let _ = reply.send(transport.request(*request, deadline).await);
+            }
+            Command::Stream(serve) => {
+                streams.spawn(serve(transport.connector.clone(), shutdown.subscribe()));
+            }
+        }
+    }
+    drop(shutdown);
+    transport.reset().await;
+    while streams.join_next().await.is_some() {}
 }
 
 pub(crate) fn api_error(response: &Response<Bytes>) -> DockerError {

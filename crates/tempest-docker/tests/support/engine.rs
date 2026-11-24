@@ -1,8 +1,10 @@
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::net::TcpListener as StdTcpListener;
 use std::os::unix::net::{UnixListener as StdUnixListener, UnixStream as StdUnixStream};
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
@@ -13,7 +15,12 @@ use std::{fs, io};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, combinators::UnsyncBoxBody};
 use hyper::server::conn::http1;
-use hyper::{Method, Request, Response, StatusCode, body::Incoming, header, service::service_fn};
+use hyper::{
+    Method, Request, Response, StatusCode,
+    body::{Body, Frame, Incoming},
+    header,
+    service::service_fn,
+};
 use hyper_util::rt::TokioIo;
 use rcgen::{
     BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa, KeyPair,
@@ -36,6 +43,35 @@ type Handler = dyn Fn(Request<Incoming>) -> Response<TestBody> + Send + Sync;
 
 pub fn body(bytes: impl Into<Bytes>) -> TestBody {
     Full::new(bytes.into()).boxed_unsync()
+}
+
+pub fn chunks(data: impl IntoIterator<Item = Bytes>, keep_open: bool) -> TestBody {
+    Chunks {
+        data: data.into_iter().collect(),
+        keep_open,
+    }
+    .boxed_unsync()
+}
+
+struct Chunks {
+    data: VecDeque<Bytes>,
+    keep_open: bool,
+}
+
+impl Body for Chunks {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        match self.data.pop_front() {
+            Some(bytes) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+            None if self.keep_open => Poll::Pending,
+            None => Poll::Ready(None),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -212,9 +248,17 @@ impl Engine {
     }
 
     pub fn wait_for_idle(&self) {
+        self.wait_for_connections(0);
+    }
+
+    pub fn wait_for_connections(&self, expected: usize) {
         let deadline = Instant::now() + Duration::from_secs(2);
-        while self.active_connections() != 0 {
-            assert!(Instant::now() < deadline, "Engine connection still open");
+        while self.active_connections() != expected {
+            assert!(
+                Instant::now() < deadline,
+                "expected {expected} Engine connections, got {}",
+                self.active_connections()
+            );
             thread::sleep(Duration::from_millis(5));
         }
     }

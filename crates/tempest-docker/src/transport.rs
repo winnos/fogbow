@@ -19,16 +19,20 @@ pub(crate) type EngineRequest = Request<Empty<Bytes>>;
 const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) struct Transport {
+    pub(crate) connector: Connector,
+    pooled: Option<Connection>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Connector {
     endpoint: Endpoint,
     cli: CliEnv,
-    pooled: Option<Connection>,
 }
 
 impl Transport {
     pub(crate) fn new(endpoint: Endpoint, cli: CliEnv) -> Self {
         Self {
-            endpoint,
-            cli,
+            connector: Connector { endpoint, cli },
             pooled: None,
         }
     }
@@ -56,7 +60,7 @@ impl Transport {
         };
 
         self.reset().await;
-        let connection = self.dial(deadline).await?;
+        let connection = self.connector.dial(deadline).await?;
         let connection = self.pooled.insert(connection);
         match connection.send_before(request, deadline).await {
             Ok(response) => self.receive(response, deadline).await,
@@ -79,9 +83,22 @@ impl Transport {
     }
 
     async fn finish_error(&mut self, error: DockerError) -> DockerError {
-        match self.reset().await {
-            Some(exit) => exit.report(error),
-            None => error,
+        report(self.reset().await, error)
+    }
+}
+
+impl Connector {
+    pub(crate) async fn open_stream(
+        &self,
+        request: EngineRequest,
+        deadline: Instant,
+    ) -> Result<(Connection, Response<Incoming>), DockerError> {
+        let mut connection = self.dial(deadline).await?;
+        match connection.send_before(request, deadline).await {
+            Ok(response) => Ok((connection, response)),
+            Err(SendFailure::Undelivered(_, error) | SendFailure::Sent(error)) => {
+                Err(report(connection.close().await, error))
+            }
         }
     }
 
@@ -151,7 +168,7 @@ pub(crate) async fn collect(response: Response<Incoming>) -> Result<Response<Byt
     Ok(Response::from_parts(parts, bytes))
 }
 
-struct Connection {
+pub(crate) struct Connection {
     sender: SendRequest<Empty<Bytes>>,
     driver: JoinHandle<()>,
     tunnel: Option<Tunnel>,
@@ -180,7 +197,7 @@ impl Connection {
         })
     }
 
-    async fn close(mut self) -> Option<TunnelExit> {
+    pub(crate) async fn close(mut self) -> Option<TunnelExit> {
         self.driver.abort();
         let _ = (&mut self.driver).await;
         Some(self.tunnel.take()?.close().await)
@@ -217,6 +234,13 @@ impl Connection {
                     None => SendFailure::Sent(error),
                 }
             })
+    }
+}
+
+pub(crate) fn report(exit: Option<TunnelExit>, error: DockerError) -> DockerError {
+    match exit {
+        Some(exit) => exit.report(error),
+        None => error,
     }
 }
 

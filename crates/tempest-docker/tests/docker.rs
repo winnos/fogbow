@@ -15,6 +15,9 @@ mod lifecycle;
 #[path = "docker/list.rs"]
 mod list;
 
+#[path = "docker/logs.rs"]
+mod logs;
+
 #[path = "docker/ssh.rs"]
 mod ssh;
 
