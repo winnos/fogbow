@@ -1,10 +1,11 @@
 use std::{
+    collections::HashSet,
     env,
     ffi::OsStr,
     fmt::{self, Write as _},
-    fs::{self, File, Permissions},
+    fs::{self, DirBuilder, File, Permissions},
     io::{self, Read},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -14,9 +15,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tempest_process::{
-    Event, ExitStatus, Killer, ProcessError, Running, Spec, find_executable_in, spawn,
+use tempest_interpreter::{
+    InterpreterError, PathMap, Remote, RemoteCommand, RemoteKiller, RemoteRunning,
 };
+use tempest_process::{Event, ExitStatus, ProcessError, Spec, find_executable_in, spawn};
 use tempest_project::TrustStore;
 
 use crate::{
@@ -31,6 +33,7 @@ use crate::{
 };
 
 const PLAYWRIGHT_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
+const REMOTE_KILL_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
 
 pub struct TestRequest<'a> {
@@ -101,8 +104,49 @@ impl From<io::Error> for TestError {
     }
 }
 
+#[derive(Debug)]
+pub enum RemoteTestError {
+    Test(TestError),
+    CoverageUnsupported,
+    RunnerUnsupported(RunnerKind),
+    Interpreter(InterpreterError),
+}
+
+impl fmt::Display for RemoteTestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Test(error) => error.fmt(f),
+            Self::CoverageUnsupported => f.write_str("Remote test coverage is unavailable"),
+            Self::RunnerUnsupported(kind) => write!(f, "{} cannot run remotely", kind.name()),
+            Self::Interpreter(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for RemoteTestError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Test(error) => Some(error),
+            Self::Interpreter(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<TestError> for RemoteTestError {
+    fn from(error: TestError) -> Self {
+        Self::Test(error)
+    }
+}
+
+impl From<InterpreterError> for RemoteTestError {
+    fn from(error: InterpreterError) -> Self {
+        Self::Interpreter(error)
+    }
+}
+
 enum RunState {
-    Running(Killer),
+    Running(RemoteKiller),
     Cancelled,
     Finished,
 }
@@ -149,14 +193,47 @@ impl Drop for TestRun {
 
 /// Start the currently detected runner for a trusted package.
 pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, TestError> {
+    run_inner(request, trust, None).map_err(|error| match error {
+        RemoteTestError::Test(error) => error,
+        _ => unreachable!("local run returned a remote error: {error}"),
+    })
+}
+
+/// Start the detected runner for a trusted package on the selected interpreter.
+pub fn run_on(
+    request: &TestRequest<'_>,
+    remote: &Remote,
+    trust: &TrustStore,
+) -> Result<TestRun, RemoteTestError> {
+    if remote.is_local() {
+        return Ok(run(request, trust)?);
+    }
+    run_inner(request, trust, Some(remote))
+}
+
+fn run_inner(
+    request: &TestRequest<'_>,
+    trust: &TrustStore,
+    remote: Option<&Remote>,
+) -> Result<TestRun, RemoteTestError> {
     let root = request
         .project_root
         .canonicalize()
         .map_err(|_| TestError::Untrusted)?;
     let trust_directory = trust.directory().to_owned();
     require_trust(&trust_directory, &root)?;
+    let paths = remote.and_then(Remote::paths);
+    if let Some(paths) = paths {
+        if request.coverage {
+            return Err(RemoteTestError::CoverageUnsupported);
+        }
+        if let Some(kind) = request.runner {
+            require_remote_runner(kind)?;
+        }
+        paths.to_remote(&root).map_err(InterpreterError::Path)?;
+    }
     if matches!(&request.scope, Scope::Failed(tests) if tests.is_empty()) {
-        return Err(TestError::EmptyFailedSelection);
+        return Err(TestError::EmptyFailedSelection.into());
     }
     let runner = match request.runner {
         None => detect(&root, request.package_dir),
@@ -168,6 +245,9 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         DetectError::Io(error) => TestError::Io(error),
     })?
     .ok_or(TestError::NoRunner)?;
+    if paths.is_some() && request.runner.is_none() {
+        require_remote_runner(runner.kind)?;
+    }
     let karma_config = (runner.kind == RunnerKind::Karma)
         .then(|| {
             karma::config_path(&runner.package_dir).ok_or(TestError::ConfigNotFound(runner.kind))
@@ -183,7 +263,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             ),
             RunnerKind::Karma if karma::has_coverage(&root, &runner.package_dir) => (None, false),
             RunnerKind::Karma | RunnerKind::Playwright | RunnerKind::Cypress => {
-                return Err(TestError::CoverageUnavailable(runner.kind));
+                return Err(TestError::CoverageUnavailable(runner.kind).into());
             }
         }
     } else {
@@ -196,8 +276,10 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         Some((wrapper, tool)) => (tool, Some((wrapper, program))),
         None => (program, None),
     };
-    if find_executable_in(OsStr::new("node"), request.path_env, &runner.package_dir).is_none() {
-        return Err(TestError::NodeNotFound);
+    if paths.is_none()
+        && find_executable_in(OsStr::new("node"), request.path_env, &runner.package_dir).is_none()
+    {
+        return Err(TestError::NodeNotFound.into());
     }
     let scope = scoped_paths(
         request.scope.clone(),
@@ -207,24 +289,13 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     )?;
     let planned = planned_invocations(runner.kind, &runner.package_dir, &scope);
     if planned.is_empty() {
-        return Err(TestError::NoCypressSpecs);
+        return Err(TestError::NoCypressSpecs.into());
     }
-    let temp_root = env::temp_dir().canonicalize()?;
-    if temp_root.starts_with(&root) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "System temp directory is inside the project",
-        )
-        .into());
-    }
-    let directory = tempfile::Builder::new()
-        .prefix("tempest-test-")
-        .permissions(Permissions::from_mode(0o700))
-        .tempdir_in(temp_root)?;
+    let directory = RunDirectory::new(&root, paths.is_some()).map_err(TestError::Io)?;
     let (filename, source) = reporter_source(runner.kind);
     let reporter = directory.path().join(filename);
-    fs::write(&reporter, source)?;
-    let marker = new_marker()?;
+    fs::write(&reporter, source).map_err(TestError::Io)?;
+    let marker = new_marker().map_err(TestError::Io)?;
     let report_directory = directory.path().to_owned();
     let coverage_requested = request.coverage;
     let mut jobs = planned
@@ -266,7 +337,8 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         fs::write(
             reporter.with_file_name("karma.conf.cjs"),
             karma::CONFIG_SOURCE,
-        )?;
+        )
+        .map_err(TestError::Io)?;
         spec.env
             .push((karma::CONFIG_ENV.into(), config.as_os_str().to_owned()));
         if let Scope::File(file) = &scope {
@@ -299,10 +371,11 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             &reporter,
             None,
             mocha.as_ref(),
+            paths,
         )?;
     }
-    let mut running = match spawn_checked(&spec, &trust_directory, &root) {
-        Err(TestError::Process(_)) if preflight => {
+    let running = match spawn_checked(&spec, &trust_directory, &root, remote) {
+        Err(RemoteTestError::Test(TestError::Process(_))) if preflight => {
             preflight = false;
             prepare_invocation(
                 &mut spec,
@@ -311,18 +384,47 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 &reporter,
                 None,
                 mocha.as_ref(),
+                paths,
             )?;
-            spawn_checked(&spec, &trust_directory, &root)?
+            spawn_checked(&spec, &trust_directory, &root, remote)?
         }
         result => result?,
     };
+    let mut active = ActiveRun {
+        running,
+        directory: Some(directory),
+    };
     let mut preflight_deadline = preflight.then(|| Instant::now() + PLAYWRIGHT_PREFLIGHT_TIMEOUT);
-    let state = Arc::new(Mutex::new(RunState::Running(running.killer())));
+    let state = Arc::new(Mutex::new(RunState::Running(active.running.killer())));
     let killer = TestKiller {
         state: Arc::clone(&state),
     };
     let (sender, events) = mpsc::channel();
+    let remote = remote.cloned();
     thread::spawn(move || {
+        let paths = remote.as_ref().and_then(Remote::paths);
+        let mut unmapped = HashSet::new();
+        let mut normalize_path = |file: &mut PathBuf| {
+            if let Some(paths) = paths {
+                if let Some(mut local) = paths.to_local(file) {
+                    canonicalize(&mut local);
+                    if local.starts_with(paths.local_root()) {
+                        *file = local;
+                        return true;
+                    }
+                }
+                if unmapped.insert(file.clone()) {
+                    let _ = sender.send(TestEvent::Output {
+                        stderr: true,
+                        bytes: format!("Test result outside the mapped root: {}\n", file.display())
+                            .into_bytes(),
+                    });
+                }
+                return false;
+            }
+            canonicalize(file);
+            true
+        };
         let mut code = Some(0);
         let mut signal = None;
         let mut playwright_root = None;
@@ -340,12 +442,13 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 named_file,
                 saw_file_results,
             }) = pump(
-                &running,
+                &active.running,
                 &sender,
                 &marker,
                 (!preflight).then_some(&job.invocation),
                 preflight_deadline.take(),
                 karma.as_mut(),
+                &mut normalize_path,
             )
             else {
                 *state.lock().unwrap() = RunState::Finished;
@@ -383,7 +486,16 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                     (!discarded && signal.is_none() && (code == Some(0) || !files.is_empty()))
                         .then_some(files)
                 } else {
-                    let files = read_report(&job.output, &job.invocation, runner.kind);
+                    let files = if paths.is_some() {
+                        read_report_with_paths(
+                            &job.output,
+                            &job.invocation,
+                            runner.kind,
+                            &mut normalize_path,
+                        )
+                    } else {
+                        read_report(&job.output, &job.invocation, runner.kind)
+                    };
                     if let Some(TestEvent::FileFinished {
                         file,
                         failed,
@@ -479,13 +591,13 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 &reporter,
                 playwright_root.as_deref(),
                 mocha.as_ref(),
+                paths,
             )
-            .map_err(TestError::Io)
-            .and_then(|()| spawn_checked(&spec, &trust_directory, &root))
+            .and_then(|()| spawn_checked(&spec, &trust_directory, &root, remote.as_ref()))
             {
                 Ok(next) => {
                     *state = RunState::Running(next.killer());
-                    running = next;
+                    active.running = next;
                 }
                 Err(error) => {
                     *state = RunState::Finished;
@@ -502,6 +614,12 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 }
             }
         }
+        if !active.remove_remote_staging(Some(&sender)) {
+            let _ = sender.send(TestEvent::Output {
+                stderr: true,
+                bytes: b"remote process may still be running\n".to_vec(),
+            });
+        }
         if let Some(coverage) = coverage {
             let _ = sender.send(TestEvent::Coverage(coverage));
         }
@@ -510,9 +628,104 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             code,
             signal,
         });
-        drop(directory);
+        drop(active);
     });
     Ok(TestRun { events, killer })
+}
+
+fn require_remote_runner(kind: RunnerKind) -> Result<(), RemoteTestError> {
+    match kind {
+        RunnerKind::Jest | RunnerKind::Vitest | RunnerKind::Mocha => Ok(()),
+        _ => Err(RemoteTestError::RunnerUnsupported(kind)),
+    }
+}
+
+enum RunDirectory {
+    Local(tempfile::TempDir),
+    Remote(StagingDirectory),
+}
+
+impl RunDirectory {
+    fn new(root: &Path, remote: bool) -> io::Result<Self> {
+        if remote {
+            loop {
+                let path = root.join(format!(".tempest-{}", new_token()?));
+                match DirBuilder::new().mode(0o700).create(&path) {
+                    Ok(()) => {
+                        let staging = StagingDirectory(path);
+                        fs::write(staging.0.join(".gitignore"), "*\n")?;
+                        return Ok(Self::Remote(staging));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        let temp_root = env::temp_dir().canonicalize()?;
+        if temp_root.starts_with(root) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "System temp directory is inside the project",
+            ));
+        }
+        tempfile::Builder::new()
+            .prefix("tempest-test-")
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in(temp_root)
+            .map(Self::Local)
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::Local(directory) => directory.path(),
+            Self::Remote(directory) => &directory.0,
+        }
+    }
+}
+
+struct StagingDirectory(PathBuf);
+
+impl Drop for StagingDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct ActiveRun {
+    running: RemoteRunning,
+    directory: Option<RunDirectory>,
+}
+
+impl ActiveRun {
+    fn remove_remote_staging(&mut self, sender: Option<&Sender<TestEvent>>) -> bool {
+        let Some(RunDirectory::Remote(directory)) = &self.directory else {
+            return true;
+        };
+        // Also stop the process if the event receiver was dropped or the worker unwinds.
+        self.running.killer().kill();
+        let stopped = self.running.wait_remote_kill(REMOTE_KILL_TIMEOUT);
+        if let Err(error) = fs::remove_dir_all(&directory.0)
+            && error.kind() != io::ErrorKind::NotFound
+            && let Some(sender) = sender
+        {
+            let _ = sender.send(TestEvent::Output {
+                stderr: true,
+                bytes: format!(
+                    "Could not remove remote test staging directory {}: {error}\n",
+                    directory.0.display()
+                )
+                .into_bytes(),
+            });
+        }
+        drop(self.directory.take());
+        stopped
+    }
+}
+
+impl Drop for ActiveRun {
+    fn drop(&mut self) {
+        self.remove_remote_staging(None);
+    }
 }
 
 struct Job {
@@ -574,7 +787,21 @@ fn prepare_invocation(
     reporter: &Path,
     playwright_root: Option<&Path>,
     mocha: Option<&(MochaCoverage, PathBuf)>,
-) -> io::Result<()> {
+    paths: Option<&PathMap>,
+) -> Result<(), RemoteTestError> {
+    if let Some(paths) = paths {
+        let map = |path| paths.to_remote(path).map_err(InterpreterError::Path);
+        let invocation = Invocation {
+            file: job.invocation.file.as_deref().map(map).transpose()?,
+            names: job.invocation.names.clone(),
+        };
+        let output = map(&job.output)?;
+        spec.args = invocation.arguments(kind, &map(reporter)?, &output, None, None);
+        if kind == RunnerKind::Mocha {
+            set_report_path(spec, &output);
+        }
+        return Ok(());
+    }
     let list = if kind == RunnerKind::Playwright {
         playwright_root
             .and_then(|root| job.invocation.playwright_list(root))
@@ -583,12 +810,13 @@ fn prepare_invocation(
                 fs::write(&list, contents)?;
                 Ok::<_, io::Error>(list)
             })
-            .transpose()?
+            .transpose()
+            .map_err(TestError::Io)?
     } else {
         None
     };
     if let Some(directory) = &job.coverage {
-        fs::create_dir(directory)?;
+        fs::create_dir(directory).map_err(TestError::Io)?;
     }
     spec.args = match job.mode {
         Some(mode) => job.invocation.cypress_arguments(reporter, mode),
@@ -656,9 +884,28 @@ fn set_report_path(spec: &mut Spec, output: &Path) {
     }
 }
 
-fn spawn_checked(spec: &Spec, trust_directory: &Path, root: &Path) -> Result<Running, TestError> {
+fn spawn_checked(
+    spec: &Spec,
+    trust_directory: &Path,
+    root: &Path,
+    remote: Option<&Remote>,
+) -> Result<RemoteRunning, RemoteTestError> {
     require_trust(trust_directory, root)?;
-    spawn(spec).map_err(TestError::Process)
+    if let Some((remote, paths)) = remote.and_then(|remote| Some((remote, remote.paths()?))) {
+        let map = |path| paths.to_remote(path).map_err(InterpreterError::Path);
+        return Ok(remote.spawn(&RemoteCommand {
+            program: map(Path::new(&spec.program))?.into_os_string(),
+            args: spec.args.clone(),
+            cwd: map(&spec.cwd)?,
+            env: spec
+                .env
+                .iter()
+                .filter(|(name, _)| name == MARKER_ENV || name == REPORT_ENV)
+                .cloned()
+                .collect(),
+        })?);
+    }
+    Ok(spawn(spec).map_err(TestError::Process)?.into())
 }
 
 fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
@@ -751,14 +998,17 @@ pub(crate) fn resolve_path(path: &Path, links_left: u8) -> io::Result<PathBuf> {
 }
 
 fn new_marker() -> io::Result<String> {
+    Ok(format!("@@tempest:{}@@", new_token()?))
+}
+
+fn new_token() -> io::Result<String> {
     let mut random = [0; 16];
     File::open("/dev/urandom")?.read_exact(&mut random)?;
-    let mut marker = String::from("@@tempest:");
+    let mut token = String::with_capacity(32);
     for byte in random {
-        write!(marker, "{byte:02x}").expect("writing to a String cannot fail");
+        write!(token, "{byte:02x}").expect("writing to a String cannot fail");
     }
-    marker.push_str("@@");
-    Ok(marker)
+    Ok(token)
 }
 
 struct Pumped {
@@ -769,12 +1019,13 @@ struct Pumped {
 }
 
 fn pump(
-    running: &Running,
+    running: &RemoteRunning,
     sender: &Sender<TestEvent>,
     marker: &str,
     invocation: Option<&Invocation>,
     mut deadline: Option<Instant>,
     mut karma: Option<&mut karma::Results<'_>>,
+    normalize_path: &mut impl FnMut(&mut PathBuf) -> bool,
 ) -> Option<Pumped> {
     let mut splitter = StreamSplitter::new(marker);
     if let Some(results) = &karma {
@@ -821,7 +1072,7 @@ fn pump(
         for mut event in events {
             let include = match (&mut karma, invocation) {
                 (Some(results), _) => results.record(&event),
-                (_, Some(invocation)) => normalize_event(&mut event, invocation),
+                (_, Some(invocation)) => normalize_event(&mut event, invocation, normalize_path),
                 _ => matches!(event, TestEvent::Output { .. }),
             };
             if let Some(invocation) = named {
@@ -854,20 +1105,24 @@ fn pump(
     }
 }
 
-fn normalize_event(event: &mut TestEvent, invocation: &Invocation) -> bool {
+fn normalize_event(
+    event: &mut TestEvent,
+    invocation: &Invocation,
+    normalize_path: &mut impl FnMut(&mut PathBuf) -> bool,
+) -> bool {
     match event {
         TestEvent::Started { file, names } => {
-            canonicalize(file);
-            invocation.includes(file, names)
+            normalize_path(file) && invocation.includes(file, names)
         }
         TestEvent::Finished { file, test } => {
-            canonicalize(file);
+            if !normalize_path(file) {
+                return false;
+            }
             normalize_locations(file, test);
             invocation.includes(file, &test.names)
         }
         TestEvent::FileFinished { file, .. } => {
-            canonicalize(file);
-            invocation.includes_file(file)
+            normalize_path(file) && invocation.includes_file(file)
         }
         _ => true,
     }
@@ -877,6 +1132,18 @@ fn read_report(
     output: &Path,
     invocation: &Invocation,
     kind: RunnerKind,
+) -> Option<Vec<FileReport>> {
+    read_report_with_paths(output, invocation, kind, |file| {
+        canonicalize(file);
+        true
+    })
+}
+
+fn read_report_with_paths(
+    output: &Path,
+    invocation: &Invocation,
+    kind: RunnerKind,
+    mut normalize_path: impl FnMut(&mut PathBuf) -> bool,
 ) -> Option<Vec<FileReport>> {
     let bytes = read_bounded(output, MAX_REPORT_BYTES)?;
     let mut files = if kind == RunnerKind::Cypress {
@@ -892,8 +1159,7 @@ fn read_report(
         parse_report(&bytes).ok()?.files
     };
     files.retain_mut(|file| {
-        canonicalize(&mut file.path);
-        if !invocation.includes_file(&file.path) {
+        if !normalize_path(&mut file.path) || !invocation.includes_file(&file.path) {
             return false;
         }
         let load_failed = file.failed && file.tests.is_empty();
