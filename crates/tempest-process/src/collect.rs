@@ -183,9 +183,22 @@ mod tests {
     use super::*;
 
     fn stub(root: &Path, script: &str) -> Spec {
+        stub_with_startup_delay(root, script, 0)
+    }
+
+    fn stub_with_startup_delay(root: &Path, script: &str, startup_delay_secs: u64) -> Spec {
         let cwd = root.canonicalize().unwrap();
         let bin = cwd.join("test-tool");
-        fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        let delay = if startup_delay_secs == 0 {
+            String::new()
+        } else {
+            format!("/bin/sleep {startup_delay_secs}\n")
+        };
+        fs::write(
+            &bin,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$$\" > group.pid\n{delay}{script}\n"),
+        )
+        .unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
         // A newly written executable can take seconds to start under load on
         // macOS, so the shell reads the script instead of the kernel executing it.
@@ -202,9 +215,13 @@ mod tests {
         stdout: 64 * 1024 * 1024,
         stderr: 1024 * 1024,
     };
+    const SUCCESS_TIMEOUT: Duration = Duration::from_secs(30);
+    const BACKGROUND_LIFETIME_SECS: u64 = 60;
 
     fn run(tool: &Spec, stdin: &[u8], timeout: Duration) -> Result<Collected, ProcessError> {
-        collect(tool, stdin, timeout, LIMITS, Termination::Immediate)
+        let result = collect(tool, stdin, timeout, LIMITS, Termination::Immediate);
+        assert_group_gone(&tool.cwd);
+        result
     }
 
     #[test]
@@ -215,35 +232,61 @@ mod tests {
             "/usr/bin/head -c 1048576 /dev/zero >&2\n/bin/cat",
         );
         let input = vec![b'a'; 4 * 1024 * 1024];
-        let output = run(&tool, &input, Duration::from_secs(3)).unwrap();
+        let output = run(&tool, &input, SUCCESS_TIMEOUT).unwrap();
         assert_eq!(output.code, Some(0));
         assert_eq!(output.stdout, input);
         assert_eq!(output.stderr, vec![0; LIMITS.stderr as usize]);
     }
 
-    fn child_pid(root: &Path) -> ChildPid {
-        let marker = root.join("child.pid");
-        let started = Instant::now();
+    fn read_pid(root: &Path, marker: &str) -> Option<libc::pid_t> {
+        // A concurrent read must not accept a partially written PID.
+        fs::read_to_string(root.join(marker))
+            .ok()?
+            .strip_suffix('\n')?
+            .parse::<libc::pid_t>()
+            .ok()
+            .filter(|&pid| pid > 0)
+    }
+
+    fn child_pid(root: &Path) -> Option<ProcessGuard> {
+        read_pid(root, "child.pid").map(|pid| ProcessGuard(Some(pid)))
+    }
+
+    fn wait_for_child_pid<T>(
+        root: &Path,
+        job: &thread::ScopedJoinHandle<'_, T>,
+    ) -> Option<ProcessGuard> {
         loop {
-            if let Some(pid) = fs::read_to_string(&marker)
-                .ok()
-                .and_then(|text| text.trim().parse::<libc::pid_t>().ok())
-                .filter(|&pid| pid > 0)
-            {
-                return ChildPid(Some(pid));
+            if job.is_finished() {
+                return child_pid(root);
             }
-            assert!(
-                started.elapsed() < Duration::from_millis(2500),
-                "test tool did not publish a descendant PID in {}",
-                marker.display()
-            );
+            if let Some(pid) = child_pid(root) {
+                return Some(pid);
+            }
             thread::sleep(Duration::from_millis(10));
         }
     }
 
-    struct ChildPid(Option<libc::pid_t>);
+    fn assert_group_gone(root: &Path) {
+        // The shell publishes its group before it can spawn any fixture children.
+        if let Some(group) = read_pid(root, "group.pid") {
+            // A negative PID addresses the entire process group.
+            let mut group = ProcessGuard(Some(-group));
+            assert!(group.gone(), "process group survived");
+        }
+    }
 
-    impl ChildPid {
+    fn assert_descendant_gone(root: &Path, result: &Result<Collected, ProcessError>) {
+        let pid = child_pid(root);
+        assert_group_gone(root);
+        let mut pid =
+            pid.unwrap_or_else(|| panic!("test tool did not publish a descendant PID: {result:?}"));
+        assert!(pid.gone(), "process group descendant survived");
+    }
+
+    struct ProcessGuard(Option<libc::pid_t>);
+
+    impl ProcessGuard {
         fn gone(&mut self) -> bool {
             let pid = self.0.unwrap();
             let started = Instant::now();
@@ -260,7 +303,7 @@ mod tests {
         }
     }
 
-    impl Drop for ChildPid {
+    impl Drop for ProcessGuard {
         fn drop(&mut self) {
             if let Some(pid) = self.0 {
                 unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -272,23 +315,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tool = stub(
             dir.path(),
-            &format!("/bin/sleep 60 &\nprintf '%s' \"$!\" > child.pid\n{script}\nwait"),
+            &format!(
+                "/bin/sleep {BACKGROUND_LIFETIME_SECS} &\nprintf '%s\\n' \"$!\" > child.pid\n{script}\nwait"
+            ),
         );
         let limits = Limits {
             stdout: 32,
             stderr: 64,
         };
-        let result = collect(
-            &tool,
-            &[],
-            Duration::from_secs(3),
-            limits,
-            Termination::Immediate,
-        );
-        assert!(
-            child_pid(dir.path()).gone(),
-            "process group descendant survived"
-        );
+        let result = collect(&tool, &[], SUCCESS_TIMEOUT, limits, Termination::Immediate);
+        assert_descendant_gone(dir.path(), &result);
         let Err(error) = result else {
             panic!("accepted oversized {stream}");
         };
@@ -310,22 +346,61 @@ mod tests {
 
     #[test]
     fn timeout_kills_the_whole_process_group() {
-        let dir = tempfile::tempdir().unwrap();
-        let tool = stub(
-            dir.path(),
-            "/bin/sleep 60 &\nprintf '%s' \"$!\" > child.pid\nwait",
+        assert_timeout_kills_the_whole_process_group(0);
+    }
+
+    fn assert_timeout_kills_the_whole_process_group(startup_delay_secs: u64) {
+        let (_, elapsed) = collect_until_started_and_timed_out(
+            &format!(
+                "/bin/sleep {BACKGROUND_LIFETIME_SECS} &\nprintf '%s\\n' \"$!\" > child.pid\nwait"
+            ),
+            startup_delay_secs,
+            &[],
+            Termination::Immediate,
         );
-        let started = Instant::now();
-        let timeout = Duration::from_secs(3);
-        let (mut pid, result) = thread::scope(|scope| {
-            let job = scope.spawn(|| run(&tool, &[], timeout));
-            let pid = child_pid(dir.path());
-            (pid, job.join().unwrap())
-        });
-        let elapsed = started.elapsed();
-        assert!(pid.gone(), "process group descendant survived");
-        assert!(matches!(result, Err(ProcessError::TimedOut)));
-        assert!(elapsed < timeout * 5);
+        assert!(elapsed < Duration::from_secs(BACKGROUND_LIFETIME_SECS / 2));
+    }
+
+    fn collect_until_started_and_timed_out(
+        script: &str,
+        startup_delay_secs: u64,
+        stdin: &[u8],
+        termination: Termination,
+    ) -> (tempfile::TempDir, Duration) {
+        const ATTEMPTS: usize = 4;
+        let mut timeout = Duration::from_secs(2);
+        let mut attempt = 1;
+        loop {
+            let dir = tempfile::tempdir().unwrap();
+            let tool = stub_with_startup_delay(dir.path(), script, startup_delay_secs);
+            let started = Instant::now();
+            let (pid, result) = thread::scope(|scope| {
+                let job = scope.spawn(|| collect(&tool, stdin, timeout, LIMITS, termination));
+                let pid = wait_for_child_pid(dir.path(), &job);
+                (pid, job.join())
+            });
+            let elapsed = started.elapsed();
+            assert_group_gone(dir.path());
+            let published_pid = pid.is_some();
+            if let Some(mut pid) = pid {
+                assert!(pid.gone(), "process group child survived");
+            }
+            let result = result.unwrap();
+            assert!(
+                matches!(result, Err(ProcessError::TimedOut)),
+                "expected TimedOut, got {result:?}"
+            );
+            if published_pid && !dir.path().join("early-term").exists() {
+                return (dir, elapsed);
+            }
+            // An attempt that timed out before the fixture was ready proves nothing.
+            assert!(
+                attempt < ATTEMPTS,
+                "test tool was not ready at the deadline after {ATTEMPTS} attempts: {result:?}"
+            );
+            attempt += 1;
+            timeout *= 2;
+        }
     }
 
     #[test]
@@ -333,23 +408,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tool = stub(
             dir.path(),
-            "/bin/sleep 60 &\nprintf '%s' \"$!\" > child.pid\nexit 0",
+            &format!(
+                "/bin/sleep {BACKGROUND_LIFETIME_SECS} &\nprintf '%s\\n' \"$!\" > child.pid\nexit 0"
+            ),
         );
-        let timeout = Duration::from_secs(3);
         let started = Instant::now();
-        let result = run(&tool, &[], timeout);
+        let result = collect(&tool, &[], SUCCESS_TIMEOUT, LIMITS, Termination::Immediate);
         let elapsed = started.elapsed();
-        let gone = child_pid(dir.path()).gone();
+        assert_descendant_gone(dir.path(), &result);
         assert_eq!(result.unwrap().code, Some(0));
-        assert!(gone);
-        assert!(elapsed < timeout * 5);
+        assert!(elapsed < Duration::from_secs(BACKGROUND_LIFETIME_SECS / 2));
     }
 
     #[test]
     fn nonzero_exit_keeps_the_code_and_stderr() {
+        assert_nonzero_exit_keeps_the_code_and_stderr(0);
+    }
+
+    fn assert_nonzero_exit_keeps_the_code_and_stderr(startup_delay_secs: u64) {
         let dir = tempfile::tempdir().unwrap();
-        let tool = stub(dir.path(), "printf 'reason\\n' >&2\nexit 7");
-        let output = run(&tool, &[], Duration::from_secs(2)).unwrap();
+        let tool = stub_with_startup_delay(
+            dir.path(),
+            "printf 'reason\\n' >&2\nexit 7",
+            startup_delay_secs,
+        );
+        let output = run(&tool, &[], SUCCESS_TIMEOUT).unwrap();
         assert_eq!(output.code, Some(7));
         assert_eq!(output.stderr, b"reason\n");
     }
@@ -363,7 +446,7 @@ mod tests {
         let mut tool = stub(dir.path(), "pwd\nprintf '%s\\n' \"$PATH\"");
         let path = "/some/path:/usr/bin:/bin";
         tool.env[0].1 = path.into();
-        let output = run(&tool, &[], Duration::from_secs(2)).unwrap();
+        let output = run(&tool, &[], SUCCESS_TIMEOUT).unwrap();
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
             format!("{}\n{}\n", tool.cwd.display(), path)
@@ -372,13 +455,14 @@ mod tests {
 
     #[test]
     fn stub_that_never_reads_stdin_does_not_hang_the_writer() {
-        let dir = tempfile::tempdir().unwrap();
-        let tool = stub(dir.path(), "/bin/sleep 1");
-        let started = Instant::now();
-        let timeout = Duration::from_millis(250);
-        let result = run(&tool, &vec![0; 4 * 1024 * 1024], timeout);
-        assert!(matches!(result, Err(ProcessError::TimedOut)));
-        assert!(started.elapsed() < timeout * 5);
+        const LIFETIME_SECS: u64 = 30;
+        let (_, elapsed) = collect_until_started_and_timed_out(
+            &format!("printf '%s\\n' \"$$\" > child.pid\nexec /bin/sleep {LIFETIME_SECS}"),
+            0,
+            &vec![0; 4 * 1024 * 1024],
+            Termination::Immediate,
+        );
+        assert!(elapsed < Duration::from_secs(LIFETIME_SECS * 2 / 3));
     }
 
     #[test]
@@ -400,7 +484,7 @@ mod tests {
         spec.args.clear();
         spec.env.clear();
         assert!(env::var_os("PATH").is_some());
-        let inherited = run(&spec, &[], Duration::from_secs(2)).unwrap();
+        let inherited = run(&spec, &[], SUCCESS_TIMEOUT).unwrap();
         assert!(
             inherited
                 .stdout
@@ -409,7 +493,7 @@ mod tests {
         );
 
         spec.env_remove.push(OsString::from("PATH"));
-        let scrubbed = run(&spec, &[], Duration::from_secs(2)).unwrap();
+        let scrubbed = run(&spec, &[], SUCCESS_TIMEOUT).unwrap();
         assert!(
             !scrubbed
                 .stdout
@@ -430,28 +514,27 @@ mod tests {
 
     #[test]
     fn graceful_timeout_allows_cleanup_then_kills_a_term_ignoring_descendant() {
-        let dir = tempfile::tempdir().unwrap();
-        let tool = stub(
-            dir.path(),
-            r#"trap 'printf cleaned > cleanup; exit 0' TERM
-/bin/sh -c 'trap "" TERM; printf "%s" "$$" > child.pid; exec /bin/sleep 60' &
+        let (dir, _) = collect_until_started_and_timed_out(
+            r#"trap '
+    if [ -s child.pid ] && read -r pid < child.pid; then
+        printf cleaned > cleanup
+    else
+        : > early-term
+    fi
+    exit 0
+' TERM
+/bin/sh -c 'trap "" TERM; printf "%s\n" "$$" > child.pid; exec /bin/sleep 60' &
 wait"#,
+            0,
+            &[],
+            Termination::Graceful,
         );
-        let (mut pid, result) = thread::scope(|scope| {
-            let job = scope.spawn(|| {
-                collect(
-                    &tool,
-                    &[],
-                    Duration::from_secs(3),
-                    LIMITS,
-                    Termination::Graceful,
-                )
-            });
-            let pid = child_pid(dir.path());
-            (pid, job.join().unwrap())
-        });
-        assert!(matches!(result, Err(ProcessError::TimedOut)));
         assert_eq!(fs::read(dir.path().join("cleanup")).unwrap(), b"cleaned");
-        assert!(pid.gone(), "process group descendant survived");
+    }
+
+    #[test]
+    fn delayed_startup_preserves_success_and_timeout_checks() {
+        assert_nonzero_exit_keeps_the_code_and_stderr(3);
+        assert_timeout_kills_the_whole_process_group(3);
     }
 }
