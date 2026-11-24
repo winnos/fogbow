@@ -1,16 +1,17 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::{OsStr, OsString},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
-    sync::Mutex,
+    process::{Command, Stdio},
+    sync::{Mutex, RwLock, RwLockReadGuard},
+    thread,
     time::{Duration, Instant},
 };
 
-use tempest_process::find_executable_in;
+use tempest_process::{Limits, Spec, Termination, collect, find_executable_in};
 use tempest_project::TrustStore;
 use tempest_test::{
     Coverage, LineState, Modifier, NodeKind, Report, RunnerKind, Scope, Status, TestEvent,
@@ -25,8 +26,17 @@ const FAIL: &[&str] = &["math", "add", "fails on purpose"];
 
 static JEST_LOCK: Mutex<()> = Mutex::new(());
 static VITEST_LOCK: Mutex<()> = Mutex::new(());
+static KARMA_LOCK: Mutex<()> = Mutex::new(());
 static MOCHA_LOCK: Mutex<()> = Mutex::new(());
 static PLAYWRIGHT_LOCK: Mutex<()> = Mutex::new(());
+static CYPRESS_LOCK: Mutex<()> = Mutex::new(());
+static FIXTURE_RUNS: RwLock<()> = RwLock::new(());
+
+pub(super) fn other_runner_slot() -> RwLockReadGuard<'static, ()> {
+    FIXTURE_RUNS
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+}
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -48,6 +58,12 @@ const VITEST: Sample = Sample {
     line_offset: 1,
     lock: &VITEST_LOCK,
 };
+const KARMA: Sample = Sample {
+    name: "karma-sample",
+    kind: RunnerKind::Karma,
+    line_offset: 0,
+    lock: &KARMA_LOCK,
+};
 const MOCHA: Sample = Sample {
     name: "mocha-sample",
     kind: RunnerKind::Mocha,
@@ -60,7 +76,6 @@ const PLAYWRIGHT: Sample = Sample {
     line_offset: 0,
     lock: &PLAYWRIGHT_LOCK,
 };
-
 struct Prepared {
     root: PathBuf,
     path: OsString,
@@ -144,13 +159,26 @@ fn with_fixture(sample: Sample, test: &str, check: fn(&Prepared, Sample)) {
         .lock
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if let Some(fixture) = prepared(
-        test,
-        Path::new(sample.name),
-        sample.kind.name(),
-        io::stderr().lock(),
-    ) {
-        check(&fixture, sample);
+    let check_fixture = || {
+        if let Some(fixture) = prepared(
+            test,
+            Path::new(sample.name),
+            sample.kind.name(),
+            io::stderr().lock(),
+        ) {
+            check(&fixture, sample);
+        }
+    };
+    // Browser startup and process snapshots compete with cold runner execs.
+    // Keep each Karma case exclusive while other runners retain their locks.
+    if sample.kind == RunnerKind::Karma {
+        let _slot = FIXTURE_RUNS
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        check_fixture();
+    } else {
+        let _slot = other_runner_slot();
+        check_fixture();
     }
 }
 
@@ -467,6 +495,1034 @@ fn check_project_tree(fixture: &Prepared, _: Sample) {
     let mut tree = TestTree::new();
     report(&fixture.run(Scope::All, &mut tree), 1);
     assert_eq!(paths_under(&fixture.root), before);
+}
+
+struct Process {
+    pid: u32,
+    parent: u32,
+    started: String,
+    command: String,
+}
+
+fn processes() -> io::Result<Vec<Process>> {
+    let output = Command::new("/bin/ps")
+        .args(["-ww", "-axo", "pid=,ppid=,lstart=,command="])
+        .env("LC_ALL", "C")
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let (parent, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+            let started = rest.trim_start();
+            let mut command = started;
+            // lstart is five fields: weekday, month, day, time, year.
+            for _ in 0..5 {
+                command = command.split_once(char::is_whitespace)?.1.trim_start();
+            }
+            Some(Process {
+                pid: pid.parse().ok()?,
+                parent: parent.parse().ok()?,
+                started: started[..started.len() - command.len()].trim_end().into(),
+                command: command.into(),
+            })
+        })
+        .collect())
+}
+
+struct FixtureProcesses<'a> {
+    fixture: &'a Path,
+    kind: RunnerKind,
+    before: BTreeMap<u32, String>,
+    tracked: BTreeMap<u32, String>,
+    run_temp: Option<String>,
+    checked: bool,
+}
+
+impl<'a> FixtureProcesses<'a> {
+    fn snapshot(fixture: &'a Path, kind: RunnerKind) -> Self {
+        Self {
+            fixture,
+            kind,
+            before: processes()
+                .unwrap()
+                .into_iter()
+                .map(|process| (process.pid, process.started))
+                .collect(),
+            tracked: BTreeMap::new(),
+            run_temp: None,
+            checked: false,
+        }
+    }
+
+    fn remaining(&mut self) -> io::Result<Vec<Process>> {
+        let temp_prefix = env::temp_dir().canonicalize()?.join("tempest-test-");
+        Ok(self.run_processes(processes()?, temp_prefix.to_str().unwrap()))
+    }
+
+    fn run_processes(&mut self, mut processes: Vec<Process>, temp_prefix: &str) -> Vec<Process> {
+        processes.retain(|process| self.before.get(&process.pid) != Some(&process.started));
+        self.tracked.retain(|pid, started| {
+            processes
+                .iter()
+                .any(|process| process.pid == *pid && process.started == *started)
+        });
+        let fixture = self.fixture.to_str().unwrap();
+        for process in &processes {
+            if !command_has_path(&process.command, fixture) {
+                continue;
+            }
+            self.tracked.insert(process.pid, process.started.clone());
+            if process.parent == std::process::id()
+                && let Some((_, suffix)) = process.command.split_once(temp_prefix)
+                && let Some((id, _)) = suffix.split_once('/')
+                && !id.is_empty()
+                && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            {
+                self.run_temp = Some(format!("{temp_prefix}{id}"));
+            }
+        }
+        for process in &processes {
+            if self
+                .run_temp
+                .as_ref()
+                .is_some_and(|temp| command_has_path(&process.command, temp))
+            {
+                self.tracked.insert(process.pid, process.started.clone());
+            }
+        }
+        loop {
+            let known = self.tracked.len();
+            for process in &processes {
+                if self.tracked.contains_key(&process.parent) {
+                    self.tracked.insert(process.pid, process.started.clone());
+                }
+            }
+            if self.tracked.len() == known {
+                break;
+            }
+        }
+        processes.retain(|process| self.tracked.contains_key(&process.pid));
+        processes
+    }
+
+    fn assert_exited(mut self) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let remaining = self.remaining().unwrap();
+            if remaining.is_empty() {
+                self.checked = true;
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{} left processes behind: {:?}",
+                self.kind.name(),
+                remaining
+                    .iter()
+                    .map(|process| process.pid)
+                    .collect::<Vec<_>>()
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+fn command_has_path(command: &str, path: &str) -> bool {
+    command.match_indices(path).any(|(start, _)| {
+        let boundary = |ch: char| ch.is_whitespace() || matches!(ch, '\'' | '"' | '=' | ':');
+        command[..start].chars().next_back().is_none_or(boundary)
+            && command[start + path.len()..]
+                .chars()
+                .next()
+                .is_none_or(|ch| ch == '/' || boundary(ch))
+    })
+}
+
+#[test]
+fn browser_cleanup_tracks_only_this_runs_processes() {
+    let mut tracker = FixtureProcesses {
+        fixture: Path::new("/private/fixtures/owned"),
+        kind: RunnerKind::Cypress,
+        before: BTreeMap::from([(8, "first".into())]),
+        tracked: BTreeMap::new(),
+        run_temp: None,
+        checked: true,
+    };
+    let process = |pid, parent, command: &str| Process {
+        pid,
+        parent,
+        started: "first".into(),
+        command: command.into(),
+    };
+    let owned = tracker.run_processes(
+        vec![
+            process(1, 0, "launchd"),
+            process(2, 1, "/Applications/Cypress.app/Cypress"),
+            process(3, 1, "Chrome --user-data-dir=/tmp/karma-personal"),
+            process(4, std::process::id(), "node /private/fixtures/owned/.bin/cypress --reporter /tmp/tempest-test-owned/reporter.cjs"),
+            process(5, 4, "Electron helper"),
+            process(6, 1, "Chrome --flag=/tmp/tempest-test-owned/working"),
+            process(7, 1, "GoogleUpdater --wake --system"),
+            process(8, 1, "/private/fixtures/owned/already-running"),
+            process(9, 2, "Other Cypress helper"),
+            process(10, 1, "/private/fixtures/owned-other/.bin/cypress"),
+        ],
+        "/tmp/tempest-test-",
+    );
+    assert_eq!(
+        owned
+            .into_iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>(),
+        [4, 5, 6]
+    );
+    let reused = Process {
+        started: "later".into(),
+        ..process(4, 1, "unrelated process")
+    };
+    let remaining = tracker.run_processes(
+        vec![
+            reused,
+            process(5, 1, "Electron helper"),
+            process(11, 4, "unrelated child"),
+        ],
+        "/tmp/tempest-test-",
+    );
+    assert_eq!(
+        remaining
+            .into_iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>(),
+        [5]
+    );
+}
+
+impl Drop for FixtureProcesses<'_> {
+    fn drop(&mut self) {
+        if !self.checked {
+            for process in self.remaining().unwrap_or_default() {
+                let _ = Command::new("/bin/kill")
+                    .args(["-KILL", &process.pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KarmaRun {
+    Tests,
+    Coverage,
+    CancelAfterFirstResult,
+    CancelAfterBrowserReady,
+}
+
+const KARMA_BROWSER_READY: &str = "tempest: ChromeHeadless cancellation spec entered";
+
+fn karma_run(fixture: &Prepared, package: &Path, scope: Scope, mode: KarmaRun) -> Vec<TestEvent> {
+    let mut children = FixtureProcesses::snapshot(&fixture.root, RunnerKind::Karma);
+    let run = run(
+        &TestRequest {
+            project_root: &fixture.root,
+            package_dir: package,
+            scope,
+            runner: None,
+            coverage: mode == KarmaRun::Coverage,
+            path_env: &fixture.path,
+        },
+        &fixture.trust,
+    )
+    .unwrap();
+    children.remaining().unwrap();
+    let mut first_events = Vec::new();
+    let deadline = Instant::now() + TIMEOUT;
+    if matches!(
+        mode,
+        KarmaRun::CancelAfterFirstResult | KarmaRun::CancelAfterBrowserReady
+    ) {
+        let mut browser_output = Vec::new();
+        loop {
+            let event = run
+                .events()
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|err| {
+                    panic!("Karma did not reach the cancellation trigger: {err}; events: {first_events:?}")
+                });
+            let ready = match (&event, mode) {
+                (TestEvent::Finished { .. }, KarmaRun::CancelAfterFirstResult) => true,
+                (
+                    TestEvent::Output {
+                        stderr: false,
+                        bytes,
+                    },
+                    KarmaRun::CancelAfterBrowserReady,
+                ) => {
+                    browser_output.extend_from_slice(bytes);
+                    browser_output
+                        .windows(KARMA_BROWSER_READY.len())
+                        .any(|window| window == KARMA_BROWSER_READY.as_bytes())
+                }
+                _ => false,
+            };
+            assert!(
+                !matches!(&event, TestEvent::Completed { .. }),
+                "Karma exited before the cancellation trigger: {first_events:?}"
+            );
+            first_events.push(event);
+            if ready {
+                let running_children = children.remaining().unwrap();
+                if mode == KarmaRun::CancelAfterBrowserReady {
+                    let profile_base = fixture.root.join("browser-tmp");
+                    assert!(
+                        running_children.iter().any(|child| command_has_path(
+                            &child.command,
+                            profile_base.to_str().unwrap()
+                        )),
+                        "Karma did not have a browser running in the private profile directory"
+                    );
+                }
+                assert!(
+                    run.killer().kill(),
+                    "Karma had already exited after: {first_events:?}"
+                );
+                break;
+            }
+        }
+    }
+    let mut tree = TestTree::new();
+    first_events.extend(drain(
+        &run,
+        &mut tree,
+        deadline.saturating_duration_since(Instant::now()),
+    ));
+    drop(run);
+    children.assert_exited();
+    first_events
+}
+
+fn listed_chain(nodes: &[TestNode], chain: &[String]) -> bool {
+    let Some((name, rest)) = chain.split_first() else {
+        return false;
+    };
+    nodes
+        .iter()
+        .filter(|node| node.name.as_ref() == Some(name))
+        .any(|node| {
+            if rest.is_empty() {
+                node.kind == NodeKind::Test
+            } else {
+                listed_chain(&node.children, rest)
+            }
+        })
+}
+
+fn with_cypress(test: &str, check: impl FnOnce(&Prepared)) {
+    let _guard = CYPRESS_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _slot = other_runner_slot();
+    let Some(fixture) = prepared(
+        test,
+        Path::new("cypress-sample"),
+        "cypress",
+        io::stderr().lock(),
+    ) else {
+        return;
+    };
+    let children = FixtureProcesses::snapshot(&fixture.root, RunnerKind::Cypress);
+    let verified = collect(
+        &Spec {
+            program: fixture.root.join("node_modules/.bin/cypress"),
+            args: vec!["verify".into()],
+            cwd: fixture.root.clone(),
+            env: vec![("PATH".into(), fixture.path.clone())],
+            env_remove: Vec::new(),
+        },
+        b"",
+        TIMEOUT,
+        Limits {
+            stdout: 1024 * 1024,
+            stderr: 1024 * 1024,
+        },
+        Termination::Immediate,
+    );
+    children.assert_exited();
+    if !matches!(&verified, Ok(output) if output.code == Some(0)) {
+        eprintln!(
+            "skipped: {test}: Cypress verification failed; from fixtures/cypress-sample run env -u CYPRESS_INSTALL_BINARY -u CYPRESS_CACHE_FOLDER node_modules/.bin/cypress install"
+        );
+        match verified {
+            Ok(output) => eprintln!("{}", String::from_utf8_lossy(&output.stderr)),
+            Err(error) => eprintln!("{error}"),
+        }
+        return;
+    }
+    check(&fixture);
+}
+
+fn cypress_fixture_contents(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    paths_under(root)
+        .into_iter()
+        .map(|relative| {
+            let path = root.join(&relative);
+            let bytes = path.is_file().then(|| fs::read(path).unwrap());
+            (relative, bytes)
+        })
+        .collect()
+}
+
+fn copy_cypress_fixture(fixture: &Prepared) -> Prepared {
+    let support = tempfile::tempdir().unwrap();
+    let root = support.path().canonicalize().unwrap().join("project");
+    fs::create_dir(&root).unwrap();
+    for (path, bytes) in cypress_fixture_contents(&fixture.root) {
+        if let Some(bytes) = bytes {
+            fs::write(root.join(path), bytes).unwrap();
+        } else {
+            fs::create_dir(root.join(path)).unwrap();
+        }
+    }
+    std::os::unix::fs::symlink(fixture.root.join("node_modules"), root.join("node_modules"))
+        .unwrap();
+    let mut trust = TrustStore::load(support.path().join("trust"));
+    trust.trust(&root).unwrap();
+    Prepared {
+        root,
+        path: fixture.path.clone(),
+        trust,
+        _support: support,
+    }
+}
+
+fn cypress_run(
+    fixture: &Prepared,
+    scope: Scope,
+    tree: &mut TestTree,
+    cancel_while_serving: bool,
+) -> Vec<TestEvent> {
+    let before = cypress_fixture_contents(&fixture.root);
+    let mut children = FixtureProcesses::snapshot(&fixture.root, RunnerKind::Cypress);
+    let running = run(
+        &TestRequest {
+            project_root: &fixture.root,
+            package_dir: &fixture.root,
+            scope,
+            runner: Some(RunnerKind::Cypress),
+            coverage: false,
+            path_env: &fixture.path,
+        },
+        &fixture.trust,
+    )
+    .unwrap();
+    children.remaining().unwrap();
+    let mut events = Vec::new();
+    let deadline = Instant::now() + TIMEOUT;
+    if cancel_while_serving {
+        loop {
+            let event = running
+                .events()
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|error| {
+                    panic!("Cypress did not start the cancellation case: {error}; {events:?}")
+                });
+            assert!(
+                !matches!(event, TestEvent::Completed { .. }),
+                "Cypress exited before the cancellation case: {events:?}"
+            );
+            let holding = matches!(&event, TestEvent::Started { file, names: chain }
+                if file == &fixture.root.join("src/Button.cy.jsx")
+                    && chain == &names(&["cancellation", "holds the browser open"]));
+            tree.apply(&event);
+            events.push(event);
+            if holding {
+                assert!(!children.remaining().unwrap().is_empty());
+                assert!(running.killer().kill());
+                break;
+            }
+        }
+    }
+    events.extend(drain(
+        &running,
+        tree,
+        deadline.saturating_duration_since(Instant::now()),
+    ));
+    drop(running);
+    children.assert_exited();
+    assert_eq!(cypress_fixture_contents(&fixture.root), before);
+    events
+}
+
+#[test]
+#[ignore = "requires the pinned Cypress binary"]
+fn cypress_e2e_streams_results_and_appends_each_specs_report() {
+    with_cypress(
+        "cypress_e2e_streams_results_and_appends_each_specs_report",
+        |fixture| {
+            let before = cypress_fixture_contents(&fixture.root);
+            let copied = copy_cypress_fixture(fixture);
+            fs::remove_file(copied.root.join("src/Button.cy.jsx")).unwrap();
+            let extra = copied.root.join("cypress/e2e/second.cy.js");
+            fs::write(
+                &extra,
+                "it('passes in a second spec', () => expect(true).to.equal(true));",
+            )
+            .unwrap();
+            let page = copied.root.join("cypress/e2e/page.cy.js");
+            let pass = &["sample page", "shows the heading"];
+            let fail = &["sample page", "has a deliberately wrong title"];
+            let mut tree = TestTree::new();
+            let events = cypress_run(&copied, Scope::All, &mut tree, false);
+            let final_report = report(&events, 1);
+            assert!(final_report.all_files && !final_report.partial);
+            assert_eq!(final_report.files.len(), 2);
+            assert!(
+                final_report
+                    .files
+                    .iter()
+                    .any(|file| file.path == extra && !file.failed && file.tests.len() == 1)
+            );
+            let result = final_report
+                .files
+                .iter()
+                .find(|file| file.path == page)
+                .unwrap();
+            assert!(result.failed);
+            assert_eq!(result.tests.len(), 2);
+            assert!(
+                result
+                    .tests
+                    .iter()
+                    .any(|test| test.names == names(pass) && test.status == Status::Passed)
+            );
+            assert!(result.tests.iter().any(|test| {
+                test.names == names(fail)
+                    && test.status == Status::Failed
+                    && test
+                        .failures
+                        .iter()
+                        .any(|failure| failure.message.contains("Wrong title"))
+            }));
+            assert!(events[..events.len() - 1].iter().any(|event| matches!(
+            event, TestEvent::Finished { file, test } if file == &page && test.names == names(pass)
+        )), "Cypress did not emit a marked result before completion");
+            for file in &final_report.files {
+                let listed = list_tests_for(
+                    RunnerKind::Cypress,
+                    &file.path,
+                    &fs::read_to_string(&file.path).unwrap(),
+                );
+                for test in &file.tests {
+                    assert!(listed_chain(&listed, &test.names), "{test:?}");
+                }
+            }
+            assert_eq!(node(&tree, &page, pass).status, Status::Passed);
+            assert_eq!(node(&tree, &page, fail).status, Status::Failed);
+            assert_eq!(cypress_fixture_contents(&fixture.root), before);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Cypress binary"]
+fn cypress_e2e_runs_file_and_exact_test_scopes() {
+    with_cypress("cypress_e2e_runs_file_and_exact_test_scopes", |fixture| {
+        let page = fixture.root.join("cypress/e2e/page.cy.js");
+        let mut tree = TestTree::new();
+        let events = cypress_run(fixture, Scope::File(page.clone()), &mut tree, false);
+        let file = report(&events, 1);
+        assert!(!file.all_files && !file.partial);
+        assert_eq!(file.files.len(), 1);
+        assert_eq!(file.files[0].path, page);
+        assert_eq!(file.files[0].tests.len(), 2);
+
+        let pass = names(&["sample page", "shows the heading"]);
+        let mut tree = TestTree::new();
+        let events = cypress_run(
+            fixture,
+            Scope::Test {
+                file: page.clone(),
+                names: pass.clone(),
+            },
+            &mut tree,
+            false,
+        );
+        let exact = report(&events, 1);
+        assert!(exact.partial && !exact.all_files);
+        assert_eq!(exact.files.len(), 1);
+        assert_eq!(exact.files[0].path, page);
+        assert_eq!(exact.files[0].tests.len(), 1);
+        assert_eq!(exact.files[0].tests[0].names, pass);
+        assert_eq!(exact.files[0].tests[0].status, Status::Passed);
+        let file_events: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                TestEvent::FileFinished { file, failed, .. } if file == &page => Some(*failed),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            (
+                exact.files[0].failed,
+                file_events.as_slice(),
+                tree.file(&page).unwrap().status,
+                tree.failed()
+            ),
+            (false, &[false][..], Status::Passed, Vec::new()),
+        );
+        let finished: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                TestEvent::Finished { file, test } => Some((file, &test.names)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finished, [(&page, &pass)]);
+    });
+}
+
+#[test]
+#[ignore = "requires the pinned Cypress binary"]
+fn cypress_all_reports_both_modes_and_component_file_passes() {
+    with_cypress(
+        "cypress_all_reports_both_modes_and_component_file_passes",
+        |fixture| {
+            let page = fixture.root.join("cypress/e2e/page.cy.js");
+            let button = fixture.root.join("src/Button.cy.jsx");
+            let label = &["Button", "renders its label"];
+            let mut tree = TestTree::new();
+            let events = cypress_run(fixture, Scope::All, &mut tree, false);
+            let both = report(&events, 1);
+            assert!(both.all_files && !both.partial);
+            assert_eq!(
+                both.files.iter().map(|file| &file.path).collect::<Vec<_>>(),
+                [&page, &button]
+            );
+            assert_eq!(
+                node(
+                    &tree,
+                    &page,
+                    &["sample page", "has a deliberately wrong title"]
+                )
+                .status,
+                Status::Failed
+            );
+            assert_eq!(node(&tree, &button, label).status, Status::Passed);
+            let finished: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    TestEvent::FileFinished { file, .. } => Some(file),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(finished, [&page, &button]);
+
+            let events = cypress_run(fixture, Scope::File(button.clone()), &mut tree, false);
+            let component = report(&events, 0);
+            assert!(!component.all_files && !component.partial);
+            let [file] = component.files.as_slice() else {
+                panic!("Expected only the component spec: {component:?}");
+            };
+            assert_eq!(file.path, button);
+            assert!(!file.failed);
+            assert_eq!(file.tests.len(), 1);
+            assert_eq!(file.tests[0].names, names(label));
+            assert_eq!(file.tests[0].status, Status::Passed);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Cypress binary"]
+fn cypress_component_cancels_while_vite_is_serving() {
+    with_cypress(
+        "cypress_component_cancels_while_vite_is_serving",
+        |fixture| {
+            let before = cypress_fixture_contents(&fixture.root);
+            let copied = copy_cypress_fixture(fixture);
+            let button = copied.root.join("src/Button.cy.jsx");
+            let mut source = fs::read_to_string(&button).unwrap();
+            source.push_str(
+                "\ndescribe('cancellation', () => {\n  it('holds the browser open', () => cy.wait(20_000));\n});\n",
+            );
+            fs::write(&button, source).unwrap();
+            let mut tree = TestTree::new();
+            let events = cypress_run(&copied, Scope::File(button.clone()), &mut tree, true);
+            assert_eq!(
+                node(&tree, &button, &["Button", "renders its label"]).status,
+                Status::Passed
+            );
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, TestEvent::Finished { test, .. }
+                if test.names == names(&["cancellation", "holds the browser open"])))
+            );
+            assert!(
+                matches!(
+                    events.last(),
+                    Some(TestEvent::Completed {
+                        code: None,
+                        signal: Some(_),
+                        report: None
+                    })
+                ),
+                "{events:?}"
+            );
+            assert_eq!(cypress_fixture_contents(&fixture.root), before);
+        },
+    );
+}
+
+#[test]
+fn karma_jsdom_reports_the_test_tree_and_filters_all_scopes() {
+    with_fixture(
+        KARMA,
+        "karma_jsdom_reports_the_test_tree_and_filters_all_scopes",
+        |fixture, _| {
+            let before = paths_under(&fixture.root);
+            let math = fixture.math();
+            let clean = fixture.clean();
+            let runner = detect(&fixture.root, &fixture.root).unwrap().unwrap();
+            assert_eq!(runner.kind, RunnerKind::Karma);
+            let all = karma_run(fixture, &fixture.root, Scope::All, KarmaRun::Tests);
+            let all_report = report(&all, 1);
+            assert!(all_report.all_files);
+            assert!(!all_report.partial);
+            assert_eq!(all_report.files.len(), 2);
+            assert!(
+                !all.iter()
+                    .any(|event| matches!(event, TestEvent::Started { .. }))
+            );
+
+            let mut tree = TestTree::new();
+            for file in &all_report.files {
+                let listing = list_tests_for(
+                    RunnerKind::Karma,
+                    &file.path,
+                    &fs::read_to_string(&file.path).unwrap(),
+                );
+                assert!(!file.tests.is_empty());
+                assert!(
+                    file.tests
+                        .iter()
+                        .all(|test| listed_chain(&listing, &test.names)),
+                    "{file:?}"
+                );
+                tree.set_listed(&file.path, &listing);
+                assert_eq!(all.iter().filter(|event| matches!(event, TestEvent::FileFinished { file: path, .. } if path == &file.path)).count(), 1);
+            }
+            for event in &all {
+                tree.apply(event);
+            }
+            assert!(tree.complete);
+            assert_eq!(node(&tree, &math, PASS).status, Status::Passed);
+            assert_eq!(node(&tree, &math, FAIL).status, Status::Failed);
+            assert_eq!(
+                node(&tree, &math, &["math", "add", "skipped alias"]).status,
+                Status::Skipped
+            );
+            assert_eq!(
+                node(&tree, &clean, &["clean", "passes"]).status,
+                Status::Passed
+            );
+
+            for (scope, file, chain, code, partial) in [
+                (
+                    Scope::File(clean.clone()),
+                    &clean,
+                    &["clean", "passes"][..],
+                    0,
+                    false,
+                ),
+                (
+                    Scope::Test {
+                        file: math.clone(),
+                        names: names(PASS),
+                    },
+                    &math,
+                    PASS,
+                    0,
+                    true,
+                ),
+                (
+                    Scope::Test {
+                        file: math.clone(),
+                        names: names(&["math", "add", "focused alias"]),
+                    },
+                    &math,
+                    &["math", "add", "focused alias"],
+                    0,
+                    true,
+                ),
+                (Scope::Failed(tree.failed()), &math, FAIL, 1, true),
+            ] {
+                let events = karma_run(fixture, &fixture.root, scope, KarmaRun::Tests);
+                let report = report(&events, code);
+                assert_eq!(report.partial, partial);
+                assert!(!report.all_files);
+                assert_eq!(report.files.len(), 1);
+                assert_eq!(&report.files[0].path, file);
+                assert_eq!(report.files[0].tests.len(), 1);
+                assert_eq!(report.files[0].tests[0].names, chain);
+                let status = if code == 0 {
+                    Status::Passed
+                } else {
+                    Status::Failed
+                };
+                assert_eq!(report.files[0].tests[0].status, status);
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| matches!(event, TestEvent::Finished { .. }))
+                        .count(),
+                    1
+                );
+            }
+            assert_eq!(paths_under(&fixture.root), before);
+        },
+    );
+}
+
+#[test]
+fn karma_uses_the_mocha_dialect_from_the_evaluated_config() {
+    with_fixture(
+        KARMA,
+        "karma_uses_the_mocha_dialect_from_the_evaluated_config",
+        |fixture, _| {
+            let before = paths_under(&fixture.root);
+            let package = fixture.root.join("mocha");
+            let file = package.join("math.test.js");
+            let chain = names(&["math", "adds two numbers"]);
+            let events = karma_run(
+                fixture,
+                &package,
+                Scope::Test {
+                    file: file.clone(),
+                    names: chain.clone(),
+                },
+                KarmaRun::Tests,
+            );
+            let report = report(&events, 0);
+            assert_eq!(report.files.len(), 1);
+            assert_eq!(report.files[0].path, file);
+            assert_eq!(report.files[0].tests.len(), 1);
+            assert_eq!(report.files[0].tests[0].names, chain);
+            assert_eq!(report.files[0].tests[0].status, Status::Passed);
+            assert_eq!(paths_under(&fixture.root), before);
+        },
+    );
+}
+
+#[test]
+fn karma_file_scope_runs_only_the_selected_explicit_spec_with_a_shared_title() {
+    with_fixture(
+        KARMA,
+        "karma_file_scope_runs_only_the_selected_explicit_spec_with_a_shared_title",
+        |fixture, _| {
+            let fixture = copy_karma_package(
+                fixture,
+                &fixture.root,
+                "src/clean.test.js",
+                None,
+                KarmaRun::Tests,
+            );
+            let selected = fixture.clean();
+            let sibling = fixture.root.join("src/sibling.test.js");
+            fs::write(&selected, "it('works', () => expect(true).toBe(true));").unwrap();
+            fs::write(&sibling, "it('works', () => expect(false).toBe(true));").unwrap();
+            fs::write(
+                fixture.root.join("karma.conf.js"),
+                "module.exports = config => config.set({ frameworks: ['jasmine'], browsers: ['jsdom'], hostname: '127.0.0.1', files: ['src/clean.test.js', { pattern: 'src/sibling.test.js' }] });",
+            )
+            .unwrap();
+            let events = karma_run(
+                &fixture,
+                &fixture.root,
+                Scope::File(selected.clone()),
+                KarmaRun::Tests,
+            );
+            let report = report(&events, 0);
+            let [file] = report.files.as_slice() else {
+                panic!("Expected exactly the selected file: {report:?}");
+            };
+            assert_eq!(file.path, selected);
+            assert_eq!(file.tests.len(), 1);
+            assert_eq!(file.tests[0].names, ["works"]);
+            assert_eq!(file.tests[0].status, Status::Passed);
+        },
+    );
+}
+
+fn copy_karma_package(
+    fixture: &Prepared,
+    package: &Path,
+    spec: &str,
+    chrome_bin: Option<&Path>,
+    mode: KarmaRun,
+) -> Prepared {
+    // Give the real browser an in-flight spec to cancel without changing the fixture.
+    let support = tempfile::tempdir().unwrap();
+    let root = support.path().canonicalize().unwrap().join("project");
+    fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(fixture.root.join("node_modules"), root.join("node_modules"))
+        .unwrap();
+    fs::copy(package.join("package.json"), root.join("package.json")).unwrap();
+    let mut config = fs::read_to_string(package.join("karma.conf.js")).unwrap();
+    if let Some(chrome_bin) = chrome_bin {
+        let chrome_bin = serde_json::to_string(chrome_bin).unwrap();
+        let browser_temp = root.join("browser-tmp");
+        fs::create_dir(&browser_temp).unwrap();
+        let browser_temp = serde_json::to_string(&browser_temp).unwrap();
+        config.push_str(&format!("\nprocess.env.CHROME_BIN = {chrome_bin};\nprocess.env.TMPDIR = {browser_temp};\nprocess.env.TMP = {browser_temp};\n"));
+    }
+    let holds = matches!(
+        mode,
+        KarmaRun::CancelAfterFirstResult | KarmaRun::CancelAfterBrowserReady
+    );
+    if holds {
+        let transport = if mode == KarmaRun::CancelAfterBrowserReady {
+            // Karma batches spec results on polling until suite completion.
+            "transports: ['polling'], "
+        } else {
+            ""
+        };
+        config.push_str(&format!("\nconst configure = module.exports;\nmodule.exports = config => {{\n  configure(config);\n  config.set({{ {transport}client: {{ jasmine: {{ random: false }} }} }});\n}};\n"));
+    }
+    fs::write(root.join("karma.conf.js"), config).unwrap();
+    let mut source = fs::read_to_string(package.join(spec)).unwrap();
+    if holds {
+        source.push_str("\nit('is still running when cancelled', done => {\n");
+        if mode == KarmaRun::CancelAfterBrowserReady {
+            source.push_str(&format!("  console.info('{KARMA_BROWSER_READY}');\n"));
+        }
+        source.push_str("  setTimeout(done, 20_000);\n}, 25_000);\n");
+    }
+    let spec_path = root.join(spec);
+    fs::create_dir_all(spec_path.parent().unwrap()).unwrap();
+    fs::write(spec_path, source).unwrap();
+    let mut trust = TrustStore::load(support.path().join("trust"));
+    trust.trust(&root).unwrap();
+    Prepared {
+        root,
+        path: fixture.path.clone(),
+        trust,
+        _support: support,
+    }
+}
+
+fn assert_karma_cancelled(events: &[TestEvent], path: &Path) {
+    let finished: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TestEvent::Finished { file, test } => Some((file.as_path(), test.status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished, [(path, Status::Passed)], "{events:?}");
+    assert!(
+        matches!(
+            events.last(),
+            Some(TestEvent::Completed { report: None, .. })
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn karma_jsdom_cancels_after_streaming_a_result() {
+    with_fixture(
+        KARMA,
+        "karma_jsdom_cancels_after_streaming_a_result",
+        |fixture, _| {
+            let fixture = copy_karma_package(
+                fixture,
+                &fixture.root,
+                "src/clean.test.js",
+                None,
+                KarmaRun::CancelAfterFirstResult,
+            );
+            let events = karma_run(
+                &fixture,
+                &fixture.root,
+                Scope::All,
+                KarmaRun::CancelAfterFirstResult,
+            );
+            assert_karma_cancelled(&events, &fixture.clean());
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a system Chrome or Chromium"]
+fn karma_runs_in_chrome_headless() {
+    with_fixture(KARMA, "karma_runs_in_chrome_headless", |fixture, _| {
+        let chrome_bin = env::var_os("CHROME_BIN").map(PathBuf::from);
+        let system_chrome = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+        ]
+        .into_iter()
+        .map(Path::new)
+        .find(|path| path.is_file());
+        let chromium = [
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
+        ]
+        .into_iter()
+        .map(Path::new)
+        .find(|path| path.is_file());
+        let Some(chrome_bin) = chrome_bin.as_deref().or(system_chrome).or(chromium) else {
+            eprintln!(
+                "skipped: karma_runs_in_chrome_headless: CHROME_BIN or a system Chrome/Chromium is required"
+            );
+            return;
+        };
+        let before = paths_under(&fixture.root);
+        let headless = fixture.root.join("headless");
+        let smoke = copy_karma_package(
+            fixture,
+            &headless,
+            "smoke.test.js",
+            Some(chrome_bin),
+            KarmaRun::Tests,
+        );
+        let events = karma_run(&smoke, &smoke.root, Scope::All, KarmaRun::Tests);
+        let report = report(&events, 0);
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].path, smoke.root.join("smoke.test.js"));
+        assert_eq!(report.files[0].tests.len(), 1);
+        assert_eq!(report.files[0].tests[0].names, ["runs in ChromeHeadless"]);
+        assert_eq!(report.files[0].tests[0].status, Status::Passed);
+
+        let mode = KarmaRun::CancelAfterBrowserReady;
+        let cancelled =
+            copy_karma_package(fixture, &headless, "smoke.test.js", Some(chrome_bin), mode);
+        let events = karma_run(&cancelled, &cancelled.root, Scope::All, mode);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TestEvent::Finished { test, .. }
+                if test.names == ["is still running when cancelled"])),
+            "{events:?}"
+        );
+        assert!(
+            matches!(
+                events.last(),
+                Some(TestEvent::Completed { report: None, .. })
+            ),
+            "{events:?}"
+        );
+        assert_eq!(paths_under(&fixture.root), before);
+    });
 }
 
 #[test]
@@ -787,6 +1843,8 @@ fn check_streams_before_exit(fixture: &Prepared, sample: Sample) {
             .unwrap();
             "import fs from 'node:fs';\nimport { test } from '@playwright/test';\n"
         }
+        RunnerKind::Karma => unreachable!("Karma has a browser cancellation test"),
+        RunnerKind::Cypress => unreachable!("Cypress has its own browser tests"),
     };
     let file = root.join("src/gate.test.js");
     fs::write(
@@ -1212,6 +2270,67 @@ fn run_coverage(events: &[TestEvent]) -> &Coverage {
         1,
     );
     coverage
+}
+
+fn assert_karma_math_coverage(coverage: &Coverage, fixture: &Prepared) {
+    assert!(coverage.complete, "{coverage:?}");
+    let [math] = coverage.files.as_slice() else {
+        panic!("expected coverage for math.js: {coverage:?}")
+    };
+    assert_eq!(math.path, fixture.root.join("src/math.js"));
+    assert_eq!(math.line_state(2), Some(LineState::Partial));
+    assert_eq!(math.line_state(3), Some(LineState::Uncovered));
+    assert_eq!(math.line_state(5), Some(LineState::Covered));
+}
+
+#[test]
+fn karma_coverage_collects_istanbul_json_outside_the_fixture() {
+    with_fixture(
+        KARMA,
+        "karma_coverage_collects_istanbul_json_outside_the_fixture",
+        |fixture, _| {
+            let before = paths_under(&fixture.root);
+            let events = karma_run(fixture, &fixture.root, Scope::All, KarmaRun::Coverage);
+            assert!(
+                report(&events, 1)
+                    .files
+                    .iter()
+                    .any(|file| file.path == fixture.math() && file.failed)
+            );
+            assert_karma_math_coverage(run_coverage(&events), fixture);
+            assert!(!fixture.root.join("coverage").exists());
+            assert_eq!(paths_under(&fixture.root), before);
+        },
+    );
+}
+
+#[test]
+fn karma_coverage_loads_the_plugin_with_an_explicit_plugin_list() {
+    with_fixture(
+        KARMA,
+        "karma_coverage_loads_the_plugin_with_an_explicit_plugin_list",
+        |fixture, _| {
+            let before = paths_under(&fixture.root);
+            let package = fixture.root.join("mocha");
+            let file = package.join("math.test.js");
+            let events = karma_run(
+                fixture,
+                &package,
+                Scope::Test {
+                    file: file.clone(),
+                    names: names(&["math", "adds two numbers"]),
+                },
+                KarmaRun::Coverage,
+            );
+            let report = report(&events, 0);
+            assert_eq!(report.files.len(), 1);
+            assert_eq!(report.files[0].path, file);
+            assert_eq!(report.files[0].tests[0].status, Status::Passed);
+            assert_karma_math_coverage(run_coverage(&events), fixture);
+            assert!(!package.join("coverage").exists());
+            assert_eq!(paths_under(&fixture.root), before);
+        },
+    );
 }
 
 fn check_coverage_run(fixture: &Prepared, sample: Sample) {

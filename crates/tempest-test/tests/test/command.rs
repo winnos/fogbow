@@ -36,6 +36,90 @@ fn names(chain: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn karma_always_starts_the_temp_config_with_one_invocation() {
+    let file = "/p/math.test.js".into();
+    for scope in [
+        Scope::All,
+        Scope::File(file),
+        Scope::Test {
+            file: "/p/math.test.js".into(),
+            names: names(&["math", "passed"]),
+        },
+        Scope::Failed(vec![
+            ("/p/math.test.js".into(), names(&["math", "failed"])),
+            ("/p/other.test.js".into(), names(&["other", "failed"])),
+        ]),
+    ] {
+        assert_eq!(
+            args(RunnerKind::Karma, &scope),
+            [
+                "start",
+                "/tmp/karma.conf.cjs",
+                "--single-run",
+                "--no-auto-watch"
+            ]
+        );
+    }
+    assert_eq!(
+        name_filter(RunnerKind::Karma, &[names(&["math", "passed"])]),
+        "^math passed$"
+    );
+}
+
+#[test]
+fn cypress_runs_headlessly_and_selects_files_without_a_name_filter() {
+    let base = ["run", "--e2e", "--reporter", "/tmp/reporter"];
+    let selected = [
+        "run",
+        "--e2e",
+        "--reporter",
+        "/tmp/reporter",
+        "--spec",
+        "/p/page.cy.js",
+    ];
+    assert_eq!(args(RunnerKind::Cypress, &Scope::All), base);
+    assert_eq!(
+        args(RunnerKind::Cypress, &Scope::File("/p/page.cy.js".into())),
+        selected
+    );
+    assert_eq!(
+        args(
+            RunnerKind::Cypress,
+            &Scope::Test {
+                file: "/p/page.cy.js".into(),
+                names: names(&["page", "first"]),
+            }
+        ),
+        selected
+    );
+    let failed = invocations(
+        RunnerKind::Cypress,
+        &Scope::Failed(vec![
+            ("/p/page.cy.js".into(), names(&["page", "first"])),
+            ("/p/other.cy.js".into(), names(&["other"])),
+            ("/p/page.cy.js".into(), names(&["page", "second"])),
+        ]),
+    );
+    assert_eq!(failed.len(), 2);
+    assert_eq!(failed[0], selected);
+    assert_eq!(
+        failed[1],
+        [
+            "run",
+            "--e2e",
+            "--reporter",
+            "/tmp/reporter",
+            "--spec",
+            "/p/other.cy.js"
+        ]
+    );
+    assert_eq!(
+        name_filter(RunnerKind::Cypress, &[names(&["page", "first"])]),
+        "^page first$"
+    );
+}
+
+#[test]
 fn jest_runs_everything_with_json_location_and_reporter_flags() {
     assert_eq!(args(RunnerKind::Jest, &Scope::All), JEST);
 }

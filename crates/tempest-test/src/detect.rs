@@ -12,16 +12,20 @@ const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const PRECEDENCE: &[RunnerKind] = &[
     RunnerKind::Vitest,
     RunnerKind::Jest,
+    RunnerKind::Karma,
     RunnerKind::Mocha,
     RunnerKind::Playwright,
+    RunnerKind::Cypress,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunnerKind {
     Jest,
     Vitest,
+    Karma,
     Mocha,
     Playwright,
+    Cypress,
 }
 
 impl RunnerKind {
@@ -29,8 +33,10 @@ impl RunnerKind {
         match self {
             Self::Jest => "jest",
             Self::Vitest => "vitest",
+            Self::Karma => "karma",
             Self::Mocha => "mocha",
             Self::Playwright => "playwright",
+            Self::Cypress => "cypress",
         }
     }
 

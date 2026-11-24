@@ -1,9 +1,11 @@
-//! Jest and Vitest discovery, execution and result tree for Tempest.
+//! Jest, Vitest, Karma, Mocha, Playwright and Cypress test runners for Tempest.
 
 mod command;
 mod coverage;
+mod cypress;
 mod detect;
 mod discover;
+mod karma;
 mod report;
 mod reporter;
 #[cfg(unix)]

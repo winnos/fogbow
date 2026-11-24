@@ -2,6 +2,9 @@
 mod command;
 #[path = "test/coverage.rs"]
 mod coverage;
+#[cfg(unix)]
+#[path = "test/cypress.rs"]
+mod cypress;
 #[path = "test/detect.rs"]
 mod detect;
 #[path = "test/discover.rs"]

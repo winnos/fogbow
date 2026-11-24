@@ -56,6 +56,43 @@ fn detects_mocha_and_prefers_jest_when_both_are_declared() {
 }
 
 #[test]
+fn karma_takes_precedence_over_mocha_in_a_karma_mocha_package() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    manifest(root, r#"{"devDependencies":{"karma":"6.4.4"}}"#);
+    assert_eq!(detect(root, root).unwrap().unwrap().kind, RunnerKind::Karma);
+    manifest(
+        root,
+        r#"{"devDependencies":{"karma":"6.4.4","karma-mocha":"2.0.1","mocha":"12.0.3"}}"#,
+    );
+    assert_eq!(detect(root, root).unwrap().unwrap().kind, RunnerKind::Karma);
+    let all = detect_all(root, root).unwrap();
+    assert_eq!(
+        all.iter().map(|runner| runner.kind).collect::<Vec<_>>(),
+        [RunnerKind::Karma, RunnerKind::Mocha]
+    );
+
+    manifest(
+        root,
+        r#"{"devDependencies":{"vitest":"5","jest":"30","karma":"6","mocha":"12","@playwright/test":"1"}}"#,
+    );
+    assert_eq!(
+        detect_all(root, root)
+            .unwrap()
+            .iter()
+            .map(|runner| runner.kind)
+            .collect::<Vec<_>>(),
+        [
+            RunnerKind::Vitest,
+            RunnerKind::Jest,
+            RunnerKind::Karma,
+            RunnerKind::Mocha,
+            RunnerKind::Playwright
+        ],
+    );
+}
+
+#[test]
 fn playwright_uses_the_scoped_package_name_and_follows_vitest() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
@@ -76,6 +113,34 @@ fn playwright_uses_the_scoped_package_name_and_follows_vitest() {
     assert_eq!(
         all.iter().map(|runner| runner.kind).collect::<Vec<_>>(),
         [RunnerKind::Vitest, RunnerKind::Playwright]
+    );
+}
+
+#[test]
+fn cypress_is_detected_and_follows_playwright_in_the_same_manifest() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    manifest(root, r#"{"devDependencies":{"cypress":"14"}}"#);
+    let cypress = detect(root, root).unwrap().unwrap();
+    assert_eq!(cypress.kind, RunnerKind::Cypress);
+    assert_eq!(cypress.kind.name(), "cypress");
+    assert_eq!(cypress.kind.package(), "cypress");
+
+    manifest(
+        root,
+        r#"{"devDependencies":{"cypress":"14","@playwright/test":"1"}}"#,
+    );
+    assert_eq!(
+        detect(root, root).unwrap().unwrap().kind,
+        RunnerKind::Playwright
+    );
+    assert_eq!(
+        detect_all(root, root)
+            .unwrap()
+            .iter()
+            .map(|runner| runner.kind)
+            .collect::<Vec<_>>(),
+        [RunnerKind::Playwright, RunnerKind::Cypress]
     );
 }
 
