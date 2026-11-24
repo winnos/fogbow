@@ -8,6 +8,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http_body_util::Empty;
 use hyper::{Method, Request, Response, StatusCode, header};
+use serde::Deserialize;
 use tempest_project::TrustStore;
 use tokio::sync::mpsc as jobs;
 use tokio::time::Instant;
@@ -85,10 +86,7 @@ impl Docker {
         };
         let response = docker.request(Method::GET, "/_ping", deadline)?;
         if response.status() != StatusCode::OK {
-            return Err(DockerError::Api {
-                status: response.status().as_u16(),
-                message: String::from_utf8_lossy(response.body()).into_owned(),
-            });
+            return Err(api_error(&response));
         }
         let (major, minor) = negotiate(&response)?;
         docker.version = Some(format!("/v{major}.{minor}"));
@@ -122,6 +120,21 @@ impl Docker {
             })
             .map_err(|_| closed_client())?;
         result.recv().map_err(|_| closed_client())?
+    }
+}
+
+pub(crate) fn api_error(response: &Response<Bytes>) -> DockerError {
+    #[derive(Deserialize)]
+    struct ErrorBody {
+        message: String,
+    }
+
+    let message = serde_json::from_slice::<ErrorBody>(response.body())
+        .map(|body| body.message)
+        .unwrap_or_else(|_| String::from_utf8_lossy(response.body()).into_owned());
+    DockerError::Api {
+        status: response.status().as_u16(),
+        message,
     }
 }
 

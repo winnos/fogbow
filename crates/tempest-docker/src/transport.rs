@@ -1,7 +1,7 @@
 use std::io;
 
 use bytes::Bytes;
-use http_body_util::{BodyExt, Empty};
+use http_body_util::{BodyExt, Empty, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::{Request, Response};
@@ -13,6 +13,7 @@ use tokio::task::JoinHandle;
 use crate::{DockerError, Endpoint};
 
 pub(crate) type EngineRequest = Request<Empty<Bytes>>;
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) struct Transport {
     endpoint: Endpoint,
@@ -71,9 +72,19 @@ impl Transport {
     }
 }
 
-async fn collect(response: Response<Incoming>) -> Result<Response<Bytes>, DockerError> {
+pub(crate) async fn collect(response: Response<Incoming>) -> Result<Response<Bytes>, DockerError> {
     let (parts, body) = response.into_parts();
-    let bytes = body.collect().await.map_err(http_error)?.to_bytes();
+    let bytes = Limited::new(body, MAX_RESPONSE_BYTES)
+        .collect()
+        .await
+        .map_err(|error| {
+            if error.is::<LengthLimitError>() {
+                DockerError::Decode("Docker response exceeds the 16 MiB limit".into())
+            } else {
+                DockerError::Connect(io::Error::other(error))
+            }
+        })?
+        .to_bytes();
     Ok(Response::from_parts(parts, bytes))
 }
 
