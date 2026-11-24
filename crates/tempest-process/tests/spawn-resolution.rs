@@ -1,19 +1,44 @@
 #![cfg(unix)]
 
-use std::{os::unix::fs::symlink, path::Path, time::Duration};
+use std::{
+    fs, io,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
+    time::Duration,
+};
 
-use tempest_process::{Event, ExitStatus, Spec, spawn};
+use tempest_process::{Event, ExitStatus, ProcessError, Spec, spawn};
 
 #[test]
 fn launches_an_executable_script_without_a_shebang() {
-    use std::{fs, os::unix::fs::PermissionsExt};
-
     let dir = tempfile::tempdir().unwrap();
     let program = "tempest-spawn-resolution-script";
     let script = dir.path().join(program);
     fs::write(&script, b"printf resolved\n").unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     assert_launches(dir.path(), program, dir.path());
+}
+
+#[test]
+fn reports_permission_denied_for_a_non_executable_path_match() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = "tempest-spawn-resolution-no-execute";
+    let script = dir.path().join(program);
+    fs::write(&script, b"exit 0\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+    let spec = Spec {
+        program: program.into(),
+        args: vec![],
+        cwd: dir.path().to_owned(),
+        env: vec![("PATH".into(), dir.path().as_os_str().into())],
+        env_remove: vec![],
+    };
+    let error = match spawn(&spec) {
+        Err(ProcessError::Spawn(error)) => error,
+        Err(error) => panic!("expected a spawn error, got {error:?}"),
+        Ok(_) => panic!("non-executable launched"),
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 }
 
 fn assert_launches(cwd: &Path, program: &str, path: &Path) {

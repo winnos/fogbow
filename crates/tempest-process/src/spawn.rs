@@ -218,8 +218,18 @@ mod apple {
             let path = env
                 .get(OsStr::new("PATH"))
                 .map_or(OsStr::new("/usr/bin:/bin"), AsRef::as_ref);
-            crate::find_executable_in(spec.program.as_os_str(), path, &spec.cwd)
-                .ok_or_else(|| io::Error::from_raw_os_error(libc::ENOENT))?
+            crate::find_executable_in(spec.program.as_os_str(), path, &spec.cwd).ok_or_else(
+                || {
+                    // Like execvp, report EACCES if the search found only denied candidates.
+                    let denied = env::split_paths(path).any(|entry| {
+                        match spec.cwd.join(entry).join(&spec.program).metadata() {
+                            Ok(_) => true,
+                            Err(error) => error.kind() == io::ErrorKind::PermissionDenied,
+                        }
+                    });
+                    io::Error::from_raw_os_error(if denied { libc::EACCES } else { libc::ENOENT })
+                },
+            )?
         };
         let program = c_string(program.as_os_str())?;
         let argv_ptrs = pointers(&argv);
