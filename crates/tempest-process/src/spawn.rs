@@ -45,11 +45,14 @@ impl ChildPid {
 /// Start a child in its own process group with piped stdout and stderr.
 /// The caller owns the parent pipe ends and must reap the child with [ChildPid::wait].
 pub fn spawn_clean(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
-    spawn_impl(spec, stdin)
+    #[cfg(target_os = "macos")]
+    if let Some(add_chdir) = apple::add_chdir() {
+        return apple::spawn_impl(spec, stdin, add_chdir);
+    }
+    spawn_std(spec, stdin)
 }
 
-#[cfg(not(target_os = "macos"))]
-fn spawn_impl(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
+fn spawn_std(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
     use std::{os::unix::process::CommandExt, process::Stdio};
 
     let mut command = spec.command();
@@ -71,9 +74,6 @@ fn spawn_impl(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
 }
 
 #[cfg(target_os = "macos")]
-use apple::spawn_impl;
-
-#[cfg(target_os = "macos")]
 mod apple {
     use std::{
         collections::BTreeMap,
@@ -85,19 +85,35 @@ mod apple {
             unix::ffi::OsStrExt,
         },
         path, ptr,
+        sync::OnceLock,
     };
 
     use super::*;
 
-    // libc declares this function only for macOS.
-    unsafe extern "C" {
-        fn posix_spawn_file_actions_addchdir_np(
-            actions: *mut libc::posix_spawn_file_actions_t,
-            path: *const libc::c_char,
-        ) -> libc::c_int;
+    pub(super) type AddChdir = unsafe extern "C" fn(
+        *mut libc::posix_spawn_file_actions_t,
+        *const libc::c_char,
+    ) -> libc::c_int;
+
+    pub(super) fn add_chdir() -> Option<AddChdir> {
+        static SYMBOL: OnceLock<Option<AddChdir>> = OnceLock::new();
+        *SYMBOL.get_or_init(|| {
+            let name = c"posix_spawn_file_actions_addchdir_np";
+            let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+            if symbol.is_null() {
+                None
+            } else {
+                // SAFETY: the named symbol has the AddChdir signature.
+                Some(unsafe { std::mem::transmute::<*mut libc::c_void, AddChdir>(symbol) })
+            }
+        })
     }
 
-    pub(super) fn spawn_impl(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
+    pub(super) fn spawn_impl(
+        spec: &Spec,
+        stdin: SpawnStdin,
+        add_chdir: AddChdir,
+    ) -> io::Result<PipedChild> {
         let argv = std::iter::once(spec.program.as_os_str())
             .chain(spec.args.iter().map(AsRef::as_ref))
             .map(c_string)
@@ -151,7 +167,7 @@ mod apple {
         let (stderr, child_stderr) = io::pipe()?;
         let child_stderr = above_stdio(child_stderr.into())?;
 
-        check(unsafe { posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr()) })?;
+        check(unsafe { add_chdir(&mut actions.0, cwd.as_ptr()) })?;
         match &child_stdin {
             Some(fd) => actions.dup(fd, libc::STDIN_FILENO)?,
             None => check(unsafe {
