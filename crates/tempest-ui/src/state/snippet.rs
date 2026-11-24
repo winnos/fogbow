@@ -81,14 +81,39 @@ impl SnippetSession {
     /// Applied edits are sequential coordinates, including within one transaction.
     pub fn edited(&mut self, records: &[tempest_text::AppliedTransaction]) -> bool {
         for record in records {
+            let mut active_order: Vec<_> = self.stops[self.current].iter().enumerate().collect();
+            active_order.sort_by_key(|(_, range)| (range.start, range.end));
+            // A caret at a shared edge belongs to the mirror paired with it in
+            // document order. Subsequent edits still refer back to that caret.
+            let caret_owners: Vec<_> = active_order
+                .into_iter()
+                .zip(record.selections_before.in_document_order())
+                .filter_map(|((index, _), (_, selection))| {
+                    selection.is_empty().then_some((selection.head, index))
+                })
+                .collect();
+            let mut shift = 0isize;
             for edit in &record.edits {
                 let old = &edit.old_range;
-                if !self.stops[self.current]
-                    .iter()
-                    .any(|range| range.start <= old.start && old.end <= range.end)
-                {
+                let contains =
+                    |range: &Range<usize>| range.start <= old.start && old.end <= range.end;
+                let active = &self.stops[self.current];
+                let caret_owner = old
+                    .is_empty()
+                    .then(|| {
+                        let byte = old.start.checked_add_signed(-shift).unwrap();
+                        caret_owners
+                            .binary_search_by_key(&byte, |&(caret, _)| caret)
+                            .ok()
+                            .map(|index| caret_owners[index].1)
+                    })
+                    .flatten()
+                    .filter(|&index| contains(&active[index]));
+                let Some(owner) = caret_owner.or_else(|| active.iter().position(contains)) else {
                     return false;
-                }
+                };
+                let delta = edit.new_range.len() as isize - old.len() as isize;
+                shift += delta;
                 let current = self.current;
                 let last = self.stops.len() - 1;
                 let mut removed_before = 0;
@@ -111,7 +136,6 @@ impl SnippetSession {
                         removed_before += usize::from(index - 1 < current);
                         return false;
                     }
-                    let delta = edit.new_range.len() as isize - old.len() as isize;
                     let map = |byte: usize, right: bool| {
                         if byte < old.start || (byte == old.start && !right) {
                             byte
@@ -121,10 +145,11 @@ impl SnippetSession {
                             edit.new_range.start + if right { edit.new_range.len() } else { 0 }
                         }
                     };
-                    for range in ranges {
+                    for (range_index, range) in ranges.iter_mut().enumerate() {
+                        let owns_edit = active && range_index == owner;
                         let empty = Range::is_empty(range);
-                        range.start = map(range.start, !active);
-                        range.end = map(range.end, active || empty);
+                        range.start = map(range.start, !owns_edit);
+                        range.end = map(range.end, owns_edit || empty);
                     }
                     true
                 });

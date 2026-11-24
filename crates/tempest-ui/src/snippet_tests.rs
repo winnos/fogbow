@@ -219,6 +219,35 @@ fn mirrors_receive_the_same_edit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn adjacent_mirrors_keep_separate_ranges_after_typing(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"");
+    accept(&owner, &mut v, "${1:x}$1 ${2:z}$0");
+    v.simulate_input("yy");
+    assert_eq!(state(&owner, &v).0, "yyyy z");
+    assert_eq!(
+        ranges(&owner, &v),
+        vec![vec![0..2, 2..4], vec![5..6], vec![6..6]]
+    );
+    v.simulate_input("s");
+    assert_eq!(state(&owner, &v).0, "yysyys z");
+    assert_eq!(ranges(&owner, &v)[0], vec![0..3, 3..6]);
+    v.simulate_keystrokes("left left left");
+    v.simulate_input("q");
+    assert_eq!(state(&owner, &v).0, "qyysqyys z");
+    assert_eq!(ranges(&owner, &v)[0], vec![0..4, 4..8]);
+}
+
+#[gpui::test]
+fn adjacent_mirrors_still_replace_each_mirror_after_revisiting(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"");
+    accept(&owner, &mut v, "${1:x}$1 ${2:z}$0");
+    v.simulate_input("yy");
+    v.simulate_keystrokes("tab shift-tab");
+    v.simulate_input("a");
+    assert_eq!(state(&owner, &v).0, "aa z");
+}
+
+#[gpui::test]
 fn replacing_an_outer_placeholder_removes_the_inner_stop(cx: &mut TestAppContext) {
     let (_temp, owner, mut v) = setup(cx, b"");
     accept(&owner, &mut v, "${1:outer ${2:inner}} ${3:next}$0");
