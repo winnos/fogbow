@@ -762,3 +762,54 @@ fn late_remote_report_write_after_cancel_leaves_no_staging_directory() {
     assert_cancel_argv(&fixture, Kind::Container, &launch);
     fixture.assert_no_children();
 }
+
+#[test]
+fn a_failed_remote_kill_is_reported_and_still_removes_the_staging_directory() {
+    let fixture = Fixture::new(RunnerKind::Jest);
+    // Every `docker rm -f` answers "No such container", so the remote kill fails.
+    fixture.fake.rm_misses(1000);
+    let (run, launch, pid) = held_runner(&fixture, Kind::Image, Scope::All, "exit 143");
+    assert!(run.killer().kill());
+    let events = collect(&run);
+    assert_signal(&events);
+    assert_eq!(stderr(&events), "remote process may still be running\n");
+    assert!(fixture.staging().is_empty(), "{:?}", fixture.staging());
+    fixture
+        .fake
+        .cli
+        .children
+        .assert_pid_gone_within(launch.pid, WAIT);
+    assert!(!gone(pid) && !gone(-pid));
+    let kills = fixture.fake.kill_calls();
+    assert!(kills.len() > 1, "{kills:?}");
+    for kill in &kills {
+        assert_eq!(
+            kill.argv,
+            ["-H", &launch.argv[1], "rm", "-f", &launch.token]
+        );
+    }
+    fixture.fake.kill_remote_for_cleanup();
+    fixture.assert_no_children();
+}
+
+#[test]
+fn a_spawn_failure_after_staging_removes_the_staging_directory() {
+    let fixture = Fixture::new(RunnerKind::Jest);
+    let remote = fixture.connect(Kind::Container);
+    fs::remove_file(Path::new(fixture.fake.env().path_env).join("docker")).unwrap();
+    let pids = fixture.fake.cli.children.pids();
+    let result = run_on(
+        &fixture.request(Scope::All),
+        &remote,
+        fixture.fake.env().trust,
+    );
+    assert!(
+        matches!(result, Err(RemoteTestError::Interpreter(_))),
+        "{:?}",
+        result.err()
+    );
+    assert_eq!(fixture.fake.cli.children.pids(), pids);
+    assert!(fixture.fake.launch_calls().is_empty());
+    assert!(fixture.staging().is_empty(), "{:?}", fixture.staging());
+    fixture.assert_no_children();
+}
