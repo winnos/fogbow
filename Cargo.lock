@@ -6831,6 +6831,7 @@ dependencies = [
 name = "tempest-cssmodules"
 version = "0.1.0"
 dependencies = [
+ "tempest-project",
  "tempest-syntax",
  "tempfile",
  "tree-sitter",
