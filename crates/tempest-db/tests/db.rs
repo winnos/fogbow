@@ -13,6 +13,9 @@ mod gate;
 #[path = "db/paging.rs"]
 mod paging;
 
+#[path = "db/preview.rs"]
+mod preview;
+
 #[path = "db/redaction.rs"]
 mod redaction;
 

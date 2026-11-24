@@ -84,12 +84,12 @@ pub fn seed_sqlite(path: &Path) {
         .unwrap();
 }
 
-pub fn with_sqlite(test: impl FnOnce(&Project, &Service) + UnwindSafe) {
+pub fn with_sqlite<T>(test: impl FnOnce(&Project, &Service) -> T + UnwindSafe) -> T {
     with_thread_check(|| {
         let project = Project::sqlite();
         let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
-        test(&project, &service);
-    });
+        test(&project, &service)
+    })
 }
 
 pub fn expect_rows(status: StatementStatus) -> ResultSet {
@@ -101,12 +101,13 @@ pub fn expect_rows(status: StatementStatus) -> ResultSet {
 
 static THREAD_TESTS: Mutex<()> = Mutex::new(());
 
-pub fn with_thread_check(test: impl FnOnce() + UnwindSafe) {
+pub fn with_thread_check<T>(test: impl FnOnce() -> T + UnwindSafe) -> T {
     let _exclusive = THREAD_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
     let result = panic::catch_unwind(test);
     assert_no_live_threads();
-    if let Err(failure) = result {
-        panic::resume_unwind(failure);
+    match result {
+        Ok(result) => result,
+        Err(failure) => panic::resume_unwind(failure),
     }
 }
 

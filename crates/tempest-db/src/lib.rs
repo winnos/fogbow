@@ -16,6 +16,7 @@ mod service;
 mod session;
 mod sources;
 mod split;
+mod sqlgen;
 
 pub use cancel::Canceller;
 pub use console::{
@@ -23,7 +24,7 @@ pub use console::{
 };
 pub use error::Error;
 pub use gate::{Admission, Gate};
-pub use grid::{EditableGrid, GridColumn, ReadOnlyReason};
+pub use grid::{EditableGrid, Grid, GridColumn, GridError, PendingEdit, ReadOnlyReason};
 pub use model::{QueryError, Value};
 pub use private::{Credentials, PrivateStore};
 pub use schema::{
@@ -34,3 +35,4 @@ pub use service::{SafeMode, Service, live_threads};
 pub use session::Session;
 pub use sources::{DataSource, EngineKind, Sources, Tls};
 pub use split::{Dialect, Statement, split};
+pub use sqlgen::{Preview, PreviewStatement};
