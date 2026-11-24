@@ -4,6 +4,18 @@ use std::{os::unix::fs::symlink, path::Path, time::Duration};
 
 use tempest_process::{Event, ExitStatus, Spec, spawn};
 
+#[test]
+fn launches_an_executable_script_without_a_shebang() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let program = "tempest-spawn-resolution-script";
+    let script = dir.path().join(program);
+    fs::write(&script, b"printf resolved\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_launches(dir.path(), program, dir.path());
+}
+
 fn assert_launches(cwd: &Path, program: &str, path: &Path) {
     let spec = Spec {
         program: program.into(),

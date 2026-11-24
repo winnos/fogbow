@@ -177,7 +177,7 @@ mod apple {
         let mut pid = 0;
         // All action fds and the NUL-terminated pointer arrays live through this call.
         check(unsafe {
-            libc::posix_spawn(
+            libc::posix_spawnp(
                 &mut pid,
                 program.as_ptr(),
                 &actions.0,
