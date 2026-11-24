@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import copy
 
 spec = importlib.util.spec_from_file_location('perf', Path(__file__).with_name('perf.py'))
 perf = importlib.util.module_from_spec(spec)
@@ -9,6 +10,139 @@ spec.loader.exec_module(perf)
 
 
 class ComparatorTests(unittest.TestCase):
+    def completion_record(self):
+        record = {'completion_phases': [], 'keystroke_samples': [9999] * 100}
+        for phase in range(2):
+            revisions = list(range(phase * 100 + 1, phase * 100 + 101))
+            record['completion_phases'].append({
+                'item_count': 1234, 'popup_visible_frames': 100, 'complete': True,
+                'expected_revisions': revisions,
+                'samples': [{'revision': revision, 'ms': phase + 2} for revision in revisions]})
+        for name in ['completion_response_ms', 'completion_show_ms', 'completion_accept_ms',
+                     'completion_resolve_ms', 'completion_doc_show_ms']:
+            record[name] = [4]
+        return record
+
+    def test_completion_keystroke_p95_uses_its_phase_samples(self):
+        record = self.completion_record()
+        for sample, ms in zip(record['completion_phases'][0]['samples'], range(100, 0, -1)):
+            sample['ms'] = ms
+        values = perf.readings(None, None, None, completion=record)
+        self.assertEqual(values['completion_keystroke_p95'], 95)
+        self.assertEqual(values['completion_filter_p95'], 3)
+
+    def test_completion_filter_p95_uses_its_revision_samples(self):
+        record = self.completion_record()
+        for sample, ms in zip(record['completion_phases'][1]['samples'], range(100, 0, -1)):
+            sample['ms'] = ms
+        values = perf.readings(None, None, None, completion=record)
+        self.assertEqual(values['completion_filter_p95'], 95)
+        self.assertEqual(values['completion_keystroke_p95'], 2)
+
+    def test_completion_phase_with_too_few_items_is_rejected(self):
+        for index in range(2):
+            record = self.completion_record()
+            record['completion_phases'][index]['item_count'] = 999
+            with self.assertRaisesRegex(RuntimeError, '1000 underlying items'):
+                perf.readings(None, None, None, completion=record)
+
+    def test_completion_phase_without_a_visible_popup_is_rejected(self):
+        record = self.completion_record()
+        record['completion_phases'][0]['popup_visible_frames'] = 90
+        perf.readings(None, None, None, completion=record)
+        for index, visible in [(0, 89), (1, 99)]:
+            record = self.completion_record()
+            record['completion_phases'][index]['popup_visible_frames'] = visible
+            with self.assertRaisesRegex(RuntimeError, 'visible popup'):
+                perf.readings(None, None, None, completion=record)
+
+    def test_duplicate_or_wrong_revision_filter_samples_are_rejected(self):
+        for wrong in [101, 999]:
+            record = self.completion_record()
+            record['completion_phases'][1]['samples'][1]['revision'] = wrong
+            with self.assertRaisesRegex(RuntimeError, 'revision'):
+                perf.readings(None, None, None, completion=record)
+        record = self.completion_record()
+        record['completion_phases'][1]['samples'][1]['revision'] = 101
+        record['completion_phases'][1]['expected_revisions'][1] = 101
+        with self.assertRaisesRegex(RuntimeError, 'revision'):
+            perf.readings(None, None, None, completion=record)
+
+    def test_zero_completion_samples_are_rejected(self):
+        for index in range(2):
+            for count in [0, 99]:
+                record = self.completion_record()
+                record['completion_phases'][index]['samples'] = record['completion_phases'][index]['samples'][:count]
+                with self.assertRaisesRegex(RuntimeError, 'at least 100'):
+                    perf.readings(None, None, None, completion=record)
+
+    def test_missing_completion_rows_read_not_measured_not_met(self):
+        limits = {'completion_keystroke_p95': (10, 'ms'), 'completion_filter_p95': (50, 'ms')}
+        rows, missed = perf.compare(limits, perf.readings(None, None, None))
+        self.assertFalse(missed, rows)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row.endswith('n/a | NOT MEASURED') for row in rows), rows)
+
+    def test_a_completion_row_at_its_target_is_met_and_above_is_missed(self):
+        targets = {name: (float(value), unit) for name, value, unit in
+                   (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        for index, (row, limit) in enumerate([('completion_keystroke_p95', 10), ('completion_filter_p95', 50)]):
+            self.assertEqual(targets[row], (limit, 'ms'))
+            for ms, miss in [(limit, False), (limit + .001, True)]:
+                record = self.completion_record()
+                for sample in record['completion_phases'][index]['samples']:
+                    sample['ms'] = ms
+                rows, missed = perf.compare({row: targets[row]}, perf.readings(None, None, None, completion=record))
+                self.assertEqual(missed, miss, rows)
+
+    def test_a_malformed_completion_record_is_rejected(self):
+        record = self.completion_record()
+        malformed = [[], {}, {'completion_phases': {}}, {'completion_phases': [None, None]}]
+        for field, value in [('item_count', '1234'), ('item_count', True), ('popup_visible_frames', 101),
+                             ('popup_visible_frames', -1), ('popup_visible_frames', True),
+                             ('samples', {}), ('expected_revisions', None), ('expected_revisions', [1] * 99)]:
+            candidate = copy.deepcopy(record)
+            candidate['completion_phases'][0][field] = value
+            malformed.append(candidate)
+        for value in [None, 'fast', True, float('nan'), float('inf'), -1, 10 ** 400]:
+            candidate = copy.deepcopy(record)
+            candidate['completion_phases'][0]['samples'][0]['ms'] = value
+            malformed.append(candidate)
+        for value in [None, True, '101']:
+            candidate = copy.deepcopy(record)
+            candidate['completion_phases'][1]['samples'][0]['revision'] = value
+            malformed.append(candidate)
+        for candidate in malformed:
+            with self.subTest(record=candidate), self.assertRaisesRegex(RuntimeError, 'malformed completion'):
+                perf.readings(None, None, None, completion=candidate)
+
+    def test_informational_completion_values_do_not_gate(self):
+        record = self.completion_record()
+        for name in ['completion_response_ms', 'completion_show_ms', 'completion_accept_ms',
+                     'completion_resolve_ms', 'completion_doc_show_ms']:
+            record[name] = [9999]
+        rows, missed = perf.compare({'completion_keystroke_p95': (10, 'ms'), 'completion_filter_p95': (50, 'ms')},
+                                   perf.readings(None, None, None, completion=record))
+        self.assertFalse(missed, rows)
+        self.assertEqual(sum('above report threshold' in row for row in rows), 5)
+        self.assertEqual(sum('500 ms' in row for row in rows), 2)
+        self.assertEqual(sum('16 ms' in row for row in rows), 3)
+
+    def test_incomplete_completion_phase_is_rejected(self):
+        for index in range(2):
+            record = self.completion_record()
+            record['completion_phases'][index]['complete'] = False
+            with self.assertRaisesRegex(RuntimeError, 'incomplete'):
+                perf.readings(None, None, None, completion=record)
+
+    def test_completion_filter_sample_over_one_second_is_rejected(self):
+        record = self.completion_record()
+        record['completion_phases'][1]['samples'][0]['ms'] = 1000
+        perf.readings(None, None, None, completion=record)
+        record['completion_phases'][1]['samples'][0]['ms'] = 1000.001
+        with self.assertRaisesRegex(RuntimeError, 'deadline'):
+            perf.readings(None, None, None, completion=record)
+
     def test_main_display_uses_the_measuring_display_and_its_real_cadence(self):
         snapshot = """        GIGABYTE G24F:
           UI Looks like: 1920 x 1080 @ 60.00Hz

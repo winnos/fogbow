@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -255,6 +255,69 @@ is the union of higher normal-window bounding rectangles, an approximation of
 occlusion rather than a pixel visibility guarantee. Load, kernel `ucomm` process
 names, thermal state, and every warm/read attempt are retained. Other workloads
 are not stopped automatically and a missed limit remains a miss.
+
+`perf-completion` opens `src/compiler/checker.ts` in the clean large TypeScript
+fixture at `c63de15a992d37f0d6cec03ac7631872838602cb`. After the server's project
+progress has settled, it places the caret at the start of empty line 1481,
+inside `createTypeChecker` after `deferredDiagnosticsCallbacks`, types `a`
+through the platform path and invokes Trigger Completion. The underlying list
+must contain at least 1,000 items; the retained item count is not the filtered
+row count. All measured strokes alternate `d` and Backspace, keeping the query
+nonempty (`ad`, `a`) and the caret inside the word.
+
+The `completion_phases` JSON array keeps two independent phases:
+
+| Phase | Endpoint and integrity requirements | Gated row |
+|---|---|---|
+| 1 | At least 100 strokes, one per frame; key to submission of the frame painting that exact document version; popup visible on at least 90% of sampled frames | `completion_keystroke_p95` ≤ 10 ms |
+| 2 | At least 100 strokes; wait for each result before the next stroke; key to submission of the frame painting that exact query revision's ranked view, with a 1 s deadline per stroke | `completion_filter_p95` ≤ 50 ms |
+
+Superseded filter jobs are allowed in phase 1 and are not misses. Phase 2
+requires both the editor's matching document paint and the successful rank
+adoption's matching revision, then their submitted frame. Each phase retains
+its expected revisions, revision-tagged samples, minimum underlying item count,
+popup-visible frame count and completion flag. The comparator rejects missing,
+duplicate or wrong revisions, fewer than 100 samples, too few underlying items,
+an incomplete phase, invalid numbers and late filter samples. Samples never
+join the ordinary document or other phase's bucket. No scene arrangement
+replaces the real completion request or background filter path. Missing
+completion rows read `NOT MEASURED`, with no inferred pass.
+
+Completion informational values retain their own readings and never gate on
+their duration. The comparator prints the maximum observed value for each:
+
+| Reading | Interval | Report above |
+|---|---|---|
+| `completion_response_ms` | Completion request to reply receipt | 500 ms |
+| `completion_show_ms` | Reply receipt to the first submitted list frame | 16 ms |
+| `completion_accept_ms` | Resolved-row acceptance to the submitted accepted document frame | 16 ms |
+| `completion_resolve_ms` | Resolve request to reply receipt | 500 ms |
+| `completion_doc_show_ms` | Resolve reply receipt to the first submitted documentation panel frame | 16 ms |
+
+The completion scenario is in the default full warm/read set. It permits 180 s
+overall for project readiness and the sequential result phase; this does not
+change the per-stroke deadline. Before each native measurement, check `uptime`
+load1 is below 30, resampling every two minutes while it is higher, and retain
+the load in the evidence. A reading taken under high load establishes no pass.
+Keep the release binary fixed throughout a measurement set; native scripts
+build no application binary. Retain raw logs and untouched native captures;
+record the display's scale (including 2× captures) without resizing them.
+
+The early informational command is
+`scripts/perf.sh pr6-b44-info perf-completion`. If its
+`completion_keystroke_p95` exceeds **8 ms**, report `STOP` before continuing to
+the screenshot scenes. This conservative checkpoint does not change the 10 ms
+target. A `NOT RUN` command leaves that comparison unevaluated. Formal
+acceptance requires both new rows in 3/3 full batches, every previously met
+3/3 row compared for regression, and at most one full three-batch re-run.
+Running the completion scenario alone supplies no full-set regression verdict.
+
+`NOT RUN` for completion is permitted only for the standing native deferral
+under `decisions-autonomy.md`, a missing large fixture, no usable display or
+foreground, or a documented server-readiness failure within the scenario limit.
+A driver crash, a product-defect phase rejection or a comparator bug is a
+failure and must not be relabelled `NOT RUN`. Server response duration never
+gates performance acceptance.
 
 ## Controlled measurement window
 

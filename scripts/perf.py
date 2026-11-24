@@ -9,6 +9,7 @@ import tempfile
 import time
 import threading
 import re
+import math
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = 'c63de15a992d37f0d6cec03ac7631872838602cb'
@@ -71,7 +72,7 @@ def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
         observer = threading.Thread(target=monitor)
         observer.start()
         try:
-            stdout, stderr = process.communicate(timeout=45)
+            stdout, stderr = process.communicate(timeout=180 if scenario == 'perf-completion' else 45)
             result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
         finally:
             if process.poll() is None:
@@ -101,8 +102,74 @@ def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
         return value
 
 
-def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, carets=None, find=None, lsp=None):
+def completion_readings(record):
+    def malformed(message):
+        raise RuntimeError('malformed completion record: ' + message)
+
+    def numbers(samples):
+        if not isinstance(samples, list) or any(
+                type(value) not in (int, float) or value > sys.float_info.max or not math.isfinite(value) or value < 0
+                for value in samples):
+            malformed('samples must be finite nonnegative numbers')
+        return sorted(samples)
+
+    if not isinstance(record, dict):
+        malformed('expected an object')
+    phases = record.get('completion_phases')
+    if not isinstance(phases, list) or len(phases) != 2:
+        malformed('requires two separate phases')
     values = {}
+    for index, name in enumerate(['completion_keystroke_p95', 'completion_filter_p95']):
+        phase = phases[index]
+        if not isinstance(phase, dict):
+            malformed('phase must be an object')
+        count = phase.get('item_count')
+        if type(count) is not int:
+            malformed('item count must be an integer')
+        if count < 1000:
+            raise RuntimeError('completion phase requires at least 1000 underlying items')
+        samples = phase.get('samples')
+        if not isinstance(samples, list):
+            malformed('phase samples must be an array')
+        if len(samples) < 100:
+            raise RuntimeError('completion phase requires at least 100 samples')
+        expected = phase.get('expected_revisions')
+        if (not isinstance(expected, list) or len(expected) != len(samples)
+                or any(type(revision) is not int or revision < 1 for revision in expected)):
+            malformed('missing or invalid expected revisions')
+        revisions, durations = [], []
+        for sample in samples:
+            if not isinstance(sample, dict) or type(sample.get('revision')) is not int:
+                malformed('each sample requires a query revision')
+            revisions.append(sample['revision'])
+            durations.append(sample.get('ms'))
+        durations = numbers(durations)
+        if (any(left >= right for left, right in zip(expected, expected[1:]))
+                or revisions != expected):
+            raise RuntimeError('completion samples have duplicate or wrong query revisions')
+        visible = phase.get('popup_visible_frames')
+        if type(visible) is not int or visible < 0 or visible > len(samples):
+            malformed('invalid popup-visible frame count')
+        if visible < .9 * len(samples) or (index == 1 and visible != len(samples)):
+            raise RuntimeError('completion phase requires a visible popup on sampled frames (at least 90 percent for keystrokes)')
+        if phase.get('complete') is not True:
+            raise RuntimeError('completion phase is incomplete')
+        if index == 1 and durations[-1] > 1000:
+            raise RuntimeError('completion filter sample exceeded its 1 second deadline')
+        values[name] = durations[(len(durations) * 95 + 99) // 100 - 1]
+    for name in ['completion_response_ms', 'completion_show_ms', 'completion_accept_ms',
+                 'completion_resolve_ms', 'completion_doc_show_ms']:
+        samples = numbers(record.get(name))
+        if not samples:
+            malformed('missing informational reading: ' + name)
+        values[name] = max(samples)
+    return values
+
+
+def readings(large, sample, tree, files=(), memory=(), busy=None, palette=None, carets=None, find=None, lsp=None, completion=None):
+    values = {}
+    if completion is not None:
+        values.update(completion_readings(completion))
     if lsp is not None:
         phases = lsp.get('language_phases', [])
         for index, name in enumerate(['signature_keystroke_p95', 'usage_keystroke_p95', 'usage_kept_keystroke_p95']):
@@ -273,7 +340,7 @@ def compare(limits, values):
     for name, (limit, unit) in limits.items():
         value = values.get(name)
         if value is None:
-            status = 'NOT MEASURED' if name in {'signature_keystroke_p95', 'usage_keystroke_p95', 'symbol_keystroke_p95', 'structure_results_p95'} else 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
+            status = 'NOT MEASURED' if name in {'signature_keystroke_p95', 'usage_keystroke_p95', 'symbol_keystroke_p95', 'structure_results_p95', 'completion_keystroke_p95', 'completion_filter_p95'} else 'pending user run' if name == 'keystroke_submitted_p95' else 'not built yet'
             rows.append(f'{name} | {limit:g} {unit} | n/a | {status}')
             continue
         met = value == limit if name == 'folder_listings_before_interactive' else value < limit if name == 'input_frame_max' else value <= limit
@@ -282,7 +349,10 @@ def compare(limits, values):
     for name, threshold in [('usage_kept_keystroke_p95', None), ('signature_show_ms', 16),
                             ('usage_apply_ms', 16), ('usage_response_ms', 500),
                             ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),
-                            ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000)]:
+                            ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000),
+                            ('completion_response_ms', 500), ('completion_show_ms', 16),
+                            ('completion_accept_ms', 16), ('completion_resolve_ms', 500),
+                            ('completion_doc_show_ms', 16)]:
         if name in values:
             note = 'informational'
             if threshold is not None:
@@ -316,9 +386,9 @@ def compare(limits, values):
 
 def main():
     if len(sys.argv) < 2:
-        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp]')
-    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp']
-    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp'}:
+        raise SystemExit('Usage: scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion]')
+    label, scenarios = sys.argv[1], sys.argv[2:] or ['perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp', 'perf-completion']
+    if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp', 'perf-completion'}:
         raise SystemExit('invalid label or scenario')
     destination = ROOT / 'target/perf' / label
     destination.mkdir(parents=True, exist_ok=True)
@@ -334,7 +404,7 @@ def main():
         raise SystemExit('large fixture is modified')
     limits = {name: (float(value), unit) for name, value, unit in
               (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
-    large = sample = tree = busy = palette = carets = find = lsp = None
+    large = sample = tree = busy = palette = carets = find = lsp = completion = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -363,10 +433,11 @@ def main():
                 elif scenario == 'perf-carets': carets = result
                 elif scenario == 'perf-find': find = result
                 elif scenario == 'perf-lsp': lsp = result
+                elif scenario == 'perf-completion': completion = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise SystemExit('large fixture changed during scenario')
-    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets, find=find, lsp=lsp))
+    rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion))
     table = f'{display_name} main {hz:g} Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
     (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
     print(table, end='')
