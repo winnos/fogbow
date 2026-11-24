@@ -278,3 +278,23 @@ fn dropping_a_run_kills_a_shell_command() {
     fixture.pids.assert_gone(1);
     history_unwritten(&fixture);
 }
+
+#[test]
+fn refuses_a_root_removed_after_suggesting_and_a_file_as_directory() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let file = fixture.project.join("notes.txt");
+    fs::write(&file, "not a directory").unwrap();
+    let config = command(&fixture, &file, "printf unexpected");
+    let suggestion = config_suggestion(&fixture, config);
+    assert!(matches!(
+        fixture.run(&suggestion),
+        Err(ExecuteError::OutsideProject)
+    ));
+
+    let typed = typed(&fixture, "printf unexpected");
+    fs::remove_dir_all(&fixture.project).unwrap();
+    assert!(matches!(fixture.run(&typed), Err(ExecuteError::Untrusted)));
+    assert!(fixture.history.entries().is_empty());
+    fixture.pids.assert_gone(0);
+}
