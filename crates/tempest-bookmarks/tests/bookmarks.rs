@@ -6,6 +6,9 @@ use tempfile::TempDir;
 mod anchor;
 #[path = "bookmarks/branch.rs"]
 mod branch;
+#[cfg(unix)]
+#[path = "bookmarks/git_branch.rs"]
+mod git_branch;
 #[path = "bookmarks/lifecycle.rs"]
 mod lifecycle;
 #[path = "bookmarks/lists.rs"]
