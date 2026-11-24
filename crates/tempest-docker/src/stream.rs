@@ -17,6 +17,7 @@ use crate::{Docker, DockerError};
 
 const EVENT_CAPACITY: usize = 64;
 const MAX_LOG_FRAME_BYTES: usize = 1024 * 1024;
+const MAX_JSON_LINE_BYTES: usize = 1024 * 1024;
 
 /// A bounded synchronous receiver for Docker stream events.
 pub struct Receiver<T> {
@@ -259,9 +260,70 @@ impl Multiplex {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct JsonLines {
+    pending: Vec<u8>,
+}
+
+impl JsonLines {
+    pub(crate) fn feed(
+        &mut self,
+        mut bytes: &[u8],
+        mut parse: impl FnMut(&[u8]) -> Result<(), DockerError>,
+    ) -> Result<(), DockerError> {
+        while let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
+            self.append(&bytes[..end])?;
+            self.finish(&mut parse)?;
+            bytes = &bytes[end + 1..];
+        }
+        self.append(bytes)
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        mut parse: impl FnMut(&[u8]) -> Result<(), DockerError>,
+    ) -> Result<(), DockerError> {
+        if !self.pending.iter().all(u8::is_ascii_whitespace) {
+            parse(&self.pending)?;
+        }
+        self.pending.clear();
+        Ok(())
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Result<(), DockerError> {
+        if bytes.len() > MAX_JSON_LINE_BYTES - self.pending.len() {
+            return Err(DockerError::Decode(
+                "Docker progress line exceeds the 1 MiB limit".into(),
+            ));
+        }
+        self.pending.extend_from_slice(bytes);
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_json_lines_split_across_chunks() {
+        let mut decoder = JsonLines::default();
+        let mut ids = Vec::new();
+        let mut parse = |line: &[u8]| {
+            let value: serde_json::Value = serde_json::from_slice(line).unwrap();
+            ids.push(value["id"].as_str().unwrap().to_owned());
+            Ok(())
+        };
+        for chunk in [
+            b"{\"id".as_slice(),
+            b"\":\"one\"}\r\n\n{",
+            b"\"id\":\"two\"}",
+        ] {
+            decoder.feed(chunk, &mut parse).unwrap();
+        }
+        decoder.finish(parse).unwrap();
+        assert_eq!(ids, ["one", "two"]);
+    }
 
     #[test]
     fn decodes_frames_fed_one_byte_at_a_time() {

@@ -18,6 +18,9 @@ mod list;
 #[path = "docker/logs.rs"]
 mod logs;
 
+#[path = "docker/pull.rs"]
+mod pull;
+
 #[path = "docker/ssh.rs"]
 mod ssh;
 

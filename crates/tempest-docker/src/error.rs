@@ -14,6 +14,7 @@ pub enum DockerError {
     AlreadyInState,
     NotFound(String),
     Conflict(String),
+    ImageProgress(String),
     Decode(String),
     Process(tempest_process::ProcessError),
     Io(io::Error),
@@ -39,6 +40,7 @@ impl fmt::Display for DockerError {
             Self::Conflict(message) => {
                 write!(f, "Docker operation conflicts with daemon state: {message}")
             }
+            Self::ImageProgress(message) => write!(f, "Docker image operation failed: {message}"),
             Self::Decode(message) => write!(f, "Invalid Docker response: {message}"),
             Self::Process(error) => error.fmt(f),
             Self::Io(error) => error.fmt(f),
