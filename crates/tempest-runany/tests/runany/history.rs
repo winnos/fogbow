@@ -91,7 +91,10 @@ fn creates_a_private_directory_and_file() {
 #[test]
 fn orders_most_recent_first_and_counts_repeats() {
     let fixture = Fixture::new();
-    fixture.record("Build");
+    fixture
+        .history
+        .record("Build", EntryKind::Config, UNIX_EPOCH)
+        .unwrap();
     fixture.record("echo ready");
     fixture
         .history
@@ -108,6 +111,7 @@ fn orders_most_recent_first_and_counts_repeats() {
         HistoryEntry {
             line: "Build".into(),
             kind: EntryKind::Config,
+            package_dir: None,
             last_run_ms: 90,
             count: 2
         }
@@ -348,6 +352,7 @@ fn keeps_only_the_newest_fifty_from_an_oversized_file() {
         .map(|index| HistoryEntry {
             line: format!("echo {index}"),
             kind: EntryKind::Command,
+            package_dir: None,
             last_run_ms: 0,
             count: 1,
         })

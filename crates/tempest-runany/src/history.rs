@@ -23,6 +23,9 @@ pub enum EntryKind {
 pub struct HistoryEntry {
     pub line: String,
     pub kind: EntryKind,
+    /// Root-relative directory of a script, absent in older history entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_dir: Option<PathBuf>,
     pub last_run_ms: u64,
     pub count: u32,
 }
@@ -77,6 +80,16 @@ impl History {
     }
 
     pub fn record(&self, line: &str, kind: EntryKind, at: SystemTime) -> io::Result<()> {
+        self.record_with_package(line, kind, None, at)
+    }
+
+    pub(crate) fn record_with_package(
+        &self,
+        line: &str,
+        kind: EntryKind,
+        package_dir: Option<&Path>,
+        at: SystemTime,
+    ) -> io::Result<()> {
         if line.starts_with(' ')
             || line.trim().is_empty()
             || contains_assignment(line)
@@ -92,10 +105,18 @@ impl History {
             .open(self.file.with_extension("lock"))?;
         lock.lock()?;
         let mut entries = self.read_entries()?;
-        let count = entries
+        let same_kind_and_line = |entry: &HistoryEntry| entry.kind == kind && entry.line == line;
+        let previous = entries
             .iter()
-            .position(|entry| entry.line == line)
-            .map_or(1, |index| entries.remove(index).count.saturating_add(1));
+            .position(|entry| {
+                same_kind_and_line(entry) && entry.package_dir.as_deref() == package_dir
+            })
+            .or_else(|| {
+                entries
+                    .iter()
+                    .position(|entry| same_kind_and_line(entry) && entry.package_dir.is_none())
+            });
+        let count = previous.map_or(1, |index| entries.remove(index).count.saturating_add(1));
         let last_run_ms = at
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -105,6 +126,7 @@ impl History {
             HistoryEntry {
                 line: line.into(),
                 kind,
+                package_dir: package_dir.map(Path::to_owned),
                 last_run_ms: u64::try_from(last_run_ms).unwrap_or(u64::MAX),
                 count,
             },

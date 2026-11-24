@@ -30,6 +30,7 @@ fn entry(line: &str, kind: EntryKind, last_run_ms: u64) -> HistoryEntry {
     HistoryEntry {
         line: line.into(),
         kind,
+        package_dir: None,
         last_run_ms,
         count: 1,
     }

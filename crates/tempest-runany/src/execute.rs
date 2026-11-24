@@ -4,7 +4,7 @@ use tempest_process::{ProcessError, Running, Spec, spawn};
 use tempest_project::TrustStore;
 use tempest_run::{RunError, RunRequest, run_script};
 
-use crate::{History, Suggestion, Target};
+use crate::{EntryKind, History, Suggestion, Target};
 
 pub struct ExecuteRequest<'a> {
     pub project_root: &'a Path,
@@ -64,34 +64,48 @@ pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Start
     } else {
         request.project_root
     };
-    let running = match &request.suggestion.target {
+    let (running, package_dir) = match &request.suggestion.target {
         Target::Script {
             package_dir,
             script,
-        } => run_script(
-            &RunRequest {
-                project_root,
-                package_dir,
-                script,
-                path_env: request.path_env,
-            },
-            trust,
-        )
-        .map_err(|error| match error {
-            RunError::Untrusted => ExecuteError::Untrusted,
-            other => ExecuteError::Script(other),
-        })?,
-        Target::Command { line, cwd } => {
-            run_command(project_root, request.path_env, trust, line, cwd)?
+        } => {
+            let canonical_dir = package_dir.canonicalize();
+            let running = run_script(
+                &RunRequest {
+                    project_root,
+                    package_dir: canonical_dir.as_deref().unwrap_or(package_dir),
+                    script,
+                    path_env: request.path_env,
+                },
+                trust,
+            )
+            .map_err(|error| match error {
+                RunError::Untrusted => ExecuteError::Untrusted,
+                other => ExecuteError::Script(other),
+            })?;
+            (running, Some(canonical_dir))
         }
+        Target::Command { line, cwd } => (
+            run_command(project_root, request.path_env, trust, line, cwd)?,
+            None,
+        ),
     };
     let history = request
         .history
         .filter(|_| !request.suggestion.skip_history)
         .map_or(Ok(()), |history| {
-            history.record(
+            let directory = package_dir
+                .filter(|_| request.suggestion.kind == EntryKind::Script)
+                .transpose()?;
+            let package_dir = directory
+                .as_deref()
+                .map(|directory| directory.strip_prefix(&history.root))
+                .transpose()
+                .map_err(io::Error::other)?;
+            history.record_with_package(
                 &request.suggestion.display,
                 request.suggestion.kind,
+                package_dir,
                 SystemTime::now(),
             )
         });

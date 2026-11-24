@@ -173,7 +173,12 @@ fn candidates(query: &Query<'_>, skip_history: bool) -> Vec<Candidate> {
             candidate.promote(entry.last_run_ms);
             candidates.push(candidate);
         } else if let Some(candidate) = candidates.iter_mut().find(|item| {
-            item.suggestion.kind == entry.kind && item.suggestion.display == entry.line
+            item.suggestion.kind == entry.kind
+                && item.suggestion.display == entry.line
+                && entry.package_dir.as_deref().is_none_or(|directory| {
+                    matches!(&item.suggestion.target, Target::Script { package_dir, .. }
+                        if package_dir.strip_prefix(query.catalog.root()) == Ok(directory))
+                })
         }) {
             candidate.promote(entry.last_run_ms);
         }

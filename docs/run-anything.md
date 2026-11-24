@@ -20,7 +20,7 @@ Command execution passes the classified text to `/bin/sh -c` so the POSIX shell 
 
 Pass a `Query` to `suggest` with the input, catalog, caller-supplied configurations, history entries, and result limit. Each `RunConfiguration` provides a display name and a `Target`. `Target::Script` selects a declared script by package directory and name. `Target::Command` supplies a shell line and working directory. The caller owns configuration storage so its configuration model can choose the format.
 
-The candidates are recent commands, configured names, and catalog script display strings. A history entry for a script or configuration resolves by the same display text and promotes the current candidate to `Source::Recent`, keeping its target. Removed or renamed candidates drop out of the suggestions. Recent commands run from the project root.
+The candidates are recent commands, configured names, and catalog script display strings. A script or configuration history entry promotes the current candidate with the same kind and display to `Source::Recent`, keeping its target. When a script entry includes a package directory, that directory must also match. Removed or renamed candidates drop out of the suggestions. Recent commands run from the project root.
 
 For nonblank input, ranking uses this order.
 
@@ -36,7 +36,7 @@ For blank input, recent entries sort by last run, followed by configurations in 
 
 `History::open` locates `<app-support>/run-anything/v1/<canonical-root-SHA256>.json`. The filename hashes the canonical project's platform-encoded path bytes in lowercase hexadecimal. The `run-anything` directory is created with mode `0700` on Unix and new JSON files with mode `0600`. A sibling `.lock` serializes updates before atomic publication. Execution rejects a history handle opened for a different canonical project root before spawning.
 
-The file is a JSON object with `version: 1` and an `entries` list. Each entry stores `line`, `kind` (`script`, `command`, or `config`), `last_run_ms` (Unix epoch milliseconds), and `count`. The line is the suggestion's display text, including the package label for workspace scripts. Recording moves that line to the front, increments its count, and retains at most 50 entries. Missing, corrupt, or unknown-version history reads as empty.
+The file is a JSON object with `version: 1` and an `entries` list. Each entry stores `line`, `kind` (`script`, `command`, or `config`), `last_run_ms` (Unix epoch milliseconds), and `count`. Script runs also store `package_dir` relative to the canonical project root. The line is the suggestion's display text, including the package label for workspace scripts. Recording matches by kind, display text, and the script's package directory. It moves that entry to the front, increments its count, and retains at most 50 entries. Entries written without `package_dir` still load and match by kind and display. A subsequent script run can carry the legacy count forward under its package identity. Missing, corrupt, or unknown-version history reads as empty.
 
 An ASCII space at the start of the raw query skips recording for any suggestion selected from that query. Callers can also pass `None` in `ExecuteRequest::history` to skip recording. The history store filters empty display text, lines starting with an ASCII space, and lines containing any of these forms.
 

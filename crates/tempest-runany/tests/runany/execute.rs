@@ -1,10 +1,11 @@
 use std::{fs, os::unix::fs::symlink, path::Path};
 
+use sha2::Digest;
 use tempest_process::{ExitStatus, ProcessError};
 use tempest_run::{PackageManager, RunError};
 use tempest_runany::{
-    Catalog, EntryKind, ExecuteError, ExecuteRequest, History, Query, RunConfiguration, Source,
-    Suggestion, Target, execute, suggest,
+    Catalog, EntryKind, ExecuteError, ExecuteRequest, History, HistoryEntry, Query,
+    RunConfiguration, Source, Suggestion, Target, execute, suggest,
 };
 
 use crate::support::{Fixture, until_exit};
@@ -202,6 +203,127 @@ fn records_history_after_a_successful_spawn() {
         ExitStatus::Signal(_)
     ));
     fixture.pids.assert_gone(1);
+}
+
+#[test]
+fn history_keeps_same_named_workspace_scripts_separate() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.install_manager("exec /usr/bin/true");
+    let second = fixture.project.join("second");
+    fs::create_dir(&second).unwrap();
+    fs::copy(
+        fixture.member.join("package.json"),
+        second.join("package.json"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.project.join("package.json"),
+        r#"{"workspaces":["member","second"]}"#,
+    )
+    .unwrap();
+    let catalog = Catalog::discover(&fixture.project).unwrap();
+    let suggestions = |history: &[HistoryEntry]| {
+        suggest(&Query {
+            line: SCRIPT,
+            catalog: &catalog,
+            configurations: &[],
+            history,
+            limit: 2,
+        })
+    };
+    let initial = suggestions(&[]);
+    assert_eq!(initial.len(), 2);
+    let run = |suggestion| {
+        let started = fixture.run(suggestion).unwrap();
+        assert_eq!(until_exit(&started.running).2, ExitStatus::Code(0));
+        started.history.unwrap();
+    };
+    run(&initial[1]);
+    let promoted = suggestions(&fixture.history.entries());
+    assert_eq!(promoted[0].source, Source::Recent);
+    assert_eq!(promoted[0].target, initial[1].target);
+    assert_eq!(promoted[1].source, Source::Script);
+    run(&initial[0]);
+    run(&initial[1]);
+    fixture.pids.assert_gone(3);
+
+    let history = fixture.history.entries();
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].count, 2);
+    assert_eq!(history[1].count, 1);
+    assert!(
+        suggestions(&history)
+            .iter()
+            .all(|item| item.source == Source::Recent)
+    );
+}
+
+#[test]
+fn history_keeps_a_command_and_configuration_with_the_same_label() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let typed = typed(&fixture, "printf command");
+    let configured = config_suggestion(
+        &fixture,
+        RunConfiguration {
+            name: typed.display.clone(),
+            ..command(&fixture, &fixture.member, "printf config")
+        },
+    );
+    for (suggestion, expected) in [(&typed, &b"command"[..]), (&configured, &b"config"[..])] {
+        let started = fixture.run(suggestion).unwrap();
+        let (stdout, _, status) = until_exit(&started.running);
+        assert_eq!(status, ExitStatus::Code(0));
+        assert_eq!(stdout, expected);
+        started.history.unwrap();
+    }
+    fixture.pids.assert_gone(2);
+    let entries = fixture.history.entries();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].kind, EntryKind::Config);
+    assert_eq!(entries[1].kind, EntryKind::Command);
+    assert!(entries.iter().all(|entry| entry.count == 1));
+}
+
+#[test]
+fn legacy_script_history_loads_and_gains_a_package_identity_after_a_run() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fixture.install_manager("exec /usr/bin/true");
+    let root_hash = sha2::Sha256::digest(fixture.project.as_os_str().as_encoded_bytes());
+    let file = fixture
+        .app_support
+        .join(format!("run-anything/v1/{root_hash:x}.json"));
+    fs::write(
+        &file,
+        r#"{"version":1,"entries":[{"line":"pnpm run dev (site)","kind":"script","last_run_ms":7,"count":4}]}"#,
+    )
+    .unwrap();
+
+    let history = fixture.history.entries();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].last_run_ms, 7);
+    assert_eq!(history[0].count, 4);
+    let catalog = Catalog::discover(&fixture.project).unwrap();
+    let suggestions = suggest(&Query {
+        line: SCRIPT,
+        catalog: &catalog,
+        configurations: &[],
+        history: &history,
+        limit: 1,
+    });
+    assert_eq!(suggestions[0].source, Source::Recent);
+    let started = fixture.run(&suggestions[0]).unwrap();
+    assert_eq!(until_exit(&started.running).2, ExitStatus::Code(0));
+    fixture.pids.assert_gone(1);
+    started.history.unwrap();
+
+    let upgraded = fixture.history.entries();
+    assert_eq!(upgraded.len(), 1);
+    assert_eq!(upgraded[0].count, 5);
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(json["entries"][0]["package_dir"], "member");
 }
 
 #[test]
