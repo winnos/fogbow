@@ -63,6 +63,10 @@ pub(crate) trait Decoder: Send + 'static {
     fn request_error(&self, response: &Response<Bytes>) -> DockerError {
         api_error(response)
     }
+
+    fn sanitize_error(&self, error: DockerError) -> DockerError {
+        error
+    }
 }
 
 impl Docker {
@@ -119,7 +123,7 @@ impl<D: Decoder> StreamTask<D> {
         let (conn, response) = match connector.open_stream(request, deadline).await {
             Ok(stream) => stream,
             Err(error) => {
-                let _ = self.started.send(Err(error));
+                let _ = self.started.send(Err(self.decoder.sanitize_error(error)));
                 return;
             }
         };
@@ -131,7 +135,7 @@ impl<D: Decoder> StreamTask<D> {
                 Ok(Err(error)) => report(exit, error),
                 Err(_) => report(exit, DockerError::Timeout),
             };
-            let _ = self.started.send(Err(error));
+            let _ = self.started.send(Err(self.decoder.sanitize_error(error)));
             return;
         }
         if self.started.send(Ok(())).is_err() {
@@ -151,7 +155,9 @@ impl<D: Decoder> StreamTask<D> {
         let exit = conn.close().await;
         let terminal = match outcome {
             Ok(Ok(())) => self.decoder.ended(),
-            Ok(Err(error)) => self.decoder.failed(report(exit, error)),
+            Ok(Err(error)) => self
+                .decoder
+                .failed(self.decoder.sanitize_error(report(exit, error))),
             Err(Closed::Client) => self.decoder.failed(closed_client()),
             Err(Closed::Handle) => return,
         };

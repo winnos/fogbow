@@ -18,7 +18,7 @@ use tokio::time::Instant;
 
 use crate::cli::CliEnv;
 use crate::stream::StreamJob;
-use crate::transport::{EngineRequest, Transport};
+use crate::transport::{Connector, EngineRequest, Transport};
 use crate::{DockerError, Endpoint};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
@@ -34,6 +34,7 @@ pub struct DockerEnv<'a> {
 }
 
 pub struct Docker {
+    pub(crate) connector: Connector,
     commands: Option<jobs::UnboundedSender<Command>>,
     worker: Option<JoinHandle<()>>,
     version: Option<String>,
@@ -76,12 +77,15 @@ impl Docker {
             .enable_all()
             .build()
             .map_err(DockerError::Io)?;
+        let connector = Connector { endpoint, cli };
+        let transport = Transport::new(connector.clone());
         let worker = thread::Builder::new()
             .name("tempest-docker".into())
-            .spawn(move || runtime.block_on(run(receiver, Transport::new(endpoint, cli))))
+            .spawn(move || runtime.block_on(run(receiver, transport)))
             .map_err(DockerError::Io)?;
 
         let mut docker = Self {
+            connector,
             commands: Some(commands),
             worker: Some(worker),
             version: None,

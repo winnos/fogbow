@@ -3,8 +3,9 @@ use std::net::Ipv6Addr;
 use bytes::Bytes;
 use hyper::Method;
 use serde::Deserialize;
-use url::form_urlencoded::Serializer;
+use url::form_urlencoded::{Serializer, byte_serialize};
 
+use crate::auth::{Credentialed, DOCKER_HUB, Redaction, registry_auth};
 use crate::stream::{Decoder, JsonLines, Receiver, Stream};
 use crate::{Docker, DockerError};
 
@@ -44,6 +45,42 @@ impl Docker {
             self.make_request(Method::POST, &format!("/images/create?{}", query.finish()))?;
         self.stream(request, ProgressDecoder::default())
             .map(Progress)
+    }
+
+    /// Pushes an image tag using registry credentials from the Docker config directory.
+    pub fn push(&self, image: &str) -> Result<Progress, DockerError> {
+        let reference = ImageReference::parse(image)?;
+        if reference.digest.is_some() {
+            return Err(DockerError::Invalid(
+                "Docker push requires an image tag".into(),
+            ));
+        }
+        let registry = reference
+            .name
+            .split_once('/')
+            .map(|(first, _)| first)
+            .filter(|first| {
+                is_registry(first) && !matches!(*first, "docker.io" | "index.docker.io")
+            })
+            .unwrap_or(DOCKER_HUB);
+        let name: String = byte_serialize(reference.name.as_bytes()).collect();
+        let tag = reference.tag.unwrap_or("latest");
+        let mut request =
+            self.make_request(Method::POST, &format!("/images/{name}/push?tag={tag}"))?;
+        let (header, redaction) =
+            registry_auth(&self.connector.cli, &self.connector.endpoint, registry)?;
+        request.headers_mut().insert("x-registry-auth", header);
+        if redaction.is_some() {
+            request.extensions_mut().insert(Credentialed);
+        }
+        self.stream(
+            request,
+            ProgressDecoder {
+                lines: JsonLines::default(),
+                redaction,
+            },
+        )
+        .map(Progress)
     }
 }
 
@@ -170,17 +207,21 @@ fn valid_digest(digest: &str) -> bool {
 #[derive(Default)]
 struct ProgressDecoder {
     lines: JsonLines,
+    redaction: Option<Redaction>,
 }
 
 impl Decoder for ProgressDecoder {
     type Event = ProgressEvent;
 
     fn feed(&mut self, bytes: Bytes, events: &mut Vec<ProgressEvent>) -> Result<(), DockerError> {
-        self.lines.feed(&bytes, |line| progress_line(line, events))
+        self.lines.feed(&bytes, |line| {
+            progress_line(line, events, self.redaction.as_ref())
+        })
     }
 
     fn finish(&mut self, events: &mut Vec<ProgressEvent>) -> Result<(), DockerError> {
-        self.lines.finish(|line| progress_line(line, events))
+        self.lines
+            .finish(|line| progress_line(line, events, self.redaction.as_ref()))
     }
 
     fn failed(&self, error: DockerError) -> ProgressEvent {
@@ -189,9 +230,20 @@ impl Decoder for ProgressDecoder {
     fn ended(&self) -> ProgressEvent {
         ProgressEvent::Finished
     }
+
+    fn sanitize_error(&self, error: DockerError) -> DockerError {
+        match &self.redaction {
+            Some(redaction) => redaction.error(error),
+            None => error,
+        }
+    }
 }
 
-fn progress_line(line: &[u8], events: &mut Vec<ProgressEvent>) -> Result<(), DockerError> {
+fn progress_line(
+    line: &[u8],
+    events: &mut Vec<ProgressEvent>,
+    redaction: Option<&Redaction>,
+) -> Result<(), DockerError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Row {
@@ -222,8 +274,12 @@ fn progress_line(line: &[u8], events: &mut Vec<ProgressEvent>) -> Result<(), Doc
     }
     if let Some(status) = row.status {
         let Detail { current, total } = row.progress_detail.unwrap_or_default();
+        let (id, status) = match redaction {
+            Some(redaction) => (row.id.map(|id| redaction.text(id)), redaction.text(status)),
+            None => (row.id, status),
+        };
         events.push(ProgressEvent::Status {
-            id: row.id,
+            id,
             status,
             current,
             total,

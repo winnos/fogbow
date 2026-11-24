@@ -1,5 +1,6 @@
 use std::io;
 
+use crate::auth::{Credentialed, insecure_daemon};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Empty, LengthLimitError, Limited};
 use hyper::body::Incoming;
@@ -25,14 +26,14 @@ pub(crate) struct Transport {
 
 #[derive(Clone)]
 pub(crate) struct Connector {
-    endpoint: Endpoint,
-    cli: CliEnv,
+    pub(crate) endpoint: Endpoint,
+    pub(crate) cli: CliEnv,
 }
 
 impl Transport {
-    pub(crate) fn new(endpoint: Endpoint, cli: CliEnv) -> Self {
+    pub(crate) fn new(connector: Connector) -> Self {
         Self {
-            connector: Connector { endpoint, cli },
+            connector,
             pooled: None,
         }
     }
@@ -94,6 +95,10 @@ impl Connector {
         deadline: Instant,
     ) -> Result<(Connection, Response<Incoming>), DockerError> {
         let mut connection = self.dial(deadline).await?;
+        if connection.cleartext_remote && request.extensions().get::<Credentialed>().is_some() {
+            connection.close().await;
+            return Err(insecure_daemon());
+        }
         match connection.send_before(request, deadline).await {
             Ok(response) => Ok((connection, response)),
             Err(SendFailure::Undelivered(_, error) | SendFailure::Sent(error)) => {
@@ -142,7 +147,10 @@ impl Connector {
                 let socket = TcpStream::connect((host.as_str(), *port))
                     .await
                     .map_err(DockerError::Connect)?;
-                Connection::new(socket).await
+                let address = socket.peer_addr().map_err(DockerError::Connect)?;
+                let mut connection = Connection::new(socket).await?;
+                connection.cleartext_remote = !address.ip().is_loopback();
+                Ok(connection)
             }
             _ => Err(DockerError::Connect(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -172,6 +180,7 @@ pub(crate) struct Connection {
     sender: SendRequest<Empty<Bytes>>,
     driver: JoinHandle<()>,
     tunnel: Option<Tunnel>,
+    cleartext_remote: bool,
 }
 
 // Hyper returns the original request only when it can prove dispatch never sent it.
@@ -194,6 +203,7 @@ impl Connection {
             sender,
             driver,
             tunnel: None,
+            cleartext_remote: false,
         })
     }
 

@@ -16,3 +16,6 @@ These offline fixtures use invented resource names and identifiers. The Engine r
 | `container-inspect-tty.json` | Engine API 1.47 | documented, not captured |
 | `pull-progress.jsonl` | Engine API 1.47 | documented, not captured |
 | `pull-error.jsonl` | Engine API 1.47 | documented, not captured |
+| `push-progress.jsonl` | Engine API 1.47 | documented, not captured |
+| `config-auths.json` | Docker CLI credential configuration | documented with invented credentials |
+| `config-helper.json` | Docker CLI credential configuration | documented with invented helper names |

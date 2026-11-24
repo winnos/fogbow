@@ -1,0 +1,5 @@
+{
+  "auths": {"registry.example.invalid:5000": {"auth":"dXNlcjpwYXNz"}},
+  "credHelpers": {"registry.example.invalid:5000":"fake"},
+  "credsStore": "unused"
+}

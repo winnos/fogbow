@@ -21,6 +21,9 @@ mod logs;
 #[path = "docker/pull.rs"]
 mod pull;
 
+#[path = "docker/push.rs"]
+mod push;
+
 #[path = "docker/ssh.rs"]
 mod ssh;
 

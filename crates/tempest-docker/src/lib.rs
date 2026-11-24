@@ -1,6 +1,7 @@
 //! Docker Engine connections and operations for Tempest.
 
 mod api;
+mod auth;
 mod cli;
 mod compose;
 mod connection;
