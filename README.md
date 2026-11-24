@@ -161,11 +161,21 @@ terminal, debugger, plugins or packaging/updater.
 
 ## Workspace and licences
 
-Twenty-six crates separate the application, UI, text, syntax, language-server,
+Thirty-one crates separate the application, UI, text, syntax, language-server,
 project, formatting and backend service layers. UI state remains toolkit-free.
 Only `tempest` and `tempest-ui` depend on GPUI. `tempest-lsp` depends on neither
 UI nor syntax. The commands in [AGENTS.md](AGENTS.md) check build/tests,
 formatting, licences, layering and tokens.
+
+Seven crates form the application and editor foundation.
+
+- `tempest` launches the desktop application and wires its services together.
+- `tempest-ui` renders the editor and manages application UI state.
+- `tempest-text` provides text buffers, editing commands and undo history.
+- `tempest-syntax` parses source files and provides syntax highlighting and structure.
+- `tempest-lsp` discovers language servers and handles protocol communication.
+- `tempest-project` indexes, searches and watches project files. [Project search](docs/project-search.md)
+- `tempest-format` runs project-local formatters and linters. [Formatting and linting](docs/format-and-lint.md)
 
 Five gpui-free crates provide the M4 backend services.
 
@@ -197,6 +207,8 @@ Post-M6 adds Karma and Cypress to `tempest-test`. [Test-runner core](docs/test-r
 
 Post-M6 adds named lists and per-branch sets to `tempest-bookmarks`. [Bookmarks core](docs/bookmarks.md)
 
+- `tempest-audit` runs explicit dependency audits for a project package. [Dependency audit](docs/dependency-audit.md)
+- `tempest-http` runs `.http` and `.rest` request files with environments and history. [HTTP client](docs/http-client.md)
 - `tempest-frameworks` resolves which framework applies to a file. [Framework mapping](docs/framework-mapping.md)
 - `tempest-scaffold` generates new projects from official templates. [Project scaffold](docs/project-scaffold.md)
 - `tempest-cssmodules` extracts CSS Modules exports for completion and definition lookup. [CSS Modules core](docs/css-modules.md)

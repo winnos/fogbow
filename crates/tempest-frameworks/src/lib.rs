@@ -4,8 +4,7 @@ mod config;
 mod detect;
 
 use std::{
-    fmt, fs,
-    io::{self, Read},
+    fmt, io,
     path::{Path, PathBuf},
 };
 
@@ -113,37 +112,10 @@ impl Frameworks {
         if !path.is_absolute() {
             return Err(FrameworksError::OutsideProject);
         }
-        let path = detect::resolve_path(path).map_err(FrameworksError::Io)?;
+        let path = tempest_project::resolve_path(path).map_err(FrameworksError::Io)?;
         let relative = path
             .strip_prefix(&self.root)
             .map_err(|_| FrameworksError::OutsideProject)?;
         Ok(config::resolve(&self.rules, relative).or_else(|| detect::framework(&self.root, &path)))
     }
-}
-
-fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let metadata = path.metadata()?;
-    if !metadata.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Expected a file",
-        ));
-    }
-    let too_large = || {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("File exceeds {limit} bytes"),
-        )
-    };
-    if metadata.len() > limit {
-        return Err(too_large());
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(too_large());
-    }
-    Ok(bytes)
 }

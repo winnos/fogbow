@@ -3,9 +3,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use tempest_project::read_bounded;
+
 use crate::{
     FileReport, NodeKind, RunnerKind, Scope, Status, TestEvent, TestNode, detect::ancestry,
-    list_tests_for, name_filter, run::read_bounded,
+    list_tests_for, name_filter,
 };
 
 pub(crate) const CONFIG_ENV: &str = "TEMPEST_KARMA_CONFIG";
@@ -62,7 +64,7 @@ fn file_selection(file: &Path) -> Option<Vec<Vec<String>>> {
 }
 
 fn read_source(file: &Path) -> Option<String> {
-    String::from_utf8(read_bounded(file, MAX_SOURCE_BYTES)?).ok()
+    String::from_utf8(read_bounded(file, MAX_SOURCE_BYTES).ok()?).ok()
 }
 
 #[derive(Default)]

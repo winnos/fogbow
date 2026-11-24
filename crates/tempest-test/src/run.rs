@@ -6,7 +6,7 @@ use std::{
     fs::{self, DirBuilder, File, Permissions},
     io::{self, Read},
     os::unix::fs::{DirBuilderExt, PermissionsExt},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -19,7 +19,7 @@ use tempest_interpreter::{
     InterpreterError, PathMap, Remote, RemoteCommand, RemoteKiller, RemoteRunning,
 };
 use tempest_process::{Event, ExitStatus, ProcessError, Spec, find_executable_in, spawn};
-use tempest_project::TrustStore;
+use tempest_project::{TrustStore, read_bounded, resolve_path};
 
 use crate::{
     Coverage, DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope, Status,
@@ -535,6 +535,7 @@ fn run_inner(
                         .as_ref()
                         .and_then(|directory| {
                             read_bounded(&directory.join("coverage-final.json"), MAX_COVERAGE_BYTES)
+                                .ok()
                         })
                         .and_then(|bytes| parse_istanbul(&bytes, &spec.cwd, &root).ok());
                     if let Some(incoming) = incoming {
@@ -934,7 +935,7 @@ fn scoped_paths(
         if cypress_glob(path) {
             return Err(TestError::UnselectablePath(path.clone()));
         }
-        let resolved = resolve_path(&package.join(&*path), 40)?;
+        let resolved = resolve_path(&package.join(&*path))?;
         if !resolved.starts_with(root) {
             return Err(TestError::OutsideProject);
         }
@@ -954,47 +955,6 @@ fn scoped_paths(
         }
     }
     Ok(scope)
-}
-
-pub(crate) fn resolve_path(path: &Path, links_left: u8) -> io::Result<PathBuf> {
-    match path.canonicalize() {
-        Ok(path) => return Ok(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    // A scope can name a missing test file. Still resolve symlinks in its path,
-    // including a dangling symlink whose target is outside the project.
-    let mut resolved = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Normal(name) => {
-                resolved.push(name);
-                match resolved.canonicalize() {
-                    Ok(path) => resolved = path,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        match fs::read_link(&resolved) {
-                            Ok(target) if links_left > 0 => {
-                                resolved.pop();
-                                resolved = resolve_path(&resolved.join(target), links_left - 1)?;
-                            }
-                            Ok(_) => {
-                                return Err(io::Error::other("Too many symlinks in test scope"));
-                            }
-                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-    }
-    Ok(resolved)
 }
 
 fn new_marker() -> io::Result<String> {
@@ -1145,7 +1105,7 @@ fn read_report_with_paths(
     kind: RunnerKind,
     mut normalize_path: impl FnMut(&mut PathBuf) -> bool,
 ) -> Option<Vec<FileReport>> {
-    let bytes = read_bounded(output, MAX_REPORT_BYTES)?;
+    let bytes = read_bounded(output, MAX_REPORT_BYTES).ok()?;
     let mut files = if kind == RunnerKind::Cypress {
         let mut files = Vec::new();
         for line in bytes
@@ -1177,20 +1137,6 @@ fn read_report_with_paths(
         !file.tests.is_empty()
     });
     Some(files)
-}
-
-pub(crate) fn read_bounded(output: &Path, limit: u64) -> Option<Vec<u8>> {
-    let metadata = fs::metadata(output).ok()?;
-    if !metadata.is_file() || metadata.len() > limit {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    File::open(output)
-        .ok()?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
 fn canonicalize(file: &mut PathBuf) {

@@ -12,4 +12,4 @@ pub use run::{
     Phase, Scaffold, ScaffoldError, ScaffoldEvent, ScaffoldKiller, ScaffoldRequest, start,
 };
 #[cfg(unix)]
-pub use summary::{DebugLaunch, DevRun, Summary};
+pub use summary::{DebugLaunch, Summary};

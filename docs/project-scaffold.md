@@ -60,8 +60,10 @@ generation and stays in place if a later install fails or is cancelled.
 The summary carries the project directory, template, detected package
 manager, and sorted project-relative paths. The walk skips `.git` and
 `node_modules`, treats symlinks as leaves, and visits at most 10,000 entries.
-The dev run descriptor points to the root package's declared `dev` script,
-or `start` for Angular. The descriptor is absent if the script is missing
+The dev run descriptor is a `tempest_run::RunConfiguration` named after the
+root package's declared `dev` script, or `start` for Angular, with a
+`Target::Script` for that package directory and script.
+The descriptor is absent if the script is missing
 or the template is Playwright. SvelteKit includes a Node debug launch
 descriptor when `node_modules/vite/bin/vite.js` exists, with argument
 `dev` and the project directory as the working directory. Playwright's

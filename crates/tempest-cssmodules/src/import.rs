@@ -1,7 +1,5 @@
-use std::fs;
-use std::io::ErrorKind;
 use std::ops::Range;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use tree_sitter::{Node, Parser};
 
@@ -221,48 +219,6 @@ fn relative_path(project_root: &Path, importer: &Path, specifier: &str) -> Optio
         return None;
     }
     let root = project_root.canonicalize().ok()?;
-    let path = resolve_path(&importer.parent()?.join(specifier), 40)?;
+    let path = tempest_project::resolve_path(&importer.parent()?.join(specifier)).ok()?;
     path.starts_with(root).then_some(path)
-}
-
-fn resolve_path(path: &Path, links_left: u8) -> Option<PathBuf> {
-    match path.canonicalize() {
-        Ok(path) => return Some(path),
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(_) => return None,
-    }
-
-    // Walk the existing prefix, including any dangling links, before admitting
-    // a path for a file that may still be unsaved.
-    let mut resolved = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::Prefix(_) | Component::RootDir => resolved.push(part),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Normal(name) => {
-                resolved.push(name);
-                match resolved.canonicalize() {
-                    Ok(path) => resolved = path,
-                    Err(error) if error.kind() == ErrorKind::NotFound => {
-                        match fs::read_link(&resolved) {
-                            Ok(target) => {
-                                resolved.pop();
-                                resolved = resolve_path(
-                                    &resolved.join(target),
-                                    links_left.checked_sub(1)?,
-                                )?;
-                            }
-                            Err(error) if error.kind() == ErrorKind::NotFound => {}
-                            Err(_) => return None,
-                        }
-                    }
-                    Err(_) => return None,
-                }
-            }
-        }
-    }
-    Some(resolved)
 }

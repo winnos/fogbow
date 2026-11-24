@@ -6,7 +6,7 @@ use std::{
 };
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use sha2::{Digest, Sha256};
+use tempest_project::ProjectKeyError;
 
 use crate::{DataSource, Error, Secret, sources::EndpointFingerprint};
 
@@ -73,11 +73,10 @@ pub struct PrivateStore {
 impl PrivateStore {
     pub fn new(project_root: &Path, app_support: &Path) -> Result<Self, Error> {
         let project_root = project_root.canonicalize()?;
-        let key = path_key(
-            git_common_dir(&project_root)?
-                .as_deref()
-                .unwrap_or(&project_root),
-        );
+        let key = tempest_project::project_key(&project_root).map_err(|error| match error {
+            ProjectKeyError::Io { source, .. } => Error::Io(source),
+            ProjectKeyError::InvalidGitMarker(_) => Error::InvalidGitMarker,
+        })?;
         let path = app_support.join("db").join(key).join(PRIVATE_FILE);
         Ok(Self { project_root, path })
     }
@@ -188,43 +187,4 @@ fn private_json(error: serde_json::Error) -> Error {
         line: error.line(),
         column: error.column(),
     }
-}
-
-fn path_key(canonical: &Path) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(canonical.as_os_str().as_encoded_bytes())
-    )
-}
-
-// Match the project key used by tempest-http for repositories and linked worktrees.
-fn git_common_dir(root: &Path) -> Result<Option<PathBuf>, Error> {
-    for directory in root.ancestors() {
-        let marker = directory.join(".git");
-        match fs::metadata(&marker) {
-            Ok(metadata) if metadata.is_dir() => return Ok(Some(marker.canonicalize()?)),
-            Ok(metadata) if metadata.is_file() => {
-                let text = fs::read_to_string(&marker)?;
-                let git_dir = text
-                    .trim_end()
-                    .strip_prefix("gitdir: ")
-                    .filter(|path| !path.is_empty())
-                    .ok_or(Error::InvalidGitMarker)?;
-                let git_dir = directory.join(git_dir).canonicalize()?;
-                let common = match fs::read_to_string(git_dir.join("commondir")) {
-                    Ok(relative) if !relative.trim_end().is_empty() => {
-                        git_dir.join(relative.trim_end()).canonicalize()?
-                    }
-                    Ok(_) => return Err(Error::InvalidGitMarker),
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => git_dir,
-                    Err(error) => return Err(error.into()),
-                };
-                return Ok(Some(common));
-            }
-            Ok(_) => return Err(Error::InvalidGitMarker),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(None)
 }

@@ -1,7 +1,7 @@
 use std::fs;
 
 use tempest_project::TrustStore;
-use tempest_run::PackageManager;
+use tempest_run::{PackageManager, RunConfiguration, Target};
 use tempest_scaffold::{
     Language::TypeScript, Phase, ScaffoldError, ScaffoldEvent, Template::*, start,
 };
@@ -84,12 +84,15 @@ printf 'vite' > node_modules/vite/bin/vite.js
         assert!(TrustStore::load(fixture.trust.directory()).is_trusted(&fixture.target));
         assert_eq!(summary.package_manager, PackageManager::Npm);
         assert_eq!(
-            summary.dev.as_ref().map(|dev| dev.script.as_str()),
-            dev_script
+            summary.dev,
+            dev_script.map(|script| RunConfiguration {
+                name: script.into(),
+                target: Target::Script {
+                    package_dir: fixture.target.clone(),
+                    script: script.into(),
+                },
+            })
         );
-        if let Some(dev) = summary.dev {
-            assert_eq!(dev.package_dir, fixture.target);
-        }
         assert!(fixture.target.join(VITE_ENTRY).is_file());
         if template == SvelteKit {
             let debug = summary.debug.unwrap();

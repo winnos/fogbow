@@ -46,12 +46,15 @@ impl MatchBudget {
     }
 
     fn reserve(&self, count: usize) -> usize {
-        let before = self
-            .0
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |remaining| {
-                Some(remaining.saturating_sub(count))
-            })
-            .expect("always updates the budget");
+        let mut before = self.0.load(Ordering::Relaxed);
+        while let Err(actual) = self.0.compare_exchange_weak(
+            before,
+            before.saturating_sub(count),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            before = actual;
+        }
         count.min(before)
     }
 }
