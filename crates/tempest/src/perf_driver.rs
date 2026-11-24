@@ -3,6 +3,10 @@ use gpui::{App, Entity, MouseButton, MouseDownEvent, PlatformInput, Window};
 use std::time::{Duration, Instant};
 use tempest_ui::{foundation::Foundation, measurement};
 
+fn trust_folder_for_scene(scene: &str) -> bool {
+    scene == "perf-completion"
+}
+
 pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
@@ -18,7 +22,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                     .update(|window, cx| {
                         view.update(cx, |view, cx| {
                             if view.trust_dialog_visible() {
-                                view.answer_folder_trust(false, cx);
+                                view.answer_folder_trust(trust_folder_for_scene(scene), cx);
                             }
                         });
                         let frame =
@@ -1186,7 +1190,17 @@ fn picker_result_frame(window: &mut Window, key: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{CompletionWait, find_result_stroke, picker_result_stroke};
+    use super::{CompletionWait, find_result_stroke, picker_result_stroke, trust_folder_for_scene};
+
+    #[test]
+    fn only_completion_trusts_its_perf_folder() {
+        let trusted: Vec<_> = tempest_ui::state::scenes::SCENES
+            .iter()
+            .map(|scene| scene.name)
+            .filter(|scene| scene.starts_with("perf-") && trust_folder_for_scene(scene))
+            .collect();
+        assert_eq!(trusted, ["perf-completion"]);
+    }
 
     #[test]
     fn only_server_readiness_labels_a_completion_timeout_not_run() {
