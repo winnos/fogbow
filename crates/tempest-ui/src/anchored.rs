@@ -509,6 +509,17 @@ impl Element for CaretOverlays {
         window: &mut Window,
         cx: &mut App,
     ) {
+        #[cfg(test)]
+        PAINTED_CARET_OVERLAYS.with(|frames| {
+            frames.borrow_mut().push(PaintedCaretOverlays {
+                signature: visible.0,
+                signature_bounds: self.signature.as_ref().map(|panel| panel.bounds.get()),
+                documentation: visible.2.then(|| self.documentation_bounds.get()),
+                completion: visible
+                    .1
+                    .then(|| self.completion.as_ref().unwrap().bounds.get()),
+            })
+        });
         if visible.0 {
             self.signature.as_mut().unwrap().paint_child(window, cx);
         }
@@ -529,3 +540,14 @@ impl Element for CaretOverlays {
         }
     }
 }
+
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub(crate) struct PaintedCaretOverlays {
+    pub signature: bool,
+    pub signature_bounds: Option<Rect>,
+    pub completion: Option<Rect>,
+    pub documentation: Option<Rect>,
+}
+#[cfg(test)]
+thread_local! { pub(crate) static PAINTED_CARET_OVERLAYS: std::cell::RefCell<Vec<PaintedCaretOverlays>> = const { std::cell::RefCell::new(Vec::new()) }; }

@@ -1474,6 +1474,7 @@ fn the_documentation_panel_opening_hides_an_overlapping_signature_in_the_same_fr
         h.v.debug_bounds("signature-help").is_some(),
         "signature must paint before the panel opens"
     );
+    crate::anchored::PAINTED_CARET_OVERLAYS.with(|frames| frames.borrow_mut().clear());
     h.owner.update(&mut h.v, |v, cx| {
         let list = v
             .documents
@@ -1520,6 +1521,28 @@ fn the_documentation_panel_opening_hides_an_overlapping_signature_in_the_same_fr
         h.owner
             .read_with(&h.v, |v, _| v.signature.showing.is_some())
     );
+    crate::anchored::PAINTED_CARET_OVERLAYS.with(|frames| {
+        let frames = frames.borrow();
+        let first = frames
+            .iter()
+            .find(|frame| frame.documentation.is_some())
+            .expect("a documentation frame actually painted");
+        eprintln!("first painted documentation frame: {first:?}");
+        let doc = first.documentation.unwrap();
+        let sig = first.signature_bounds.unwrap();
+        assert!(
+            sig.x < doc.x + doc.width
+                && doc.x < sig.x + sig.width
+                && sig.y < doc.y + doc.height
+                && doc.y < sig.y + sig.height,
+            "the first-frame signature candidate must intersect documentation"
+        );
+        assert!(first.completion.is_some());
+        assert!(
+            !first.signature,
+            "the first documentation paint must already suppress its overlapping signature"
+        );
+    });
     h.shutdown();
 }
 
