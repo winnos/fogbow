@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::{
     EngineKind, Error, Gate,
-    engine::{postgres::Postgres, sqlite::Sqlite},
+    engine::{mysql::Mysql, postgres::Postgres, sqlite::Sqlite},
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -70,6 +70,6 @@ pub fn introspect(gate: &Gate, project_root: &Path, source_id: &str) -> Result<S
     match admission.source().engine {
         EngineKind::Sqlite => Sqlite::introspect(&admission),
         EngineKind::Postgres => Postgres::introspect(admission),
-        EngineKind::Mysql => Err(Error::Unsupported),
+        EngineKind::Mysql => Mysql::introspect(admission),
     }
 }

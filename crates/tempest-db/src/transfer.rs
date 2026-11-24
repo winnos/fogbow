@@ -7,7 +7,7 @@ use std::{
 use crate::{
     CsvError, CsvWriter, EngineKind, Error, Gate, JsonError, JsonWriter, PageError, QueryError,
     ResultSet, Value,
-    engine::{postgres::Postgres, sqlite::Sqlite},
+    engine::{mysql::Mysql, postgres::Postgres, sqlite::Sqlite},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -82,7 +82,7 @@ pub fn export_table(
     match admission.source().engine {
         EngineKind::Sqlite => Sqlite::export_table(&admission, table, format, output),
         EngineKind::Postgres => Postgres::export_table(admission, table, format, output),
-        EngineKind::Mysql => Err(TransferError::Connection(Error::Unsupported)),
+        EngineKind::Mysql => Mysql::export_table(admission, table, format, output),
     }
 }
 
@@ -101,7 +101,7 @@ pub fn import_table(
     match admission.source().engine {
         EngineKind::Sqlite => Sqlite::import_table(&admission, table, format, input),
         EngineKind::Postgres => Postgres::import_table(admission, table, format, input),
-        EngineKind::Mysql => Err(TransferError::Connection(Error::Unsupported)),
+        EngineKind::Mysql => Mysql::import_table(admission, table, format, input),
     }
 }
 

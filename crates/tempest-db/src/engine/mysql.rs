@@ -14,12 +14,15 @@ use tokio::{
 };
 
 use crate::{
-    Admission, Credentials, DataSource, Dialect, Error, Gate, Page, PageError, QueryError,
-    ReadOnlyReason, Tls, Value,
+    Admission, Credentials, DataSource, Dialect, Error, Gate, Page, PageError, QueryError, Tls,
+    Value,
     cancel::{CancelControl, RunSignal, StopReason},
     console::{Command, Execution, RunCommand, TransactionState},
     split::top_level_tokens,
 };
+
+mod data;
+pub(crate) use data::Mysql;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -201,6 +204,27 @@ impl ConsoleState<'_> {
             return self.next_if_open(commands, true).await;
         }
         self.result_id += 1;
+        let metadata = match self
+            .active(&run.signal, data::edit_metadata(conn, &run.sql))
+            .await
+        {
+            Completion::Finished(Ok(metadata)) => metadata,
+            Completion::Finished(Err(error)) => {
+                self.update_connection(false);
+                let _ = run
+                    .reply
+                    .send((Execution::Failed(query_error(error)), self.transaction));
+                return None;
+            }
+            Completion::Stopped(reason, outcome) => {
+                let connected = outcome.is_some_and(|result| result.is_ok_or_server_error());
+                self.update_connection(connected);
+                let _ = run
+                    .reply
+                    .send((Execution::Stopped(reason), self.transaction));
+                return self.next_if_open(commands, connected).await;
+            }
+        };
         let result = match self.active(&run.signal, conn.query_iter(&run.sql)).await {
             Completion::Finished(Ok(result)) => result,
             Completion::Finished(Err(error)) => {
@@ -255,7 +279,7 @@ impl ConsoleState<'_> {
             Execution::Rows {
                 id: self.result_id,
                 columns,
-                editability: Err(ReadOnlyReason::MetadataUnavailable),
+                editability: data::editability(metadata, result.columns_ref()),
             },
             self.transaction,
         ));

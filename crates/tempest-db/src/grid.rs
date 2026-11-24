@@ -2,7 +2,7 @@ use std::{fmt, path::Path};
 
 use crate::{
     Dialect, EngineKind, Error, Gate, Preview, QueryError, Value,
-    engine::{postgres::Postgres, sqlite::Sqlite},
+    engine::{mysql::Mysql, postgres::Postgres, sqlite::Sqlite},
     sqlgen,
 };
 
@@ -220,7 +220,7 @@ impl Grid {
         let dialect = match admission.source().engine {
             EngineKind::Sqlite => Dialect::Sqlite,
             EngineKind::Postgres => Dialect::Postgres,
-            EngineKind::Mysql => return Err(SubmitError::Connection(Error::Unsupported)),
+            EngineKind::Mysql => Dialect::Mysql,
         };
         if self.preview(dialect).as_ref() != Ok(preview) {
             return Err(SubmitError::StalePreview);
@@ -228,7 +228,7 @@ impl Grid {
         match dialect {
             Dialect::Sqlite => Sqlite::submit(&admission, preview)?,
             Dialect::Postgres => Postgres::submit(admission, preview.clone())?,
-            Dialect::Mysql => unreachable!(),
+            Dialect::Mysql => Mysql::submit(admission, self.target.clone(), preview.clone())?,
         }
         self.edits.clear();
         Ok(())

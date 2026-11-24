@@ -1,0 +1,363 @@
+use std::{
+    collections::HashMap,
+    io::{BufReader, Read, Write},
+    sync::mpsc,
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use mysql_async::{
+    Conn, Params, Statement, Transaction, TxOpts, Value as MysqlValue, prelude::Queryable,
+};
+
+use crate::{
+    Admission, CsvReader, Error, JsonRow, TransferError, TransferFormat, Value, read_json,
+    service::RuntimeThread, transfer::RowWriter,
+};
+
+use super::super::decode_row;
+use super::catalog::{current_database, write_target};
+use super::{
+    Mysql, complete, identifier, parameter, qualified, query_error, receive, start_operation,
+};
+
+impl Mysql {
+    pub(crate) fn export_table(
+        admission: Admission,
+        table: &str,
+        format: TransferFormat,
+        output: impl Write,
+    ) -> Result<(), TransferError> {
+        let runtime = RuntimeThread::start().map_err(TransferError::Connection)?;
+        let (send, rows) = mpsc::sync_channel(16);
+        let table = table.to_owned();
+        let outcome = start_operation(
+            &runtime,
+            admission,
+            TransferError::Connection,
+            move |conn| Box::pin(read_export(conn, table, send)),
+        )?;
+        let written = write_export(rows, format, output);
+        let database = receive(outcome, TransferError::Connection);
+        written?;
+        database
+    }
+
+    pub(crate) fn import_table(
+        admission: Admission,
+        table: &str,
+        format: TransferFormat,
+        input: impl Read,
+    ) -> Result<usize, TransferError> {
+        let runtime = RuntimeThread::start().map_err(TransferError::Connection)?;
+        let (send, rows) = mpsc::sync_channel(16);
+        let table = table.to_owned();
+        let outcome = start_operation(
+            &runtime,
+            admission,
+            TransferError::Connection,
+            move |conn| {
+                Box::pin(async move {
+                    let mut transaction = conn
+                        .start_transaction(TxOpts::default())
+                        .await
+                        .map_err(transfer_query)?;
+                    let result = insert_input(&mut transaction, &table, rows).await;
+                    complete(transaction, result, transfer_query).await
+                })
+            },
+        )?;
+        let parsed = parse_input(send, format, input);
+        let database = receive(outcome, TransferError::Connection);
+        parsed?;
+        database
+    }
+}
+
+enum ExportPart {
+    Columns(Vec<String>),
+    Row(Vec<Value>),
+}
+
+async fn read_export(
+    conn: &mut Conn,
+    name: String,
+    send: mpsc::SyncSender<ExportPart>,
+) -> Result<(), TransferError> {
+    let (schema, name) = resolve_table(conn, &name).await?;
+    let table = qualified(&schema, &name).map_err(TransferError::Query)?;
+    let mut rows = conn
+        .query_iter(format!("SELECT * FROM {table}"))
+        .await
+        .map_err(transfer_query)?;
+    let columns = rows
+        .columns_ref()
+        .iter()
+        .map(|column| column.name_str().into_owned())
+        .collect();
+    if send.send(ExportPart::Columns(columns)).is_err() {
+        return Ok(());
+    }
+    while let Some(row) = rows.next().await.map_err(transfer_query)? {
+        if send.send(ExportPart::Row(decode_row(row))).is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn write_export(
+    rows: mpsc::Receiver<ExportPart>,
+    format: TransferFormat,
+    output: impl Write,
+) -> Result<(), TransferError> {
+    let Ok(ExportPart::Columns(columns)) = rows.recv() else {
+        return Ok(());
+    };
+    let mut writer = RowWriter::new(format, output, &columns)?;
+    while let Ok(ExportPart::Row(row)) = rows.recv() {
+        writer.write_row(&row)?;
+    }
+    writer.finish()
+}
+
+enum ImportPart {
+    Header(Vec<String>),
+    Row(JsonRow),
+    End,
+}
+
+fn parse_input(
+    send: mpsc::SyncSender<ImportPart>,
+    format: TransferFormat,
+    input: impl Read,
+) -> Result<(), TransferError> {
+    match format {
+        TransferFormat::Csv => {
+            let mut reader = CsvReader::new(BufReader::new(input)).map_err(TransferError::Csv)?;
+            let columns = reader.columns().to_owned();
+            if send.send(ImportPart::Header(columns.clone())).is_err() {
+                return Ok(());
+            }
+            while let Some(row) = reader.read_row().map_err(TransferError::Csv)? {
+                let fields = columns
+                    .iter()
+                    .cloned()
+                    .zip(
+                        row.into_iter()
+                            .map(|cell| cell.map_or(Value::Null, Value::Text)),
+                    )
+                    .collect();
+                if send.send(ImportPart::Row(fields)).is_err() {
+                    return Ok(());
+                }
+            }
+        }
+        TransferFormat::Json => {
+            for row in read_json(input).map_err(TransferError::Json)? {
+                if send.send(ImportPart::Row(row)).is_err() {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let _ = send.send(ImportPart::End);
+    Ok(())
+}
+
+async fn resolve_table(
+    conn: &mut impl Queryable,
+    name: &str,
+) -> Result<(String, String), TransferError> {
+    let schema = current_database(conn)
+        .await
+        .map_err(transfer_query)?
+        .ok_or(TransferError::MissingTable)?;
+    let exact_name: Option<String> = conn
+        .exec_first(
+            "SELECT TABLE_NAME FROM information_schema.TABLES
+         WHERE TABLE_SCHEMA = DATABASE() AND CAST(TABLE_NAME AS BINARY) = CAST(? AS BINARY)
+           AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')",
+            (name,),
+        )
+        .await
+        .map_err(transfer_query)?;
+    Ok((schema, exact_name.ok_or(TransferError::MissingTable)?))
+}
+
+struct ImportColumn {
+    name: String,
+    sql_name: String,
+    binary: bool,
+}
+
+async fn insert_input(
+    transaction: &mut Transaction<'_>,
+    name: &str,
+    rows: mpsc::Receiver<ImportPart>,
+) -> Result<usize, TransferError> {
+    let (schema, name) = resolve_table(transaction, name).await?;
+    let table = qualified(&schema, &name).map_err(TransferError::Query)?;
+    if !write_target(transaction, &schema, &name, &table)
+        .await
+        .map_err(transfer_query)?
+    {
+        return Err(TransferError::Connection(Error::Unsupported));
+    }
+    let columns = import_columns(transaction, &name).await?;
+    let by_name: HashMap<_, _> = columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| (column.name.as_str(), index))
+        .collect();
+    let column_index = |name: &str| {
+        by_name
+            .get(name)
+            .copied()
+            .ok_or_else(|| TransferError::UnknownColumn(name.into()))
+    };
+    let mut prepared: Option<(Vec<usize>, Statement)> = None;
+    let mut number = 0;
+    while let Ok(part) = rows.recv() {
+        match part {
+            ImportPart::End => return Ok(number),
+            ImportPart::Header(header) => {
+                for name in header {
+                    column_index(&name)?;
+                }
+            }
+            ImportPart::Row(row) => {
+                number += 1;
+                let insert_error = |error| TransferError::Insert {
+                    row: number,
+                    error: query_error(error),
+                };
+                let mut fields = row
+                    .into_iter()
+                    .map(|(name, value)| Ok((column_index(&name)?, value)))
+                    .collect::<Result<Vec<_>, TransferError>>()?;
+                fields.sort_unstable_by_key(|(index, _)| *index);
+                let (layout, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
+                let values = layout
+                    .iter()
+                    .zip(values)
+                    .map(|(&index, value)| import_parameter(&columns[index], value, number))
+                    .collect::<Result<_, _>>()?;
+                if !prepared
+                    .as_ref()
+                    .is_some_and(|(previous, _)| *previous == layout)
+                {
+                    let sql = insert_sql(&table, &columns, &layout);
+                    let statement = transaction.prep(sql).await.map_err(insert_error)?;
+                    prepared = Some((layout, statement));
+                }
+                let (_, statement) = prepared.as_ref().expect("insert prepared");
+                transaction
+                    .exec_drop(statement, Params::Positional(values))
+                    .await
+                    .map_err(insert_error)?;
+            }
+        }
+    }
+    // Parsing failure or unwinding drops the channel before End, causing rollback.
+    Err(TransferError::Connection(Error::SessionClosed))
+}
+
+async fn import_columns(
+    transaction: &mut Transaction<'_>,
+    name: &str,
+) -> Result<Vec<ImportColumn>, TransferError> {
+    let columns: Vec<(String, String)> = transaction
+        .exec(
+            "SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND CAST(TABLE_NAME AS BINARY) = CAST(? AS BINARY)
+         ORDER BY ORDINAL_POSITION",
+            (name,),
+        )
+        .await
+        .map_err(transfer_query)?;
+    columns
+        .into_iter()
+        .map(|(name, data_type)| {
+            Ok(ImportColumn {
+                sql_name: identifier(&name).map_err(TransferError::Query)?,
+                name,
+                binary: matches!(
+                    data_type.as_str(),
+                    "bit"
+                        | "binary"
+                        | "varbinary"
+                        | "tinyblob"
+                        | "blob"
+                        | "mediumblob"
+                        | "longblob"
+                ),
+            })
+        })
+        .collect()
+}
+
+fn insert_sql(table: &str, columns: &[ImportColumn], layout: &[usize]) -> String {
+    let names = layout
+        .iter()
+        .map(|&index| columns[index].sql_name.as_str())
+        .collect::<Vec<_>>();
+    let placeholders = vec!["?"; layout.len()];
+    format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        names.join(", "),
+        placeholders.join(", ")
+    )
+}
+
+fn import_parameter(
+    column: &ImportColumn,
+    value: Value,
+    row: usize,
+) -> Result<MysqlValue, TransferError> {
+    if column.binary
+        && let Value::Text(encoded) = &value
+    {
+        return STANDARD
+            .decode(encoded)
+            .map(MysqlValue::Bytes)
+            .map_err(|_| TransferError::InvalidBinary {
+                row,
+                column: column.name.clone(),
+            });
+    }
+    Ok(parameter(&value))
+}
+
+fn transfer_query(error: mysql_async::Error) -> TransferError {
+    TransferError::Query(query_error(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mysql_import_binds_decoded_bytes_and_preserves_empty_text() {
+        let column = |binary| ImportColumn {
+            name: "payload".into(),
+            sql_name: "`payload`".into(),
+            binary,
+        };
+        assert_eq!(
+            import_parameter(&column(true), Value::Text("AApc".into()), 1).unwrap(),
+            MysqlValue::Bytes(vec![0, 10, 92])
+        );
+        assert_eq!(
+            import_parameter(&column(false), Value::Text(String::new()), 1).unwrap(),
+            MysqlValue::Bytes(Vec::new())
+        );
+        assert_eq!(
+            import_parameter(&column(true), Value::Null, 2).unwrap(),
+            MysqlValue::NULL
+        );
+        assert!(matches!(
+            import_parameter(&column(true), Value::Text("!".into()), 3),
+            Err(TransferError::InvalidBinary { row: 3, .. })
+        ));
+    }
+}

@@ -225,12 +225,22 @@ pub(crate) fn top_level_tokens(sql: &str, dialect: Dialect) -> impl Iterator<Ite
         while let Some(&byte) = rest.as_bytes().first() {
             let bytes = rest.as_bytes();
             let (length, skip) = match byte {
-                b'-' if bytes.starts_with(b"--") => (line_comment(bytes, dialect), true),
+                b'-' if bytes.starts_with(b"--")
+                    && (dialect != Dialect::Mysql
+                        || bytes.get(2).is_some_and(u8::is_ascii_whitespace)) =>
+                {
+                    (line_comment(bytes, dialect), true)
+                }
+                b'#' if dialect == Dialect::Mysql => (line_comment(bytes, dialect), true),
                 b'/' if bytes.starts_with(b"/*") => {
                     (block_comment(bytes, dialect == Dialect::Postgres), true)
                 }
                 b'\'' | b'"' | b'`' | b'[' => (
-                    quoted(bytes, if byte == b'[' { b']' } else { byte }, false),
+                    quoted(
+                        bytes,
+                        if byte == b'[' { b']' } else { byte },
+                        dialect == Dialect::Mysql && matches!(byte, b'\'' | b'"'),
+                    ),
                     false,
                 ),
                 b'(' => {

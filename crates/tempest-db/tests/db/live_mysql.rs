@@ -4,8 +4,9 @@ use std::{
 };
 
 use tempest_db::{
-    EngineKind, Error, PageError, PrivateStore, ResultSet, SafeMode, Secret, Service, Session,
-    StatementStatus, Tls, Value,
+    Dialect, EditFailure, EngineKind, Error, Gate, Grid, PageError, PrivateStore, ReadOnlyReason,
+    ResultSet, SafeMode, Secret, Service, Session, StatementStatus, SubmitError, Tls,
+    TransferError, TransferFormat, Value, export_table, import_table, introspect,
 };
 
 use crate::support::{Project, SOURCE_ID, assert_no_live_threads, expect_rows, with_thread_check};
@@ -158,6 +159,301 @@ fn console_the_next_statement_after_an_endless_select_runs() {
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(matches!(first.next_page(1), Err(PageError::Closed)));
     });
+}
+
+#[test]
+#[ignore = "requires TEMPEST_DB_MYSQL_LIVE=1 and a MySQL or MariaDB server"]
+fn data_schema_reports_tables_keys_and_indexes() {
+    with_mysql(|project, service, safe_mode| {
+        let mut fixture = Tables::new(project, service);
+        let parent = fixture.table("parent");
+        let child = fixture.table("child");
+        execute(
+            &fixture.session,
+            &format!(
+                "CREATE TABLE {parent} (tenant INT NOT NULL, id INT NOT NULL,
+                 PRIMARY KEY (tenant, id)) ENGINE=InnoDB;
+             CREATE TABLE {child} (id INT PRIMARY KEY, tenant INT NOT NULL, parent_id INT NOT NULL,
+                 label VARCHAR(64) DEFAULT 'new',
+                 UNIQUE INDEX by_label (label, tenant),
+                 FOREIGN KEY (tenant, parent_id) REFERENCES {parent}(tenant, id)
+                     ON DELETE CASCADE ON UPDATE RESTRICT) ENGINE=InnoDB;"
+            ),
+        );
+
+        let gate = Gate::new(project.app_support.path(), safe_mode.clone());
+        let schema = introspect(&gate, project.root.path(), SOURCE_ID).unwrap();
+        let parent = schema
+            .tables
+            .iter()
+            .find(|table| table.name == parent)
+            .unwrap();
+        let child = schema
+            .tables
+            .iter()
+            .find(|table| table.name == child)
+            .unwrap();
+        assert_eq!(parent.primary_key, ["tenant", "id"]);
+        assert_eq!(child.primary_key, ["id"]);
+        assert_eq!(child.schema, parent.schema);
+        assert!(child.schema.is_some());
+        assert_eq!(child.columns[3].name, "label");
+        assert_eq!(child.columns[3].ordinal, 3);
+        assert_eq!(child.columns[3].data_type, "varchar(64)");
+        assert!(child.columns[3].nullable);
+        assert!(
+            child.columns[3]
+                .default
+                .as_deref()
+                .is_some_and(|value| value.contains("new"))
+        );
+        let key = &child.foreign_keys[0];
+        assert_eq!(key.columns, ["tenant", "parent_id"]);
+        assert_eq!(key.referenced.columns, ["tenant", "id"]);
+        assert_eq!(key.referenced.table, parent.name);
+        assert_eq!(key.referenced.schema, parent.schema);
+        assert_eq!(key.on_delete, "CASCADE");
+        assert_eq!(key.on_update, "RESTRICT");
+        assert!(!key.dangling);
+        let index = child
+            .indexes
+            .iter()
+            .find(|index| index.name == "by_label")
+            .unwrap();
+        assert!(index.unique);
+        assert_eq!(index.columns, [Some("label".into()), Some("tenant".into())]);
+    });
+}
+
+#[test]
+#[ignore = "requires TEMPEST_DB_MYSQL_LIVE=1 and a MySQL or MariaDB server"]
+fn data_grid_edits_commit_and_a_failure_rolls_back() {
+    with_mysql(|project, service, safe_mode| {
+        let mut fixture = Tables::new(project, service);
+        let table = fixture.table("grid");
+        execute(
+            &fixture.session,
+            &format!(
+                "CREATE TABLE {table} (tenant INT NOT NULL, id INT NOT NULL, label VARCHAR(100),
+                 PRIMARY KEY (tenant, id)) ENGINE=InnoDB;
+             INSERT INTO {table} VALUES (1, 2, 'two'), (1, 3, 'three');"
+            ),
+        );
+        let partial = query(&fixture.session, &format!("SELECT id FROM {table}"));
+        assert_eq!(
+            partial.editability(),
+            Err(ReadOnlyReason::MissingPrimaryKey)
+        );
+        assert!(partial.next_page(10).unwrap().exhausted);
+        let query_sql =
+            format!("SELECT label AS shown, id AS row_id, tenant FROM {table} ORDER BY id");
+        let result = query(&fixture.session, &query_sql);
+        let editable = result.editability().unwrap();
+        assert_eq!(editable.table(), table);
+        assert_eq!(editable.columns()[0].name, "label");
+        assert_eq!(editable.key_columns(), [2, 1]);
+        let rows = result.next_page(10).unwrap().rows;
+        let mut grid = Grid::new(editable);
+        let gate = Gate::new(project.app_support.path(), safe_mode.clone());
+        let changed = Value::Text("updated '?; value".into());
+        grid.update(&rows[0], 0, changed.clone()).unwrap();
+        grid.delete(&rows[1]).unwrap();
+        grid.insert(vec![
+            (0, Value::Text("four".into())),
+            (1, Value::Int(4)),
+            (2, Value::Int(1)),
+        ])
+        .unwrap();
+        let preview = grid.preview(Dialect::Mysql).unwrap();
+        let update = &preview.statements()[0];
+        assert!(
+            update
+                .sql()
+                .ends_with("SET `label` = ? WHERE `tenant` = ? AND `id` = ?")
+        );
+        assert_eq!(
+            update.parameters(),
+            [changed.clone(), Value::Int(1), Value::Int(2)]
+        );
+        grid.submit(&gate, project.root.path(), SOURCE_ID, &preview)
+            .unwrap();
+        assert!(grid.pending().is_empty());
+        let expected = [
+            vec![changed, Value::Int(2), Value::Int(1)],
+            vec![Value::Text("four".into()), Value::Int(4), Value::Int(1)],
+        ];
+        assert_eq!(
+            query(&fixture.session, &query_sql)
+                .next_page(10)
+                .unwrap()
+                .rows,
+            expected
+        );
+
+        grid.update(&expected[0], 0, Value::Text("rolled back".into()))
+            .unwrap();
+        grid.insert(vec![(1, Value::Int(4)), (2, Value::Int(1))])
+            .unwrap();
+        let preview = grid.preview(Dialect::Mysql).unwrap();
+        assert!(matches!(
+            grid.submit(&gate, project.root.path(), SOURCE_ID, &preview),
+            Err(SubmitError::Edit {
+                index: 1,
+                failure: EditFailure::Query(_)
+            })
+        ));
+        assert_eq!(grid.pending().len(), 2);
+        assert_eq!(
+            query(&fixture.session, &query_sql)
+                .next_page(10)
+                .unwrap()
+                .rows,
+            expected
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires TEMPEST_DB_MYSQL_LIVE=1 and a MySQL or MariaDB server"]
+fn data_csv_and_json_round_trip_a_table() {
+    with_mysql(|project, service, safe_mode| {
+        let mut fixture = Tables::new(project, service);
+        let source = fixture.table("source");
+        let target = fixture.table("target");
+        execute(
+            &fixture.session,
+            &format!(
+                "CREATE TABLE {source} (id INT PRIMARY KEY, label VARCHAR(200),
+                 payload VARBINARY(20), amount DOUBLE) ENGINE=InnoDB;
+             INSERT INTO {source} VALUES
+                 (1, '', X'000a5c', 1.25), (2, NULL, NULL, NULL),
+                 (3, CONCAT('comma, quote '' and', CHAR(10), 'newline'), X'', -2.5);
+             CREATE TABLE {target} LIKE {source};"
+            ),
+        );
+        let gate = Gate::new(project.app_support.path(), safe_mode.clone());
+        let expected = query(
+            &fixture.session,
+            &format!("SELECT * FROM {source} ORDER BY id"),
+        )
+        .next_page(10)
+        .unwrap()
+        .rows;
+        assert_eq!(
+            expected[0],
+            [
+                Value::Int(1),
+                Value::Text(String::new()),
+                Value::Bytes(vec![0, 10, 92]),
+                Value::Real(1.25)
+            ]
+        );
+        for format in [TransferFormat::Csv, TransferFormat::Json] {
+            let mut encoded = Vec::new();
+            export_table(
+                &gate,
+                project.root.path(),
+                SOURCE_ID,
+                &source,
+                format,
+                &mut encoded,
+            )
+            .unwrap();
+            assert_eq!(
+                import_table(
+                    &gate,
+                    project.root.path(),
+                    SOURCE_ID,
+                    &target,
+                    format,
+                    encoded.as_slice()
+                )
+                .unwrap(),
+                3
+            );
+            assert_eq!(
+                query(
+                    &fixture.session,
+                    &format!("SELECT * FROM {target} ORDER BY id")
+                )
+                .next_page(10)
+                .unwrap()
+                .rows,
+                expected
+            );
+            execute(&fixture.session, &format!("DELETE FROM {target};"));
+        }
+        let malformed = b"id,label\n1,valid\n2,\"unfinished";
+        assert!(matches!(
+            import_table(
+                &gate,
+                project.root.path(),
+                SOURCE_ID,
+                &target,
+                TransferFormat::Csv,
+                malformed.as_slice()
+            ),
+            Err(TransferError::Csv(_))
+        ));
+        assert!(
+            query(&fixture.session, &format!("SELECT id FROM {target}"))
+                .next_page(10)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+    });
+}
+
+struct Tables {
+    session: Session,
+    prefix: String,
+    names: Vec<String>,
+}
+
+impl Tables {
+    fn new(project: &Project, service: &Service) -> Self {
+        let suffix = project.root.path().file_name().unwrap().to_string_lossy();
+        let suffix: String = suffix.chars().filter(char::is_ascii_alphanumeric).collect();
+        Self {
+            session: service.open(project.root.path(), SOURCE_ID).unwrap(),
+            prefix: format!("tempest_{}", suffix.to_ascii_lowercase()),
+            names: Vec::new(),
+        }
+    }
+
+    fn table(&mut self, suffix: &str) -> String {
+        let name = format!("{}_{suffix}", self.prefix);
+        self.names.push(name.clone());
+        name
+    }
+}
+
+impl Drop for Tables {
+    fn drop(&mut self) {
+        let cleanup: String = self
+            .names
+            .iter()
+            .rev()
+            .map(|name| format!("DROP TABLE IF EXISTS {name};"))
+            .collect();
+        if thread::panicking() {
+            let _ = self.session.console().run(&cleanup);
+        } else {
+            execute(&self.session, &cleanup);
+        }
+    }
+}
+
+fn execute(session: &Session, sql: &str) {
+    let outcome = session.console().run(sql).unwrap();
+    assert!(
+        outcome
+            .statements
+            .iter()
+            .all(|statement| matches!(statement.status, StatementStatus::Affected(_))),
+        "{outcome:?}"
+    );
 }
 
 const DIGITS: &str = "WITH digits(n) AS (
