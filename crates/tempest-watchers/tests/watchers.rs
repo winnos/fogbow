@@ -1,9 +1,13 @@
 use std::{
     ffi::OsStr,
     fs,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
-    sync::mpsc::{self, RecvTimeoutError, Sender},
+    process::Command,
+    sync::{
+        OnceLock,
+        mpsc::{self, RecvTimeoutError, Sender},
+    },
     time::Duration,
 };
 
@@ -73,8 +77,8 @@ impl Project {
     }
 
     fn tool(&self, script: &str) {
-        let path = self.file("bin/tool", &format!("#!/bin/sh\n{script}\n"));
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        self.file("bin/tool.sh", &format!("{script}\n"));
+        symlink(tool_wrapper(), self.root.join("bin/tool")).unwrap();
     }
 
     fn path_env(&self) -> PathBuf {
@@ -88,6 +92,25 @@ impl Project {
                 .unwrap();
         (watchers, tx)
     }
+}
+
+fn tool_wrapper() -> PathBuf {
+    static WRAPPER_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = WRAPPER_DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let wrapper = dir.path().join("tool");
+        fs::write(
+            &wrapper,
+            "#!/bin/sh\nexec /bin/sh \"$(/usr/bin/dirname \"$0\")/tool.sh\" \"$@\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+        // Warm the executable before any watcher starts waiting for its output.
+        fs::write(dir.path().join("tool.sh"), "exit 0\n").unwrap();
+        assert!(Command::new(wrapper).status().unwrap().success());
+        dir
+    });
+    dir.path().join("tool")
 }
 
 fn rule(name: &str, program: &str, fields: &str) -> String {

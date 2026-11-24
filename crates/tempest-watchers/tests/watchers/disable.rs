@@ -161,13 +161,9 @@ fn new_watchers_instance_starts_with_nothing_disabled() {
 #[test]
 fn disable_writes_nothing_to_watchers_json() {
     let project = Project::new();
-    project.rule("");
+    // A NUL in an argument makes spawning fail for the shared executable.
+    project.rule(r#""args":["\u0000"],"#);
     project.tool("exit 0");
-    fs::write(
-        project.root.join("bin/tool"),
-        "#!/nonexistent/tempest-watcher-interpreter\n",
-    )
-    .unwrap();
     let before = fs::read(project.config()).unwrap();
     let modified = project.config().metadata().unwrap().modified().unwrap();
     project.file("check.ts", "");
