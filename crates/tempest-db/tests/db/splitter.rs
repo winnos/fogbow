@@ -275,3 +275,12 @@ fn hash_and_unspaced_double_dash_comment_rules_belong_to_their_dialects() {
         );
     }
 }
+
+#[test]
+fn sqlite_trigger_identifier_with_dollar_keeps_following_statement_separate() {
+    let trigger = "CREATE TRIGGER audit AFTER INSERT ON source BEGIN INSERT INTO audit$case VALUES (new.id); END;";
+    let input = format!("{trigger} SELECT 1;");
+    assert!(sqlite_complete(trigger));
+    assert!(sqlite_complete("SELECT 1;"));
+    assert_eq!(texts(&input, Dialect::Sqlite), [trigger, "SELECT 1;"]);
+}

@@ -86,11 +86,11 @@ pub fn split(input: &str, dialect: Dialect) -> Vec<Statement<'_>> {
                 )
             }
             _ if byte.is_ascii_whitespace() => 1,
-            _ if word_byte(byte) => {
-                let postgres_identifier = dialect == Dialect::Postgres && !byte.is_ascii_digit();
+            _ if word_byte(byte) || (mysql && byte == b'$') => {
+                let permits_dollar = dialect != Dialect::Postgres || !byte.is_ascii_digit();
                 let mut len = 1;
                 while let Some(&next) = rest.get(len) {
-                    if !(word_byte(next) || (postgres_identifier && next == b'$'))
+                    if !(word_byte(next) || (permits_dollar && next == b'$'))
                         || (delimiter != b";" && rest[len..].starts_with(delimiter))
                     {
                         break;
