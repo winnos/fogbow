@@ -7,6 +7,7 @@ mod console;
 mod engine;
 mod error;
 mod gate;
+mod grid;
 mod model;
 mod private;
 mod schema;
@@ -22,6 +23,7 @@ pub use console::{
 };
 pub use error::Error;
 pub use gate::{Admission, Gate};
+pub use grid::{EditableGrid, GridColumn, ReadOnlyReason};
 pub use model::{QueryError, Value};
 pub use private::{Credentials, PrivateStore};
 pub use schema::{

@@ -212,6 +212,49 @@ fn word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii()
 }
 
+/// SQLite tokens outside comments and parentheses. A parenthesized region
+/// appears as an opening token so callers can distinguish a nested source.
+pub(crate) fn sqlite_top_level_tokens(sql: &str) -> impl Iterator<Item = &str> {
+    let mut rest = sql.trim_start_matches('\u{feff}');
+    let mut depth = 0usize;
+    std::iter::from_fn(move || {
+        while let Some(&byte) = rest.as_bytes().first() {
+            let bytes = rest.as_bytes();
+            let (length, skip) = match byte {
+                b'-' if bytes.starts_with(b"--") => (line_comment(bytes, Dialect::Sqlite), true),
+                b'/' if bytes.starts_with(b"/*") => (block_comment(bytes, false), true),
+                b'\'' | b'"' | b'`' | b'[' => (
+                    quoted(bytes, if byte == b'[' { b']' } else { byte }, false),
+                    false,
+                ),
+                b'(' => {
+                    depth += 1;
+                    (1, depth != 1)
+                }
+                b')' => {
+                    depth = depth.saturating_sub(1);
+                    (1, true)
+                }
+                byte if byte.is_ascii_whitespace() => (1, true),
+                byte if word_byte(byte) => (
+                    bytes
+                        .iter()
+                        .take_while(|&&byte| word_byte(byte) || byte == b'$')
+                        .count(),
+                    false,
+                ),
+                _ => (1, false),
+            };
+            let (token, remainder) = rest.split_at(length);
+            rest = remainder;
+            if !skip && (depth == 0 || token == "(") {
+                return Some(token);
+            }
+        }
+        None
+    })
+}
+
 #[derive(Clone, Copy)]
 enum Body {
     Start,

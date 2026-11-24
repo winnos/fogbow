@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-    Canceller, Error, QueryError, Statement, Value,
+    Canceller, EditableGrid, Error, QueryError, ReadOnlyReason, Statement, Value,
     cancel::{RunSignal, StopReason},
     session::Worker,
     split,
@@ -44,6 +44,7 @@ pub enum StatementStatus {
 
 pub struct ResultSet {
     pub columns: Vec<String>,
+    editability: Result<EditableGrid, ReadOnlyReason>,
     worker: Arc<Worker>,
     id: u64,
 }
@@ -57,6 +58,10 @@ impl fmt::Debug for ResultSet {
 }
 
 impl ResultSet {
+    pub fn editability(&self) -> Result<&EditableGrid, ReadOnlyReason> {
+        self.editability.as_ref().map_err(|reason| *reason)
+    }
+
     /// Read up to `limit` rows. An exactly full page can be followed by an empty final page.
     pub fn next_page(&self, limit: usize) -> Result<Page, PageError> {
         self.worker
@@ -180,9 +185,14 @@ impl Run<'_, '_> {
                 Execution::Stopped(StopReason::Cancelled) => StatementStatus::Cancelled,
                 Execution::Stopped(StopReason::SafeMode) => StatementStatus::SafeMode,
                 Execution::Stopped(reason @ StopReason::Closed) => return Err(reason.close_error()),
-                Execution::Rows { id, columns } => StatementStatus::Rows(ResultSet {
+                Execution::Rows {
                     id,
                     columns,
+                    editability,
+                } => StatementStatus::Rows(ResultSet {
+                    id,
+                    columns,
+                    editability,
                     worker: Arc::clone(self.worker),
                 }),
             };
@@ -248,7 +258,11 @@ pub(crate) struct TransactionState {
 
 pub(crate) enum Execution {
     Affected(u64),
-    Rows { id: u64, columns: Vec<String> },
+    Rows {
+        id: u64,
+        columns: Vec<String>,
+        editability: Result<EditableGrid, ReadOnlyReason>,
+    },
     Failed(QueryError),
     Stopped(StopReason),
 }

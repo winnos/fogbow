@@ -1,12 +1,16 @@
 use std::sync::{Arc, mpsc};
 
-use rusqlite::{Connection, InterruptHandle, OpenFlags, Row, Rows, params, types::ValueRef};
+use rusqlite::{
+    Connection, InterruptHandle, OpenFlags, OptionalExtension, Row, Rows, Statement, params,
+    types::ValueRef,
+};
 
 use crate::{
-    Admission, Column, Error, ForeignKey, ForeignKeyTarget, Index, Page, PageError, QueryError,
-    Schema, Table, TableKind, Value,
+    Admission, Column, EditableGrid, Error, ForeignKey, ForeignKeyTarget, GridColumn, Index, Page,
+    PageError, QueryError, ReadOnlyReason, Schema, Table, TableKind, Value,
     cancel::{CancelControl, RunSignal, StopReason},
     console::{Command, Execution, RunCommand, TransactionState},
+    split::sqlite_top_level_tokens,
 };
 
 use super::Engine;
@@ -91,6 +95,7 @@ impl Sqlite {
             return Ok(None);
         }
         let columns = statement.column_names().map(str::to_owned).collect();
+        let editability = sqlite_editability(&self.0, &statement, &run.sql);
         let width = statement.column_count();
         let mut rows = statement.query([]).map_err(query_error)?;
         // Step once so execution errors and write side effects are observed even when the
@@ -99,7 +104,14 @@ impl Sqlite {
         let exhausted = first.is_none();
         if run
             .reply
-            .send((Execution::Rows { id, columns }, self.transaction(false)))
+            .send((
+                Execution::Rows {
+                    id,
+                    columns,
+                    editability,
+                },
+                self.transaction(false),
+            ))
             .is_err()
         {
             return Ok(None);
@@ -234,6 +246,177 @@ fn query_error(error: rusqlite::Error) -> QueryError {
 
 fn sqlite_error(error: rusqlite::Error) -> Error {
     Error::Query(query_error(error))
+}
+
+fn sqlite_editability(
+    connection: &Connection,
+    statement: &Statement<'_>,
+    sql: &str,
+) -> Result<EditableGrid, ReadOnlyReason> {
+    use ReadOnlyReason::*;
+
+    // SQLite can report underlying base-table origins even for views or self-joins.
+    let (database, source) = direct_select_source(sql)?;
+    let source_info = connection
+        .query_row(
+            "SELECT schema, name, type, wr FROM pragma_table_list(?1)
+             WHERE name = ?1 COLLATE NOCASE AND (?2 IS NULL OR schema = ?2 COLLATE NOCASE)
+             ORDER BY CASE schema WHEN 'temp' THEN 0 WHEN 'main' THEN 1 ELSE 2 END
+             LIMIT 1",
+            params![source, database],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, bool>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|_| MetadataUnavailable)?;
+    let Some((schema, table, kind, without_rowid)) = source_info else {
+        return Err(NotBaseTable);
+    };
+    if kind == "view" {
+        return Err(View);
+    }
+    // A dedicated submit connection can only address the configured database.
+    if kind != "table" || schema != "main" || !statement.readonly() {
+        return Err(NotBaseTable);
+    }
+    let origins = statement
+        .columns_with_metadata()
+        .map(|column| {
+            let name = column.origin_name().ok_or(ExpressionColumn)?;
+            if column.database_name() != Some(schema.as_str())
+                || column.table_name() != Some(table.as_str())
+            {
+                return Err(SeveralTables);
+            }
+            Ok(name.to_owned())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let (columns, mut primary_key) =
+        read_columns(connection, &schema, &table).map_err(|_| MetadataUnavailable)?;
+
+    let use_rowid = primary_key.is_empty()
+        && !without_rowid
+        && !columns
+            .iter()
+            .any(|column| column.name.eq_ignore_ascii_case("rowid"))
+        && origins.iter().any(|origin| origin == "rowid");
+    if use_rowid {
+        primary_key.push("rowid".into());
+    } else if primary_key.is_empty() {
+        return Err(NoPrimaryKey);
+    }
+    let key_columns = primary_key
+        .iter()
+        .map(|key| {
+            origins
+                .iter()
+                .position(|column| column == key)
+                .ok_or(MissingPrimaryKey)
+        })
+        .collect::<Result<_, _>>()?;
+    let columns = origins
+        .into_iter()
+        .map(|origin| {
+            let data_type = if use_rowid && origin == "rowid" {
+                "INTEGER".into()
+            } else {
+                columns
+                    .iter()
+                    .find(|column| column.name == origin)
+                    .ok_or(MetadataUnavailable)?
+                    .data_type
+                    .clone()
+            };
+            Ok(GridColumn {
+                name: origin,
+                data_type,
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(EditableGrid {
+        schema: Some(schema),
+        table,
+        columns,
+        key_columns,
+    })
+}
+
+fn direct_select_source(sql: &str) -> Result<(Option<String>, String), ReadOnlyReason> {
+    use ReadOnlyReason::*;
+
+    let mut tokens = sqlite_top_level_tokens(sql).peekable();
+    if !tokens
+        .next()
+        .is_some_and(|token| token.eq_ignore_ascii_case("select"))
+    {
+        return Err(NotBaseTable);
+    }
+    if !tokens.any(|token| token.eq_ignore_ascii_case("from")) {
+        return Err(ExpressionColumn);
+    }
+    let first = sqlite_identifier(tokens.next().ok_or(NotBaseTable)?).ok_or(NotBaseTable)?;
+    let source = if tokens.next_if_eq(&".").is_some() {
+        let table = sqlite_identifier(tokens.next().ok_or(NotBaseTable)?).ok_or(NotBaseTable)?;
+        (Some(first), table)
+    } else {
+        (None, first)
+    };
+    if tokens.peek() == Some(&"(") {
+        return Err(NotBaseTable);
+    }
+    let mut in_from = true;
+    for token in tokens {
+        let keyword = |word| token.eq_ignore_ascii_case(word);
+        if ["union", "intersect", "except", "join"]
+            .into_iter()
+            .any(keyword)
+            || (in_from && token == ",")
+        {
+            return Err(SeveralTables);
+        }
+        if ["where", "group", "having", "order", "limit"]
+            .into_iter()
+            .any(keyword)
+        {
+            in_from = false;
+        }
+    }
+    Ok(source)
+}
+
+fn sqlite_identifier(token: &str) -> Option<String> {
+    let quote = token.chars().next()?;
+    match quote {
+        '\'' => Some(
+            token
+                .strip_prefix(quote)?
+                .strip_suffix(quote)?
+                .replace("''", "'"),
+        ),
+        '"' => Some(
+            token
+                .strip_prefix(quote)?
+                .strip_suffix(quote)?
+                .replace("\"\"", "\""),
+        ),
+        '`' => Some(
+            token
+                .strip_prefix(quote)?
+                .strip_suffix(quote)?
+                .replace("``", "`"),
+        ),
+        '[' => Some(token.strip_prefix('[')?.strip_suffix(']')?.into()),
+        character if character.is_alphanumeric() || character == '_' || !character.is_ascii() => {
+            Some(token.into())
+        }
+        _ => None,
+    }
 }
 
 fn read_schema(connection: &Connection) -> rusqlite::Result<Schema> {
