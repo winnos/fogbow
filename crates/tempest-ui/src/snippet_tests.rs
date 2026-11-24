@@ -673,3 +673,29 @@ fn adding_a_caret_outside_the_stops_ends_the_session(cx: &mut TestAppContext) {
     });
     assert_ne!(state(&owner, &v).1.range(), 5..6, "tab did not step a stop");
 }
+
+#[gpui::test]
+fn final_tab_crosses_both_adjacent_replacements(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"");
+    v.update(|window, app| {
+        owner.update(app, |view, cx| {
+            let mut item = completion::tests::payload("function");
+            item.insert = "${1:x$0y}$1".into();
+            item.snippet = true;
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            completion::tests::showing(doc, vec![item], 0);
+            let list = doc.completion.showing.as_mut().unwrap();
+            assert!(list.apply_ranked(list.rank(|| false).unwrap()));
+            assert!(view.accept_completion(window, cx));
+        });
+    });
+    assert_eq!(ranges(&owner, &v), [vec![0..2, 2..4], vec![1..1]]);
+    v.simulate_input("b");
+    assert_eq!(state(&owner, &v).0, "bb");
+    v.simulate_keystrokes("tab");
+    assert_eq!(state(&owner, &v).1, Selection::caret(2));
+    assert!(!active(&owner, &v));
+}
