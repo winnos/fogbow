@@ -274,6 +274,23 @@ pub fn parse(input: &str) -> Snippet {
 mod tests {
     use super::*;
     #[test]
+    fn large_mirrors_stop_before_expanding_past_the_output_limit() {
+        let input = format!("${{1:{}}}$1$1", "x".repeat(30_000));
+        EXPANSION_STEPS.with(|count| count.set(0));
+        let result = parse(&input);
+        let steps = EXPANSION_STEPS.with(|count| count.get());
+        eprintln!(
+            "expansion steps={steps}, output bytes={}",
+            result.text.len()
+        );
+        assert_eq!(
+            steps, 8,
+            "expansion must stop before finishing the third mirror"
+        );
+        assert_eq!(result.text, input, "the whole input stays literal");
+        assert!(result.stops.is_empty());
+    }
+    #[test]
     fn empty_defaults_stop_at_the_expansion_work_limit() {
         for (end, expected_steps) in [(8, 1_004), (12, 16_356), (16, WORK_LIMIT + 1)] {
             let input = (1..end)
