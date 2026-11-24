@@ -148,26 +148,7 @@ impl Sqlite {
                     .map_err(transfer_query)?;
                 let transaction = connection.transaction().map_err(transfer_query)?;
                 let qualified = qualified_table(table)?;
-                let exists: bool = transaction
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
-                 WHERE type = 'table' AND name = ?1 COLLATE NOCASE)",
-                        [table],
-                        |row| row.get(0),
-                    )
-                    .map_err(transfer_query)?;
-                if !exists {
-                    return Err(TransferError::MissingTable);
-                }
-                let (columns, _) =
-                    read_columns(&transaction, "main", table).map_err(transfer_query)?;
-                let columns: Vec<_> = columns
-                    .into_iter()
-                    .map(|column| ImportColumn {
-                        name: column.name,
-                        storage: ImportStorage::from_declared_type(&column.data_type),
-                    })
-                    .collect();
+                let columns = import_columns(&transaction, table)?;
                 let count = match format {
                     TransferFormat::Csv => {
                         import_csv(&transaction, &qualified, &columns, input, operation)?
@@ -433,6 +414,38 @@ fn quote_transfer_identifier(name: &str) -> String {
 struct ImportColumn {
     name: String,
     storage: ImportStorage,
+    generated: bool,
+}
+
+fn import_columns(
+    connection: &Connection,
+    table: &str,
+) -> Result<Vec<ImportColumn>, TransferError> {
+    let strict: bool = connection
+        .query_row(
+            "SELECT strict FROM pragma_table_list
+             WHERE schema = 'main' AND type IN ('table', 'virtual', 'shadow')
+               AND name = ?1 COLLATE NOCASE",
+            [table],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(transfer_query)?
+        .ok_or(TransferError::MissingTable)?;
+    let mut statement = connection
+        .prepare("SELECT name, type, hidden FROM pragma_table_xinfo(?1, 'main') ORDER BY cid")
+        .map_err(transfer_query)?;
+    let columns = statement
+        .query_map([table], |row| {
+            let data_type = row.get_ref(1)?.as_str()?;
+            Ok(ImportColumn {
+                name: row.get(0)?,
+                storage: ImportStorage::from_declared_type(data_type, strict),
+                generated: matches!(row.get::<_, i32>(2)?, 2 | 3),
+            })
+        })
+        .map_err(transfer_query)?;
+    columns.collect::<Result<_, _>>().map_err(transfer_query)
 }
 
 #[derive(Clone, Copy)]
@@ -440,13 +453,16 @@ enum ImportStorage {
     Binary,
     Text,
     Numeric,
+    Any,
 }
 
 impl ImportStorage {
-    fn from_declared_type(data_type: &str) -> Self {
+    fn from_declared_type(data_type: &str, strict: bool) -> Self {
         // Keep SQLite's affinity precedence, with untyped columns read as text.
         let data_type = data_type.to_ascii_uppercase();
-        if data_type.contains("INT") {
+        if strict && data_type == "ANY" {
+            Self::Any
+        } else if data_type.contains("INT") {
             Self::Numeric
         } else if data_type.is_empty()
             || ["CHAR", "CLOB", "TEXT"]
@@ -492,11 +508,16 @@ fn import_csv(
     operation: &Operation,
 ) -> Result<usize, TransferError> {
     let mut reader = CsvReader::new(BufReader::new(input)).map_err(TransferError::Csv)?;
-    let layout = reader
+    let input_columns = reader
         .columns()
         .iter()
         .map(|name| import_column_index(columns, name))
         .collect::<Result<Vec<_>, _>>()?;
+    let layout: Vec<_> = input_columns
+        .iter()
+        .copied()
+        .filter(|&index| !columns[index].generated)
+        .collect();
     let mut statement = prepare_import(connection, table, columns, &layout)?;
     let mut row_number = 0;
     let mut count = 0;
@@ -505,7 +526,9 @@ fn import_csv(
         row_number += 1;
         let values = row
             .into_iter()
-            .map(|value| value.map_or(Value::Null, Value::Text));
+            .zip(&input_columns)
+            .filter(|&(_, &index)| !columns[index].generated)
+            .map(|(value, _)| value.map_or(Value::Null, Value::Text));
         count += insert_import_row(&mut statement, columns, &layout, values, row_number)?;
     }
     Ok(count)
@@ -527,6 +550,8 @@ fn import_json(
             .into_iter()
             .map(|(name, value)| Ok((import_column_index(columns, &name)?, value)))
             .collect::<Result<Vec<_>, TransferError>>()?;
+        // Table exports include generated values for inspection. SQLite recalculates them on import.
+        fields.retain(|(index, _)| !columns[*index].generated);
         fields.sort_unstable_by_key(|(column, _)| *column);
         let (layout, values): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
         // Missing keys need different INSERTs for SQLite to apply its defaults.

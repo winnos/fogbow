@@ -440,3 +440,83 @@ fn export_and_import_are_refused_in_safe_mode_and_when_untrusted() {
         [[SqliteValue::Integer(1)]]
     );
 }
+
+#[test]
+fn sqlite_strict_any_preserves_numeric_looking_text() {
+    let project = Project::sqlite();
+    let gate = Gate::new(project.app_support.path(), SafeMode::default());
+    let connection = Connection::open(project.sqlite_path()).unwrap();
+    connection
+        .execute_batch("CREATE TABLE incoming (payload ANY) STRICT;")
+        .unwrap();
+    for (format, input) in [
+        (
+            TransferFormat::Json,
+            br#"[{"payload":"000123"}]"#.as_slice(),
+        ),
+        (TransferFormat::Csv, b"payload\n000123\n".as_slice()),
+    ] {
+        import_table(
+            &gate,
+            project.root.path(),
+            "sample",
+            "incoming",
+            format,
+            input,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        read_rows(&connection, "SELECT payload FROM incoming"),
+        vec![vec![SqliteValue::Text("000123".into())]; 2]
+    );
+}
+
+#[test]
+fn sqlite_generated_columns_round_trip_without_being_inserted() {
+    let project = Project::sqlite();
+    let gate = Gate::new(project.app_support.path(), SafeMode::default());
+    let connection = Connection::open(project.sqlite_path()).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE original (a INT, b INT AS (a+1) VIRTUAL, c INT AS (a+2) STORED);
+         CREATE TABLE copied (a INT, b INT AS (a+1) VIRTUAL, c INT AS (a+2) STORED);
+         INSERT INTO original (a) VALUES (42);",
+        )
+        .unwrap();
+    for format in [TransferFormat::Csv, TransferFormat::Json] {
+        let mut output = Vec::new();
+        export_table(
+            &gate,
+            project.root.path(),
+            "sample",
+            "original",
+            format,
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(
+            import_table(
+                &gate,
+                project.root.path(),
+                "sample",
+                "copied",
+                format,
+                output.as_slice()
+            )
+            .unwrap(),
+            1
+        );
+    }
+    assert_eq!(
+        read_rows(&connection, "SELECT * FROM copied"),
+        vec![
+            vec![
+                SqliteValue::Integer(42),
+                SqliteValue::Integer(43),
+                SqliteValue::Integer(44)
+            ];
+            2
+        ]
+    );
+}
