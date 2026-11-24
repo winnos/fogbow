@@ -138,7 +138,7 @@ provides it.
 | Runner | Flags and requirements |
 | --- | --- |
 | Jest | `--coverage --coverageReporters=json --coverageDirectory=<dir>` |
-| Vitest | `--coverage.enabled=true --coverage.reporter=json --coverage.reportsDirectory=<dir> --coverage.reportOnFailure=true`. Install `@vitest/coverage-v8` or `@vitest/coverage-istanbul` within the package ancestry. |
+| Vitest | `--coverage.enabled=true --coverage.reporter=json --coverage.reportsDirectory=<dir> --coverage.reportOnFailure=true`. Install `@vitest/coverage-v8` or `@vitest/coverage-istanbul` within the package ancestry. Tempest passes `--coverage.provider=istanbul` when only Istanbul is installed. |
 | Mocha | Tempest starts `c8` with `--reporter=json --report-dir=<dir> --temp-directory=<dir>/raw` and the normal Mocha command. It falls back to `nyc` with `--temp-dir=<dir>/raw`. The executables must be in the ancestry from the package through the project root. |
 | Playwright | A coverage request returns `CoverageUnavailable` before any runner process starts. |
 

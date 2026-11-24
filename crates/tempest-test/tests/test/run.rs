@@ -1187,3 +1187,36 @@ fn cancelling_a_failed_rerun_prevents_later_invocations() {
         Err(RecvTimeoutError::Disconnected)
     );
 }
+
+#[test]
+fn vitest_coverage_selects_istanbul_when_v8_is_absent() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"vitest":"5"}}"#,
+    )
+    .unwrap();
+    executable(&fixture.bin.with_file_name("vitest"), RUNNER);
+    let providers = fixture.project.join("node_modules/@vitest");
+    fs::create_dir_all(providers.join("coverage-istanbul")).unwrap();
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    let run_tests = || {
+        until_completed(&run(&request, &fixture.trust).unwrap());
+        fixture.read("args")
+    };
+    assert!(
+        run_tests()
+            .lines()
+            .any(|arg| arg == "--coverage.provider=istanbul")
+    );
+    fs::create_dir_all(providers.join("coverage-v8")).unwrap();
+    assert!(
+        !run_tests()
+            .lines()
+            .any(|arg| arg.starts_with("--coverage.provider="))
+    );
+}

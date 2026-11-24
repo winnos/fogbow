@@ -153,10 +153,18 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         DetectError::Io(error) => TestError::Io(error),
     })?
     .ok_or(TestError::NoRunner)?;
-    let wrapper = if request.coverage {
-        coverage_wrapper(runner.kind, &runner.package_dir, &root)?
+    let (wrapper, vitest_istanbul) = if request.coverage {
+        match runner.kind {
+            RunnerKind::Jest => (None, false),
+            RunnerKind::Vitest => (None, vitest_uses_istanbul(&runner.package_dir, &root)?),
+            RunnerKind::Mocha => (
+                Some(mocha_coverage_wrapper(&runner.package_dir, &root)?),
+                false,
+            ),
+            RunnerKind::Playwright => return Err(TestError::CoverageUnavailable(runner.kind)),
+        }
     } else {
-        None
+        (None, false)
     };
     let program = runner
         .bin
@@ -199,6 +207,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             Job {
                 invocation,
                 output: report_directory.join(filename),
+                vitest_istanbul,
                 coverage: coverage_requested
                     .then(|| report_directory.join(format!("coverage-{index}"))),
             }
@@ -386,6 +395,7 @@ struct Job {
     invocation: Invocation,
     output: PathBuf,
     coverage: Option<PathBuf>,
+    vitest_istanbul: bool,
 }
 
 fn prepare_invocation(
@@ -418,6 +428,9 @@ fn prepare_invocation(
         list.as_deref(),
         job.coverage.as_deref(),
     );
+    if job.vitest_istanbul {
+        spec.args.push("--coverage.provider=istanbul".into());
+    }
     if let (Some((wrapper, program)), Some(directory)) = (mocha, &job.coverage) {
         spec.args = wrapper.wrap(program, directory, std::mem::take(&mut spec.args));
     }
@@ -427,38 +440,35 @@ fn prepare_invocation(
     Ok(())
 }
 
-fn coverage_wrapper(
-    kind: RunnerKind,
+fn mocha_coverage_wrapper(
     package: &Path,
     root: &Path,
-) -> Result<Option<(MochaCoverage, PathBuf)>, TestError> {
-    if kind == RunnerKind::Mocha {
-        return [MochaCoverage::C8, MochaCoverage::Nyc]
-            .into_iter()
-            .find_map(|tool| {
-                ancestry(root, package)
-                    .find_map(|directory| binary(directory, tool.name()))
-                    .map(|program| (tool, program))
-            })
-            .map(Some)
-            .ok_or(TestError::CoverageUnavailable(kind));
-    }
-    let available = match kind {
-        RunnerKind::Jest => true,
-        RunnerKind::Vitest => ancestry(root, package).any(|directory| {
-            ["coverage-v8", "coverage-istanbul"].iter().any(|provider| {
-                directory
-                    .join("node_modules/@vitest")
-                    .join(provider)
-                    .is_dir()
-            })
-        }),
-        RunnerKind::Mocha | RunnerKind::Playwright => false,
+) -> Result<(MochaCoverage, PathBuf), TestError> {
+    [MochaCoverage::C8, MochaCoverage::Nyc]
+        .into_iter()
+        .find_map(|tool| {
+            ancestry(root, package)
+                .find_map(|directory| binary(directory, tool.name()))
+                .map(|program| (tool, program))
+        })
+        .ok_or(TestError::CoverageUnavailable(RunnerKind::Mocha))
+}
+
+fn vitest_uses_istanbul(package: &Path, root: &Path) -> Result<bool, TestError> {
+    let installed = |provider: &str| {
+        ancestry(root, package).any(|directory| {
+            directory
+                .join("node_modules/@vitest")
+                .join(provider)
+                .is_dir()
+        })
     };
-    if available {
-        Ok(None)
+    if installed("coverage-v8") {
+        Ok(false)
+    } else if installed("coverage-istanbul") {
+        Ok(true)
     } else {
-        Err(TestError::CoverageUnavailable(kind))
+        Err(TestError::CoverageUnavailable(RunnerKind::Vitest))
     }
 }
 
