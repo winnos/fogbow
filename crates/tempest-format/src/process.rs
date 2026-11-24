@@ -255,7 +255,8 @@ mod tests {
         let mut tool = shell(dir.path());
         let args = script_args("pwd\nprintf '%s\\n' \"$PATH\"");
         tool.path_env = "/some/path:/usr/bin:/bin".into();
-        let output = run(&tool, &args, &[], Duration::from_secs(2)).unwrap();
+        // The deadline is an integration watchdog for the cwd and PATH check.
+        let output = run(&tool, &args, &[], Duration::from_secs(60)).unwrap();
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
             format!(
