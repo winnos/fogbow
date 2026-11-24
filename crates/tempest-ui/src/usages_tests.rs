@@ -191,10 +191,39 @@ fn resting_the_caret_requests_highlights_after_the_delay(cx: &mut TestAppContext
     let before = h.requests();
     h.frame();
     assert_eq!(h.requests(), before);
-    std::thread::sleep(Duration::from_millis(155));
+    std::thread::sleep(Duration::from_millis(300));
+    let delay = h.v.update(|_, app| {
+        Duration::from_millis(app.global::<ThemeAdapter>().scales.motion.usage_delay_ms as u64)
+    });
+    h.v.executor().advance_clock(delay);
     h.frame();
     h.until(|v| !v.documents.active().unwrap().usages.ranges.is_empty());
     assert_eq!(h.requests(), before + 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn the_usage_delay_waits_for_the_test_clock_not_real_time(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "x foo foo", true);
+    let sent = |h: &Harness| h.owner.read_with(&h.v, |v, _| v.usage.requests);
+    h.caret(3);
+    let (before_boundary, tick) = h.owner.read_with(&h.v, |v, cx| {
+        let remaining = v.usage.due.expect("the usage delay is armed") - v.executor_now(cx);
+        let tick = Duration::from_millis(1);
+        (remaining - tick, tick)
+    });
+    assert_eq!(sent(&h), 0);
+
+    std::thread::sleep(Duration::from_millis(300));
+    h.frame();
+    assert_eq!(sent(&h), 0, "no request sent after the real stall");
+    h.v.executor().advance_clock(before_boundary);
+    h.frame();
+    assert_eq!(sent(&h), 0, "still one millisecond before the usage delay");
+    h.v.executor().advance_clock(tick);
+    h.frame();
+    assert_eq!(sent(&h), 1);
+    h.until(|v| !v.documents.active().unwrap().usages.ranges.is_empty());
+    assert_eq!(h.requests(), 1);
     h.shutdown();
 }
 #[gpui::test]

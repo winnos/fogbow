@@ -76,7 +76,7 @@ impl Foundation {
             return;
         }
         let byte = doc.selections.selections[0].head;
-        let now = self.input.epoch.elapsed();
+        let now = self.executor_now(cx);
         if self.usage.changed(&current) {
             self.usage.slot.cancel();
             self.usage_request = None;

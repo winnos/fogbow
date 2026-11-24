@@ -173,7 +173,7 @@ impl Foundation {
             keymap_error: None,
             config_notes: Default::default(),
             focus: FocusState::default(),
-            input: Default::default(),
+            input: crate::input::EditorInput::new(cx.background_executor().now()),
             line_input: None,
             find: None,
             #[cfg(test)]

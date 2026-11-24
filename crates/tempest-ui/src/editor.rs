@@ -2174,6 +2174,44 @@ mod selection_tests {
         });
     }
     #[gpui::test]
+    fn caret_stays_visible_across_real_stalls_before_paint(cx: &mut TestAppContext) {
+        use std::time::{Duration, Instant};
+
+        let (_t, o, mut v) = setup(cx, b"abcd\nabcd\nabcd");
+        let (pause, period) = v.update(|_, app| {
+            let motion = &app.global::<ThemeAdapter>().scales.motion;
+            (
+                Duration::from_secs_f32(motion.caret_blink_after_ms / 1000.),
+                Duration::from_secs_f32(motion.caret_blink_period_ms / 1000.),
+            )
+        });
+        o.update(&mut v, |view, cx| view.reset_caret(cx));
+        let start = Instant::now();
+        selections(
+            &o,
+            &mut v,
+            vec![
+                Selection::caret(6),
+                Selection::caret(1),
+                Selection::caret(11),
+            ],
+        );
+        for step in 0..=4 {
+            let offset = pause + period / 8 + (period / 4) * step;
+            std::thread::sleep(offset.saturating_sub(start.elapsed()));
+            o.update(&mut v, |_, cx| cx.notify());
+            v.run_until_parked();
+            let primary = quads(&mut v, |c| c.editor_caret);
+            let secondary = quads(&mut v, |c| c.editor_caret_secondary);
+            assert_eq!(
+                (primary.len(), secondary.len()),
+                (1, 2),
+                "caret quads after a real stall of {:?}",
+                start.elapsed()
+            );
+        }
+    }
+    #[gpui::test]
     fn secondary_selection_uses_its_own_token(cx: &mut TestAppContext) {
         let (_t, o, mut v) = setup(cx, b"abcd\nabcd");
         selections(
