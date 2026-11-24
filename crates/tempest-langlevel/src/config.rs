@@ -141,49 +141,9 @@ pub(crate) fn confined_path(root: &Path, path: &Path) -> Result<PathBuf, LangLev
     if !path.is_absolute() {
         return Err(LangLevelError::OutsideProject);
     }
-    let path = resolve_path(path, 40)?;
+    let path = tempest_project::resolve_path(path)?;
     if !path.starts_with(root) {
         return Err(LangLevelError::OutsideProject);
     }
     Ok(path)
-}
-
-fn resolve_path(path: &Path, links_left: u8) -> io::Result<PathBuf> {
-    match path.canonicalize() {
-        Ok(path) => return Ok(path),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-
-    // Resolve the existing prefix for unsaved files and check the destination
-    // of dangling symlinks as well as symlinks whose target exists.
-    let mut resolved = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Normal(name) => {
-                resolved.push(name);
-                match resolved.canonicalize() {
-                    Ok(path) => resolved = path,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                        match fs::read_link(&resolved) {
-                            Ok(target) if links_left > 0 => {
-                                resolved.pop();
-                                resolved = resolve_path(&resolved.join(target), links_left - 1)?;
-                            }
-                            Ok(_) => return Err(io::Error::other("Too many symlinks in path")),
-                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-    }
-    Ok(resolved)
 }
