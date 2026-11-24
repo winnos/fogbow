@@ -51,3 +51,45 @@ fn caller_can_apply_jsx_detected_in_source() {
     assert_eq!(Level::Es6.with_jsx(), (Level::Es6, false));
     assert_eq!(Level::Latest.with_jsx(), (Level::Latest, false));
 }
+
+#[test]
+fn nearest_folder_decides_whether_jsx_is_upgraded() {
+    let project = Project::new();
+    project.write_config(r#"{"level":"es5.1","folders":{"web":"es6","web/legacy":"es5.1"}}"#);
+    for (file, configured, effective, upgraded, source) in [
+        (
+            "web/view.jsx",
+            Level::Es6,
+            Level::Es6,
+            false,
+            Source::Folder("web".into()),
+        ),
+        (
+            "web/legacy/view.jsx",
+            Level::Es5_1,
+            Level::Es6,
+            true,
+            Source::Folder("web/legacy".into()),
+        ),
+        (
+            "web/legacy/view.js",
+            Level::Es5_1,
+            Level::Es5_1,
+            false,
+            Source::Folder("web/legacy".into()),
+        ),
+        ("view.tsx", Level::Es5_1, Level::Es6, true, Source::Project),
+    ] {
+        let resolution = project.resolve(file);
+        assert_eq!(
+            resolution,
+            Resolution {
+                configured,
+                effective,
+                source,
+                jsx_upgraded: upgraded,
+            },
+            "{file}"
+        );
+    }
+}

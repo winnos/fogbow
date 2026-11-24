@@ -123,3 +123,31 @@ fn accepts_comments_and_trailing_commas() {
     assert_eq!(resolution.configured, Level::Es5_1);
     assert_eq!(resolution.source, Source::Folder("legacy".into()));
 }
+
+#[test]
+fn nearest_override_wins_across_gaps_for_a_non_canonical_root() {
+    let temp = tempfile::tempdir().unwrap();
+    // On macOS the temporary directory is reached through the /var symlink.
+    let root = temp.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let config = root.join(CONFIG_PATH);
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        &config,
+        r#"{"level":"latest","folders":{"a":"es5.1","a/b/c":"es6"}}"#,
+    )
+    .unwrap();
+    let levels = LanguageLevels::load(&root).unwrap();
+    for (file, level, source) in [
+        ("a/x.js", Level::Es5_1, Source::Folder("a".into())),
+        ("a/b/x.js", Level::Es5_1, Source::Folder("a".into())),
+        ("a/b/c.js", Level::Es5_1, Source::Folder("a".into())),
+        ("a/b/c/x.js", Level::Es6, Source::Folder("a/b/c".into())),
+        ("a/b/c/d/e/x.js", Level::Es6, Source::Folder("a/b/c".into())),
+        ("a.js", Level::Latest, Source::Project),
+    ] {
+        let resolution = levels.resolve(&root.join(file)).unwrap();
+        assert_eq!(resolution.configured, level, "{file}");
+        assert_eq!(resolution.source, source, "{file}");
+    }
+}
