@@ -2,7 +2,10 @@
 use crate::{
     foundation::Foundation,
     state::{
-        completion::{self, Armed, List, RankedView},
+        completion::{
+            self, Armed, ItemIdentity, List, MainEdit, RankedView, ResolveFailure, ResolveState,
+            ResolvedAnswer,
+        },
         lsp::{Answer, Command, Query},
         requests::{Current, Ticket},
     },
@@ -32,6 +35,16 @@ pub(crate) struct Controller {
     rank_key: Option<(u64, u64)>,
     rank_done: bool,
     ranked: Option<(Ticket, RankedView)>,
+    selected: Option<ItemIdentity>,
+    resolve: Option<Task<()>>,
+    resolving: Option<ResolveRequest>,
+    resolved: Option<(ResolveRequest, Result<ResolvedAnswer, ResolveFailure>)>,
+    pub(crate) resolved_view: Option<(ItemIdentity, Arc<ResolvedAnswer>)>,
+}
+struct ResolveRequest {
+    ticket: Ticket,
+    identity: ItemIdentity,
+    main: Option<std::ops::Range<usize>>,
 }
 impl Controller {
     fn cancel_rank(&mut self) {
@@ -47,11 +60,30 @@ impl Controller {
         self.cancel_rank();
         self.rank_key = None;
         self.ranked = None;
+        self.selected = None;
+        self.resolved_view = None;
     }
 }
 
 impl Foundation {
     pub(crate) fn close_completion(&mut self) {
+        let pending = self
+            .completion_ui
+            .resolving
+            .as_ref()
+            .is_some_and(|request| {
+                self.documents.tabs.iter().any(|doc| {
+                    Some(doc.id) == request.ticket.document
+                        && doc
+                            .completion
+                            .pending
+                            .as_ref()
+                            .is_some_and(|p| p.identity == request.identity)
+                })
+            });
+        if !pending {
+            self.cancel_completion_resolve();
+        }
         self.completion_ui.cancel();
         for doc in &mut self.documents.tabs {
             doc.completion.close();
@@ -108,6 +140,7 @@ impl Foundation {
         let previous = self.completion_ui.seen.take();
         self.completion_ui.seen = current.clone();
         let Some(current) = current else { return };
+        self.receive_completion_resolve(&current);
         let doc = self.documents.active().unwrap();
         if !self.editor_focused()
             || !self.focus_handle.is_focused(window)
@@ -330,6 +363,213 @@ impl Foundation {
             }
         }
         self.rank_completion(cx);
+        self.sync_completion_resolve(&current, window, cx);
+    }
+
+    fn cancel_completion_resolve(&mut self) {
+        if let Some(request) = self.completion_ui.resolving.take()
+            && let Some(doc) = request
+                .ticket
+                .document
+                .and_then(|id| self.documents.get_mut(id))
+            && let Some(list) = doc
+                .completion
+                .showing
+                .as_mut()
+                .filter(|list| list.id == request.identity.list)
+            && let Some(state) = list.resolve.get_mut(&request.identity.index)
+        {
+            state.finish(request.ticket.epoch, Err(ResolveFailure::Closed));
+        }
+        self.completion_ui.resolve = None;
+        self.completion_ui.resolved = None;
+    }
+
+    fn receive_completion_resolve(&mut self, current: &Current) {
+        let Some((request, mut result)) = self.completion_ui.resolved.take() else {
+            return;
+        };
+        if self.completion_ui.resolving.as_ref().is_some_and(|r| {
+            r.ticket.epoch == request.ticket.epoch && r.identity == request.identity
+        }) {
+            self.completion_ui.resolve = None;
+            self.completion_ui.resolving = None;
+        }
+        let Some(doc) = current.document.and_then(|id| self.documents.get_mut(id)) else {
+            return;
+        };
+        let pending = doc
+            .completion
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.identity == request.identity);
+        if request.ticket.session != current.session
+            || Some(request.ticket.generation) != current.generation
+            || request.ticket.document != current.document
+            || (!pending
+                && !doc
+                    .completion
+                    .slots
+                    .resolve
+                    .accepts_origin(&request.ticket, current))
+        {
+            return;
+        }
+        if result.as_ref().is_ok_and(|answer| {
+            answer.identity != request.identity
+                || answer.version != request.ticket.version
+                || !doc.completion.log.can_map(answer.version)
+                || doc.completion.log.version != current.version
+        }) {
+            result = Err(ResolveFailure::Error);
+        }
+        if let Ok(answer) = &result
+            && let (Some(expected), Some(actual)) = (&request.main, &answer.edit_range)
+            && expected != actual
+        {
+            eprintln!(
+                "tempest-lsp-failed: resolved completion range differs; keeping the list range"
+            );
+        }
+        if pending {
+            match result {
+                Ok(answer) => {
+                    doc.feed_pending_resolve(answer);
+                }
+                Err(reason) => {
+                    doc.completion
+                        .pending
+                        .as_mut()
+                        .unwrap()
+                        .resolve
+                        .finish(request.ticket.epoch, Err(reason));
+                }
+            }
+        } else if let Some(list) = doc
+            .completion
+            .showing
+            .as_mut()
+            .filter(|list| list.id == request.identity.list)
+            && let Some(state) = list.resolve.get_mut(&request.identity.index)
+        {
+            state.finish(request.ticket.epoch, result);
+        }
+    }
+
+    fn sync_completion_resolve(
+        &mut self,
+        current: &Current,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(list) = self
+            .documents
+            .active()
+            .and_then(|doc| doc.completion.showing.as_ref())
+        else {
+            return;
+        };
+        let Some(row) = list.view.get(list.selected) else {
+            return;
+        };
+        let identity = ItemIdentity {
+            list: list.id,
+            index: row.item,
+        };
+        let changed = self.completion_ui.selected != Some(identity);
+        if changed {
+            self.cancel_completion_resolve();
+            self.completion_ui.selected = Some(identity);
+            self.completion_ui.resolved_view = None;
+            let owner = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                let _ = owner.update(cx, |_, cx| cx.notify());
+            });
+        }
+        let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
+        let list = doc.completion.showing.as_mut().unwrap();
+        let state = list
+            .resolve
+            .entry(identity.index)
+            .or_insert(ResolveState::NotRequested);
+        if let ResolveState::Resolved(answer) = state {
+            if self
+                .completion_ui
+                .resolved_view
+                .as_ref()
+                .is_none_or(|(shown, _)| *shown != identity)
+            {
+                self.completion_ui.resolved_view = Some((identity, Arc::new(answer.clone())));
+            }
+            return;
+        }
+        if !matches!(state, ResolveState::NotRequested) {
+            return;
+        }
+        if list.displaced {
+            *state = ResolveState::Failed(ResolveFailure::Displaced);
+            return;
+        }
+        if !self
+            .lsp_status
+            .connection
+            .as_ref()
+            .and_then(|c| c.capabilities.completion.as_ref())
+            .is_some_and(|c| c.resolve)
+        {
+            *state = ResolveState::Failed(ResolveFailure::Unsupported);
+            return;
+        }
+        if changed || !self.completion_passive() {
+            return;
+        }
+        self.sync_language_server(cx);
+        let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
+        let list = doc.completion.showing.as_mut().unwrap();
+        let raw = list.payload[identity.index as usize].raw.clone();
+        let main = match &list.ranges[identity.index as usize].main {
+            MainEdit::Range(range) => doc.completion.log.map(range.clone(), list.request_version),
+            MainEdit::Default { .. } => None,
+        };
+        let ticket = doc.completion.slots.resolve.begin(current);
+        list.resolve
+            .get_mut(&identity.index)
+            .unwrap()
+            .start(ticket.epoch, ticket.version);
+        let (reply, incoming) = tokio::sync::oneshot::channel();
+        self.lsp_session.as_ref().unwrap().send(Command::Request {
+            key: self.lsp_attached.get(&doc.id).cloned(),
+            version: ticket.version,
+            generation: ticket.generation,
+            query: Query::Resolve { raw, identity },
+            reply,
+        });
+        let request = ResolveRequest {
+            ticket: ticket.clone(),
+            identity,
+            main: main.clone(),
+        };
+        self.completion_ui.resolving = Some(ResolveRequest {
+            ticket,
+            identity,
+            main,
+        });
+        self.completion_ui.resolve = Some(cx.spawn(async move |this, cx| {
+            use tempest_lsp::rpc::Error;
+            let result = match incoming.await {
+                Ok(Ok(Answer::Resolved(answer))) => Ok(answer),
+                Ok(Err(Error::Unsupported)) => Err(ResolveFailure::Unsupported),
+                Err(_) | Ok(Err(Error::Closed)) => Err(ResolveFailure::Closed),
+                Ok(Err(Error::Protocol(message))) if message == "Language request timed out" => {
+                    Err(ResolveFailure::Timeout)
+                }
+                _ => Err(ResolveFailure::Error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.completion_ui.resolved = Some((request, result));
+                cx.notify();
+            });
+        }));
     }
 
     fn start_completion(&mut self, trigger: Trigger, manual: bool, cx: &mut Context<Self>) {

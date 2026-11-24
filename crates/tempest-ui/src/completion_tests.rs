@@ -18,12 +18,15 @@ struct Harness {
 }
 impl Harness {
     fn new(cx: &mut TestAppContext, text: &str, capability: bool) -> Self {
+        Self::with_resolve(cx, text, capability, true)
+    }
+    fn with_resolve(cx: &mut TestAppContext, text: &str, capability: bool, resolve: bool) -> Self {
         cx.executor().allow_parking();
         let fixture = Fixture::new(false);
         let source = std::fs::read_to_string(&fixture.server).unwrap()
             .replace("import json, os, sys", "import json, os, sys, threading, time\nlock = threading.Lock()")
             .replace("def send(value):", "def unlocked_send(value):")
-            .replacen("while True:", "def send(value):\n    with lock: unlocked_send(value)\n\ndef respond(message, result, mode):\n    if mode == 'hold':\n        open(log + '.held-' + str(message['id']), 'w').close()\n        while not os.path.exists(log + '.release'): time.sleep(0.002)\n    if mode == 'error': send(dict(id=message['id'],error=dict(code=-32603,message='failure')))\n    elif mode != 'timeout': send(dict(id=message['id'],result=result))\n\nwhile True:", 1)
+            .replacen("while True:", "def send(value):\n    with lock: unlocked_send(value)\n\ndef respond(message, result, mode):\n    if mode == 'hold':\n        open(log + '.held-' + str(message['id']), 'w').close()\n        while not os.path.exists(log + ('.resolve-release' if message['method'] == 'completionItem/resolve' else '.release')): time.sleep(0.002)\n    if mode == 'error': send(dict(id=message['id'],error=dict(code=-32603,message='failure')))\n    elif mode != 'timeout': send(dict(id=message['id'],result=result))\n\nwhile True:", 1)
             .replace("capabilities={}", if capability { "capabilities={'completionProvider':dict(triggerCharacters=['.'], resolveProvider=True)}" } else { "capabilities={}" })
             .replace("    if method == 'shutdown':", r#"    if method in ('textDocument/completion', 'completionItem/resolve'):
         resolving = method == 'completionItem/resolve'
@@ -37,6 +40,14 @@ impl Harness {
             result = json.load(open(log + suffix))
         threading.Thread(target=respond, args=(message, result, mode), daemon=True).start()
     if method == 'shutdown':"#);
+        let source = source.replace(
+            "resolveProvider=True",
+            if resolve {
+                "resolveProvider=True"
+            } else {
+                "resolveProvider=False"
+            },
+        );
         std::fs::write(&fixture.server, source).unwrap();
         std::fs::write(
             fixture.log.with_extension("jsonl.answer"),
@@ -87,6 +98,9 @@ impl Harness {
     fn until(&mut self, ready: impl Fn(&Foundation) -> bool) {
         // This polls external process readiness, never a latency acceptance bound.
         for _ in 0..8000 {
+            self.v.update(|w, app| {
+                w.simulate_next_frame(app);
+            });
             self.v.run_until_parked();
             if self.owner.read_with(&self.v, |v, _| ready(v)) {
                 return;
@@ -102,10 +116,12 @@ impl Harness {
                     d.selections.clone(),
                     d.completion.armed.clone(),
                     d.completion.requesting.clone(),
-                    d.completion
-                        .showing
-                        .as_ref()
-                        .map(|l| (l.id, l.query.clone(), l.view.clone()))
+                    d.completion.showing.as_ref().map(|l| (
+                        l.id,
+                        l.query.clone(),
+                        l.view.clone(),
+                        l.resolve.clone()
+                    ))
                 )))
         );
     }
@@ -229,6 +245,343 @@ impl Harness {
             )
         });
     }
+    fn resolve_mode(&self, mode: &str) {
+        std::fs::write(self.fixture.log.with_extension("jsonl.resolve-mode"), mode).unwrap();
+    }
+    fn resolve_answer(&self, value: serde_json::Value) {
+        std::fs::write(
+            self.fixture.log.with_extension("jsonl.resolve"),
+            value.to_string(),
+        )
+        .unwrap();
+    }
+    fn resolves(&self) -> usize {
+        self.count("completionItem/resolve")
+    }
+    fn resolve_state(&self, index: u32) -> Option<completion::ResolveState> {
+        self.list().and_then(|l| l.resolve.get(&index).cloned())
+    }
+    fn wait_messages(&mut self, method: &str, count: usize) {
+        for _ in 0..8000 {
+            self.v.update(|w, app| {
+                w.simulate_next_frame(app);
+            });
+            self.v.run_until_parked();
+            if self.count(method) >= count {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("missing {method} request {count}");
+    }
+    fn resolved(&mut self, index: u32) -> completion::ResolvedAnswer {
+        self.until(|v| {
+            v.documents
+                .active()
+                .unwrap()
+                .completion
+                .showing
+                .as_ref()
+                .and_then(|l| l.resolve.get(&index))
+                .is_some_and(|s| matches!(s, completion::ResolveState::Resolved(_)))
+        });
+        let Some(completion::ResolveState::Resolved(answer)) = self.resolve_state(index) else {
+            unreachable!()
+        };
+        answer
+    }
+    fn select_row(&mut self, row: usize) {
+        self.owner.update(&mut self.v, |v, _| {
+            v.documents
+                .get_mut(v.documents.active.unwrap())
+                .unwrap()
+                .completion
+                .showing
+                .as_mut()
+                .unwrap()
+                .selected = row
+        });
+        self.frame();
+    }
+    fn release(&self) {
+        std::fs::write(self.fixture.log.with_extension("jsonl.resolve-release"), "").unwrap();
+    }
+}
+
+#[gpui::test]
+fn the_selected_row_is_resolved_eagerly_once(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "a", true);
+    h.caret(1);
+    h.open();
+    let answer = h.resolved(0);
+    assert_eq!(answer.detail.as_deref(), Some("resolved detail"));
+    for _ in 0..4 {
+        h.frame();
+        h.advance(1000);
+    }
+    assert_eq!(h.resolves(), 1);
+    assert_eq!(h.text(), "a");
+    h.shutdown();
+}
+#[gpui::test]
+fn changing_rows_drops_the_older_reply(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "a", true);
+    h.resolve_mode("hold");
+    h.caret(1);
+    h.open();
+    h.wait_messages("completionItem/resolve", 1);
+    h.select_row(1);
+    h.wait_messages("completionItem/resolve", 2);
+    h.release();
+    let index = h.list().unwrap().view[1].item;
+    let answer = h.resolved(index);
+    assert_eq!(answer.identity.index, index);
+    assert!(matches!(
+        h.resolve_state(0),
+        Some(completion::ResolveState::Failed(
+            completion::ResolveFailure::Closed
+        ))
+    ));
+    assert_eq!(h.resolves(), 2);
+    assert_eq!(h.text(), "a");
+    h.shutdown();
+}
+#[gpui::test]
+fn no_resolve_without_a_resolve_provider(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.caret(1);
+    h.open();
+    for _ in 0..3 {
+        h.frame();
+        h.advance(1000);
+    }
+    assert_eq!(h.resolves(), 0);
+    assert!(matches!(
+        h.resolve_state(0),
+        Some(completion::ResolveState::Failed(
+            completion::ResolveFailure::Unsupported
+        ))
+    ));
+    h.shutdown();
+}
+#[gpui::test]
+fn a_failed_or_timed_out_resolve_is_not_retried(cx: &mut TestAppContext) {
+    for (mode, expected) in [
+        ("error", completion::ResolveFailure::Error),
+        ("timeout", completion::ResolveFailure::Timeout),
+    ] {
+        let mut h = Harness::new(cx, "a", true);
+        h.resolve_mode(mode);
+        h.caret(1);
+        h.open();
+        h.until(|v| v.documents.active().unwrap().completion.showing.as_ref().and_then(|l| l.resolve.get(&0))
+            .is_some_and(|s| matches!(s, completion::ResolveState::Failed(reason) if reason == &expected)));
+        for _ in 0..4 {
+            h.advance(1000);
+            h.frame();
+        }
+        assert_eq!(h.resolves(), 1);
+        assert_eq!(h.text(), "a");
+        h.shutdown();
+    }
+}
+fn displaced_resolve(cx: &mut TestAppContext, edit: &str) {
+    let mut h = Harness::new(cx, "// header\n a", true);
+    h.caret(12);
+    h.open();
+    h.resolved(0);
+    let count = h.resolves();
+    h.mode("hold");
+    h.owner.update(&mut h.v, |v, _| {
+        v.documents
+            .get_mut(v.documents.active.unwrap())
+            .unwrap()
+            .completion
+            .showing
+            .as_mut()
+            .unwrap()
+            .selected = 1
+    });
+    edit_before_word(&mut h, edit);
+    h.advance(1000);
+    assert!(h.list().unwrap().displaced);
+    let index = h.list().unwrap().view[1].item;
+    assert!(matches!(
+        h.resolve_state(index),
+        Some(completion::ResolveState::Failed(
+            completion::ResolveFailure::Displaced
+        ))
+    ));
+    assert_eq!(h.resolves(), count);
+    h.shutdown();
+}
+#[gpui::test]
+fn no_resolve_for_a_displaced_list(cx: &mut TestAppContext) {
+    displaced_resolve(cx, " ");
+}
+#[gpui::test]
+fn a_resolve_after_an_edit_before_the_word_is_never_sent(cx: &mut TestAppContext) {
+    displaced_resolve(cx, "// above\n");
+}
+#[gpui::test]
+fn no_resolve_while_marked_and_a_reply_during_a_composition_is_stored_without_changing_the_view(
+    cx: &mut TestAppContext,
+) {
+    let mut h = Harness::new(cx, "", true);
+    h.v.simulate_input("a");
+    assert_eq!(h.text(), "a");
+    h.compose("ế");
+    h.owner
+        .update(&mut h.v, |v, cx| assert!(!v.trigger_completion(cx)));
+    h.advance(1000);
+    assert_eq!(h.resolves(), 0);
+    h.v.update(|w, app| h.owner.update(app, |v, cx| v.unmark_text(w, cx)));
+    h.v.simulate_keystrokes("cmd-a");
+    h.v.simulate_input("a");
+    h.resolve_mode("hold");
+    h.open();
+    h.wait_messages("completionItem/resolve", 1);
+    let before = h.list().unwrap();
+    assert!(
+        h.owner
+            .read_with(&h.v, |v, _| v.completion_ui.resolved_view.is_none())
+    );
+    h.compose("l");
+    h.release();
+    h.resolved(0);
+    assert!(
+        h.owner
+            .read_with(&h.v, |v, _| v.completion_ui.resolved_view.is_none())
+    );
+    let after = h.list().unwrap();
+    assert_eq!(after.view, before.view);
+    assert_eq!(after.selected, before.selected);
+    assert_eq!(h.resolves(), 1);
+    h.v.update(|w, app| h.owner.update(app, |v, cx| v.unmark_text(w, cx)));
+    h.frame();
+    assert!(
+        h.owner
+            .read_with(&h.v, |v, _| v.completion_ui.resolved_view.is_some())
+    );
+    h.shutdown();
+}
+fn additional_at(line: usize, text: &str) -> serde_json::Value {
+    serde_json::json!({"additionalTextEdits":[{"range":{"start":{"line":line,"character":0},"end":{"line":line,"character":0}},"newText":text}]})
+}
+fn apply_resolved_plan(h: &mut Harness, answer: &completion::ResolvedAnswer) {
+    h.owner.update(&mut h.v, |v, _| {
+        let doc = v.documents.get_mut(v.documents.active.unwrap()).unwrap();
+        let list = doc.completion.showing.as_ref().unwrap();
+        let item =
+            crate::state::completion_accept::AcceptItem::from_list(list, answer.identity.index)
+                .unwrap();
+        let plan = crate::state::completion_accept::plan(doc, &item, Some(answer), false).unwrap();
+        assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+        doc.apply(
+            &plan.transaction,
+            tempest_text::EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+    });
+}
+#[gpui::test]
+fn a_resolve_after_typing_past_the_request_caret_maps_its_imports(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "a\nfooter\n", true);
+    h.caret(1);
+    h.resolve_mode("hold");
+    h.resolve_answer(additional_at(1, "imported\n"));
+    h.open();
+    h.wait_messages("completionItem/resolve", 1);
+    let sent_version = h
+        .owner
+        .read_with(&h.v, |v, _| v.documents.active().unwrap().version);
+    h.v.simulate_input("lp");
+    assert_eq!(h.text(), "alp\nfooter\n");
+    h.release();
+    let answer = h.resolved(0);
+    assert_eq!(answer.version, sent_version);
+    apply_resolved_plan(&mut h, &answer);
+    assert_eq!(h.text(), "alpha\nimported\nfooter\n");
+    h.shutdown();
+}
+#[gpui::test]
+fn a_resolve_after_a_multi_line_edit_above_maps_or_fails_safely(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "// h\n a\nfooter\n", true);
+    h.caret(7);
+    h.resolve_mode("hold");
+    h.resolve_answer(additional_at(0, "imported\n"));
+    h.open();
+    h.wait_messages("completionItem/resolve", 1);
+    h.mode("hold");
+    edit_before_word(&mut h, "// new\n");
+    h.release();
+    // Keep the replacement list held: the earlier resolve may map, but never edits by itself.
+    let answer = h.resolved(0);
+    assert_eq!(h.text(), "// new\n// h\n a\nfooter\n");
+    apply_resolved_plan(&mut h, &answer);
+    assert_eq!(h.text(), "// new\nimported\n// h\n alpha\nfooter\n");
+    h.shutdown();
+}
+#[gpui::test]
+fn a_resolve_held_across_a_list_replacement_is_dropped(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "a", true);
+    h.caret(1);
+    h.resolve_mode("hold");
+    h.open();
+    h.wait_messages("completionItem/resolve", 1);
+    let old = h.list().unwrap().id;
+    h.resolve_answer(serde_json::json!({"detail":"new list detail"}));
+    h.open();
+    h.wait_messages("completionItem/resolve", 2);
+    let new = h.list().unwrap().id;
+    assert_ne!(old, new);
+    h.release();
+    let answer = h.resolved(0);
+    assert_eq!(answer.identity.list, new);
+    assert_eq!(answer.detail.as_deref(), Some("new list detail"));
+    h.shutdown();
+}
+#[gpui::test]
+fn a_resolve_across_an_nfd_edit_keeps_grapheme_edges(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "e\nfooter\n", true);
+    h.caret(1);
+    h.resolve_mode("hold");
+    h.resolve_answer(additional_at(1, "imported\n"));
+    h.open();
+    h.wait_messages("completionItem/resolve", 1);
+    h.v.simulate_input("\u{302}\u{301}");
+    assert_eq!(h.text(), "e\u{302}\u{301}\nfooter\n");
+    h.release();
+    let index = h.list().unwrap().view[h.list().unwrap().selected].item;
+    let answer = h.resolved(index);
+    h.owner.read_with(&h.v, |v, _| {
+        let doc = v.documents.active().unwrap();
+        if let completion::Additional::Valid(edits) = &answer.additional {
+            for (range, _) in edits {
+                let mapped = doc
+                    .completion
+                    .log
+                    .map(range.clone(), answer.version)
+                    .unwrap();
+                assert!(completion::grapheme_boundary(
+                    doc.buffer.as_ref().unwrap(),
+                    mapped.start
+                ));
+                assert!(completion::grapheme_boundary(
+                    doc.buffer.as_ref().unwrap(),
+                    mapped.end
+                ));
+            }
+        } else {
+            panic!("valid import expected")
+        }
+    });
+    apply_resolved_plan(&mut h, &answer);
+    let text = h.text();
+    assert!(text.contains("\nimported\nfooter\n"));
+    assert!(!text.contains('\u{302}'));
+    h.shutdown();
 }
 
 #[gpui::test]
