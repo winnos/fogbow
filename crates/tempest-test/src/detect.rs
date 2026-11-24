@@ -9,6 +9,7 @@ use std::{
 use serde_json::Value;
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const PRECEDENCE: &[RunnerKind] = &[RunnerKind::Vitest, RunnerKind::Jest];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunnerKind {
@@ -58,20 +59,20 @@ impl std::error::Error for DetectError {
 
 /// Find a package's test runner without executing project code.
 pub fn detect(project_root: &Path, package_dir: &Path) -> Result<Option<Runner>, DetectError> {
-    let root = project_root.canonicalize().map_err(DetectError::Io)?;
-    let package_dir = package_dir.canonicalize().map_err(DetectError::Io)?;
-    if !package_dir.starts_with(&root) {
-        return Err(DetectError::OutsideProject);
-    }
-    let dirs = package_dir
-        .ancestors()
-        .take_while(|dir| dir.starts_with(&root));
-    let find_bin = |kind| dirs.clone().find_map(|dir| binary(dir, kind));
-    let resolved = match dirs.clone().find_map(declaration) {
-        Some(kind) => Some((kind, find_bin(kind))),
-        None => [RunnerKind::Vitest, RunnerKind::Jest]
-            .into_iter()
-            .find_map(|kind| find_bin(kind).map(|bin| (kind, Some(bin)))),
+    let (root, package_dir) = canonical_package(project_root, package_dir)?;
+    let resolved = {
+        let dirs = ancestry(&root, &package_dir);
+        let find_bin = |kind| dirs.clone().find_map(|dir| binary(dir, kind));
+        match dirs
+            .clone()
+            .find_map(|dir| declaration(dir).into_iter().next())
+        {
+            Some(kind) => Some((kind, find_bin(kind))),
+            None => PRECEDENCE
+                .iter()
+                .copied()
+                .find_map(|kind| find_bin(kind).map(|bin| (kind, Some(bin)))),
+        }
     };
     Ok(resolved.map(|(kind, bin)| Runner {
         kind,
@@ -80,7 +81,64 @@ pub fn detect(project_root: &Path, package_dir: &Path) -> Result<Option<Runner>,
     }))
 }
 
-fn declaration(dir: &Path) -> Option<RunnerKind> {
+/// List each declared or installed runner within the project, in precedence order.
+pub fn detect_all(project_root: &Path, package_dir: &Path) -> Result<Vec<Runner>, DetectError> {
+    let (root, package_dir) = canonical_package(project_root, package_dir)?;
+    let dirs = ancestry(&root, &package_dir);
+    let declared: Vec<_> = dirs.clone().flat_map(declaration).collect();
+    Ok(PRECEDENCE
+        .iter()
+        .copied()
+        .filter_map(|kind| {
+            let bin = dirs.clone().find_map(|dir| binary(dir, kind));
+            (bin.is_some() || declared.contains(&kind)).then(|| Runner {
+                kind,
+                bin,
+                package_dir: package_dir.clone(),
+            })
+        })
+        .collect())
+}
+
+fn canonical_package(
+    project_root: &Path,
+    package_dir: &Path,
+) -> Result<(PathBuf, PathBuf), DetectError> {
+    let root = project_root.canonicalize().map_err(DetectError::Io)?;
+    let package_dir = package_dir.canonicalize().map_err(DetectError::Io)?;
+    if !package_dir.starts_with(&root) {
+        return Err(DetectError::OutsideProject);
+    }
+    Ok((root, package_dir))
+}
+
+fn ancestry<'a>(root: &'a Path, package_dir: &'a Path) -> impl Iterator<Item = &'a Path> + Clone {
+    package_dir
+        .ancestors()
+        .take_while(move |dir| dir.starts_with(root))
+}
+
+fn declaration(dir: &Path) -> Vec<RunnerKind> {
+    let Some(manifest) = read_manifest(dir) else {
+        return Vec::new();
+    };
+    PRECEDENCE
+        .iter()
+        .copied()
+        .filter(|kind| {
+            ["dependencies", "devDependencies"]
+                .into_iter()
+                .any(|section| {
+                    manifest
+                        .get(section)
+                        .and_then(|deps| deps.get(kind.name()))
+                        .is_some_and(Value::is_string)
+                })
+        })
+        .collect()
+}
+
+fn read_manifest(dir: &Path) -> Option<Value> {
     let path = dir.join("package.json");
     let metadata = fs::metadata(&path).ok()?;
     if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
@@ -95,19 +153,7 @@ fn declaration(dir: &Path) -> Option<RunnerKind> {
     if bytes.len() as u64 > MAX_MANIFEST_BYTES {
         return None;
     }
-    let manifest: Value = serde_json::from_slice(&bytes).ok()?;
-    [RunnerKind::Vitest, RunnerKind::Jest]
-        .into_iter()
-        .find(|kind| {
-            ["dependencies", "devDependencies"]
-                .into_iter()
-                .any(|section| {
-                    manifest
-                        .get(section)
-                        .and_then(|deps| deps.get(kind.name()))
-                        .is_some_and(Value::is_string)
-                })
-        })
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn binary(dir: &Path, kind: RunnerKind) -> Option<PathBuf> {

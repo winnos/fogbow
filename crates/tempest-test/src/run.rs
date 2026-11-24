@@ -22,7 +22,7 @@ use crate::{
     DetectError, FileReport, MARKER_ENV, Report, RunnerKind, Scope, StreamSplitter, TestEvent,
     TestReport,
     command::{Invocation, invocations},
-    detect, parse_report, reporter_source,
+    detect, detect_all, parse_report, reporter_source,
 };
 
 const MAX_REPORT_BYTES: u64 = 64 * 1024 * 1024;
@@ -31,6 +31,7 @@ pub struct TestRequest<'a> {
     pub project_root: &'a Path,
     pub package_dir: &'a Path,
     pub scope: Scope,
+    pub runner: Option<RunnerKind>,
     pub path_env: &'a OsStr,
 }
 
@@ -52,7 +53,7 @@ impl fmt::Display for TestError {
             Self::Untrusted => f.write_str("Project is not trusted"),
             Self::OutsideProject => f.write_str("Test scope or package is outside the project"),
             Self::EmptyFailedSelection => f.write_str("No failed tests selected"),
-            Self::NoRunner => f.write_str("No Jest or Vitest runner found"),
+            Self::NoRunner => f.write_str("No test runner found"),
             Self::RunnerNotInstalled(kind) => write!(f, "{} is not installed", kind.name()),
             Self::NodeNotFound => f.write_str("Node is not on PATH"),
             Self::Io(error) => error.fmt(f),
@@ -134,12 +135,16 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     if matches!(&request.scope, Scope::Failed(tests) if tests.is_empty()) {
         return Err(TestError::EmptyFailedSelection);
     }
-    let runner = detect(&root, request.package_dir)
-        .map_err(|error| match error {
-            DetectError::OutsideProject => TestError::OutsideProject,
-            DetectError::Io(error) => TestError::Io(error),
-        })?
-        .ok_or(TestError::NoRunner)?;
+    let runner = match request.runner {
+        None => detect(&root, request.package_dir),
+        Some(kind) => detect_all(&root, request.package_dir)
+            .map(|runners| runners.into_iter().find(|runner| runner.kind == kind)),
+    }
+    .map_err(|error| match error {
+        DetectError::OutsideProject => TestError::OutsideProject,
+        DetectError::Io(error) => TestError::Io(error),
+    })?
+    .ok_or(TestError::NoRunner)?;
     let program = runner
         .bin
         .ok_or(TestError::RunnerNotInstalled(runner.kind))?;

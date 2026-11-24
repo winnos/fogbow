@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use tempest_test::{DetectError, RunnerKind, detect};
+use tempest_test::{DetectError, RunnerKind, detect, detect_all};
 
 fn manifest(dir: &Path, contents: &str) {
     fs::write(dir.join("package.json"), contents).unwrap();
@@ -60,6 +60,13 @@ fn prefers_vitest_when_one_manifest_declares_both() {
             .kind,
         RunnerKind::Vitest
     );
+    let runners = detect_all(project.path(), project.path()).unwrap();
+    assert_eq!(
+        runners.iter().map(|runner| runner.kind).collect::<Vec<_>>(),
+        [RunnerKind::Vitest, RunnerKind::Jest]
+    );
+    assert!(runners[0].bin.is_none());
+    assert!(runners[1].bin.is_some());
 }
 
 #[test]

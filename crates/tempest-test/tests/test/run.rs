@@ -102,6 +102,7 @@ impl Fixture {
             project_root: &self.project,
             package_dir: &self.package,
             scope,
+            runner: None,
             path_env: &self.path,
         }
     }
@@ -215,6 +216,45 @@ fn reports_a_declared_runner_that_is_not_installed() {
         run(&fixture.request(Scope::All), &fixture.trust),
         Err(TestError::RunnerNotInstalled(RunnerKind::Jest))
     ));
+}
+
+#[test]
+fn run_can_select_each_declared_runner() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"jest":"30","vitest":"5"}}"#,
+    )
+    .unwrap();
+    executable(&fixture.bin.with_file_name("vitest"), RUNNER);
+    for (runner, first_arg) in [(RunnerKind::Jest, "--json"), (RunnerKind::Vitest, "run")] {
+        let request = TestRequest {
+            runner: Some(runner),
+            ..fixture.request(Scope::All)
+        };
+        let running = run(&request, &fixture.trust).unwrap();
+        assert!(matches!(
+            until_completed(&running).last(),
+            Some(TestEvent::Completed { code: Some(0), .. })
+        ));
+        assert_eq!(fixture.read("args").lines().next(), Some(first_arg));
+    }
+}
+
+#[test]
+fn run_rejects_a_runner_the_package_does_not_offer() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let request = TestRequest {
+        runner: Some(RunnerKind::Vitest),
+        ..fixture.request(Scope::All)
+    };
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::NoRunner)
+    ));
+    assert!(!fixture.scratch.join("args").exists());
 }
 
 #[test]

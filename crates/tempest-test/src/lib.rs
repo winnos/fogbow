@@ -10,7 +10,7 @@ mod run;
 mod tree;
 
 pub use command::{Scope, arguments, name_filter};
-pub use detect::{DetectError, Runner, RunnerKind, detect};
+pub use detect::{DetectError, Runner, RunnerKind, detect, detect_all};
 pub use discover::list_tests;
 pub use report::{FileReport, Report, TestReport, parse_report};
 pub use reporter::{MARKER_ENV, StreamSplitter, reporter_source};
