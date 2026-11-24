@@ -13,8 +13,7 @@ pub(crate) fn classes(text: &str, dialect: Dialect) -> Vec<Class> {
     let mut blocks = Vec::new();
     let mut prelude = Vec::new();
     let mut parentheses = 0usize;
-    let mut lexer = Lexer::new(text, dialect);
-    while let Some(token) = lexer.next() {
+    for token in stylesheet_tokens(text, dialect) {
         match token.kind {
             Kind::Punct('(') => parentheses += 1,
             Kind::Punct(')') => parentheses = parentheses.saturating_sub(1),
@@ -77,6 +76,27 @@ pub(crate) fn classes(text: &str, dialect: Dialect) -> Vec<Class> {
     }
     record_composition(&mut classes, blocks.last(), &prelude, text);
     classes
+}
+
+fn stylesheet_tokens(text: &str, dialect: Dialect) -> Vec<Token> {
+    let mut lexer = Lexer::new(text, dialect);
+    let mut tokens: Vec<Token> = Vec::new();
+    let mut opens = Vec::new();
+    while let Some(token) = lexer.next() {
+        match token.kind {
+            Kind::Punct('(') => opens.push(tokens.len()),
+            Kind::Punct(')') => {
+                opens.pop();
+            }
+            _ => {}
+        }
+        tokens.push(token);
+    }
+    // Only matched groups can shield block and declaration boundaries.
+    for index in opens {
+        tokens[index].kind = Kind::UnclosedGroup;
+    }
+    tokens
 }
 
 enum Block {
@@ -182,7 +202,9 @@ fn block_prelude<'a>(
     current: Option<&Block>,
 ) -> Prelude<'a> {
     if matches!(current, Some(Block::Skipped))
-        || tokens.iter().any(|token| token.kind == Kind::Interpolation)
+        || tokens
+            .iter()
+            .any(|token| matches!(token.kind, Kind::Interpolation | Kind::UnclosedGroup))
     {
         return Prelude::Skip;
     }
@@ -567,6 +589,7 @@ enum Kind {
     Punct(char),
     Space,
     Opaque,
+    UnclosedGroup,
     Quoted,
     Interpolation,
 }
@@ -640,8 +663,7 @@ impl<'a> Lexer<'a> {
                 Kind::Opaque
             }
         } else if ch == '[' {
-            self.group(']');
-            Kind::Opaque
+            self.group(']')
         } else if starts_ident(rest) {
             self.offset = start;
             let name = self.ident();
@@ -649,8 +671,7 @@ impl<'a> Lexer<'a> {
             let mixin = self.dialect == Dialect::Less && self.text[..start].ends_with(['.', '#']);
             if name.eq_ignore_ascii_case("url") && self.rest().starts_with('(') && !mixin {
                 self.bump();
-                self.group(')');
-                Kind::Opaque
+                self.group(')')
             } else {
                 Kind::Ident(name)
             }
@@ -699,14 +720,27 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    fn group(&mut self, end: char) {
+    fn group(&mut self, end: char) -> Kind {
+        let mut boundary = None;
         loop {
             // An unquoted URL can contain slashes as ordinary characters.
             if end == ']' && self.comment() {
                 continue;
             }
+            let start = self.offset;
             match self.bump() {
-                Some(ch) if ch == end => break,
+                Some(ch) if ch == end => return Kind::Opaque,
+                Some('{' | '}' | ';') => {
+                    boundary.get_or_insert(start);
+                    if end == ']' {
+                        break;
+                    }
+                }
+                Some('(') if end == ')' => {
+                    // An unescaped opening parenthesis cannot occur in a URL.
+                    self.offset = start;
+                    break;
+                }
                 Some(quote @ ('\'' | '"')) => {
                     self.quoted(quote);
                 }
@@ -717,6 +751,10 @@ impl<'a> Lexer<'a> {
                 None => break,
             }
         }
+        if let Some(boundary) = boundary {
+            self.offset = boundary;
+        }
+        Kind::UnclosedGroup
     }
 
     fn interpolation(&mut self) {

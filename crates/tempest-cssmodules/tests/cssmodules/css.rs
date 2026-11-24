@@ -117,3 +117,53 @@ fn offsets_include_bom_and_crlf_and_columns_count_bytes() {
     assert_eq!(&text[second.range.clone()], ".second");
     assert_eq!((second.line, second.column), (1, 3));
 }
+
+#[test]
+fn recovers_later_rules_after_unclosed_delimiters() {
+    let cases: [(Dialect, &str, &[&str]); 7] = [
+        (Dialect::Scss, ".a { width: calc(100% - }\n.b {}", &["b"]),
+        (
+            Dialect::Css,
+            ".a { width: calc(1 }\n.b {}\n.c { x: f() }\n.d {}",
+            &["b", "c", "d"],
+        ),
+        (Dialect::Css, ".a:not(.x {}\n.b {}", &["b"]),
+        (Dialect::Css, ".a[data-x {}\n.b {}\n.c {}", &["b", "c"]),
+        (Dialect::Scss, ".a { width: calc(1; .b {} }", &["b"]),
+        (
+            Dialect::Css,
+            ".a { background: url(image.svg } .b {}",
+            &["b"],
+        ),
+        (
+            Dialect::Css,
+            ".a { background: url(data:image/svg+xml;base64,xyz) } .b {}",
+            &["a", "b"],
+        ),
+    ];
+    let mut missing = Vec::new();
+    for (dialect, text, expected) in cases {
+        let module = CssModule::parse(text, dialect);
+        for name in expected {
+            if !module.classes().iter().any(|class| class.name == *name) {
+                missing.push((name, text));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "missing classes: {missing:?}");
+}
+
+#[test]
+fn keeps_semicolons_inside_balanced_less_mixin_parameters() {
+    assert_eq!(
+        CssModule::parse(
+            ".m(@first; @second) { .hidden {} } .shown {}",
+            Dialect::Less
+        )
+        .classes()
+        .iter()
+        .map(|class| class.name.as_str())
+        .collect::<Vec<_>>(),
+        ["shown"]
+    );
+}
