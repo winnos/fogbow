@@ -8,7 +8,7 @@ pub struct RequestFile {
     pub requests: Vec<RequestEntry>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct RequestEntry {
     pub span: Range<usize>,
     pub request: Result<ParsedRequest, ParseError>,

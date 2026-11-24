@@ -5,6 +5,8 @@ mod env;
 mod parse;
 mod redirect;
 mod resolve;
+mod run;
+mod run_buffer;
 mod script;
 mod timeout;
 mod tls;
@@ -22,6 +24,7 @@ pub use resolve::{
     RedirectPolicy, ResolveContext, ResolveError, ResolvedRequest, RunOptions, SensitiveField,
     SensitiveSpan, Variables, resolve,
 };
+pub use run::{RunError, RunEvent, RunHandle, Session};
 
 pub use parse::{
     Body, Directives, ParseError, ParsedRequest, RequestEntry, RequestFile, Unsupported, parse,

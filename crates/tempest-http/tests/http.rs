@@ -8,6 +8,8 @@ mod protocol;
 mod redirect;
 #[path = "http/resolve.rs"]
 mod resolve;
+#[path = "http/run.rs"]
+mod run;
 #[path = "http/script.rs"]
 mod script;
 #[path = "http/smoke.rs"]
