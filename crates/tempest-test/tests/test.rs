@@ -6,5 +6,7 @@ mod detect;
 mod discover;
 #[path = "test/report.rs"]
 mod report;
+#[path = "test/reporter.rs"]
+mod reporter;
 #[path = "test/tree.rs"]
 mod tree;

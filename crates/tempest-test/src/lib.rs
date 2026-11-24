@@ -4,12 +4,14 @@ mod command;
 mod detect;
 mod discover;
 mod report;
+mod reporter;
 mod tree;
 
 pub use command::{Scope, arguments, name_filter};
 pub use detect::{DetectError, Runner, RunnerKind, detect};
 pub use discover::list_tests;
 pub use report::{FileReport, Report, TestReport, parse_report};
+pub use reporter::{MARKER_ENV, StreamSplitter, reporter_source};
 pub use tree::{
     Failure, FileNode, Location, Modifier, NodeKind, Status, TestEvent, TestNode, TestTree,
     TreeNode,
