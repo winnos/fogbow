@@ -76,6 +76,7 @@ mod tests {
 
     #[test]
     fn hook_timeout_kills_its_descendant_and_leaves_no_locks_or_commit() {
+        let _guard = crate::lock_hook_fixture();
         let fixture = Fixture::new();
         fs::write(fixture.root.join("f"), "before\n").unwrap();
         fixture.commit_all("base");

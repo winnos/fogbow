@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use tempest_test::{DetectError, RunnerKind, detect};
+use tempest_test::{DetectError, RunnerKind, detect, detect_all};
 
 fn manifest(dir: &Path, contents: &str) {
     fs::write(dir.join("package.json"), contents).unwrap();
@@ -46,6 +46,40 @@ fn detects_vitest_from_dependencies() {
 }
 
 #[test]
+fn detects_mocha_and_prefers_jest_when_both_are_declared() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    manifest(root, r#"{"devDependencies":{"mocha":"12"}}"#);
+    assert_eq!(detect(root, root).unwrap().unwrap().kind, RunnerKind::Mocha);
+    manifest(root, r#"{"devDependencies":{"mocha":"12","jest":"30"}}"#);
+    assert_eq!(detect(root, root).unwrap().unwrap().kind, RunnerKind::Jest);
+}
+
+#[test]
+fn playwright_uses_the_scoped_package_name_and_follows_vitest() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    manifest(root, r#"{"devDependencies":{"@playwright/test":"1.65.0"}}"#);
+    assert_eq!(
+        detect(root, root).unwrap().unwrap().kind,
+        RunnerKind::Playwright
+    );
+    manifest(
+        root,
+        r#"{"devDependencies":{"@playwright/test":"1.65.0","vitest":"5"}}"#,
+    );
+    assert_eq!(
+        detect(root, root).unwrap().unwrap().kind,
+        RunnerKind::Vitest
+    );
+    let all = detect_all(root, root).unwrap();
+    assert_eq!(
+        all.iter().map(|runner| runner.kind).collect::<Vec<_>>(),
+        [RunnerKind::Vitest, RunnerKind::Playwright]
+    );
+}
+
+#[test]
 fn prefers_vitest_when_one_manifest_declares_both() {
     let project = tempfile::tempdir().unwrap();
     manifest(
@@ -60,6 +94,13 @@ fn prefers_vitest_when_one_manifest_declares_both() {
             .kind,
         RunnerKind::Vitest
     );
+    let runners = detect_all(project.path(), project.path()).unwrap();
+    assert_eq!(
+        runners.iter().map(|runner| runner.kind).collect::<Vec<_>>(),
+        [RunnerKind::Vitest, RunnerKind::Jest]
+    );
+    assert!(runners[0].bin.is_none());
+    assert!(runners[1].bin.is_some());
 }
 
 #[test]

@@ -1,13 +1,19 @@
 //! Git repository services for Tempest.
 
+mod blame;
 mod branch;
 mod commit;
 mod conflict;
 mod diff;
 mod discover;
+mod graph;
+mod history;
 mod invoke;
+mod log;
+mod operation;
 mod repo;
 mod stage;
+mod stash;
 mod status;
 
 #[cfg(test)]
@@ -18,13 +24,30 @@ extern crate self as tempest_git;
 #[allow(dead_code, reason = "integration tests use additional fixture methods")]
 mod test_support;
 
+#[cfg(test)]
+fn lock_hook_fixture() -> std::sync::MutexGuard<'static, ()> {
+    // The stash fixtures can contend with the one-second commit hook deadline.
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 use std::{fmt, path::PathBuf};
 
+pub use blame::{Blame, BlameCommit, BlameLine, BlameMoves, BlameOptions};
 pub use branch::Branch;
 pub use conflict::{Region, ThreeWay, parse_conflict_markers};
 pub use diff::DiffTarget;
 pub use discover::{Discovered, discover};
+pub use graph::{Edge, EdgeKind};
+pub use history::{PathChange, PathHistoryEntry, RangeHistory, RangeHistoryEntry};
+pub use log::{CommitSummary, GraphRow, LogCursor, LogPage, LogQuery, LogRefs};
+pub use operation::{
+    Availability, OperationContext, OperationId, OperationInfo, OperationInput, OperationOutcome,
+    OperationRequest, Selection, available, execute, operations,
+};
 pub use repo::Repository;
+pub use stash::{ApplyOutcome, PopOutcome, Stash, StashDropError};
 pub use status::{Change, ConflictKind, Entry, Head, Status};
 use tempest_process::ProcessError;
 
@@ -36,8 +59,15 @@ pub enum GitError {
     UnsafeDirectory,
     OutsideProject,
     TimedOut,
-    Failed { code: Option<i32>, stderr: String },
+    Failed {
+        code: Option<i32>,
+        stderr: String,
+    },
     StalePatch,
+    StaleStash {
+        restored: bool,
+        dropped: Option<String>,
+    },
     HunkUnsupported(&'static str),
     Parse(String),
     Process(ProcessError),
@@ -56,6 +86,17 @@ impl fmt::Display for GitError {
             Self::TimedOut => f.write_str("Git timed out"),
             Self::Failed { code, stderr } => write!(f, "Git failed ({code:?}): {stderr}"),
             Self::StalePatch => f.write_str("The index changed since the patch was created"),
+            Self::StaleStash { restored, dropped } => {
+                f.write_str("The stash stack changed before the entry could be dropped")?;
+                if let Some(oid) = dropped {
+                    if *restored {
+                        write!(f, " (restored {oid})")?;
+                    } else {
+                        write!(f, " (could not restore {oid})")?;
+                    }
+                }
+                Ok(())
+            }
             Self::HunkUnsupported(reason) => write!(f, "Cannot stage this hunk: {reason}"),
             Self::Parse(reason) => write!(f, "Cannot parse Git output: {reason}"),
             Self::Process(error) => error.fmt(f),

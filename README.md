@@ -161,7 +161,7 @@ terminal, debugger, plugins or packaging/updater.
 
 ## Workspace and licences
 
-Twelve crates separate the application, UI, text, syntax, language-server,
+Twenty crates separate the application, UI, text, syntax, language-server,
 project, formatting and backend service layers. UI state remains toolkit-free.
 Only `tempest` and `tempest-ui` depend on GPUI. `tempest-lsp` depends on neither
 UI nor syntax. The commands in [AGENTS.md](AGENTS.md) check build/tests,
@@ -188,6 +188,10 @@ Six gpui-free crates provide the M6 backend services.
 - `tempest-resolve` resolves TypeScript and bundler import aliases. [Alias resolution](docs/alias-resolution.md)
 - `tempest-npm` provides cached dependency version hints. [npm version hints and network policy](docs/npm-version-hints.md)
 - `tempest-watchers` runs configured tools when matching files change. [File watchers](docs/file-watchers.md)
+
+M6 adds the commit graph log, file, folder and line-range history, blame,
+stashes and an operations API to `tempest-git`. It adds Mocha, Playwright
+and coverage to `tempest-test`. [Git core](docs/git-core.md) · [Test-runner core](docs/test-runner.md)
 
 Major dependencies include GPUI/gpui-component (Apache-2.0), Ropey (MIT),
 tree-sitter and its JS/TS/JSON grammars (MIT), Tokio (MIT), ureq

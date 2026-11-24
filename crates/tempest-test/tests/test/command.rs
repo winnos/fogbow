@@ -27,6 +27,7 @@ fn invocations(kind: RunnerKind, scope: &Scope) -> Vec<Vec<OsString>> {
         scope,
         Path::new("/tmp/reporter"),
         Path::new("/tmp/result.json"),
+        None,
     )
 }
 
@@ -176,6 +177,7 @@ fn a_path_with_spaces_stays_one_argument() {
         &scope,
         Path::new("/tmp/a b.cjs"),
         Path::new("/tmp/a b.json"),
+        None,
     )
     .try_into()
     .expect("one invocation");
@@ -189,5 +191,123 @@ fn a_path_with_spaces_stays_one_argument() {
             "--runTestsByPath",
             "/p/a b.test.js",
         ]
+    );
+}
+
+#[test]
+fn mocha_arguments_use_the_custom_reporter_and_anchored_title() {
+    let kind = RunnerKind::Mocha;
+    let file = "/p/example.test.js";
+    let selected = names(&["math", "passes (exactly)"]);
+    assert_eq!(args(kind, &Scope::All), ["--reporter", "/tmp/reporter"]);
+    assert_eq!(
+        args(kind, &Scope::File(file.into())),
+        ["--reporter", "/tmp/reporter", file]
+    );
+    assert_eq!(
+        args(
+            kind,
+            &Scope::Test {
+                file: file.into(),
+                names: selected.clone()
+            }
+        ),
+        [
+            "--reporter",
+            "/tmp/reporter",
+            file,
+            "--grep",
+            r"^math passes \(exactly\)$"
+        ]
+    );
+    let failed = Scope::Failed(vec![
+        (file.into(), selected),
+        (file.into(), names(&["another"])),
+        ("/p/other.js".into(), Vec::new()),
+    ]);
+    let [first, second] = invocations(kind, &failed).try_into().expect("two files");
+    assert_eq!(
+        first,
+        [
+            "--reporter",
+            "/tmp/reporter",
+            file,
+            "--grep",
+            r"^(math passes \(exactly\)|another)$"
+        ]
+    );
+    assert_eq!(second, ["--reporter", "/tmp/reporter", "/p/other.js"]);
+}
+
+#[test]
+fn playwright_arguments_use_a_test_list_only_for_scoped_runs() {
+    let kind = RunnerKind::Playwright;
+    let all = ["test", "--reporter=/tmp/reporter"];
+    let scoped = [
+        "test",
+        "--reporter=/tmp/reporter",
+        "--test-list=/tmp/result.test-list",
+    ];
+    let file = "/p/tests/example.spec.ts";
+    assert_eq!(args(kind, &Scope::All), all);
+    assert_eq!(args(kind, &Scope::File(file.into())), scoped);
+    assert_eq!(
+        args(
+            kind,
+            &Scope::Test {
+                file: file.into(),
+                names: names(&["suite", "some test"])
+            }
+        ),
+        scoped
+    );
+    assert_eq!(
+        invocations(
+            kind,
+            &Scope::Failed(vec![
+                (file.into(), names(&["one"])),
+                ("/p/other.spec.ts".into(), Vec::new()),
+            ])
+        ),
+        [scoped, scoped]
+    );
+}
+
+#[test]
+fn coverage_arguments_append_only_the_selected_runners_flags() {
+    let parameters = |kind| {
+        arguments(
+            kind,
+            &Scope::All,
+            Path::new("/tmp/reporter"),
+            Path::new("/tmp/result.json"),
+            Some(Path::new("/tmp/coverage dir")),
+        )
+        .remove(0)
+    };
+    assert_eq!(
+        parameters(RunnerKind::Jest),
+        [
+            JEST.as_slice(),
+            &[
+                "--coverage",
+                "--coverageReporters=json",
+                "--coverageDirectory=/tmp/coverage dir"
+            ]
+        ]
+        .concat()
+    );
+    assert_eq!(
+        parameters(RunnerKind::Vitest),
+        [
+            VITEST.as_slice(),
+            &[
+                "--coverage.enabled=true",
+                "--coverage.reporter=json",
+                "--coverage.reportsDirectory=/tmp/coverage dir",
+                "--coverage.reportOnFailure=true"
+            ]
+        ]
+        .concat()
     );
 }
