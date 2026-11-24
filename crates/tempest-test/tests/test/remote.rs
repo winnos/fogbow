@@ -819,6 +819,30 @@ fn a_failed_remote_kill_is_reported_and_still_removes_the_staging_directory() {
 }
 
 #[test]
+fn a_remote_staging_removal_error_is_reported_once() {
+    let fixture = Fixture::new(RunnerKind::Jest);
+    let (run, _, _) = held_runner(&fixture, Kind::Container, Scope::All, "exit 143");
+    let staging = fixture.staging().pop().unwrap().canonicalize().unwrap();
+    fs::remove_dir_all(&staging).unwrap();
+    fs::write(&staging, []).unwrap();
+    assert!(run.killer().kill());
+    let events = collect(&run);
+    fs::remove_file(&staging).unwrap();
+    fixture.assert_no_children();
+    assert_signal(&events);
+    let stderr = stderr(&events);
+    let lines: Vec<_> = stderr.lines().collect();
+    assert_eq!(lines.len(), 1, "{stderr:?}");
+    assert!(
+        lines[0].starts_with(&format!(
+            "Could not remove remote test staging directory {}: ",
+            staging.display()
+        )),
+        "{stderr:?}"
+    );
+}
+
+#[test]
 fn a_spawn_failure_after_staging_removes_the_staging_directory() {
     let fixture = Fixture::new(RunnerKind::Jest);
     let remote = fixture.connect(Kind::Container);

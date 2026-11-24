@@ -614,7 +614,7 @@ fn run_inner(
                 }
             }
         }
-        if !active.remove_remote_staging() {
+        if !active.remove_remote_staging(Some(&sender)) {
             let _ = sender.send(TestEvent::Output {
                 stderr: true,
                 bytes: b"remote process may still be running\n".to_vec(),
@@ -697,13 +697,26 @@ struct ActiveRun {
 }
 
 impl ActiveRun {
-    fn remove_remote_staging(&mut self) -> bool {
-        if !matches!(&self.directory, Some(RunDirectory::Remote(_))) {
+    fn remove_remote_staging(&mut self, sender: Option<&Sender<TestEvent>>) -> bool {
+        let Some(RunDirectory::Remote(directory)) = &self.directory else {
             return true;
-        }
+        };
         // Also stop the process if the event receiver was dropped or the worker unwinds.
         self.running.killer().kill();
         let stopped = self.running.wait_remote_kill(REMOTE_KILL_TIMEOUT);
+        if let Err(error) = fs::remove_dir_all(&directory.0)
+            && error.kind() != io::ErrorKind::NotFound
+            && let Some(sender) = sender
+        {
+            let _ = sender.send(TestEvent::Output {
+                stderr: true,
+                bytes: format!(
+                    "Could not remove remote test staging directory {}: {error}\n",
+                    directory.0.display()
+                )
+                .into_bytes(),
+            });
+        }
         drop(self.directory.take());
         stopped
     }
@@ -711,7 +724,7 @@ impl ActiveRun {
 
 impl Drop for ActiveRun {
     fn drop(&mut self) {
-        self.remove_remote_staging();
+        self.remove_remote_staging(None);
     }
 }
 
