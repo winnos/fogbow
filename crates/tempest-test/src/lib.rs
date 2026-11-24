@@ -13,7 +13,7 @@ pub use command::{Scope, arguments, name_filter};
 pub use detect::{DetectError, Runner, RunnerKind, detect, detect_all};
 pub use discover::list_tests;
 pub use report::{FileReport, Report, TestReport, parse_report};
-pub use reporter::{MARKER_ENV, StreamSplitter, reporter_source};
+pub use reporter::{MARKER_ENV, REPORT_ENV, StreamSplitter, reporter_source};
 #[cfg(unix)]
 pub use run::{TestError, TestKiller, TestRequest, TestRun, run};
 pub use tree::{

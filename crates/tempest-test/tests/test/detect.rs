@@ -46,6 +46,16 @@ fn detects_vitest_from_dependencies() {
 }
 
 #[test]
+fn detects_mocha_and_prefers_jest_when_both_are_declared() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    manifest(root, r#"{"devDependencies":{"mocha":"12"}}"#);
+    assert_eq!(detect(root, root).unwrap().unwrap().kind, RunnerKind::Mocha);
+    manifest(root, r#"{"devDependencies":{"mocha":"12","jest":"30"}}"#);
+    assert_eq!(detect(root, root).unwrap().unwrap().kind, RunnerKind::Jest);
+}
+
+#[test]
 fn prefers_vitest_when_one_manifest_declares_both() {
     let project = tempfile::tempdir().unwrap();
     manifest(

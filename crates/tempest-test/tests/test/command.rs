@@ -191,3 +191,48 @@ fn a_path_with_spaces_stays_one_argument() {
         ]
     );
 }
+
+#[test]
+fn mocha_arguments_use_the_custom_reporter_and_anchored_title() {
+    let kind = RunnerKind::Mocha;
+    let file = "/p/example.test.js";
+    let selected = names(&["math", "passes (exactly)"]);
+    assert_eq!(args(kind, &Scope::All), ["--reporter", "/tmp/reporter"]);
+    assert_eq!(
+        args(kind, &Scope::File(file.into())),
+        ["--reporter", "/tmp/reporter", file]
+    );
+    assert_eq!(
+        args(
+            kind,
+            &Scope::Test {
+                file: file.into(),
+                names: selected.clone()
+            }
+        ),
+        [
+            "--reporter",
+            "/tmp/reporter",
+            file,
+            "--grep",
+            r"^math passes \(exactly\)$"
+        ]
+    );
+    let failed = Scope::Failed(vec![
+        (file.into(), selected),
+        (file.into(), names(&["another"])),
+        ("/p/other.js".into(), Vec::new()),
+    ]);
+    let [first, second] = invocations(kind, &failed).try_into().expect("two files");
+    assert_eq!(
+        first,
+        [
+            "--reporter",
+            "/tmp/reporter",
+            file,
+            "--grep",
+            r"^(math passes \(exactly\)|another)$"
+        ]
+    );
+    assert_eq!(second, ["--reporter", "/tmp/reporter", "/p/other.js"]);
+}

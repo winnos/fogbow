@@ -23,6 +23,7 @@ const FAIL: &[&str] = &["math", "add", "fails on purpose"];
 
 static JEST_LOCK: Mutex<()> = Mutex::new(());
 static VITEST_LOCK: Mutex<()> = Mutex::new(());
+static MOCHA_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -44,6 +45,12 @@ const VITEST: Sample = Sample {
     line_offset: 1,
     lock: &VITEST_LOCK,
 };
+const MOCHA: Sample = Sample {
+    name: "mocha-sample",
+    kind: RunnerKind::Mocha,
+    line_offset: 0,
+    lock: &MOCHA_LOCK,
+};
 
 struct Prepared {
     root: PathBuf,
@@ -62,10 +69,14 @@ impl Prepared {
     }
 
     fn run(&self, scope: Scope, tree: &mut TestTree) -> Vec<TestEvent> {
+        self.run_in(&self.root, scope, tree)
+    }
+
+    fn run_in(&self, package_dir: &Path, scope: Scope, tree: &mut TestTree) -> Vec<TestEvent> {
         let run = run(
             &TestRequest {
                 project_root: &self.root,
-                package_dir: &self.root,
+                package_dir,
                 scope,
                 runner: None,
                 path_env: &self.path,
@@ -555,6 +566,134 @@ fn vitest_project_tree_is_not_modified_by_a_run() {
     );
 }
 
+#[test]
+fn mocha_run_all_streams_results_and_fills_the_tree() {
+    with_fixture(
+        MOCHA,
+        "mocha_run_all_streams_results_and_fills_the_tree",
+        |fixture, _| {
+            let math = fixture.math();
+            let mut tree = TestTree::new();
+            let events = fixture.run(Scope::All, &mut tree);
+            let result = report(&events, 1);
+            assert!(tree.complete);
+            assert_eq!(result.files.len(), 2);
+            assert_eq!(tree.file(&fixture.clean()).unwrap().status, Status::Passed);
+            assert!(events.iter().any(|event| matches!(event, TestEvent::Started { file, names: chain } if *file == math && *chain == names(PASS))));
+            assert!(finished(&events).contains(&(
+                math.as_path(),
+                names(PASS).as_slice(),
+                Status::Passed
+            )));
+            let passed = node(&tree, &math, PASS);
+            assert_eq!(passed.status, Status::Passed);
+            assert_eq!(passed.line, None);
+            let failure = node(&tree, &math, FAIL);
+            assert_eq!(failure.status, Status::Failed);
+            assert!(failure.failures[0].message.contains("3"));
+            let location = failure.failures[0]
+                .location
+                .as_ref()
+                .expect("Mocha stack frame");
+            assert_eq!(location.file, math);
+            let source = fs::read_to_string(&math).unwrap();
+            let failing_line = source
+                .lines()
+                .position(|line| line.contains("assert.equal(1 + 2, 4)"))
+                .unwrap() as u32
+                + 1;
+            assert_eq!(location.line, failing_line);
+            assert!(location.column.is_some());
+            for (chain, status) in [
+                (&["math", "add", "is skipped"][..], Status::Skipped),
+                (&["math", "add", "is planned"][..], Status::Skipped),
+                (&["math", "echoes 1"][..], Status::Passed),
+                (&["math", "echoes 2"][..], Status::Passed),
+                (
+                    &["multiplication", "multiplies two numbers"][..],
+                    Status::Passed,
+                ),
+                (&[EXTRA_TEST][..], Status::Passed),
+            ] {
+                assert_eq!(node(&tree, &math, chain).status, status, "{chain:?}");
+            }
+        },
+    );
+}
+
+#[test]
+fn mocha_file_scope_keeps_only_the_selected_file_despite_configured_specs() {
+    with_fixture(
+        MOCHA,
+        "mocha_file_scope_keeps_only_the_selected_file_despite_configured_specs",
+        |fixture, _| {
+            let mut tree = TestTree::new();
+            let clean = fixture.clean();
+            let events = fixture.run(Scope::File(clean.clone()), &mut tree);
+            let result = report(&events, 1);
+            assert!(!result.partial);
+            assert_eq!(result.files.len(), 1);
+            assert_eq!(result.files[0].path, clean);
+            assert_eq!(tree.files.len(), 1);
+            assert_eq!(tree.file(&clean).unwrap().status, Status::Passed);
+            assert_eq!(
+                finished(&events),
+                [(
+                    clean.as_path(),
+                    names(&["stays green"]).as_slice(),
+                    Status::Passed
+                )]
+            );
+        },
+    );
+}
+
+#[test]
+fn mocha_selects_one_exact_title_chain() {
+    with_fixture(MOCHA, "mocha_selects_one_exact_title_chain", check_run_test);
+}
+
+#[test]
+fn mocha_reruns_just_the_failed_chain() {
+    with_fixture(
+        MOCHA,
+        "mocha_reruns_just_the_failed_chain",
+        check_rerun_failed,
+    );
+}
+
+#[test]
+fn mocha_project_tree_is_not_modified_by_a_run() {
+    with_fixture(
+        MOCHA,
+        "mocha_project_tree_is_not_modified_by_a_run",
+        check_project_tree,
+    );
+}
+
+#[test]
+fn mocha_uses_the_selected_subpackages_tdd_interface() {
+    with_fixture(
+        MOCHA,
+        "mocha_uses_the_selected_subpackages_tdd_interface",
+        |fixture, _| {
+            let package = fixture.root.join("tdd");
+            let file = package.join("src/math.test.js");
+            let mut tree = TestTree::new();
+            let events = fixture.run_in(&package, Scope::All, &mut tree);
+            assert_eq!(report(&events, 1).files.len(), 1);
+            assert_eq!(
+                node(&tree, &file, &["math", "adds two numbers"]).status,
+                Status::Passed
+            );
+            assert_eq!(
+                node(&tree, &file, &["math", "fails on purpose"]).status,
+                Status::Failed
+            );
+        },
+    );
+}
+
 fn check_streams_before_exit(fixture: &Prepared, sample: Sample) {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().canonicalize().unwrap();
@@ -563,16 +702,30 @@ fn check_streams_before_exit(fixture: &Prepared, sample: Sample) {
         .unwrap();
     fs::create_dir(root.join("src")).unwrap();
     let gate = root.join("gate");
+    let call = if sample.kind == RunnerKind::Mocha {
+        fs::write(
+            root.join(".mocharc.json"),
+            r#"{"spec":["src/**/*.test.js"], "timeout":300000}"#,
+        )
+        .unwrap();
+        "it"
+    } else {
+        "test"
+    };
     let wait = format!(
-        "test('waits for the gate', async () => {{\n  while (!fs.existsSync({:?})) await new Promise(r => setTimeout(r, 20));\n}}, 300000);\n",
+        "{call}('waits for the gate', async () => {{\n  while (!fs.existsSync({:?})) await new Promise(r => setTimeout(r, 20));\n}}, 300000);\n",
         gate.to_str().unwrap()
     );
     let header = match sample.kind {
-        RunnerKind::Jest => "const fs = require('fs');\n",
+        RunnerKind::Jest | RunnerKind::Mocha => "const fs = require('fs');\n",
         RunnerKind::Vitest => "import fs from 'node:fs';\nimport { test } from 'vitest';\n",
     };
     let file = root.join("src/gate.test.js");
-    fs::write(&file, format!("{header}test('first', () => {{}});\n{wait}")).unwrap();
+    fs::write(
+        &file,
+        format!("{header}{call}('first', () => {{}});\n{wait}"),
+    )
+    .unwrap();
     let support = tempfile::tempdir().unwrap();
     let mut trust = TrustStore::load(support.path());
     trust.trust(&root).unwrap();
@@ -633,5 +786,68 @@ fn vitest_streams_a_result_while_the_run_is_still_going() {
         VITEST,
         "vitest_streams_a_result_while_the_run_is_still_going",
         check_streams_before_exit,
+    );
+}
+
+#[test]
+fn mocha_streams_a_result_while_the_run_is_still_going() {
+    with_fixture(
+        MOCHA,
+        "mocha_streams_a_result_while_the_run_is_still_going",
+        check_streams_before_exit,
+    );
+}
+
+#[test]
+fn mocha_parallel_hooks_report_the_test_or_file_they_failed() {
+    with_fixture(
+        MOCHA,
+        "mocha_parallel_hooks_report_the_test_or_file_they_failed",
+        |fixture, _| {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path().canonicalize().unwrap();
+            std::os::unix::fs::symlink(
+                fixture.root.join("node_modules"),
+                root.join("node_modules"),
+            )
+            .unwrap();
+            fs::write(
+                root.join(".mocharc.json"),
+                r#"{"spec":["*.test.js"],"parallel":true,"jobs":2}"#,
+            )
+            .unwrap();
+            let each = root.join("each.test.js");
+            let all = root.join("all.test.js");
+            fs::write(&each, "describe('math', () => { beforeEach(() => { throw Error('each failure'); }); it('one', () => {}); });").unwrap();
+            fs::write(
+                &all,
+                "before(() => { throw Error('all failure'); }); it('two', () => {});",
+            )
+            .unwrap();
+            let support = tempfile::tempdir().unwrap();
+            let mut trust = TrustStore::load(support.path());
+            trust.trust(&root).unwrap();
+            let running = run(
+                &TestRequest {
+                    project_root: &root,
+                    package_dir: &root,
+                    scope: Scope::All,
+                    runner: None,
+                    path_env: &fixture.path,
+                },
+                &trust,
+            )
+            .unwrap();
+            let mut tree = TestTree::new();
+            let events = drain(&running, &mut tree, TIMEOUT);
+            assert_eq!(report(&events, 2).files.len(), 2);
+            let test = node(&tree, &each, &["math", "one"]);
+            assert_eq!(test.status, Status::Failed);
+            assert!(test.failures[0].message.contains("each failure"));
+            let file = tree.file(&all).unwrap();
+            assert!(file.failed);
+            assert!(file.message.as_deref().unwrap().contains("all failure"));
+            assert!(file.children.is_empty());
+        },
     );
 }

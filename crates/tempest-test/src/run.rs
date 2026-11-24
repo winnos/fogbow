@@ -19,8 +19,8 @@ use tempest_process::{
 use tempest_project::TrustStore;
 
 use crate::{
-    DetectError, FileReport, MARKER_ENV, Report, RunnerKind, Scope, StreamSplitter, TestEvent,
-    TestReport,
+    DetectError, FileReport, MARKER_ENV, REPORT_ENV, Report, RunnerKind, Scope, StreamSplitter,
+    TestEvent, TestReport,
     command::{Invocation, invocations},
     detect, detect_all, parse_report, reporter_source,
 };
@@ -196,6 +196,10 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         ],
         env_remove: Vec::new(),
     };
+    if runner.kind == RunnerKind::Mocha {
+        spec.env
+            .push((REPORT_ENV.into(), output.as_os_str().to_owned()));
+    }
     require_trust(&trust_directory, &root)?;
     let mut running = spawn(&spec).map_err(TestError::Process)?;
     let state = Arc::new(Mutex::new(RunState::Running(running.killer())));
@@ -240,6 +244,9 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
 
             (invocation, output) = next;
             spec.args = invocation.arguments(runner.kind, &reporter, &output);
+            if let Some((_, value)) = spec.env.iter_mut().find(|(name, _)| name == REPORT_ENV) {
+                *value = output.as_os_str().to_owned();
+            }
             match require_trust(&trust_directory, &root)
                 .and_then(|()| spawn(&spec).map_err(TestError::Process))
             {

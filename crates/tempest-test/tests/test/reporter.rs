@@ -136,6 +136,9 @@ fn reporter_sources_are_named_for_their_module_system() {
     let (file, code) = reporter_source(RunnerKind::Vitest);
     assert_eq!(file, "vitest-reporter.mjs");
     assert!(code.contains("export default"));
+    let (file, code) = reporter_source(RunnerKind::Mocha);
+    assert_eq!(file, "mocha-reporter.cjs");
+    assert!(code.contains("module.exports"));
 }
 
 #[test]

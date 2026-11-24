@@ -8,6 +8,7 @@ use crate::{
 };
 
 pub const MARKER_ENV: &str = "TEMPEST_TEST_MARKER";
+pub const REPORT_ENV: &str = "TEMPEST_TEST_REPORT";
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 
 pub fn reporter_source(kind: RunnerKind) -> (&'static str, &'static str) {
@@ -19,6 +20,10 @@ pub fn reporter_source(kind: RunnerKind) -> (&'static str, &'static str) {
         RunnerKind::Vitest => (
             "vitest-reporter.mjs",
             include_str!("reporter/vitest-reporter.mjs"),
+        ),
+        RunnerKind::Mocha => (
+            "mocha-reporter.cjs",
+            include_str!("reporter/mocha-reporter.cjs"),
         ),
     }
 }

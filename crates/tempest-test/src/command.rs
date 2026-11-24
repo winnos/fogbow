@@ -17,7 +17,7 @@ pub enum Scope {
 /// Build the runner's anchored name pattern for the supplied chains.
 pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
     let joiner = match kind {
-        RunnerKind::Jest => " ",
+        RunnerKind::Jest | RunnerKind::Mocha => " ",
         RunnerKind::Vitest => " > ",
     };
     let mut patterns = Vec::new();
@@ -127,6 +127,7 @@ impl Invocation {
                 path_option("--outputFile.json=", output),
                 "--includeTaskLocation".into(),
             ],
+            RunnerKind::Mocha => vec!["--reporter".into(), reporter.as_os_str().to_owned()],
         };
         if let Some(file) = &self.file {
             if kind == RunnerKind::Jest {
@@ -135,7 +136,12 @@ impl Invocation {
             args.push(file.as_os_str().to_owned());
         }
         if !self.names.is_empty() {
-            args.extend(["-t".into(), name_filter(kind, &self.names).into()]);
+            let flag = if kind == RunnerKind::Mocha {
+                "--grep"
+            } else {
+                "-t"
+            };
+            args.extend([flag.into(), name_filter(kind, &self.names).into()]);
         }
         args
     }

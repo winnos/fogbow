@@ -9,12 +9,13 @@ use std::{
 use serde_json::Value;
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-const PRECEDENCE: &[RunnerKind] = &[RunnerKind::Vitest, RunnerKind::Jest];
+const PRECEDENCE: &[RunnerKind] = &[RunnerKind::Vitest, RunnerKind::Jest, RunnerKind::Mocha];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RunnerKind {
     Jest,
     Vitest,
+    Mocha,
 }
 
 impl RunnerKind {
@@ -22,7 +23,12 @@ impl RunnerKind {
         match self {
             Self::Jest => "jest",
             Self::Vitest => "vitest",
+            Self::Mocha => "mocha",
         }
+    }
+
+    pub fn package(self) -> &'static str {
+        self.name()
     }
 }
 
@@ -131,7 +137,7 @@ fn declaration(dir: &Path) -> Vec<RunnerKind> {
                 .any(|section| {
                     manifest
                         .get(section)
-                        .and_then(|deps| deps.get(kind.name()))
+                        .and_then(|deps| deps.get(kind.package()))
                         .is_some_and(Value::is_string)
                 })
         })
