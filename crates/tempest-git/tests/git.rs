@@ -10,6 +10,8 @@ mod conflict_stages;
 mod diff;
 #[path = "git/discover.rs"]
 mod discover;
+#[path = "git/history.rs"]
+mod history;
 #[path = "git/log.rs"]
 mod log;
 #[path = "git/open.rs"]
