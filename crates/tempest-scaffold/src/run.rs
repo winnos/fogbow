@@ -1,7 +1,9 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fmt, fs, io,
+    fmt,
+    fs::{self, File, TryLockError},
+    io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -226,17 +228,17 @@ pub fn start(request: &ScaffoldRequest<'_>, trust: &TrustStore) -> Result<Scaffo
     let name = request.target.file_name();
     // Rejoin the final component so trailing slashes cannot hide a symlink.
     let target = name.map_or_else(|| request.target.to_owned(), |name| parent.join(name));
-    match fs::symlink_metadata(&target) {
+    let target_exists = match fs::symlink_metadata(&target) {
         Ok(metadata) if metadata.is_symlink() => return Err(ScaffoldError::TargetIsSymlink),
         Ok(metadata)
             if !metadata.is_dir() || fs::read_dir(&target)?.next().transpose()?.is_some() =>
         {
             return Err(ScaffoldError::TargetNotEmpty);
         }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => true,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.into()),
-    }
+    };
     let name = name
         .and_then(OsStr::to_str)
         .filter(|name| valid_name(name, request.template))
@@ -294,6 +296,7 @@ pub fn start(request: &ScaffoldRequest<'_>, trust: &TrustStore) -> Result<Scaffo
         env,
         env_remove,
     };
+    let reservation = reserve_target(&target, target_exists)?;
     let running = spawn(&spec).map_err(ScaffoldError::Process)?;
     let (sender, events) = mpsc::channel();
     let killer = ScaffoldKiller {
@@ -311,9 +314,36 @@ pub fn start(request: &ScaffoldRequest<'_>, trust: &TrustStore) -> Result<Scaffo
             &worker_killer,
             &sender,
         );
+        drop(reservation);
         let _ = sender.send(ScaffoldEvent::Finished(result));
     })?;
     Ok(Scaffold { events, killer })
+}
+
+fn reserve_target(target: &Path, exists: bool) -> Result<File, ScaffoldError> {
+    if !exists {
+        match fs::create_dir(target) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(ScaffoldError::TargetNotEmpty);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    if fs::symlink_metadata(target)?.is_symlink() {
+        return Err(ScaffoldError::TargetIsSymlink);
+    }
+    // Lock the directory itself so generators still see an empty target.
+    let directory = File::open(target)?;
+    match directory.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(ScaffoldError::TargetNotEmpty),
+        Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+    if fs::read_dir(target)?.next().transpose()?.is_some() {
+        return Err(ScaffoldError::TargetNotEmpty);
+    }
+    Ok(directory)
 }
 
 fn complete(

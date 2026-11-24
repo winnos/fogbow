@@ -191,6 +191,47 @@ fn accepts_an_existing_empty_target() {
 }
 
 #[test]
+fn reserves_an_empty_target_while_generation_is_running() {
+    let fixture = Fixture::new("");
+    fs::write(
+        fixture.bin.join("tool.sh"),
+        format!(
+            "set -eu\nif ! /bin/mkdir holding 2>/dev/null; then exit 0; fi\nprintf '%s\\n' \"$$\" > npm.pid\n{SLEEPING_CHILD}"
+        ),
+    )
+    .unwrap();
+    let request = fixture.request(Playwright, TypeScript);
+    let first = start(&request, &fixture.trust).unwrap();
+    let pid_file = fixture.parent.join("sleep.pid");
+    wait_for_pid(&pid_file);
+    let reserved = fs::read_dir(&fixture.target).is_ok_and(|mut entries| entries.next().is_none());
+    let rejected = match start(&request, &fixture.trust) {
+        Err(ScaffoldError::TargetNotEmpty) => true,
+        Err(error) => panic!("unexpected reservation error: {error}"),
+        Ok(second) => {
+            let _ = super::drain(&second, Instant::now() + TIMEOUT);
+            false
+        }
+    };
+    assert!(first.killer().kill());
+    assert!(matches!(
+        fixture.finish(&first).1,
+        Err(ScaffoldError::Cancelled {
+            phase: Phase::Generate
+        })
+    ));
+    assert_exited(&pid_file);
+    assert!(
+        rejected,
+        "a second generator started for the reserved target"
+    );
+    assert!(
+        reserved,
+        "the first generator started before reserving the target"
+    );
+}
+
+#[test]
 fn refuses_invalid_requests_before_spawning() {
     let fixture = Fixture::new("");
     let request = fixture.request(React, TypeScript);
