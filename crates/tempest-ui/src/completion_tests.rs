@@ -3314,3 +3314,211 @@ fn switching_twice_before_sync_closes_each_completion_owner(cx: &mut TestAppCont
         "sync must not close an owner twice"
     );
 }
+
+impl Harness {
+    fn held_request(cx: &mut TestAppContext, text: &str) -> Self {
+        let mut h = Self::new(cx, text, true);
+        h.caret(text.len());
+        h.mode("hold");
+        h.owner
+            .update(&mut h.v, |v, cx| assert!(v.trigger_completion(cx)));
+        h.wait_messages("textDocument/completion", 1);
+        h.frame();
+        assert!(h.owner.read_with(&h.v, |v, _| {
+            v.documents
+                .active()
+                .unwrap()
+                .completion
+                .requesting
+                .is_some()
+        }));
+        h
+    }
+    fn release_request(&self) {
+        std::fs::write(self.fixture.log.with_extension("jsonl.release"), "").unwrap();
+    }
+    fn no_completion_state(&self) -> bool {
+        self.owner.read_with(&self.v, |v, _| {
+            v.documents.tabs.iter().all(|d| {
+                d.completion.showing.is_none()
+                    && d.completion.requesting.is_none()
+                    && d.completion.pending.is_none()
+            })
+        })
+    }
+    fn stop_server(&mut self) {
+        self.owner.update(&mut self.v, |v, cx| {
+            v.receive_language_event(
+                v.lsp_epoch,
+                crate::state::lsp::Event::State {
+                    server: tempest_lsp::lifecycle::ServerId(1),
+                    state: tempest_lsp::lifecycle::State::Stopped("in flight".into()),
+                    connection: None,
+                },
+                cx,
+            )
+        });
+    }
+}
+#[gpui::test]
+fn closing_the_tab_during_an_in_flight_completion_drops_its_answer(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "a", true);
+    let first = h.owner.read_with(&h.v, |v, _| v.documents.active.unwrap());
+    let other = h.fixture.root.join("b.ts");
+    std::fs::write(&other, "b").unwrap();
+    h.owner.update(&mut h.v, |v, cx| v.open_document(other, cx));
+    h.until(|v| {
+        v.documents
+            .active()
+            .is_some_and(|d| d.name() == "b.ts" && d.buffer.is_some())
+    });
+    h.v.update(|w, app| h.owner.update(app, |v, cx| v.switch_document(first, w, cx)));
+    h.caret(1);
+    h.mode("hold");
+    h.owner
+        .update(&mut h.v, |v, cx| assert!(v.trigger_completion(cx)));
+    h.wait_messages("textDocument/completion", 1);
+    h.owner.update(&mut h.v, |v, cx| v.close_tab_action(cx));
+    h.frame();
+    assert!(h.owner.read_with(&h.v, |v, _| v.dialog.is_none()
+        && v.documents.get(first).is_none()
+        && v.documents.active().unwrap().name() == "b.ts"));
+    h.mode("normal");
+    h.release_request();
+    h.advance(1000);
+    assert!(h.no_completion_state());
+    assert_eq!(h.text(), "b");
+    h.caret(1);
+    h.open();
+    assert_eq!(h.requests(), 2, "the session is not stuck after the close");
+    h.shutdown();
+}
+#[gpui::test]
+fn a_server_stop_or_restart_during_an_in_flight_completion_leaves_no_request(
+    cx: &mut TestAppContext,
+) {
+    for restart in [false, true] {
+        let mut h = Harness::held_request(cx, "a");
+        if restart {
+            h.owner
+                .update(&mut h.v, |v, cx| assert!(v.restart_language_server(cx)));
+        } else {
+            h.stop_server();
+        }
+        h.frame();
+        assert!(h.no_completion_state(), "restart={restart}");
+        h.mode("normal");
+        h.release_request();
+        h.advance(1000);
+        assert!(h.no_completion_state(), "restart={restart}");
+        assert_eq!(h.text(), "a");
+        if restart {
+            h.until(|v| v.language_server_ready());
+            let before = h.requests();
+            h.open();
+            assert_eq!(
+                h.requests(),
+                before + 1,
+                "a fresh request after the restart"
+            );
+        }
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn a_server_stop_or_tab_close_during_an_eager_resolve_changes_no_text(cx: &mut TestAppContext) {
+    for close in [false, true] {
+        let mut h = Harness::new(cx, "a", true);
+        h.caret(1);
+        h.resolve_mode("hold");
+        h.open();
+        h.wait_messages("completionItem/resolve", 1);
+        assert!(matches!(
+            h.resolve_state(0),
+            Some(completion::ResolveState::InFlight { .. })
+        ));
+        if close {
+            let other = h.fixture.root.join("b.ts");
+            std::fs::write(&other, "b").unwrap();
+            let first = h.owner.read_with(&h.v, |v, _| v.documents.active.unwrap());
+            h.owner.update(&mut h.v, |v, cx| v.open_document(other, cx));
+            h.until(|v| {
+                v.documents
+                    .active()
+                    .is_some_and(|d| d.name() == "b.ts" && d.buffer.is_some())
+            });
+            h.owner.update(&mut h.v, |v, cx| {
+                v.close_document(first, cx);
+                assert!(v.documents.get(first).is_none());
+            });
+        } else {
+            h.stop_server();
+        }
+        h.frame();
+        assert!(h.no_completion_state(), "close={close}");
+        h.release();
+        h.advance(1000);
+        assert!(h.no_completion_state(), "close={close}");
+        assert_eq!(h.text(), if close { "b" } else { "a" });
+        assert_eq!(h.accepts(), 0);
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn a_document_that_becomes_read_only_or_large_closes_the_popup_before_any_key(
+    cx: &mut TestAppContext,
+) {
+    for large in [false, true] {
+        let mut h = key_completion(cx);
+        h.owner.update(&mut h.v, |v, _| {
+            let doc = v.documents.get_mut(v.documents.active.unwrap()).unwrap();
+            if large {
+                doc.mode = crate::state::file_policy::FileMode::Large {
+                    size_bytes: 21_000_000,
+                };
+            } else {
+                doc.read_only_reason = Some("became read only".into());
+            }
+        });
+        h.frame();
+        assert!(!h.shown(), "large={large}");
+        h.v.simulate_keystrokes("enter");
+        h.frame();
+        assert_eq!(h.text(), if large { "a\n" } else { "a" }, "large={large}");
+        assert_eq!(h.accepts(), 0, "large={large}");
+        assert!(!h.accepting(), "large={large}");
+        h.shutdown();
+    }
+}
+#[gpui::test]
+fn a_snippet_accept_with_a_skipped_caret_keeps_that_caret_and_its_text(cx: &mut TestAppContext) {
+    use tempest_text::Selection;
+    let mut h = Harness::with_resolve(cx, "ab\ncd\nab", true, false);
+    h.owner.update(&mut h.v, |v, cx| {
+        v.documents
+            .get_mut(v.documents.active.unwrap())
+            .unwrap()
+            .selections = tempest_text::SelectionSet {
+            selections: vec![
+                Selection::caret(2),
+                Selection::caret(5),
+                Selection::caret(8),
+            ],
+        };
+        cx.notify();
+    });
+    h.items(serde_json::json!([{"label":"abc","insertText":"abc(${1:x})$0","insertTextFormat":2}]));
+    h.open();
+    h.accept();
+    assert_eq!(h.text(), "abc(x)\ncd\nabc(x)");
+    let mut carets: Vec<_> = h
+        .selections()
+        .selections
+        .iter()
+        .map(|s| s.range())
+        .collect();
+    carets.sort_by_key(|r| r.start);
+    assert!(carets.contains(&(9..9)), "the skipped caret stays after cd");
+    assert!(carets.contains(&(4..5)) && carets.contains(&(14..15)));
+    h.shutdown();
+}
