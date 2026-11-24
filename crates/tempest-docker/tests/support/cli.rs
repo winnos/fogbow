@@ -137,6 +137,15 @@ pub fn dial_stdio_cases(cases: &[&[(&str, &str)]]) -> String {
     script
 }
 
+/// Like `dial_stdio`, but the fixture shell stays alive as the tunnel leader after its replies.
+pub fn dial_stdio_kept_alive(replies: &[(&str, &str)]) -> String {
+    let script = dial_stdio(replies);
+    let script = script
+        .strip_suffix("exec /bin/cat >/dev/null\n")
+        .expect("dial_stdio ends by exec'ing cat");
+    format!("{script}/bin/cat >/dev/null\n")
+}
+
 fn warm_dispatcher() -> &'static Path {
     static DISPATCHER: OnceLock<(TempDir, PathBuf)> = OnceLock::new();
     &DISPATCHER.get_or_init(|| {
