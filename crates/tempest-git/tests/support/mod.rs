@@ -1,10 +1,11 @@
 use std::{
     env,
     ffi::{OsStr, OsString},
-    fs,
+    fs, io,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::OnceLock,
 };
 
 use tempest_git::{Repository, discover};
@@ -111,10 +112,18 @@ impl Fixture {
         );
     }
 
+    /// Install `body` as a hook. The hook file is a hard link to one shared,
+    /// already executed dispatcher that runs `body` with `/bin/sh`.
     pub fn hook(&self, name: &str, body: &str) {
-        let path = self.root.join(".git/hooks").join(name);
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        let hooks = self.root.join(".git/hooks");
+        fs::write(hooks.join(format!("{name}.body")), format!("{body}\n")).unwrap();
+        let path = hooks.join(name);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => panic!("{error}"),
+        }
+        fs::hard_link(warm_hook_dispatcher(), path).unwrap();
     }
 
     pub fn git_output(&self, args: &[impl AsRef<OsStr>]) -> Output {
@@ -161,6 +170,40 @@ impl Fixture {
         )
         .unwrap()
     }
+}
+
+/// macOS assesses an executable file the first time it is executed, which can
+/// take seconds under load and would consume a hook test's deadline before the
+/// hook starts. Reading a new script with `/bin/sh` has no such cost, so every
+/// hook links this one file, executed once per test process before first use.
+fn warm_hook_dispatcher() -> &'static Path {
+    const SCRIPT: &str = "#!/bin/sh\nexec /bin/sh \"$0.body\" \"$@\"\n";
+    static DISPATCHER: OnceLock<PathBuf> = OnceLock::new();
+    DISPATCHER.get_or_init(|| {
+        let path = env::temp_dir().join("tempest-git-hook-dispatcher-v1");
+        if !path.exists() {
+            let staged = tempfile::Builder::new()
+                .prefix("tempest-git-hook-")
+                .tempfile()
+                .unwrap()
+                .into_temp_path();
+            fs::write(&staged, SCRIPT).unwrap();
+            // Read-only, so a write through any hook link fails instead of
+            // changing every hook.
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o555)).unwrap();
+            Command::new(&staged).output().unwrap();
+            match fs::hard_link(&staged, &path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), SCRIPT);
+        // The dispatcher has no body of its own; running it only pays the
+        // first-execution cost here rather than inside a test's deadline.
+        Command::new(&path).output().unwrap();
+        path
+    })
 }
 
 fn quote(path: &Path) -> String {
