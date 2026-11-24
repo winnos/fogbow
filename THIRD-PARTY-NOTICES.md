@@ -1,9 +1,7 @@
 # Third-party notices
 
 Tempest is licensed MIT OR Apache-2.0. Dependencies retain their own licences.
-The following unmodified crates are transitive dependencies of gpui-component
-0.10.0 or gpui-pre-platform 0.3.12; notify is also used directly by tempest-project.
-They have narrowly approved exceptions in `deny.toml`:
+The following unmodified crates have narrowly approved exceptions in `deny.toml`:
 
 | Crate | Version | Licence | Source |
 |---|---|---|---|
@@ -11,6 +9,9 @@ They have narrowly approved exceptions in `deny.toml`:
 | option-ext | 0.2.0 | MPL-2.0 | https://crates.io/crates/option-ext/0.2.0 and https://github.com/soc/option-ext |
 | cbindgen | 0.28.0 | MPL-2.0 | https://crates.io/crates/cbindgen/0.28.0 and https://github.com/mozilla/cbindgen |
 | dwrote | 0.11.5 | MPL-2.0 | https://crates.io/crates/dwrote/0.11.5 and https://github.com/servo/dwrote-rs |
+| webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | https://crates.io/crates/webpki-roots/1.0.12 |
+
+webpki-roots contains only certificate data, and Tempest uses platform roots at runtime.
 
 The source of option-ext 0.2.0 is available from crates.io, including the
 [complete source archive](https://crates.io/api/v1/crates/option-ext/0.2.0/download).

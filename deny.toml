@@ -32,3 +32,9 @@ allow = ["MPL-2.0"]
 name = "dwrote"
 version = "=0.11.5"
 allow = ["MPL-2.0"]
+
+# Exact approval for the MySQL driver's bundled root data.
+[[licenses.exceptions]]
+name = "webpki-roots"
+version = "=1.0.12"
+allow = ["CDLA-Permissive-2.0"]
