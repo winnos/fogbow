@@ -205,6 +205,7 @@ Post-M6 adds named lists and per-branch sets to `tempest-bookmarks`. [Bookmarks 
 - `tempest-interpreter` runs Node tooling through local, Docker, and SSH interpreters. [Remote interpreters](docs/remote-interpreters.md)
 - `tempest-preview` serves local project files with live reload. [Preview server](docs/preview-server.md)
 - `tempest-runany` suggests and runs project scripts, configurations, and shell commands. [Run Anything core](docs/run-anything.md)
+- `tempest-db` manages database sources, query consoles, editable grids, transfer and schema models. [Database tools core](docs/database-tools.md)
 
 Major dependencies include GPUI/gpui-component (Apache-2.0), Ropey (MIT),
 tree-sitter and its JS/TS/JSON grammars (MIT), Tokio (MIT), ureq
