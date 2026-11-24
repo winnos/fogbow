@@ -40,7 +40,7 @@ Pass environment values to `DiscoveryEnv`. `default_endpoint` chooses a valid `D
 
 CLI operations require a trusted canonical project root. The core reloads trust when building a command and immediately before spawning it. Context discovery, SSH dialing, credential helpers and exec use the caller's PATH and Docker config directory. The core clears `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_TLS_VERIFY`, `DOCKER_CERT_PATH` and `DOCKER_API_VERSION` from the child environment. Direct socket and TCP API calls can run for untrusted roots.
 
-SSH authentication must work without interactive prompts. Configure the Docker CLI's SSH credentials and host verification in advance. Tunnel errors and timeouts include collected stderr. Authenticated push diagnostics use fixed summaries to protect credentials.
+SSH authentication must work without interactive prompts. Configure the Docker CLI's SSH credentials and host verification in advance. Tunnel errors and timeouts include collected stderr. Authenticated pull and push diagnostics use fixed summaries to protect credentials.
 
 ## Operations
 
@@ -58,7 +58,7 @@ Paths in the table follow the negotiated `/vMAJOR.MINOR` prefix.
 | `restart` | `POST /containers/{id}/restart`, optionally with `t` for the grace period |
 | `remove` | `DELETE /containers/{id}?force=…&v=…` using `RemoveOptions` |
 | `logs` | `GET /containers/{id}/json` checks `Config.Tty`, then `GET /containers/{id}/logs?follow=1&stdout=1&stderr=1&timestamps=1&tail=…` opens a `Logs` stream. `Tail` selects all or the last N lines. |
-| `pull` | `POST /images/create?fromImage=…&tag=…` pulls a public image. The default tag is `latest`. Digest pulls omit the tag. |
+| `pull` | `POST /images/create?fromImage=…&tag=…` pulls an image. The default tag is `latest`. Digest pulls omit the tag. Requests carry `X-Registry-Auth`. |
 | `push` | `POST /images/{name}/push?tag=…` pushes an image tag. The default tag is `latest`. Requests carry `X-Registry-Auth`. |
 | `exec` | Runs `docker <connection flags> exec -it [-e TERM=<term>] <container> <argv…>` in a [Tempest PTY](process-and-pty.md). |
 
@@ -70,9 +70,9 @@ For `exec`, supply the container, command arguments, optional terminal type and 
 
 ## Registry credentials and limits
 
-Push reads `config.json` from the supplied Docker config directory. It selects a registry-specific `credHelpers` entry, otherwise `credsStore`, otherwise `auths`. A credential helper receives the server key on stdin through its `get` command. Docker Hub uses `https://index.docker.io/v1/` for lookup, helper input and the auth payload. Without credentials, push sends an empty auth object. Non-empty credentials require a Unix socket, SSH, verified TLS or a loopback TCP daemon. Authenticated push errors redact remote diagnostic text. [Docker credential helper protocol](https://docs.docker.com/reference/cli/docker/login/#credential-helper-protocol)
+Pull and push read `config.json` from the supplied Docker config directory. It selects a registry-specific `credHelpers` entry, otherwise `credsStore`, otherwise `auths`. A credential helper receives the server key on stdin through its `get` command. Docker Hub uses `https://index.docker.io/v1/` for lookup, helper input and the auth payload. Without credentials, each request carries an empty auth object. Non-empty credentials require a Unix socket, SSH, verified TLS or a loopback TCP daemon. Authenticated image transfer errors redact remote diagnostic text. [Docker credential helper protocol](https://docs.docker.com/reference/cli/docker/login/#credential-helper-protocol)
 
-The core supports Unix hosts, public pulls, pushes with existing credentials and Compose project listings. Image builds, Compose actions and registry login are outside its scope. Contexts that specify `SkipTLSVerify: true` are rejected.
+The core supports Unix hosts, pulls and pushes with existing credentials, and Compose project listings. Image builds, Compose actions and registry login are outside its scope. Contexts that specify `SkipTLSVerify: true` are rejected.
 
 ## Tests
 

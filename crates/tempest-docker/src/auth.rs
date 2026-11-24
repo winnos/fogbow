@@ -188,29 +188,29 @@ impl Redaction {
         text
     }
 
-    pub(crate) fn error(&self, error: DockerError) -> DockerError {
+    pub(crate) fn error(&self, error: DockerError, operation: &str) -> DockerError {
         // A daemon, registry or tunnel can reflect authenticated request bytes in diagnostics.
         match error {
             DockerError::Api { status, .. } => DockerError::Api {
                 status,
-                message: "Docker daemon rejected authenticated push".into(),
+                message: format!("Docker daemon rejected authenticated {operation}"),
             },
             DockerError::ImageProgress(_) => {
-                DockerError::ImageProgress("authenticated push failed".into())
+                DockerError::ImageProgress(format!("authenticated {operation} failed"))
             }
             DockerError::Decode(_) => {
-                DockerError::Decode("invalid authenticated push response".into())
+                DockerError::Decode(format!("invalid authenticated {operation} response"))
             }
             DockerError::Cli { code, .. } => DockerError::Cli {
                 code,
-                stderr: "Docker SSH tunnel failed during authenticated push".into(),
+                stderr: format!("Docker SSH tunnel failed during authenticated {operation}"),
             },
             DockerError::TunnelTimeout { .. } => DockerError::TunnelTimeout {
-                stderr: "authenticated push".into(),
+                stderr: format!("authenticated {operation}"),
             },
             DockerError::Connect(error) => DockerError::Connect(io::Error::new(
                 error.kind(),
-                "authenticated push connection failed",
+                format!("authenticated {operation} connection failed"),
             )),
             error => error,
         }

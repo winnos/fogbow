@@ -231,3 +231,71 @@ fn ignores_blank_lines_and_status_free_rows() {
     assert!(matches!(next(&progress), ProgressEvent::Status { status, .. } if status == "Done"));
     assert!(matches!(next(&progress), ProgressEvent::Finished));
 }
+
+#[test]
+fn pulls_a_private_image_with_registry_credentials() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE};
+    use serde_json::{Value, json};
+
+    let (seen, header) = std::sync::mpsc::sync_channel(1);
+    let engine = Engine::unix(move |request| {
+        if request.uri().path() == "/_ping" {
+            return Response::new(body("OK"));
+        }
+        assert_eq!(
+            request.uri().path_and_query().unwrap().as_str(),
+            "/v1.47/images/create?fromImage=registry.example.invalid%3A5000%2Fdemo&tag=v2"
+        );
+        let auth: Option<Value> = request.headers().get("x-registry-auth").map(|header| {
+            serde_json::from_slice(&URL_SAFE.decode(header.as_bytes()).unwrap()).unwrap()
+        });
+        seen.send(auth).unwrap();
+        Response::new(body(PROGRESS))
+    });
+    let project = tempfile::tempdir().unwrap();
+    let trust = TrustStore::load(project.path());
+    std::fs::write(
+        project.path().join("config.json"),
+        include_str!("../../../../fixtures/docker/config-auths.json"),
+    )
+    .unwrap();
+    let docker = Docker::connect(&engine.endpoint(), &env(project.path(), &trust)).unwrap();
+
+    let progress = docker
+        .pull("registry.example.invalid:5000/demo:v2")
+        .unwrap();
+    assert_eq!(
+        header.recv_timeout(WAIT).unwrap(),
+        Some(
+            json!({"username":"user","password":"pass","serveraddress":"registry.example.invalid:5000"})
+        )
+    );
+    assert!(matches!(until_terminal(&progress), ProgressEvent::Finished));
+}
+
+#[test]
+fn rejects_pull_credentials_over_plain_remote_tcp() {
+    use tempest_docker::Endpoint;
+
+    let engine = Engine::tcp(None, |_| Response::new(body("OK")));
+    let Endpoint::Tcp { port, .. } = engine.endpoint() else {
+        unreachable!()
+    };
+    // The unspecified address reaches the loopback fixture without DNS but is refused for auth.
+    let endpoint = Endpoint::parse(&format!("tcp://0.0.0.0:{port}")).unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let trust = TrustStore::load(project.path());
+    std::fs::write(
+        project.path().join("config.json"),
+        include_str!("../../../../fixtures/docker/config-auths.json"),
+    )
+    .unwrap();
+    let docker = Docker::connect(&endpoint, &env(project.path(), &trust)).unwrap();
+
+    assert!(
+        matches!(docker.pull("registry.example.invalid:5000/demo:v2"), Err(DockerError::Invalid(message))
+            if message.contains("unencrypted TCP"))
+    );
+    assert_eq!(engine.requests().len(), 1);
+    assert_eq!(engine.requests()[0].path, "/_ping");
+}

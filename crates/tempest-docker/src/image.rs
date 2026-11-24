@@ -7,6 +7,7 @@ use url::form_urlencoded::{Serializer, byte_serialize};
 
 use crate::auth::{Credentialed, DOCKER_HUB, Redaction, registry_auth};
 use crate::stream::{Decoder, JsonLines, Receiver, Stream};
+use crate::transport::EngineRequest;
 use crate::{Docker, DockerError};
 
 pub struct Progress(Stream<ProgressEvent>);
@@ -31,7 +32,7 @@ pub enum ProgressEvent {
 }
 
 impl Docker {
-    /// Pulls a public image by tag or digest.
+    /// Pulls an image by tag or digest using credentials from the Docker config directory.
     pub fn pull(&self, image: &str) -> Result<Progress, DockerError> {
         let reference = ImageReference::parse(image)?;
         let mut query = Serializer::new(String::new());
@@ -43,8 +44,7 @@ impl Docker {
         }
         let request =
             self.make_request(Method::POST, &format!("/images/create?{}", query.finish()))?;
-        self.stream(request, ProgressDecoder::default())
-            .map(Progress)
+        self.image_progress(request, reference.registry(), "pull")
     }
 
     /// Pushes an image tag using registry credentials from the Docker config directory.
@@ -55,18 +55,18 @@ impl Docker {
                 "Docker push requires an image tag".into(),
             ));
         }
-        let registry = reference
-            .name
-            .split_once('/')
-            .map(|(first, _)| first)
-            .filter(|first| {
-                is_registry(first) && !matches!(*first, "docker.io" | "index.docker.io")
-            })
-            .unwrap_or(DOCKER_HUB);
         let name: String = byte_serialize(reference.name.as_bytes()).collect();
         let tag = reference.tag.unwrap_or("latest");
-        let mut request =
-            self.make_request(Method::POST, &format!("/images/{name}/push?tag={tag}"))?;
+        let request = self.make_request(Method::POST, &format!("/images/{name}/push?tag={tag}"))?;
+        self.image_progress(request, reference.registry(), "push")
+    }
+
+    fn image_progress(
+        &self,
+        mut request: EngineRequest,
+        registry: &str,
+        operation: &'static str,
+    ) -> Result<Progress, DockerError> {
         let (header, redaction) =
             registry_auth(&self.connector.cli, &self.connector.endpoint, registry)?;
         request.headers_mut().insert("x-registry-auth", header);
@@ -78,6 +78,7 @@ impl Docker {
             ProgressDecoder {
                 lines: JsonLines::default(),
                 redaction,
+                operation,
             },
         )
         .map(Progress)
@@ -109,6 +110,16 @@ impl<'a> ImageReference<'a> {
             return Err(invalid());
         }
         Ok(Self { name, tag, digest })
+    }
+
+    fn registry(&self) -> &str {
+        self.name
+            .split_once('/')
+            .map(|(first, _)| first)
+            .filter(|first| {
+                is_registry(first) && !matches!(*first, "docker.io" | "index.docker.io")
+            })
+            .unwrap_or(DOCKER_HUB)
     }
 }
 
@@ -204,10 +215,10 @@ fn valid_digest(digest: &str) -> bool {
     })
 }
 
-#[derive(Default)]
 struct ProgressDecoder {
     lines: JsonLines,
     redaction: Option<Redaction>,
+    operation: &'static str,
 }
 
 impl Decoder for ProgressDecoder {
@@ -233,7 +244,7 @@ impl Decoder for ProgressDecoder {
 
     fn sanitize_error(&self, error: DockerError) -> DockerError {
         match &self.redaction {
-            Some(redaction) => redaction.error(error),
+            Some(redaction) => redaction.error(error, self.operation),
             None => error,
         }
     }
