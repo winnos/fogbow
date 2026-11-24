@@ -145,7 +145,18 @@ impl gpui::Element for Profiled {
                     frame.usages,
                     frame.hover,
                     now(),
-                )
+                );
+                if let Some((paint, bounds, documentation_bounds)) = &frame.completion {
+                    let mut paint = paint.clone();
+                    paint.visible = paint.visible
+                        && bounds.get().width > 0.
+                        && bounds.get().height > 0.
+                        && paint.item_count > 0;
+                    if !paint.visible || documentation_bounds.get().width <= 0. {
+                        paint.documentation = None;
+                    }
+                    m.completion_painted(paint, now());
+                }
             });
         }
         drop(frame_span.take());
@@ -468,6 +479,26 @@ mod tests {
         }
     }
     #[gpui::test]
+    fn completion_document_samples_follow_the_platform_input_and_frame_path(
+        cx: &mut TestAppContext,
+    ) {
+        let (_temp, _owner, mut visual) = crate::input::tests::setup(cx, b"a");
+        let _session = SessionGuard::new();
+        record(|m| {
+            m.completion_phase = Some(0);
+            m.completion_expected = Some((7, 2));
+        });
+        let before = super::now();
+        visual.simulate_keystrokes("d");
+        let after = super::now();
+        record(|m| {
+            assert!(m.completion_phases[0].samples.is_empty());
+            m.submitted(before, after, None, None);
+            assert_eq!(m.completion_phases[0].samples.len(), 1);
+            assert!(m.keystroke_samples.is_empty());
+        });
+    }
+    #[gpui::test]
     fn find_field_edit_records_a_keystroke_sample(cx: &mut TestAppContext) {
         let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"word");
         let _session = SessionGuard::new();
@@ -637,11 +668,17 @@ mod tests {
 }
 
 pub(crate) struct LanguagePaint {
+    pub completion: Option<CompletionFrame>,
     pub current: Option<crate::state::requests::Current>,
     pub signature: bool,
     pub usages: bool,
     pub hover: bool,
 }
+type CompletionFrame = (
+    crate::state::measurement::CompletionPaint,
+    std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
+    std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
+);
 pub(crate) fn language_frame(element: impl IntoElement, frame: LanguagePaint) -> gpui::AnyElement {
     use gpui::Element as _;
     let inner = element.into_any_element();
@@ -676,6 +713,67 @@ pub enum HoverProbe {
     Pointer(usize),
 }
 impl crate::foundation::Foundation {
+    pub(crate) fn completion_paint(&self, overlays: bool) -> CompletionFrame {
+        let doc = self.documents.active();
+        let list = doc.and_then(|doc| doc.completion.showing.as_ref());
+        let revision =
+            list.and_then(|list| record(|m| m.completion_ranked.get(&list.id).copied()).flatten());
+        let documentation =
+            self.completion_ui
+                .resolved_view
+                .as_ref()
+                .and_then(|(identity, answer)| {
+                    (list.is_some_and(|list| {
+                        list.id == identity.list
+                            && list
+                                .view
+                                .get(list.selected)
+                                .is_some_and(|row| row.item == identity.index)
+                    }) && (answer
+                        .detail
+                        .as_ref()
+                        .is_some_and(|detail| !detail.is_empty())
+                        || self
+                            .completion_ui
+                            .documentation
+                            .as_ref()
+                            .is_some_and(|document| !document.blocks.is_empty())))
+                    .then_some((identity.list, identity.index))
+                });
+        (
+            crate::state::measurement::CompletionPaint {
+                target: crate::state::measurement::Target::Document(
+                    doc.map_or(0, |doc| doc.id),
+                    doc.map_or(0, |doc| doc.version),
+                    self.input.composition_generation,
+                ),
+                list: list.map(|list| list.id),
+                revision,
+                item_count: list.map_or(0, |list| list.payload.len()),
+                visible: overlays && list.is_some_and(|list| !list.view.is_empty()),
+                documentation,
+            },
+            self.completion_ui.bounds.clone(),
+            self.completion_ui.documentation_bounds.clone(),
+        )
+    }
+    pub fn completion_state(&self) -> Option<CompletionState> {
+        let doc = self.documents.active()?;
+        let list = doc.completion.showing.as_ref()?;
+        let resolved = list.view.get(list.selected).is_some_and(|row| {
+            matches!(
+                list.resolve.get(&row.item),
+                Some(crate::state::completion::ResolveState::Resolved(_))
+            )
+        });
+        Some(CompletionState {
+            list: list.id,
+            revision: list.query_revision,
+            item_count: list.payload.len(),
+            visible: !list.view.is_empty() && self.completion_ui.bounds.get().width > 0.,
+            resolved,
+        })
+    }
     pub fn language_feature_state(&self, other: usize) -> Option<LanguageState> {
         let doc = self.documents.active()?;
         let head = doc.selections.selections[0].head;
@@ -688,6 +786,13 @@ impl crate::foundation::Foundation {
             contains_other: doc.usages.contains(other),
         })
     }
+}
+pub struct CompletionState {
+    pub list: u64,
+    pub revision: u64,
+    pub item_count: usize,
+    pub visible: bool,
+    pub resolved: bool,
 }
 
 #[cfg(test)]

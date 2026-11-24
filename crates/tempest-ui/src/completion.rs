@@ -300,6 +300,9 @@ impl Foundation {
                     .as_mut()
                 && list.apply_ranked(ranked)
             {
+                crate::measurement::record(|m| {
+                    m.completion_ranked.insert(list.id, list.query_revision);
+                });
                 // The submitted frame must include the newly ranked view.
                 cx.notify();
             } else {
@@ -628,6 +631,12 @@ impl Foundation {
             query: Query::Resolve { raw, identity },
             reply,
         });
+        crate::measurement::record(|m| {
+            m.completion_resolve_requested(
+                (identity.list, identity.index),
+                crate::measurement::now(),
+            );
+        });
         let request = ResolveRequest {
             ticket: ticket.clone(),
             identity,
@@ -649,6 +658,14 @@ impl Foundation {
                 }
                 _ => Err(ResolveFailure::Error),
             };
+            if result.is_ok() {
+                crate::measurement::record(|m| {
+                    m.completion_resolved(
+                        (identity.list, identity.index),
+                        crate::measurement::now(),
+                    );
+                });
+            }
             let _ = this.update(cx, |this, cx| {
                 this.completion_ui.resolved = Some((request, result));
                 cx.notify();
@@ -681,6 +698,7 @@ impl Foundation {
         self.completion_ui.due = None;
         self.completion_ui.answer = None;
         let (reply, incoming) = tokio::sync::oneshot::channel();
+        crate::measurement::record(|m| m.completion_request(list_id, crate::measurement::now()));
         self.lsp_session.as_ref().unwrap().send(Command::Request {
             key: Some(key),
             version: request.ticket.version,
@@ -693,14 +711,19 @@ impl Foundation {
         });
         self.completion_ui.request = Some(cx.spawn(async move |this, cx| {
             let answer = match incoming.await {
-                Ok(Ok(Answer::Completion(answer))) => Some(
-                    cx.background_executor()
-                        .spawn({
-                            let request = request.clone();
-                            async move { List::prepare(list_id, &request, answer) }
-                        })
-                        .await,
-                ),
+                Ok(Ok(Answer::Completion(answer))) => {
+                    crate::measurement::record(|m| {
+                        m.completion_reply(list_id, crate::measurement::now())
+                    });
+                    Some(
+                        cx.background_executor()
+                            .spawn({
+                                let request = request.clone();
+                                async move { List::prepare(list_id, &request, answer) }
+                            })
+                            .await,
+                    )
+                }
                 _ => None,
             };
             let _ = this.update(cx, |this, cx| {
@@ -826,6 +849,10 @@ impl Foundation {
                 resolve,
                 ResolveState::NotRequested | ResolveState::InFlight { .. }
             );
+        crate::measurement::record(|m| {
+            m.completion_accept_started =
+                matches!(resolve, ResolveState::Resolved(_)).then(crate::measurement::now);
+        });
         let wait = Duration::from_millis(
             cx.global::<ThemeAdapter>()
                 .scales
@@ -895,6 +922,19 @@ impl Foundation {
         }
         self.completion_ui.accepted += 1;
         self.completion_ui.unresolved_accepts += u64::from(accepted.unresolved);
+        crate::measurement::record(|m| {
+            if let Some(start) = m.completion_accept_started.take() {
+                let doc = self.documents.active().unwrap();
+                m.completion_accepted(
+                    crate::state::measurement::Target::Document(
+                        doc.id,
+                        doc.version,
+                        self.input.composition_generation,
+                    ),
+                    start,
+                );
+            }
+        });
         let doc = self
             .documents
             .active

@@ -307,7 +307,166 @@ struct PendingKey {
     painted: Vec<f64>,
 }
 #[derive(Debug, Default, Serialize)]
+pub struct CompletionPhase {
+    pub item_count: usize,
+    pub popup_visible_frames: usize,
+    pub expected_revisions: Vec<u64>,
+    pub samples: Vec<CompletionSample>,
+    pub complete: bool,
+}
+#[derive(Debug, Serialize)]
+pub struct CompletionSample {
+    pub revision: u64,
+    pub ms: f64,
+}
+#[derive(Debug)]
+struct CompletionKey {
+    start: f64,
+    target: Target,
+    phase: usize,
+    list: u64,
+    revision: u64,
+    painted: Vec<f64>,
+}
+#[derive(Debug, Clone)]
+pub struct CompletionPaint {
+    pub target: Target,
+    pub list: Option<u64>,
+    pub revision: Option<u64>,
+    pub item_count: usize,
+    pub visible: bool,
+    pub documentation: Option<(u64, u32)>,
+}
+impl Measurement {
+    pub fn completion_request(&mut self, list: u64, at: f64) {
+        self.completion_requests.insert(list, at);
+    }
+    pub fn completion_reply(&mut self, list: u64, at: f64) {
+        if let Some(start) = self.completion_requests.remove(&list) {
+            self.completion_response_ms.push(at - start);
+            self.completion_replies.insert(list, at);
+        }
+    }
+    pub fn completion_resolve_requested(&mut self, identity: (u64, u32), at: f64) {
+        self.completion_resolves.insert(identity, at);
+    }
+    pub fn completion_resolved(&mut self, identity: (u64, u32), at: f64) {
+        if let Some(start) = self.completion_resolves.remove(&identity) {
+            self.completion_resolve_ms.push(at - start);
+            self.completion_docs.insert(identity, at);
+        }
+    }
+    pub fn completion_accepted(&mut self, target: Target, at: f64) {
+        self.completion_accept = Some((target, at));
+    }
+    pub fn completion_painted(&mut self, paint: CompletionPaint, at: f64) {
+        self.completion_paints.push((paint, at));
+    }
+    fn completion_submitted(&mut self, draw_start: f64, submitted: f64) {
+        for (paint, at) in &self.completion_paints {
+            if *at < draw_start || *at > submitted {
+                continue;
+            }
+            self.completion_keys.retain(|key| {
+                if key.target != paint.target
+                    || key.start > *at
+                    || !key
+                        .painted
+                        .iter()
+                        .any(|at| *at >= draw_start && *at <= submitted)
+                {
+                    return true;
+                }
+                if key.phase == 1
+                    && (paint.list != Some(key.list)
+                        || paint.revision != Some(key.revision)
+                        || !paint.visible)
+                {
+                    return true;
+                }
+                let phase = &mut self.completion_phases[key.phase];
+                phase.item_count = if phase.samples.is_empty() {
+                    paint.item_count
+                } else {
+                    phase.item_count.min(paint.item_count)
+                };
+                phase.popup_visible_frames += usize::from(paint.visible);
+                phase.samples.push(CompletionSample {
+                    revision: key.revision,
+                    ms: submitted - key.start,
+                });
+                false
+            });
+            if paint.visible
+                && let Some(list) = paint.list
+                && let Some(received) = self.completion_replies.remove(&list)
+            {
+                self.completion_show_ms.push(submitted - received);
+            }
+            if let Some(identity) = paint.documentation
+                && let Some(received) = self.completion_docs.remove(&identity)
+            {
+                self.completion_doc_show_ms.push(submitted - received);
+            }
+            if let Some((target, start)) = self.completion_accept
+                && target == paint.target
+            {
+                self.completion_accept_ms.push(submitted - start);
+                self.completion_accept = None;
+            }
+        }
+        self.completion_paints.retain(|(_, at)| *at > submitted);
+    }
+    pub fn finish_completion_phase(&mut self, phase: usize) -> bool {
+        let record = &mut self.completion_phases[phase];
+        record.complete = record.samples.len() >= 100
+            && record.samples.len() == record.expected_revisions.len()
+            && record
+                .expected_revisions
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+            && (phase == 0 || record.samples.iter().all(|sample| sample.ms <= 1000.))
+            && record.item_count >= 1000
+            && record.popup_visible_frames * 10 >= record.samples.len() * 9
+            && !self.completion_keys.iter().any(|key| key.phase == phase)
+            && record
+                .samples
+                .iter()
+                .map(|sample| sample.revision)
+                .eq(record.expected_revisions.iter().copied());
+        record.complete
+    }
+}
+#[derive(Debug, Default, Serialize)]
 pub struct Measurement {
+    pub completion_phases: [CompletionPhase; 2],
+    pub completion_response_ms: Vec<f64>,
+    pub completion_show_ms: Vec<f64>,
+    pub completion_accept_ms: Vec<f64>,
+    pub completion_resolve_ms: Vec<f64>,
+    pub completion_doc_show_ms: Vec<f64>,
+    #[serde(skip)]
+    pub completion_phase: Option<usize>,
+    #[serde(skip)]
+    pub completion_expected: Option<(u64, u64)>,
+    #[serde(skip)]
+    pub completion_accept_started: Option<f64>,
+    #[serde(skip)]
+    completion_keys: Vec<CompletionKey>,
+    #[serde(skip)]
+    pub completion_ranked: std::collections::HashMap<u64, u64>,
+    #[serde(skip)]
+    completion_requests: std::collections::HashMap<u64, f64>,
+    #[serde(skip)]
+    completion_replies: std::collections::HashMap<u64, f64>,
+    #[serde(skip)]
+    completion_resolves: std::collections::HashMap<(u64, u32), f64>,
+    #[serde(skip)]
+    completion_docs: std::collections::HashMap<(u64, u32), f64>,
+    #[serde(skip)]
+    completion_accept: Option<(Target, f64)>,
+    #[serde(skip)]
+    completion_paints: Vec<(CompletionPaint, f64)>,
     pub definition_requests: Vec<(f64, Option<f64>)>,
     pub lsp_progress: Vec<(f64, String, Option<u32>)>,
     pub lsp_memory_limit_mb: Option<u32>,
@@ -410,6 +569,141 @@ pub struct WorkProfile {
     pub wall_ms: f64,
     pub cpu_ms: f64,
 }
+#[cfg(test)]
+mod completion_tests {
+    use super::*;
+    fn paint(m: &mut Measurement, revision: u64, count: usize, visible: bool) {
+        m.edit_painted(Target::Document(1, 1, 0), 3.);
+        m.completion_painted(
+            CompletionPaint {
+                target: Target::Document(1, 1, 0),
+                list: Some(7),
+                revision: Some(revision),
+                item_count: count,
+                visible,
+                documentation: None,
+            },
+            3.,
+        );
+        m.submitted(2., 4., None, None);
+    }
+    fn stroke(phase: usize) -> Measurement {
+        let mut m = Measurement::default();
+        m.completion_phase = Some(phase);
+        m.completion_expected = Some((7, 2));
+        m.edited(1., Target::Document(1, 1, 0));
+        m
+    }
+    #[test]
+    fn completion_phase_records_item_count_and_visibility() {
+        let mut m = stroke(0);
+        paint(&mut m, 1, 1234, true);
+        assert_eq!(m.completion_phases[0].item_count, 1234);
+        assert_eq!(m.completion_phases[0].popup_visible_frames, 1);
+        assert_eq!(m.completion_phases[0].samples[0].ms, 3.);
+        m.completion_expected = Some((7, 3));
+        m.edited(1., Target::Document(1, 1, 0));
+        paint(&mut m, 2, 1200, false);
+        assert_eq!(m.completion_phases[0].item_count, 1200);
+        assert_eq!(m.completion_phases[0].popup_visible_frames, 1);
+        assert_eq!(m.completion_phases[0].samples.len(), 2);
+        assert!(!m.finish_completion_phase(0));
+    }
+    #[test]
+    fn completion_samples_do_not_enter_the_document_bucket() {
+        for phase in 0..2 {
+            let mut m = stroke(phase);
+            paint(&mut m, 2, 1000, true);
+            assert_eq!(m.completion_phases[phase].samples.len(), 1);
+            assert!(m.keystroke_samples.is_empty());
+            assert!(m.completion_phases[1 - phase].samples.is_empty());
+        }
+    }
+    #[test]
+    fn filter_samples_carry_their_query_revision() {
+        let mut m = stroke(1);
+        paint(&mut m, 1, 1000, true);
+        assert!(m.completion_phases[1].samples.is_empty());
+        paint(&mut m, 3, 1000, true);
+        assert!(m.completion_phases[1].samples.is_empty());
+        paint(&mut m, 2, 1000, true);
+        let samples = &m.completion_phases[1].samples;
+        assert_eq!(samples.len(), 1);
+        assert_eq!(samples[0].revision, 2);
+        assert_eq!(samples[0].ms, 3.);
+        paint(&mut m, 2, 1000, true);
+        assert_eq!(m.completion_phases[1].samples.len(), 1);
+    }
+    #[test]
+    fn a_completed_filter_phase_requires_unique_revisions_within_the_deadline() {
+        let mut m = Measurement::default();
+        m.completion_phases[1] = CompletionPhase {
+            item_count: 1000,
+            popup_visible_frames: 100,
+            expected_revisions: (1..=100).collect(),
+            samples: (1..=100)
+                .map(|revision| CompletionSample {
+                    revision,
+                    ms: 1000.,
+                })
+                .collect(),
+            complete: false,
+        };
+        assert!(m.finish_completion_phase(1));
+        m.completion_phases[1].samples[99].ms = 1000.001;
+        assert!(!m.finish_completion_phase(1));
+        m.completion_phases[1].samples[99].ms = 1.;
+        m.completion_phases[1].samples[99].revision = 99;
+        m.completion_phases[1].expected_revisions[99] = 99;
+        assert!(!m.finish_completion_phase(1));
+    }
+    #[test]
+    fn completion_samples_require_document_paint_and_its_submission() {
+        let mut m = stroke(0);
+        m.completion_painted(
+            CompletionPaint {
+                target: Target::Document(1, 1, 0),
+                list: Some(7),
+                revision: Some(2),
+                item_count: 1000,
+                visible: true,
+                documentation: None,
+            },
+            3.,
+        );
+        m.submitted(2., 4., None, None);
+        assert!(m.completion_phases[0].samples.is_empty());
+        paint(&mut m, 2, 1000, true);
+        assert_eq!(m.completion_phases[0].samples.len(), 1);
+    }
+    #[test]
+    fn completion_informational_times_end_at_their_own_submission() {
+        let mut m = Measurement::default();
+        m.completion_request(7, 1.);
+        m.completion_reply(7, 2.);
+        m.completion_resolve_requested((7, 0), 2.);
+        m.completion_resolved((7, 0), 3.);
+        m.completion_accepted(Target::Document(1, 1, 0), 1.);
+        assert_eq!(m.completion_response_ms, [1.]);
+        assert_eq!(m.completion_resolve_ms, [1.]);
+        m.completion_painted(
+            CompletionPaint {
+                target: Target::Document(1, 1, 0),
+                list: Some(7),
+                revision: Some(2),
+                item_count: 1000,
+                visible: true,
+                documentation: Some((7, 0)),
+            },
+            4.,
+        );
+        assert!(m.completion_show_ms.is_empty());
+        m.submitted(3.5, 5., None, None);
+        assert_eq!(m.completion_show_ms, [3.]);
+        assert_eq!(m.completion_doc_show_ms, [2.]);
+        assert_eq!(m.completion_accept_ms, [4.]);
+    }
+}
 impl Measurement {
     #[cfg(test)]
     pub(crate) fn staged_inputs(&self) -> (usize, usize) {
@@ -423,6 +717,32 @@ impl Measurement {
     }
     pub fn edited(&mut self, start: f64, target: impl Into<Target>) {
         let target = target.into();
+        if let Some(phase) = self.completion_phase {
+            if matches!(target, Target::Document(..))
+                && let Some((list, revision)) = self.completion_expected
+            {
+                if let Some(key) = self
+                    .completion_keys
+                    .iter_mut()
+                    .find(|key| key.start == start)
+                {
+                    key.target = target;
+                } else {
+                    self.completion_phases[phase]
+                        .expected_revisions
+                        .push(revision);
+                    self.completion_keys.push(CompletionKey {
+                        start,
+                        target,
+                        phase,
+                        list,
+                        revision,
+                        painted: Vec::new(),
+                    });
+                }
+            }
+            return;
+        }
         if let Some(phase @ (LanguagePhaseKind::Structure | LanguagePhaseKind::Symbol)) =
             self.language_phase
         {
@@ -506,6 +826,11 @@ impl Measurement {
     }
     pub fn edit_painted(&mut self, target: impl Into<Target>, at: f64) {
         let target = target.into();
+        for key in &mut self.completion_keys {
+            if key.target == target && key.start <= at {
+                key.painted.push(at);
+            }
+        }
         for key in &mut self.pending_keys {
             if key.target.painted_by(target) && key.start <= at {
                 key.painted.push(at);
@@ -596,6 +921,7 @@ impl Measurement {
         signal: Option<f64>,
         refresh: Option<f64>,
     ) {
+        self.completion_submitted(draw_start, submitted);
         self.pending_keys.retain_mut(|key| {
             if key
                 .painted

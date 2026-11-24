@@ -49,10 +49,16 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-carets"
                 || scene == "perf-find"
                 || scene == "perf-lsp"
+                || scene == "perf-completion"
             {
                 let path = if matches!(
                     scene,
-                    "perf-busy" | "perf-palette" | "perf-carets" | "perf-find" | "perf-lsp"
+                    "perf-busy"
+                        | "perf-palette"
+                        | "perf-carets"
+                        | "perf-find"
+                        | "perf-lsp"
+                        | "perf-completion"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
@@ -100,6 +106,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
                 if scene == "perf-lsp" {
                     run_language(view.clone(), cx, deadline).await;
+                    return;
+                }
+                if scene == "perf-completion" {
+                    run_completion(view.clone(), cx, deadline).await;
                     return;
                 }
                 if scene == "perf-find" {
@@ -512,6 +522,185 @@ fn picker_frame(window: &mut Window, key: usize) {
             picker_frame(window, key + 1);
         }
     });
+}
+
+fn completion_stroke(key: usize) -> &'static str {
+    if key.is_multiple_of(2) {
+        "d"
+    } else {
+        "backspace"
+    }
+}
+fn completion_frame(window: &mut Window, view: Entity<Foundation>, phase: usize, key: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        let state = view
+            .read(cx)
+            .completion_state()
+            .expect("completion list before stroke");
+        measurement::record(|m| {
+            m.completion_phase = Some(phase);
+            m.completion_expected = Some((state.list, state.revision + 1));
+        });
+        window.dispatch_keystroke(gpui::Keystroke::parse(completion_stroke(key)).unwrap(), cx);
+        if phase == 0 && key + 1 < 100 {
+            completion_frame(window, view, phase, key + 1);
+        }
+    });
+}
+async fn run_completion(
+    view: Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    deadline: Instant,
+) {
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |v| v.language_server_settled() && v.language_server_progress_seen(),
+        "NOT RUN: completion server did not settle within the scenario limit",
+    )
+    .await;
+    let text = std::fs::read_to_string(
+        std::path::PathBuf::from(std::env::args_os().nth(1).unwrap())
+            .join("src/compiler/checker.ts"),
+    )
+    .expect("pinned completion fixture")
+    .replace("\r\n", "\n");
+    assert_eq!(text.lines().nth(1480), Some(""), "fixed completion line");
+    let caret = text.split_inclusive('\n').take(1480).map(str::len).sum();
+    cx.update(|window, cx| {
+        require_foreground(window);
+        view.update(cx, |view, cx| {
+            view.focus_editor(window, cx);
+            view.select_at(caret, false, false, cx);
+        });
+        window.dispatch_keystroke(gpui::Keystroke::parse("a").unwrap(), cx);
+    })
+    .expect("completion seed");
+    loop {
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+        if cx
+            .update(|window, cx| {
+                window.is_action_available(&tempest_ui::actions::TriggerCompletion, cx)
+            })
+            .unwrap_or(false)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            fail("completion action available after seed");
+        }
+    }
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx);
+    })
+    .expect("completion action");
+    language_wait(
+        &view,
+        cx,
+        deadline,
+        |view| view.completion_state().is_some_and(|state| state.visible),
+        "NOT RUN: completion server did not return a list within the scenario limit",
+    )
+    .await;
+    let count = cx
+        .update(|_, cx| view.read(cx).completion_state().unwrap().item_count)
+        .unwrap();
+    eprintln!("tempest-perf-completion-items: {count}");
+    if count < 1000 {
+        fail("completion list has fewer than 1000 underlying items");
+    }
+    let phase_deadline = Instant::now() + Duration::from_secs(120);
+    cx.update(|window, _| completion_frame(window, view.clone(), 0, 0))
+        .unwrap();
+    language_wait(
+        &view,
+        cx,
+        phase_deadline,
+        |_| measurement::record(|m| m.completion_phases[0].samples.len() >= 100).unwrap_or(false),
+        "completion document submissions",
+    )
+    .await;
+    if !measurement::record(|m| m.finish_completion_phase(0)).unwrap_or(false) {
+        fail("completion item count, samples or popup visibility");
+    }
+    measurement::record(|m| m.completion_phase = None);
+    // Settle the final rank before taking the next revision's baseline.
+    language_wait(
+        &view,
+        cx,
+        phase_deadline,
+        |view| {
+            view.completion_state().is_some_and(|s| {
+                measurement::record(|m| m.completion_ranked.get(&s.list) == Some(&s.revision))
+                    .unwrap_or(false)
+            })
+        },
+        "last completion rank",
+    )
+    .await;
+    for key in 0..100 {
+        cx.update(|window, _| completion_frame(window, view.clone(), 1, key))
+            .unwrap();
+        language_wait(
+            &view,
+            cx,
+            Instant::now() + Duration::from_secs(1),
+            |_| {
+                measurement::record(|m| m.completion_phases[1].samples.len() == key + 1)
+                    .unwrap_or(false)
+            },
+            "completion ranked revision submission within 1 second",
+        )
+        .await;
+    }
+    if !measurement::record(|m| m.finish_completion_phase(1)).unwrap_or(false) {
+        fail("complete revision-tagged completion filter phase");
+    }
+    measurement::record(|m| m.completion_phase = None);
+    language_wait(
+        &view,
+        cx,
+        phase_deadline,
+        |view| view.completion_state().is_some_and(|state| state.resolved),
+        "resolved completion row for informational accept",
+    )
+    .await;
+    cx.update(|window, cx| {
+        require_foreground(window);
+        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+    })
+    .unwrap();
+    language_wait(
+        &view,
+        cx,
+        phase_deadline,
+        |_| measurement::record(|m| !m.completion_accept_ms.is_empty()).unwrap_or(false),
+        "resolved completion accept submission",
+    )
+    .await;
+    cx.update(|_, cx| cx.quit()).ok();
+}
+
+#[cfg(test)]
+mod completion_tests {
+    #[test]
+    fn every_completion_stroke_keeps_a_non_empty_query() {
+        let mut query = String::from("a");
+        for key in 0..200 {
+            match super::completion_stroke(key) {
+                "backspace" => {
+                    query.pop();
+                }
+                stroke => query.push_str(stroke),
+            }
+            assert_eq!(query, if key % 2 == 0 { "ad" } else { "a" });
+        }
+    }
 }
 
 fn picker_result_stroke(key: usize) -> (bool, &'static str) {

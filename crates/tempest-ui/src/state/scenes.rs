@@ -322,6 +322,12 @@ pub const SCENES: &[Scene] = &[
         steps: &[Step::ShowShell],
     },
     Scene {
+        name: "perf-completion",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
         name: "perf-find",
         tree_required: false,
         tooltip_required: false,

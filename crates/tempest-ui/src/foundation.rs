@@ -1154,6 +1154,8 @@ impl Render for Foundation {
         let caret_panels = self.render_caret_overlays(signature_panel, a, window, cx);
         let hover_panel = self.render_diagnostic_hover(a, window, cx);
         let language_paint = crate::measurement::LanguagePaint {
+            completion: crate::measurement::enabled()
+                .then(|| self.completion_paint(caret_panels.is_some())),
             current: self
                 .documents
                 .active()
