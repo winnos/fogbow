@@ -3545,7 +3545,6 @@ impl Harness {
 fn wait_for_completion_server_restart(h: &Harness, first_process: u32) {
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     loop {
-        // Observe the session event before another frame can clear completion state.
         h.v.run_until_parked();
         let process = h.owner.read_with(&h.v, |v, _| {
             v.lsp_status
@@ -3572,38 +3571,53 @@ fn a_real_server_exit_during_a_completion_request_clears_completion_and_serves_a
 ) {
     let mut h = Harness::with_resolve(cx, "a", true, false);
     h.caret(1);
-    h.mode("hold");
-    h.fixture.exit_on("textDocument/completion", 1);
-    let first_process = h.owner.update(&mut h.v, |v, cx| {
+    h.answer(true, &["alpha"]);
+    h.open();
+    let first_process = h.owner.read_with(&h.v, |v, _| {
         let connection = v.lsp_status.connection.as_ref().unwrap();
         assert_eq!(connection.generation, 1);
-        let process = connection.process_id;
-        assert!(v.trigger_completion(cx));
-        assert!(
-            v.documents
-                .active()
-                .unwrap()
-                .completion
-                .requesting
-                .is_some()
-        );
-        process
+        connection.process_id
     });
+    let cleared = std::rc::Rc::new(std::cell::Cell::new(None));
+    let starting = cleared.clone();
+    let _observer = h.v.update(|_, app| {
+        app.observe(&h.owner, move |owner, app| {
+            let view = owner.read(app);
+            if matches!(
+                view.lsp_status.state,
+                Some(tempest_lsp::lifecycle::State::Starting)
+            ) && starting.get().is_none()
+            {
+                // Notifications are delivered before the test-mode dirty-window draw.
+                starting.set(Some(
+                    view.documents
+                        .tabs
+                        .iter()
+                        .all(|doc| !doc.completion.has_state()),
+                ));
+            }
+        })
+    });
+    h.mode("hold");
+    h.fixture.exit_on("textDocument/completion", 1);
+    // An incomplete list stays visible during its re-request and after a reply error.
+    h.v.simulate_input("l");
 
     wait_for_completion_server_restart(&h, first_process);
-    assert!(
-        h.no_completion_state(),
+    assert_eq!(
+        cleared.get(),
+        Some(true),
         "server exit must clear old completion state before a frame"
     );
-    assert_eq!(h.text(), "a");
-    assert_eq!(h.requests(), 1);
+    assert_eq!(h.text(), "al");
+    assert_eq!(h.requests(), 2);
 
     h.mode("normal");
-    h.answer(false, &["azure"]);
+    h.answer(false, &["alpine"]);
     h.open();
-    assert_eq!(h.list().unwrap().payload[0].label, "azure");
-    assert_eq!(h.requests(), 2);
-    assert_eq!(h.text(), "a");
+    assert_eq!(h.list().unwrap().payload[0].label, "alpine");
+    assert_eq!(h.requests(), 3);
+    assert_eq!(h.text(), "al");
     h.shutdown();
 }
 
