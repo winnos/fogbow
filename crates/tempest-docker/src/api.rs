@@ -42,8 +42,14 @@ struct Job {
 
 impl Docker {
     /// Dials the endpoint and negotiates the Engine API version through `GET /_ping`.
-    pub fn connect(endpoint: &Endpoint, _env: &DockerEnv<'_>) -> Result<Self, DockerError> {
-        Self::connect_with_deadline(endpoint, DEADLINE)
+    pub fn connect(endpoint: &Endpoint, env: &DockerEnv<'_>) -> Result<Self, DockerError> {
+        match endpoint {
+            Endpoint::Context(name) => {
+                let endpoint = crate::context::resolve_context(name, &env.into())?;
+                Self::connect_with_deadline(&endpoint, DEADLINE)
+            }
+            _ => Self::connect_with_deadline(endpoint, DEADLINE),
+        }
     }
 
     fn connect_with_deadline(endpoint: &Endpoint, deadline: Duration) -> Result<Self, DockerError> {

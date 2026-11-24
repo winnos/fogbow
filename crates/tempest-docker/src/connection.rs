@@ -89,11 +89,11 @@ pub(crate) fn valid_context(name: &str) -> bool {
     valid_name(name, b"_.+-")
 }
 
-fn valid_host(host: &str) -> bool {
+pub(crate) fn valid_host(host: &str) -> bool {
     host.parse::<std::net::Ipv6Addr>().is_ok() || valid_name(host, b".-_")
 }
 
-fn valid_ssh_user(user: &str) -> bool {
+pub(crate) fn valid_ssh_user(user: &str) -> bool {
     user.as_bytes()
         .first()
         .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')

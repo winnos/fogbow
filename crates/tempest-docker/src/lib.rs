@@ -1,8 +1,10 @@
 //! Docker Engine connections and operations for Tempest.
 
 mod api;
+mod cli;
 mod compose;
 mod connection;
+mod context;
 mod error;
 mod lifecycle;
 mod list;
@@ -13,6 +15,7 @@ mod transport;
 pub use api::{Docker, DockerEnv};
 pub use compose::{ComposeProject, compose_projects};
 pub use connection::{DiscoveryEnv, Endpoint, TlsFiles, existing_sockets};
+pub use context::{ContextSummary, contexts, default_endpoint};
 pub use error::DockerError;
 pub use lifecycle::RemoveOptions;
 pub use model::{Container, Image, Network, Port, Volume};
