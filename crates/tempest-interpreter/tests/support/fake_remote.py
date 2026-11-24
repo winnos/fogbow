@@ -67,11 +67,11 @@ def cancel_file(token):
     return TMP / f"tempest-{token}.cancel"
 
 
-def launch(call):
+def launch(call, source=None):
     token = call["token"]
     # Put the entire emulated launcher, including its startup delay and
     # tombstone check, beyond the reach of a signal to the local client's group.
-    publish(f"job-{token}.json", json.dumps(call))
+    publish(f"job-{token}.json", json.dumps(dict(call, source=source)))
     worker = subprocess.Popen(
         [sys.executable, __file__, str(ROOT), "worker", token],
         start_new_session=True,
@@ -91,7 +91,16 @@ def worker(token):
     if (ROOT / "slow-start").exists():
         time.sleep(0.2)
         wait_for(ROOT / "release-start")
-    if cancel_file(token).exists():
+    real_node = ROOT / "real-node"
+    if info["source"] is not None and real_node.exists():
+        command = [map_path(info["program"]), *map(map_path, info["args"])]
+        env = dict(os.environ, TMPDIR=str(TMP), PATH=f"{BIN}:/usr/bin:/bin")
+        env.update({name: map_path(value) for name, value in info["environment"].items()})
+        status = subprocess.run(
+            [real_node.read_text(), "-e", info["source"], "--", token, *command],
+            cwd=map_path(info["cwd"]), env=env,
+        ).returncode
+    elif cancel_file(token).exists():
         cancel_file(token).unlink(missing_ok=True)
         status = 143
     else:
@@ -113,8 +122,8 @@ def worker(token):
             cancel_file(token).unlink(missing_ok=True)
         status = child.wait()
         group_signal(child.pid, signal.SIGKILL)
-        if status < 0:
-            status = 128 - status
+    if status < 0:
+        status = 128 - status
     publish(f"done-{token}", str(status))
     return status
 
@@ -136,11 +145,17 @@ def node(words, argv, target, cwd, forwarded, pid):
     if source.startswith("// tempest killer"):
         assert not command
         record("kill", pid, argv, target, token)
+        real_node = ROOT / "real-node"
+        if real_node.exists() and not (ROOT / "ignore-kills").exists():
+            return subprocess.run(
+                [real_node.read_text(), "-e", source, "--", token],
+                env=dict(os.environ, TMPDIR=str(TMP)),
+            ).returncode
         return kill(token)
     assert source.startswith("// tempest launcher")
     program, *args = command
     return launch(record("launch", pid, argv, target, token, cwd, program, args,
-                         forwarded))
+                         forwarded), source)
 
 
 def docker(argv):
@@ -150,6 +165,10 @@ def docker(argv):
         flag, name = words
         assert flag == "-f"
         record("kill", os.getpid(), argv, name, name)
+        misses = ROOT / "rm-misses"
+        if misses.exists() and len(list(ROOT.glob("kill-*.json"))) <= int(misses.read_text()):
+            print(f"No such container: {name}", file=sys.stderr)
+            return 1
         return kill(name)
     if action == "exec" and words[0] != "-w":
         target, *node_words = words

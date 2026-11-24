@@ -156,11 +156,7 @@ impl Remote {
             )));
         }
         let token = token().map_err(InterpreterError::Io)?;
-        let Wrapped {
-            launch,
-            kill: _kill,
-            env,
-        } = match &connection.target {
+        let Wrapped { launch, kill, env } = match &connection.target {
             Target::Docker(_, DockerTarget::Container { name, node }) => {
                 wrap::container(name, node, &token, command, &cwd)
             }
@@ -176,12 +172,14 @@ impl Remote {
                 destination, node, ..
             } => wrap::ssh(destination, node, &token, command, &cwd),
         };
-        let spec = connection.spec(launch, env)?;
+        let launch = connection.spec(launch, env)?;
+        let kill = connection.spec(kill, Vec::new())?;
+        let image_run = matches!(connection.target, Target::Docker(_, DockerTarget::Image(_)));
         #[cfg(test)]
         before_spawn();
         require_trust(&connection.trust_directory, paths.local_root())?;
-        spawn(&spec)
-            .map(RemoteRunning::from)
+        spawn(&launch)
+            .map(|running| RemoteRunning::with_remote(running, kill, image_run))
             .map_err(InterpreterError::Process)
     }
 }

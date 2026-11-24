@@ -145,6 +145,30 @@ impl FakeRemote {
         fs::write(self.cli.path().join("release-start"), []).unwrap();
     }
 
+    pub fn rm_misses(&self, count: usize) {
+        fs::write(self.cli.path().join("rm-misses"), count.to_string()).unwrap();
+    }
+
+    pub fn use_real_node(&self) {
+        let node = find_executable(
+            OsStr::new("node"),
+            &std::env::var_os("PATH").unwrap_or_default(),
+        )
+        .expect("real Node is required for remote cancellation tests");
+        fs::write(
+            self.cli.path().join("real-node"),
+            node.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+    }
+
+    pub fn protocol_file(&self, token: &str, extension: &str) -> PathBuf {
+        self.cli
+            .path()
+            .join("remote-tmp")
+            .join(format!("tempest-{token}.{extension}"))
+    }
+
     pub fn supervisor_started(&self) -> bool {
         !recorded_pids(self.cli.path(), "supervisor-").is_empty()
     }
@@ -193,6 +217,17 @@ impl FakeRemote {
 
     pub fn remote_pids(&self) -> Vec<libc::pid_t> {
         recorded_pids(self.cli.path(), "remote-")
+    }
+
+    pub fn grandchild_pids(&self) -> Vec<libc::pid_t> {
+        recorded_pids(self.cli.path(), "grandchild-")
+    }
+
+    pub fn kill_remote_for_cleanup(&self) {
+        for pid in self.remote_pids() {
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+        self.assert_remote_gone(WAIT);
     }
 
     pub fn engine_requests(&self) -> Vec<SeenRequest> {
