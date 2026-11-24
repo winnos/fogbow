@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use support::{REAL_TOOL_TIMEOUT, real_tool_project, stub_project, stub_tool};
+use support::{REAL_TOOL_TIMEOUT, real_tool_project, script_tool as stub_tool, stub_project};
 use tempest_format::{Document, Formatted, ToolError, Unavailable, prettier_format};
 use tempest_text::{Buffer, LineEnding};
 
