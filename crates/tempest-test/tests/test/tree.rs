@@ -80,6 +80,7 @@ fn completed(tree: &mut TestTree, report: Option<Report>) {
 fn report(tests: Vec<TestReport>, partial: bool) -> Report {
     Report {
         partial,
+        all_files: !partial,
         files: vec![FileReport {
             path: FILE.into(),
             failed: false,
@@ -328,5 +329,37 @@ fn a_passing_rerun_clears_the_file_failure() {
     assert!(!file(&tree).failed);
     assert_eq!(file(&tree).message, None);
     assert_eq!(file(&tree).status, Status::Passed);
+    assert!(tree.failed().is_empty());
+}
+
+#[test]
+fn a_hook_failure_with_no_failed_leaf_reruns_the_whole_file() {
+    let mut tree = listed();
+    finished(&mut tree, &["suite", "first"], Status::Passed);
+    tree.apply(&TestEvent::FileFinished {
+        file: FILE.into(),
+        failed: true,
+        message: Some("afterAll failed".into()),
+    });
+    assert_eq!(tree.failed(), [(FILE.into(), Vec::new())]);
+}
+
+#[test]
+fn a_full_run_clears_failures_for_files_absent_from_its_report() {
+    let mut tree = listed();
+    finished(&mut tree, &["suite", "first"], Status::Failed);
+    tree.apply(&TestEvent::FileFinished {
+        file: FILE.into(),
+        failed: true,
+        message: Some("old failure".into()),
+    });
+    let mut empty = report(Vec::new(), false);
+    empty.files.clear();
+    completed(&mut tree, Some(empty));
+    let file = file(&tree);
+    assert_eq!(file.status, Status::Unknown);
+    assert!(!file.failed);
+    assert_eq!(file.message, None);
+    assert!(file.children[0].children[0].failures.is_empty());
     assert!(tree.failed().is_empty());
 }

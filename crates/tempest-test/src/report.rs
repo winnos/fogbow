@@ -8,6 +8,8 @@ use crate::{Failure, Location, Status};
 pub struct Report {
     pub files: Vec<FileReport>,
     pub partial: bool,
+    /// Whether the report covers the entire test suite.
+    pub all_files: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +73,7 @@ pub fn parse_report(json: &[u8]) -> Result<Report, String> {
             .map(RawFile::into_report)
             .collect(),
         partial: false,
+        all_files: true,
     })
 }
 

@@ -592,3 +592,71 @@ fn dropping_the_run_kills_the_runner() {
         thread::sleep(Duration::from_millis(20));
     }
 }
+
+#[test]
+fn a_named_run_keeps_the_selected_files_load_failure() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let mut failure = report_file(&fixture.file, "failed", &[]);
+    failure["message"] = json!("could not load test file");
+    fixture.report(&[
+        failure,
+        report_file(&fixture.package.join("unselected.test.js"), "failed", &[]),
+    ]);
+    let events = until_completed(&fixture.start(Scope::Test {
+        file: fixture.file.clone(),
+        names: vec!["selected".into()],
+    }));
+    let Some(TestEvent::Completed {
+        report: Some(report),
+        ..
+    }) = events.last()
+    else {
+        panic!("Expected a report: {events:?}");
+    };
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(report.files[0].path, fixture.file);
+    assert!(report.files[0].failed);
+    assert_eq!(
+        report.files[0].message.as_deref(),
+        Some("could not load test file")
+    );
+}
+
+#[test]
+fn a_single_file_vitest_run_drops_neighbouring_files() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    fs::write(
+        fixture.package.join("package.json"),
+        r#"{"devDependencies":{"vitest":"5"}}"#,
+    )
+    .unwrap();
+    fs::rename(&fixture.bin, fixture.bin.with_file_name("vitest")).unwrap();
+    let neighbour = fixture.package.join("math.test.js-neighbour.test.js");
+    fixture.records(&[
+        result_record(&neighbour, "unselected"),
+        json!({"event": "file", "file": neighbour, "failed": true, "message": "ignore"}),
+        result_record(&fixture.file, "selected"),
+    ]);
+    fixture.report(&[
+        report_file(&neighbour, "failed", &[("unselected", "failed")]),
+        report_file(&fixture.file, "passed", &[("selected", "passed")]),
+    ]);
+    let events = until_completed(&fixture.start(Scope::File(fixture.file.clone())));
+    let [
+        TestEvent::Finished { file, .. },
+        TestEvent::Completed {
+            report: Some(report),
+            ..
+        },
+    ] = events.as_slice()
+    else {
+        panic!("Expected only the selected file and its report: {events:?}");
+    };
+    assert_eq!(file, &fixture.file);
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(report.files[0].path, fixture.file);
+    assert!(!report.partial);
+    assert!(!report.all_files);
+}

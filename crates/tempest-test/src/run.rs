@@ -320,15 +320,19 @@ fn read_report(output: &Path, selection: Option<&Selection>) -> Option<Report> {
         return None;
     }
     let mut report = parse_report(&bytes).ok()?;
-    report.partial = selection.is_some();
+    report.partial = selection.is_some_and(|selection| selection.partial);
+    report.all_files = selection.is_none();
     report.files.retain_mut(|file| {
         canonicalize(&mut file.path);
+        let load_failed = file.failed && file.tests.is_empty();
         file.tests.retain_mut(|test| {
             normalize_locations(&file.path, test);
             selection.is_none_or(|selection| selection.includes(&file.path, &test.names))
         });
         selection.is_none_or(|selection| {
-            !file.tests.is_empty() || selection.whole_files.contains(&file.path)
+            !file.tests.is_empty()
+                || selection.whole_files.contains(&file.path)
+                || (load_failed && selection.tests.contains_key(&file.path))
         })
     });
     Some(report)
@@ -351,15 +355,22 @@ fn normalize_locations(file: &Path, test: &mut TestReport) {
 
 #[derive(Default)]
 struct Selection {
+    partial: bool,
     whole_files: HashSet<PathBuf>,
     tests: HashMap<PathBuf, HashSet<Vec<String>>>,
 }
 
 impl Selection {
     fn for_scope(scope: Scope) -> Option<Self> {
-        let mut selection = Self::default();
+        let mut selection = Self {
+            partial: !matches!(scope, Scope::File(_)),
+            ..Self::default()
+        };
         match scope {
-            Scope::All | Scope::File(_) => return None,
+            Scope::All => return None,
+            Scope::File(file) => {
+                selection.whole_files.insert(file);
+            }
             Scope::Test { file, names } => {
                 selection.tests.entry(file).or_default().insert(names);
             }

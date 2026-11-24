@@ -1,4 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use crate::{Report, TestReport};
 
@@ -141,6 +144,18 @@ impl TestTree {
             TestEvent::Completed { report, .. } => {
                 self.complete = report.is_some();
                 if let Some(report) = report {
+                    if report.all_files {
+                        let reported: HashSet<_> =
+                            report.files.iter().map(|file| &file.path).collect();
+                        for file in &mut self.files {
+                            if !reported.contains(&file.path) {
+                                file.failed = false;
+                                file.message = None;
+                                reset_results(&mut file.children);
+                                file.derive_status();
+                            }
+                        }
+                    }
                     for entry in &report.files {
                         let file = self.file_mut(&entry.path);
                         file.failed = entry.failed;
@@ -172,9 +187,9 @@ impl TestTree {
     pub fn failed(&self) -> Vec<(PathBuf, Vec<String>)> {
         let mut failed = Vec::new();
         for file in &self.files {
-            let has_tests =
-                collect_failed(&file.children, &file.path, &mut Vec::new(), &mut failed);
-            if file.failed && !has_tests {
+            let previous_len = failed.len();
+            collect_failed(&file.children, &file.path, &mut Vec::new(), &mut failed);
+            if file.failed && failed.len() == previous_len {
                 failed.push((file.path.clone(), Vec::new()));
             }
         }
@@ -319,25 +334,29 @@ fn clear_running(nodes: &mut [TreeNode]) {
     }
 }
 
+fn reset_results(nodes: &mut [TreeNode]) {
+    for node in nodes {
+        node.status = Status::Unknown;
+        node.failures.clear();
+        reset_results(&mut node.children);
+    }
+}
+
 fn collect_failed(
     nodes: &[TreeNode],
     file: &Path,
     names: &mut Vec<String>,
     failed: &mut Vec<(PathBuf, Vec<String>)>,
-) -> bool {
-    let mut has_tests = false;
+) {
     for node in nodes {
         names.push(node.name.clone());
         match node.kind {
-            NodeKind::Suite => has_tests |= collect_failed(&node.children, file, names, failed),
-            NodeKind::Test => {
-                has_tests = true;
-                if node.status == Status::Failed {
-                    failed.push((file.to_owned(), names.clone()));
-                }
+            NodeKind::Suite => collect_failed(&node.children, file, names, failed),
+            NodeKind::Test if node.status == Status::Failed => {
+                failed.push((file.to_owned(), names.clone()));
             }
+            NodeKind::Test => {}
         }
         names.pop();
     }
-    has_tests
 }
