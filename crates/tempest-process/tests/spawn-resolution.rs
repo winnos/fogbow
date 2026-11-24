@@ -41,6 +41,22 @@ fn reports_permission_denied_for_a_non_executable_path_match() {
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn skips_a_path_match_with_a_missing_shebang_interpreter() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = "tempest-spawn-resolution-stale-shim";
+    let shim = dir.path().join(program);
+    fs::write(&shim, b"#!/nonexistent/tempest-test-interpreter\n").unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink("/bin/sh", bin.join(program)).unwrap();
+
+    let path = std::env::join_paths([dir.path(), &bin]).unwrap();
+    assert_launches(dir.path(), program, Path::new(&path));
+}
+
 fn assert_launches(cwd: &Path, program: &str, path: &Path) {
     let spec = Spec {
         program: program.into(),

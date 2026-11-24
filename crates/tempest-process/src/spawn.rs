@@ -210,28 +210,6 @@ mod apple {
                 CString::new(entry).map_err(invalid_input)
             })
             .collect::<io::Result<Vec<_>>>()?;
-        let program = if spec.program.as_os_str().is_empty() || spec.program.is_absolute() {
-            spec.program.clone()
-        } else if spec.program.as_os_str().as_bytes().contains(&b'/') {
-            path::absolute(spec.cwd.join(&spec.program))?
-        } else {
-            let path = env
-                .get(OsStr::new("PATH"))
-                .map_or(OsStr::new("/usr/bin:/bin"), AsRef::as_ref);
-            crate::find_executable_in(spec.program.as_os_str(), path, &spec.cwd).ok_or_else(
-                || {
-                    // Like execvp, report EACCES if the search found only denied candidates.
-                    let denied = env::split_paths(path).any(|entry| {
-                        match spec.cwd.join(entry).join(&spec.program).metadata() {
-                            Ok(_) => true,
-                            Err(error) => error.kind() == io::ErrorKind::PermissionDenied,
-                        }
-                    });
-                    io::Error::from_raw_os_error(if denied { libc::EACCES } else { libc::ENOENT })
-                },
-            )?
-        };
-        let program = c_string(program.as_os_str())?;
         let argv_ptrs = pointers(&argv);
         let envp_ptrs = pointers(&envp);
 
@@ -265,18 +243,32 @@ mod apple {
         }
         actions.dup(&child_stdout, libc::STDOUT_FILENO)?;
         actions.dup(&child_stderr, libc::STDERR_FILENO)?;
-        let mut pid = 0;
-        // All action fds and the NUL-terminated pointer arrays live through this call.
-        check(unsafe {
-            libc::posix_spawnp(
-                &mut pid,
-                program.as_ptr(),
-                &actions.0,
-                &attrs.0,
-                argv_ptrs.as_ptr(),
-                envp_ptrs.as_ptr(),
-            )
-        })?;
+        let spawn_program = |program: &path::Path| {
+            let program = c_string(program.as_os_str())?;
+            let mut pid = 0;
+            // Action fds and the NUL-terminated arrays live through each attempt.
+            check(unsafe {
+                libc::posix_spawnp(
+                    &mut pid,
+                    program.as_ptr(),
+                    &actions.0,
+                    &attrs.0,
+                    argv_ptrs.as_ptr(),
+                    envp_ptrs.as_ptr(),
+                )
+            })?;
+            Ok(pid)
+        };
+        let pid = if spec.program.as_os_str().is_empty() || spec.program.is_absolute() {
+            spawn_program(&spec.program)?
+        } else if spec.program.as_os_str().as_bytes().contains(&b'/') {
+            spawn_program(&path::absolute(spec.cwd.join(&spec.program))?)?
+        } else {
+            let path = env
+                .get(OsStr::new("PATH"))
+                .map_or(OsStr::new("/usr/bin:/bin"), AsRef::as_ref);
+            search_path(spec, path, spawn_program)?
+        };
         drop((child_stdin, child_stdout, child_stderr));
         Ok(PipedChild {
             pid: ChildPid(pid),
@@ -284,6 +276,30 @@ mod apple {
             stdout: stdout.into(),
             stderr: stderr.into(),
         })
+    }
+
+    fn search_path(
+        spec: &Spec,
+        path_env: &OsStr,
+        spawn_program: impl Fn(&path::Path) -> io::Result<libc::pid_t>,
+    ) -> io::Result<libc::pid_t> {
+        let mut denied = false;
+        for entry in env::split_paths(path_env) {
+            let candidate = path::absolute(spec.cwd.join(entry).join(&spec.program))?;
+            match spawn_program(&candidate) {
+                Ok(pid) => return Ok(pid),
+                Err(error) => match error.raw_os_error() {
+                    Some(libc::ENOENT | libc::ENOTDIR) => {}
+                    Some(libc::EACCES) => denied |= candidate.metadata().is_ok(),
+                    _ => return Err(error),
+                },
+            }
+        }
+        Err(io::Error::from_raw_os_error(if denied {
+            libc::EACCES
+        } else {
+            libc::ENOENT
+        }))
     }
 
     fn invalid_input(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
