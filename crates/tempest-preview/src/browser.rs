@@ -1,7 +1,7 @@
 use std::{
     ffi::{OsStr, OsString},
     fmt, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -26,10 +26,27 @@ impl Platform {
     }
 }
 
+/// A validated browser launch built by [`browser_command`].
+///
+/// ```compile_fail,E0451
+/// use tempest_preview::BrowserCommand;
+///
+/// let _ = BrowserCommand { program: Default::default(), args: Vec::new() };
+/// ```
 #[derive(Debug, Eq, PartialEq)]
 pub struct BrowserCommand {
-    pub program: PathBuf,
-    pub args: Vec<OsString>,
+    program: PathBuf,
+    args: Vec<OsString>,
+}
+
+impl BrowserCommand {
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    pub fn args(&self) -> &[OsString] {
+        &self.args
+    }
 }
 
 #[derive(Debug)]

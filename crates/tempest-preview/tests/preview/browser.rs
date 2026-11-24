@@ -9,8 +9,8 @@ const URL: &str = "https://example.com/preview?a=1&b=%5E";
 #[test]
 fn builds_the_macos_command() {
     let command = browser_command(Platform::MacOs, "HTTPS://EXAMPLE.COM", OsStr::new("")).unwrap();
-    assert_eq!(command.program, Path::new("/usr/bin/open"));
-    assert_eq!(command.args, ["-u", "https://example.com/"]);
+    assert_eq!(command.program(), Path::new("/usr/bin/open"));
+    assert_eq!(command.args(), ["-u", "https://example.com/"]);
 }
 
 #[cfg(unix)]
@@ -18,8 +18,8 @@ fn builds_the_macos_command() {
 fn builds_the_linux_command_from_the_supplied_path() {
     let shim = Opener::new("/bin/sh -c 'exit 0'");
     let command = browser_command(Platform::Linux, URL, shim.directory().as_os_str()).unwrap();
-    assert_eq!(command.program, shim.directory().join("xdg-open"));
-    assert_eq!(command.args, [URL]);
+    assert_eq!(command.program(), shim.directory().join("xdg-open"));
+    assert_eq!(command.args(), [URL]);
 }
 
 #[test]
@@ -34,8 +34,8 @@ fn reports_a_missing_linux_opener() {
 #[test]
 fn builds_the_windows_command_without_a_shell() {
     let command = browser_command(Platform::Windows, URL, OsStr::new("")).unwrap();
-    assert_eq!(command.program, Path::new("rundll32.exe"));
-    assert_eq!(command.args, ["url.dll,FileProtocolHandler", URL]);
+    assert_eq!(command.program(), Path::new("rundll32.exe"));
+    assert_eq!(command.args(), ["url.dll,FileProtocolHandler", URL]);
 }
 
 #[test]

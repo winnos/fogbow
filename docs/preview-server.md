@@ -45,7 +45,7 @@ An SSE stream uses one of the browser's typically six HTTP/1 connections per ori
 
 ## Open in browser
 
-Use `Platform::current` to select the host platform and `browser_command` to construct a `BrowserCommand`. The builder accepts HTTP and HTTPS URLs and passes the parsed URL as one argument. It reports invalid URLs, unsupported schemes and missing Linux openers as `BrowserError` variants.
+Use `Platform::current` to select the host platform and `browser_command` to construct a `BrowserCommand`. The builder accepts HTTP and HTTPS URLs and passes the parsed URL as one argument. It reports invalid URLs, unsupported schemes and missing Linux openers as `BrowserError` variants. After validation, `program()` and `args()` provide read-only access to the launch parameters.
 
 | Platform | Command |
 | --- | --- |
