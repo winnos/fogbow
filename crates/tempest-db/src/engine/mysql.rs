@@ -64,8 +64,8 @@ async fn connect(admission: &Admission) -> Result<Conn, Error> {
     admission.operation().check()?;
     timeout(CONNECT_TIMEOUT, Conn::new(options.0))
         .await
-        .map_err(|_| Error::MysqlConnect)?
-        .map_err(|_| Error::MysqlConnect)
+        .map_err(|_| Error::MysqlConnect(None))?
+        .map_err(|error| Error::MysqlConnect(server_code(&error)))
 }
 
 pub(crate) async fn serve(
@@ -568,10 +568,14 @@ fn decode_row(row: Row) -> Vec<Value> {
 }
 
 fn query_error(error: mysql_async::Error) -> QueryError {
-    QueryError::Mysql(match error {
+    QueryError::Mysql(server_code(&error))
+}
+
+fn server_code(error: &mysql_async::Error) -> Option<u16> {
+    match error {
         mysql_async::Error::Server(error) => Some(error.code),
         _ => None,
-    })
+    }
 }
 
 fn transaction_after(sql: &str, was_open: bool) -> bool {

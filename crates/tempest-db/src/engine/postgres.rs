@@ -87,7 +87,7 @@ impl Postgres {
         let credentials = admission.credentials();
         let host = source.host.as_deref().unwrap_or("localhost");
         if host.starts_with('/') {
-            return Err(Error::PostgresConnect);
+            return Err(Error::PostgresConnect(None));
         }
         let require_tls = source.effective_tls() == Tls::Require;
         let tls = MakeRustlsConnect::new(tls::client_config(require_tls)?);
@@ -113,8 +113,8 @@ impl Postgres {
         admission.operation().check()?;
         let (client, connection) = timeout(CONNECT_TIMEOUT, config.connect(tls.clone()))
             .await
-            .map_err(|_| Error::PostgresConnect)?
-            .map_err(|_| Error::PostgresConnect)?;
+            .map_err(|_| Error::PostgresConnect(None))?
+            .map_err(|error| Error::PostgresConnect(server_code(&error)))?;
         Ok((Self { client, tls }, connection))
     }
 
@@ -520,13 +520,16 @@ async fn finish_response(stream: &mut Option<Stream>) -> Result<(), QueryError> 
 }
 
 fn query_error(error: tokio_postgres::Error) -> QueryError {
+    QueryError::Postgres(server_code(&error))
+}
+
+fn server_code(error: &tokio_postgres::Error) -> Option<[u8; 5]> {
     // Server-provided messages may repeat secrets. Keep only a valid SQLSTATE.
-    let code = error
+    error
         .code()
         .and_then(|code| <[u8; 5]>::try_from(code.code().as_bytes()).ok())
         .filter(|code| {
             code.iter()
                 .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-        });
-    QueryError::Postgres(code)
+        })
 }

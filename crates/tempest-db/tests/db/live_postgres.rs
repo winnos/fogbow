@@ -103,7 +103,7 @@ fn console_a_wrong_password_error_hides_the_password() {
             .save(SOURCE_ID, &project.source(), &credentials)
             .unwrap();
         let error = service.open(project.root.path(), SOURCE_ID).unwrap_err();
-        assert!(matches!(error, Error::PostgresConnect));
+        assert!(matches!(error, Error::PostgresConnect(_)));
         assert!(!error.to_string().contains(&marker));
         assert!(!format!("{error:?}").contains(&marker));
     });

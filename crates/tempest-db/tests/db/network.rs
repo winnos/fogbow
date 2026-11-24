@@ -120,7 +120,7 @@ fn mysql_a_refused_admission_opens_no_socket() {
             || {
                 assert!(matches!(
                     service.open(project.root.path(), SOURCE_ID),
-                    Err(Error::MysqlConnect)
+                    Err(Error::MysqlConnect(None))
                 ));
             },
         );
@@ -154,7 +154,11 @@ fn mysql_a_connect_failure_never_shows_the_password() {
                 assert!(!format!("{error:?}").contains(&marker));
                 assert!(!error.to_string().contains(server_marker));
                 assert!(!format!("{error:?}").contains(server_marker));
-                assert!(matches!(error, Error::MysqlConnect));
+                assert!(
+                    error.to_string().contains("1045"),
+                    "MySQL connect error must retain the server code"
+                );
+                assert!(matches!(error, Error::MysqlConnect(Some(1045))));
             },
         );
     });
@@ -234,9 +238,54 @@ fn postgres_a_connect_failure_never_shows_the_password() {
                 let error = service.open(project.root.path(), "sample").unwrap_err();
                 assert!(!error.to_string().contains(&marker));
                 assert!(!format!("{error:?}").contains(&marker));
-                assert!(matches!(error, Error::PostgresConnect));
+                assert!(
+                    error.to_string().contains("28P01"),
+                    "PostgreSQL connect error must retain SQLSTATE"
+                );
+                assert!(matches!(error, Error::PostgresConnect(Some(code)) if code == *b"28P01"));
             },
         );
+    });
+}
+
+#[test]
+fn postgres_connect_keeps_only_valid_sqlstates() {
+    with_thread_check(|| {
+        let listener = listen();
+        let project = Project::postgres(listener.local_addr().unwrap().port(), Tls::Disable);
+        project.trust();
+        let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+        let generic = "Could not connect to the PostgreSQL database";
+        for (code, valid) in [
+            ("3D000", true),
+            ("28p01", false),
+            ("28!01", false),
+            ("1234", false),
+            ("123456", false),
+        ] {
+            with_server(
+                || {
+                    let mut stream = accept(&listener, WAIT).expect("PostgreSQL startup");
+                    assert_eq!(request_code(&mut stream), STARTUP);
+                    let error = format!("SFATAL\0VFATAL\0C{code}\0Mserver message\0\0");
+                    send(&mut stream, b'E', error.as_bytes());
+                },
+                || {
+                    let error = service.open(project.root.path(), SOURCE_ID).unwrap_err();
+                    if valid {
+                        assert_eq!(error.to_string(), format!("{generic} (SQLSTATE {code})"));
+                    } else {
+                        assert_eq!(
+                            error.to_string(),
+                            generic,
+                            "invalid SQLSTATE must be discarded"
+                        );
+                        assert!(matches!(error, Error::PostgresConnect(None)));
+                    }
+                    assert!(!format!("{error:?}").contains("server message"));
+                },
+            );
+        }
     });
 }
 
@@ -258,7 +307,7 @@ fn postgres_tls_require_does_not_fall_back_to_plaintext() {
             || {
                 assert!(matches!(
                     service.open(project.root.path(), "sample"),
-                    Err(Error::PostgresConnect)
+                    Err(Error::PostgresConnect(None))
                 ));
             },
         );

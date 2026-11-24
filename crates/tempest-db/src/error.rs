@@ -17,8 +17,8 @@ pub enum Error {
     MissingSqlitePath,
     SqliteOpen,
     SqliteClose,
-    PostgresConnect,
-    MysqlConnect,
+    PostgresConnect(Option<[u8; 5]>),
+    MysqlConnect(Option<u16>),
     Query(QueryError),
     SessionClosed,
     SessionThreadPanicked,
@@ -51,8 +51,18 @@ impl fmt::Display for Error {
             Self::MissingSqlitePath => f.write_str("The SQLite data source needs a file path"),
             Self::SqliteOpen => f.write_str("Could not open the SQLite database"),
             Self::SqliteClose => f.write_str("Could not close the SQLite database"),
-            Self::PostgresConnect => f.write_str("Could not connect to the PostgreSQL database"),
-            Self::MysqlConnect => f.write_str("Could not connect to the MySQL database"),
+            Self::PostgresConnect(Some(code)) => write!(
+                f,
+                "Could not connect to the PostgreSQL database (SQLSTATE {})",
+                std::str::from_utf8(code).unwrap_or("unknown")
+            ),
+            Self::PostgresConnect(None) => {
+                f.write_str("Could not connect to the PostgreSQL database")
+            }
+            Self::MysqlConnect(Some(code)) => {
+                write!(f, "Could not connect to the MySQL database (code {code})")
+            }
+            Self::MysqlConnect(None) => f.write_str("Could not connect to the MySQL database"),
             Self::Query(error) => error.fmt(f),
             Self::SessionClosed => f.write_str("Database session closed"),
             Self::SessionThreadPanicked => f.write_str("Session thread panicked"),

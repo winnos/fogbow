@@ -41,6 +41,10 @@ The crate redacts secrets from debug output, reduces driver errors to fixed
 messages or error codes, and emits no logs. The private store is file-based and
 does not use an OS keychain.
 
+Keep the `tokio_postgres` and `mysql_async` log targets at WARN or above.
+Driver logging at lower levels can include SQL or server notices outside
+Tempest's error redaction.
+
 For network sources with no `tls` field, the exact host values `127.0.0.1`,
 `::1`, and `localhost` default to `disable`. Other hosts and sources with
 no host field default to `require`. Explicit `disable` or `require` wins.
