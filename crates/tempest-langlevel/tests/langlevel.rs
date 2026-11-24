@@ -2,6 +2,8 @@ use std::{fs, path::PathBuf};
 
 use tempest_langlevel::{CONFIG_PATH, LangLevelError, LanguageLevels, Level, Resolution, Source};
 
+#[path = "langlevel/config.rs"]
+mod config;
 #[path = "langlevel/jsx.rs"]
 mod jsx;
 #[path = "langlevel/resolve.rs"]
