@@ -106,10 +106,8 @@ fn main() {
         .detach();
         cx.open_window(
             WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    theme_adapter::capture_size(),
-                    cx,
+                window_bounds: Some(WindowBounds::Windowed(align_window_origin(
+                    Bounds::centered(None, theme_adapter::capture_size(), cx),
                 ))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.clone().into()),
@@ -153,4 +151,38 @@ fn main() {
         .expect("open native foundation window");
         cx.activate(true);
     });
+}
+
+fn align_window_origin(mut bounds: Bounds<gpui::Pixels>) -> Bounds<gpui::Pixels> {
+    // AppKit expands a fractional initial content rectangle to whole points.
+    bounds.origin.x = bounds.origin.x.floor();
+    bounds.origin.y = bounds.origin.y.floor();
+    bounds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, px, size};
+
+    #[test]
+    fn centered_window_origins_use_whole_points_without_changing_size() {
+        for (width, height, x, y) in [
+            (1512., 949., 36., 57.),
+            (1513., 950., 36., 58.),
+            (1512., 950., 36., 58.),
+        ] {
+            let visible = Bounds::new(point(px(0.), px(33.)), size(px(width), px(height)));
+            let centered = Bounds::centered_at(visible.center(), theme_adapter::capture_size());
+            let aligned = align_window_origin(centered);
+            assert_eq!(aligned.origin, point(px(x), px(y)));
+            assert_eq!(aligned.size, theme_adapter::capture_size());
+        }
+    }
+
+    #[test]
+    fn integer_window_origins_are_unchanged() {
+        let bounds = Bounds::new(point(px(-4.), px(58.)), theme_adapter::capture_size());
+        assert_eq!(align_window_origin(bounds), bounds);
+    }
 }
