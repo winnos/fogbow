@@ -41,7 +41,8 @@ can still read v1.
 
 ## Lists and breakpoints
 
-Each set starts with a `Bookmarks` list. Use `lists` for display order and
+List names, order and contents are independent in each set. Each set starts
+with a `Bookmarks` list. Use `lists` for display order and
 `in_list` for the bookmarks in a list. The `default_list` receives new
 bookmarks. Use `create_list`, `rename_list` and `set_default_list` to manage
 lists. Names are trimmed and must be unique within a set. A list keeps its
@@ -68,8 +69,10 @@ outside the project. Breakpoints have no `BookmarkId` and are never persisted.
 Following named branches is enabled by default. Until the first named branch
 report, the store uses the base set. `active_branch` reports which set is
 active. Use `follow_branches` to read the setting and `set_follow_branches`
-to change it. The setting and active set survive reopen. Saved sets for deleted
-branches are retained.
+to change it. The setting and active set survive reopen. The store retains every
+saved branch set indefinitely, including sets for deleted branches. Each save
+rewrites every saved set, so projects with hundreds of branches can see larger
+snapshots and slower saves.
 
 | Reported HEAD | Result |
 | --- | --- |
@@ -88,7 +91,8 @@ document with `reconcile(path, text)` and refresh the displayed bookmarks.
 If an edit returns `BookmarkError::ActiveSetChanged`, re-read the store's
 active state, reconcile every open document and let the user retry.
 Switching drops unsaved live positions. The bookmark store itself requires no
-folder trust.
+folder trust. Branch following is inactive in untrusted folders because
+`tempest-git` cannot supply a `Head`.
 
 ## Line anchoring
 
