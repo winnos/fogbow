@@ -141,7 +141,7 @@ fn key_filter(
     Ok(conditions.join(" AND "))
 }
 
-fn quote_identifier(name: &str, dialect: Dialect) -> Result<String, GridError> {
+pub(crate) fn quote_identifier(name: &str, dialect: Dialect) -> Result<String, GridError> {
     if name.is_empty() || name.contains('\0') {
         return Err(GridError::InvalidIdentifier);
     }
@@ -153,13 +153,7 @@ fn quote_identifier(name: &str, dialect: Dialect) -> Result<String, GridError> {
 fn postgres_type(data_type: &str) -> Result<&str, GridError> {
     let base = data_type.trim_end_matches("[]");
     // A cast type occupies SQL syntax, so accept only names and built-in aliases.
-    let named_type = base.split('.').all(|part| {
-        let mut bytes = part.bytes();
-        bytes
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-            && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-    });
+    let named_type = valid_type_name(base);
     let builtin_alias = matches!(
         base.to_ascii_lowercase().as_str(),
         "double precision"
@@ -175,4 +169,41 @@ fn postgres_type(data_type: &str) -> Result<&str, GridError> {
     } else {
         Err(GridError::InvalidPostgresType)
     }
+}
+
+fn valid_type_name(mut name: &str) -> bool {
+    while let Some(rest) = type_identifier(name) {
+        if rest.is_empty() {
+            return true;
+        }
+        let Some(next) = rest.strip_prefix('.') else {
+            return false;
+        };
+        name = next;
+    }
+    false
+}
+
+fn type_identifier(name: &str) -> Option<&str> {
+    if let Some(mut quoted) = name.strip_prefix('"') {
+        loop {
+            let (part, suffix) = quoted.split_once('"')?;
+            if part.contains('\0') {
+                return None;
+            }
+            match suffix.strip_prefix('"') {
+                Some(escaped) => quoted = escaped,
+                None => return Some(suffix),
+            }
+        }
+    }
+    let mut bytes = name.bytes();
+    let first = bytes.next()?;
+    if !first.is_ascii_alphabetic() && first != b'_' {
+        return None;
+    }
+    let length = 1 + bytes
+        .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .count();
+    Some(&name[length..])
 }

@@ -1,3 +1,5 @@
+use std::net::TcpListener;
+
 use tempest_db::{EngineKind, Error, SafeMode, Service, Sources, live_threads};
 use tempest_project::TrustStore;
 
@@ -94,6 +96,22 @@ fn safe_mode_refuses_a_new_session() {
             service.open(project.root.path(), SOURCE_ID),
             Err(Error::SafeMode)
         ));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let sources = Sources::new(project.root.path());
+        for (id, engine) in [
+            ("postgres", EngineKind::Postgres),
+            ("mysql", EngineKind::Mysql),
+        ] {
+            let mut config = source(engine);
+            config.host = Some(address.ip().to_string());
+            config.port = Some(address.port());
+            sources.save(id, &config).unwrap();
+            assert!(matches!(
+                service.open(project.root.path(), id),
+                Err(Error::SafeMode)
+            ));
+        }
         assert_no_live_threads();
         safe_mode.set_enabled(false);
         assert!(
@@ -103,15 +121,10 @@ fn safe_mode_refuses_a_new_session() {
                 .is_open()
         );
 
-        for engine in [EngineKind::Postgres, EngineKind::Mysql] {
-            Sources::new(project.root.path())
-                .save(SOURCE_ID, &source(engine))
-                .unwrap();
-            assert!(matches!(
-                service.open(project.root.path(), SOURCE_ID),
-                Err(Error::Unsupported)
-            ));
-        }
+        assert!(matches!(
+            service.open(project.root.path(), "mysql"),
+            Err(Error::Unsupported)
+        ));
     });
 }
 

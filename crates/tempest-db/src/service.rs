@@ -175,7 +175,7 @@ pub(crate) struct RuntimeThread {
 }
 
 impl RuntimeThread {
-    fn start() -> Result<Self, Error> {
+    pub(crate) fn start() -> Result<Self, Error> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;

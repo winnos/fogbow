@@ -13,17 +13,20 @@ use futures_util::{
 use tokio::{sync::mpsc::UnboundedReceiver, task::JoinSet, time::timeout};
 use tokio_postgres::{
     CancelToken, Client, Config, SimpleQueryMessage, SimpleQueryStream, config::SslMode,
+    types::Type,
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
-    Admission, DataSource, Dialect, Error, Gate, Page, PageError, QueryError, ReadOnlyReason, Tls,
-    Value,
+    Admission, DataSource, Dialect, EditableGrid, Error, Gate, Page, PageError, QueryError,
+    ReadOnlyReason, Tls, Value,
     cancel::{CancelControl, RunSignal, StopReason},
     console::{Command, Execution, TransactionState},
     split::top_level_tokens,
     tls,
 };
+
+mod data;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
@@ -59,7 +62,7 @@ pub(crate) async fn serve(
     assert!(connections.is_empty());
 }
 
-struct Postgres {
+pub(crate) struct Postgres {
     client: Client,
     tls: MakeRustlsConnect,
 }
@@ -180,18 +183,19 @@ impl Postgres {
                             transaction.open = transaction_after(&run.sql, transaction.open);
                             (Execution::Affected(count), true)
                         }
-                        Ok(Start::Rows(columns, first)) => {
+                        Ok(Start::Rows(rows)) => {
                             cursor = Some(Cursor {
                                 id,
                                 signal: run.signal,
                                 stream,
-                                first,
+                                first: rows.first,
+                                types: rows.types,
                             });
                             (
                                 Execution::Rows {
                                     id,
-                                    columns,
-                                    editability: Err(ReadOnlyReason::MetadataUnavailable),
+                                    columns: rows.columns,
+                                    editability: rows.editability,
                                 },
                                 true,
                             )
@@ -296,6 +300,12 @@ impl Postgres {
             .iter()
             .map(|column| column.name().to_owned())
             .collect();
+        let types: Vec<_> = statement
+            .columns()
+            .iter()
+            .map(|column| column.type_().clone())
+            .collect();
+        let editability = data::editability(&self.client, sql, statement.columns()).await;
         drop(statement);
         *stream = Some(Box::pin(
             self.client
@@ -306,16 +316,24 @@ impl Postgres {
         let raw = stream.as_mut().expect("open PostgreSQL query");
         match raw.next().await.transpose().map_err(query_error)? {
             Some(SimpleQueryMessage::RowDescription(description)) => {
-                let columns = if columns.len() == description.len() {
-                    columns
+                let (columns, types) = if columns.len() == description.len() {
+                    (columns, types)
                 } else {
-                    description
-                        .iter()
-                        .map(|column| column.name().to_owned())
-                        .collect()
+                    (
+                        description
+                            .iter()
+                            .map(|column| column.name().to_owned())
+                            .collect(),
+                        Vec::new(),
+                    )
                 };
-                let first = next_row(stream).await?;
-                Ok(Start::Rows(columns, first))
+                let first = next_row(stream, &types).await?;
+                Ok(Start::Rows(ResultStart {
+                    columns,
+                    types,
+                    editability,
+                    first,
+                }))
             }
             Some(SimpleQueryMessage::CommandComplete(count)) => {
                 finish_response(stream).await?;
@@ -430,7 +448,14 @@ type Stream = Pin<Box<SimpleQueryStream>>;
 
 enum Start {
     Affected(u64),
-    Rows(Vec<String>, Option<Vec<Value>>),
+    Rows(ResultStart),
+}
+
+struct ResultStart {
+    columns: Vec<String>,
+    types: Vec<Type>,
+    editability: Result<EditableGrid, ReadOnlyReason>,
+    first: Option<Vec<Value>>,
 }
 
 struct Cursor {
@@ -438,6 +463,7 @@ struct Cursor {
     signal: RunSignal,
     stream: Option<Stream>,
     first: Option<Vec<Value>>,
+    types: Vec<Type>,
 }
 
 impl Cursor {
@@ -446,7 +472,7 @@ impl Cursor {
         while page.len() < limit {
             let row = match self.first.take() {
                 Some(first) => Some(first),
-                None => next_row(&mut self.stream).await?,
+                None => next_row(&mut self.stream, &self.types).await?,
             };
             let Some(row) = row else { break };
             page.push(row);
@@ -455,16 +481,18 @@ impl Cursor {
     }
 }
 
-async fn next_row(stream: &mut Option<Stream>) -> Result<Option<Vec<Value>>, QueryError> {
+async fn next_row(
+    stream: &mut Option<Stream>,
+    types: &[Type],
+) -> Result<Option<Vec<Value>>, QueryError> {
     let Some(raw) = stream.as_mut() else {
         return Ok(None);
     };
     match raw.next().await.transpose().map_err(query_error)? {
         Some(SimpleQueryMessage::Row(row)) => (0..row.len())
-            .map(|index| {
-                row.try_get(index)
-                    .map(|value| value.map_or(Value::Null, |text| Value::Text(text.into())))
-                    .map_err(query_error)
+            .map(|index| match row.try_get(index).map_err(query_error)? {
+                None => Ok(Value::Null),
+                Some(text) => data::decode_value(text, types.get(index)),
             })
             .collect::<Result<_, _>>()
             .map(Some),

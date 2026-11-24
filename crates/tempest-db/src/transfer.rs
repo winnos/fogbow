@@ -6,7 +6,8 @@ use std::{
 
 use crate::{
     CsvError, CsvWriter, EngineKind, Error, Gate, JsonError, JsonWriter, PageError, QueryError,
-    ResultSet, Value, engine::sqlite::Sqlite,
+    ResultSet, Value,
+    engine::{postgres::Postgres, sqlite::Sqlite},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,7 +81,8 @@ pub fn export_table(
         .map_err(TransferError::Connection)?;
     match admission.source().engine {
         EngineKind::Sqlite => Sqlite::export_table(&admission, table, format, output),
-        _ => Err(TransferError::Connection(Error::Unsupported)),
+        EngineKind::Postgres => Postgres::export_table(admission, table, format, output),
+        EngineKind::Mysql => Err(TransferError::Connection(Error::Unsupported)),
     }
 }
 
@@ -98,7 +100,8 @@ pub fn import_table(
         .map_err(TransferError::Connection)?;
     match admission.source().engine {
         EngineKind::Sqlite => Sqlite::import_table(&admission, table, format, input),
-        _ => Err(TransferError::Connection(Error::Unsupported)),
+        EngineKind::Postgres => Postgres::import_table(admission, table, format, input),
+        EngineKind::Mysql => Err(TransferError::Connection(Error::Unsupported)),
     }
 }
 

@@ -1,7 +1,9 @@
 use std::{fmt, path::Path};
 
 use crate::{
-    Dialect, EngineKind, Error, Gate, Preview, QueryError, Value, engine::sqlite::Sqlite, sqlgen,
+    Dialect, EngineKind, Error, Gate, Preview, QueryError, Value,
+    engine::{postgres::Postgres, sqlite::Sqlite},
+    sqlgen,
 };
 
 /// Why a result cannot be edited through the grid.
@@ -215,13 +217,19 @@ impl Grid {
         let admission = gate
             .admit(project_root, source_id)
             .map_err(SubmitError::Connection)?;
-        if admission.source().engine != EngineKind::Sqlite {
-            return Err(SubmitError::Connection(Error::Unsupported));
-        }
-        if self.preview(Dialect::Sqlite).as_ref() != Ok(preview) {
+        let dialect = match admission.source().engine {
+            EngineKind::Sqlite => Dialect::Sqlite,
+            EngineKind::Postgres => Dialect::Postgres,
+            EngineKind::Mysql => return Err(SubmitError::Connection(Error::Unsupported)),
+        };
+        if self.preview(dialect).as_ref() != Ok(preview) {
             return Err(SubmitError::StalePreview);
         }
-        Sqlite::submit(&admission, preview)?;
+        match dialect {
+            Dialect::Sqlite => Sqlite::submit(&admission, preview)?,
+            Dialect::Postgres => Postgres::submit(admission, preview.clone())?,
+            Dialect::Mysql => unreachable!(),
+        }
         self.edits.clear();
         Ok(())
     }

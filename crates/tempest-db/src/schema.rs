@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use crate::{EngineKind, Error, Gate, engine::sqlite::Sqlite};
+use crate::{
+    EngineKind, Error, Gate,
+    engine::{postgres::Postgres, sqlite::Sqlite},
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Schema {
@@ -66,6 +69,7 @@ pub fn introspect(gate: &Gate, project_root: &Path, source_id: &str) -> Result<S
     let admission = gate.admit(project_root, source_id)?;
     match admission.source().engine {
         EngineKind::Sqlite => Sqlite::introspect(&admission),
-        _ => Err(Error::Unsupported),
+        EngineKind::Postgres => Postgres::introspect(admission),
+        EngineKind::Mysql => Err(Error::Unsupported),
     }
 }
