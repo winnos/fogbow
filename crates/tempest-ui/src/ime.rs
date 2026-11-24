@@ -283,6 +283,7 @@ impl EntityInputHandler for Foundation {
         )
     }
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drain_pending_accept(cx);
         log(format_args!("unmark_text"));
         self.commit_composition();
         self.input.goal = None;

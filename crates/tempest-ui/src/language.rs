@@ -57,6 +57,7 @@ impl Foundation {
         {
             return false;
         }
+        self.drain_pending_accept(cx);
         let old = self.lsp_session.take().unwrap();
         self.lsp_epoch = self.lsp_epoch.wrapping_add(1);
         self.navigation.invalidate();

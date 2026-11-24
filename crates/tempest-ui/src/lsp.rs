@@ -140,6 +140,7 @@ impl Foundation {
                 self.validate_diagnostic_hover();
                 self.stop_hover_documentation();
                 self.close_signature();
+                self.drain_pending_accept(cx);
                 self.close_completion();
                 self.stop_usages();
                 self.stop_symbols(cx);

@@ -1008,7 +1008,7 @@ impl Foundation {
             can_undo: self
                 .documents
                 .active()
-                .is_some_and(|d| d.history.can_undo())
+                .is_some_and(|d| d.history.can_undo() || d.completion.pending.is_some())
                 || self.composition().is_some(),
             can_redo: self
                 .documents
@@ -1527,6 +1527,7 @@ impl Render for Foundation {
                 }),
             )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.drain_pending_accept(cx);
                 let hover_was_shown =
                     this.diagnostic_hover_visible() || this.signature.showing.is_some();
                 this.tooltips.hide_on_input();

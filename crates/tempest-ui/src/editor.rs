@@ -1572,6 +1572,7 @@ impl Element for EditorElement {
                     window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }
+                this.drain_pending_accept(cx);
                 this.commit_composition();
                 this.select_at(byte, event.modifiers.shift, event.click_count == 2, cx);
                 window.notify_text_input_changed(&this.focus_handle);

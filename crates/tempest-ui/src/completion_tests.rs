@@ -40,6 +40,9 @@ impl Harness {
             result = json.load(open(log + suffix))
         threading.Thread(target=respond, args=(message, result, mode), daemon=True).start()
     if method == 'shutdown':"#);
+        let source = source
+            .replace("    elif mode != 'timeout': send(dict(id=message['id'],result=result))", "    elif mode != 'timeout':\n        send(dict(id=message['id'],result=result))\n        if message['method'] == 'completionItem/resolve': open(log + '.resolve-replied', 'w').close()")
+            .replace("    if method == 'shutdown':", "    if method == 'test/resolveBarrier':\n        while not os.path.exists(log + '.resolve-replied'): time.sleep(0.002)\n        send(dict(id=message['id'], result=None))\n    if method == 'shutdown':");
         let source = source.replace(
             "resolveProvider=True",
             if resolve {
@@ -1842,4 +1845,579 @@ fn the_manual_empty_answer_shows_no_suggestions(cx: &mut TestAppContext) {
     assert!(h.v.debug_bounds("completion-empty").is_some());
     assert!(h.list().unwrap().view.is_empty());
     h.shutdown();
+}
+
+impl Harness {
+    fn accept(&mut self) {
+        self.v.update(|window, app| {
+            self.owner
+                .update(app, |v, cx| assert!(v.accept_completion(window, cx)))
+        });
+        self.v.run_until_parked();
+    }
+    fn selections(&self) -> tempest_text::SelectionSet {
+        self.owner.read_with(&self.v, |v, _| {
+            v.documents.active().unwrap().selections.clone()
+        })
+    }
+    fn accepting(&self) -> bool {
+        self.owner.read_with(&self.v, |v, _| {
+            v.documents.active().unwrap().completion.pending.is_some()
+        })
+    }
+    fn accepts(&self) -> u64 {
+        self.owner
+            .read_with(&self.v, |v, _| v.completion_ui.accepted)
+    }
+    fn undo(&mut self) {
+        self.v.simulate_keystrokes("cmd-z");
+    }
+    fn redo(&mut self) {
+        self.v.simulate_keystrokes("cmd-shift-z");
+    }
+    fn held(cx: &mut TestAppContext) -> Self {
+        let mut h = Self::new(cx, "a", true);
+        h.caret(1);
+        h.resolve_mode("hold");
+        h.open();
+        h.accept();
+        h.wait_messages("completionItem/resolve", 1);
+        assert!(h.accepting());
+        assert_eq!(h.text(), "a");
+        assert!(!h.shown());
+        h
+    }
+    fn plain(cx: &mut TestAppContext) -> Self {
+        let mut h = Self::with_resolve(cx, "a", true, false);
+        h.caret(1);
+        h.open();
+        h.accept();
+        h
+    }
+    fn point_at(&mut self, byte: usize) -> gpui::Point<gpui::Pixels> {
+        self.v.update(|w, app| {
+            self.owner.read_with(app, |v, cx| {
+                let b = v.documents.active().unwrap().buffer.as_ref().unwrap();
+                let offset = b.byte_to_utf16_offset(byte);
+                v.input_range_bounds(offset..offset, v.input.bounds.unwrap().1, w, cx)
+                    .unwrap()
+                    .center()
+            })
+        })
+    }
+}
+#[gpui::test]
+fn accepting_a_plain_item_replaces_the_typed_word(cx: &mut TestAppContext) {
+    let mut h = Harness::plain(cx);
+    assert_eq!(h.text(), "alpha");
+    assert_eq!(h.selections(), tempest_text::SelectionSet::caret(5));
+    assert_eq!(h.accepts(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn accept_is_one_undo_step(cx: &mut TestAppContext) {
+    let mut h = Harness::plain(cx);
+    h.undo();
+    assert_eq!(h.text(), "a");
+    assert_eq!(h.selections(), tempest_text::SelectionSet::caret(1));
+    h.redo();
+    assert_eq!(h.text(), "alpha");
+    h.shutdown();
+}
+#[gpui::test]
+fn accept_notifies_the_platform_once_and_hides_tooltips(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.caret(1);
+    h.open();
+    h.owner.update(&mut h.v, |v, cx| {
+        v.tooltips = crate::tooltip::TooltipHost::new(0.);
+        cx.notify();
+    });
+    h.frame();
+    h.owner.update(&mut h.v, |v, cx| {
+        v.hover_tooltip(Some("toolbar-settings"), cx);
+        v.tooltips.tick();
+        cx.notify();
+    });
+    h.v.run_until_parked();
+    assert!(h.owner.read_with(&h.v, |v, _| v.tooltips.visible()));
+    let before = crate::language::SELECTION_NOTIFICATIONS.with(|n| n.get());
+    h.accept();
+    assert_eq!(
+        crate::language::SELECTION_NOTIFICATIONS.with(|n| n.get()),
+        before + 1
+    );
+    h.owner.read_with(&h.v, |v, _| {
+        assert!(!v.diagnostic_hover.shown());
+        assert!(!v.tooltips.visible());
+        assert!(
+            v.documents.active().unwrap().viewport.borrow().reveal_caret || v.input.goal.is_none()
+        );
+    });
+    h.shutdown();
+}
+#[gpui::test]
+fn accept_ranges_land_on_grapheme_boundaries(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "e\u{302}\u{301}", true, false);
+    h.caret(5);
+    h.items(serde_json::json!([{"label":"ếvalue","textEdit":{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":3}},"newText":"ếvalue"}}]));
+    h.open();
+    h.accept();
+    assert_eq!(h.text(), "ếvalue");
+    h.owner.read_with(&h.v, |v, _| {
+        let d = v.documents.active().unwrap();
+        assert!(
+            d.selections
+                .selections
+                .iter()
+                .all(|s| completion::grapheme_boundary(d.buffer.as_ref().unwrap(), s.head))
+        );
+    });
+    h.undo();
+    assert_eq!(h.text(), "e\u{302}\u{301}");
+    h.shutdown();
+}
+#[gpui::test]
+fn async_answers_never_touch_text_selections_or_history(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "a", true);
+    h.caret(1);
+    h.resolve_mode("hold");
+    let before = h.owner.read_with(&h.v, |v, _| {
+        let d = v.documents.active().unwrap();
+        (d.selections.clone(), d.version, d.history.version())
+    });
+    h.open();
+    h.wait_messages("completionItem/resolve", 1);
+    h.release();
+    h.resolved(0);
+    assert_eq!(h.text(), "a");
+    assert_eq!(
+        before,
+        h.owner.read_with(&h.v, |v, _| {
+            let d = v.documents.active().unwrap();
+            (d.selections.clone(), d.version, d.history.version())
+        })
+    );
+    h.shutdown();
+}
+fn accepted_pair(cx: &mut TestAppContext, on: bool, placeholder: bool) -> Harness {
+    let mut h = Harness::with_resolve(cx, "a", true, false);
+    h.caret(1);
+    h.owner
+        .update(&mut h.v, |v, _| v.settings.auto_closing_brackets = on);
+    h.items(serde_json::json!([{"label":"alpha","insertText":if placeholder {"alpha(${1:value})$0"}else{"alpha($0)"},"insertTextFormat":2}]));
+    h.open();
+    h.accept();
+    h
+}
+#[gpui::test]
+fn an_inserted_closing_bracket_is_typed_over_with_auto_closing_on(cx: &mut TestAppContext) {
+    let mut h = accepted_pair(cx, true, false);
+    assert_eq!(h.text(), "alpha()");
+    assert_eq!(h.selections(), tempest_text::SelectionSet::caret(6));
+    h.v.simulate_input(")");
+    assert_eq!(h.text(), "alpha()");
+    assert_eq!(h.selections(), tempest_text::SelectionSet::caret(7));
+    h.shutdown();
+}
+#[gpui::test]
+fn no_type_over_with_auto_closing_off(cx: &mut TestAppContext) {
+    let mut h = accepted_pair(cx, false, false);
+    h.v.simulate_input(")");
+    assert_eq!(h.text(), "alpha())");
+    h.shutdown();
+}
+#[gpui::test]
+fn an_existing_closer_after_the_caret_is_not_duplicated_or_tracked(cx: &mut TestAppContext) {
+    let mut h = Harness::with_resolve(cx, "f()", true, false);
+    h.caret(2);
+    h.items(serde_json::json!([{"label":"value"}]));
+    h.open();
+    h.accept();
+    assert_eq!(h.text(), "f(value)");
+    h.v.simulate_input(")");
+    assert_eq!(h.text(), "f(value))");
+    h.shutdown();
+}
+#[gpui::test]
+fn a_selected_placeholder_is_not_tracked_as_a_pair(cx: &mut TestAppContext) {
+    let mut h = accepted_pair(cx, true, true);
+    assert_eq!(h.selections().selections[0].range(), 6..11);
+    h.v.simulate_input(")");
+    assert_eq!(h.text(), "alpha())");
+    h.shutdown();
+}
+#[gpui::test]
+fn accepting_during_a_resolve_waits_for_it(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "a", true);
+    h.caret(1);
+    h.resolve_mode("hold");
+    h.resolve_answer(serde_json::json!({"insertText":"alpha($0)","insertTextFormat":2}));
+    h.open();
+    h.accept();
+    assert!(h.accepting());
+    assert_eq!(h.text(), "a");
+    h.release();
+    h.until(|v| v.documents.active().unwrap().completion.pending.is_none());
+    assert_eq!(h.text(), "alpha()");
+    assert_eq!(h.accepts(), 1);
+    assert_eq!(
+        h.owner
+            .read_with(&h.v, |v, _| v.completion_ui.unresolved_accepts),
+        0
+    );
+    h.shutdown();
+}
+#[gpui::test]
+fn a_first_frame_accept_sends_the_resolve_and_waits(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "a", true);
+    h.caret(1);
+    h.resolve_mode("hold");
+    h.open();
+    assert!(!matches!(
+        h.resolve_state(0),
+        Some(completion::ResolveState::InFlight { .. })
+    ));
+    h.accept();
+    assert!(h.accepting());
+    h.wait_messages("completionItem/resolve", 1);
+    assert_eq!(h.resolves(), 1);
+    assert_eq!(h.text(), "a");
+    h.release();
+    h.until(|v| v.documents.active().unwrap().completion.pending.is_none());
+    assert_eq!(h.text(), "alpha");
+    h.shutdown();
+}
+#[gpui::test]
+fn the_wait_ends_after_the_motion_token(cx: &mut TestAppContext) {
+    let mut h = Harness::held(cx);
+    let wait = ThemeAdapter::new(Appearance::Dark)
+        .scales
+        .motion
+        .completion_accept_wait_ms as u64;
+    h.advance(wait - 1);
+    assert!(h.accepting());
+    assert_eq!(h.text(), "a");
+    h.advance(1);
+    assert!(!h.accepting());
+    assert_eq!(h.text(), "alpha");
+    assert_eq!(h.accepts(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn a_late_resolve_after_the_drain_changes_nothing(cx: &mut TestAppContext) {
+    let mut h = Harness::held(cx);
+    h.v.simulate_input("!");
+    let selections = h.selections();
+    h.release();
+    // The barrier follows the held response on the real framed transport, then
+    // the UI executor observes everything the router delivered before it.
+    let router = h.owner.read_with(&h.v, |v, _| {
+        v.lsp_status.connection.as_ref().unwrap().router.clone()
+    });
+    runtime().block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(8),
+            router.request("test/resolveBarrier", serde_json::json!({})),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    });
+    h.advance(1000);
+    assert_eq!(h.text(), "alpha!");
+    assert_eq!(h.selections(), selections);
+    assert_eq!(h.accepts(), 1);
+    h.undo();
+    assert_eq!(h.text(), "alpha");
+    h.undo();
+    assert_eq!(h.text(), "a");
+    h.shutdown();
+}
+#[gpui::test]
+fn a_timer_after_the_drain_changes_nothing(cx: &mut TestAppContext) {
+    let mut h = Harness::held(cx);
+    h.v.simulate_input("!");
+    h.advance(1000);
+    assert_eq!(h.text(), "alpha!");
+    assert_eq!(h.accepts(), 1);
+    h.undo();
+    assert_eq!(h.text(), "alpha");
+    h.undo();
+    assert_eq!(h.text(), "a");
+    h.shutdown();
+}
+#[gpui::test]
+fn two_rapid_accepts_apply_once_each_in_order(cx: &mut TestAppContext) {
+    let mut h = Harness::held(cx);
+    h.answer(false, &["alphabet"]);
+    h.owner
+        .update(&mut h.v, |v, cx| assert!(v.trigger_completion(cx)));
+    h.ready();
+    assert_eq!(h.text(), "alpha");
+    h.accept();
+    assert!(h.accepting());
+    h.v.simulate_input("!");
+    assert_eq!(h.text(), "alphabet!");
+    assert_eq!(h.accepts(), 2);
+    h.undo();
+    assert_eq!(h.text(), "alphabet");
+    h.undo();
+    assert_eq!(h.text(), "alpha");
+    h.undo();
+    assert_eq!(h.text(), "a");
+    h.shutdown();
+}
+#[gpui::test]
+fn no_resolve_provider_accepts_at_once(cx: &mut TestAppContext) {
+    let mut h = Harness::plain(cx);
+    assert!(!h.accepting());
+    assert_eq!(h.resolves(), 0);
+    assert_eq!(h.text(), "alpha");
+    h.shutdown();
+}
+
+fn pending_carrier(cx: &mut TestAppContext, cause: &str) {
+    let mut h = Harness::held(cx);
+    crate::completion::DRAIN_CARRIERS.with(|c| c.borrow_mut().clear());
+    match cause {
+        "plain" => h.v.simulate_input("!"),
+        "marked" => {
+            h.compose("ế");
+            assert_eq!(h.text(), "alpha");
+            assert!(h.owner.read_with(&h.v, |v, _| v.composition().is_some()));
+            h.v.simulate_input("ế");
+        }
+        "unmark" => {
+            h.v.update(|w, app| h.owner.update(app, |v, cx| v.unmark_text(w, cx)))
+        }
+        "range" => h.v.update(|w, app| {
+            h.owner
+                .update(app, |v, cx| v.set_selected_text_range(0..0, w, cx))
+        }),
+        "paste" => h.v.update(|w, app| {
+            h.owner.update(app, |v, cx| {
+                v.paste(gpui::ClipboardItem::new_string("!".into()), w, cx)
+            })
+        }),
+        "undo" => h.undo(),
+        "click" | "alt" | "drag" => {
+            let start = h.point_at(0);
+            let end = h.point_at(1);
+            let modifiers = gpui::Modifiers {
+                alt: cause == "alt",
+                ..Default::default()
+            };
+            h.v.simulate_mouse_down(start, gpui::MouseButton::Left, modifiers);
+            if cause == "drag" {
+                h.v.simulate_mouse_move(end, gpui::MouseButton::Left, modifiers);
+            }
+            h.v.simulate_mouse_up(
+                if cause == "drag" { end } else { start },
+                gpui::MouseButton::Left,
+                modifiers,
+            );
+        }
+        "escape" => h.v.simulate_keystrokes("escape"),
+        "stop" => h.owner.update(&mut h.v, |v, cx| {
+            v.receive_language_event(
+                v.lsp_epoch,
+                crate::state::lsp::Event::State {
+                    server: tempest_lsp::lifecycle::ServerId(1),
+                    state: tempest_lsp::lifecycle::State::Stopped("held resolve".into()),
+                    connection: None,
+                },
+                cx,
+            )
+        }),
+        "restart" => h
+            .owner
+            .update(&mut h.v, |v, cx| assert!(v.restart_language_server(cx))),
+        _ => unreachable!(),
+    }
+    h.frame();
+    assert!(!h.accepting());
+    assert_eq!(h.accepts(), 1);
+    let expected = match cause {
+        "plain" | "paste" => "alpha!",
+        "marked" => "alphaế",
+        "undo" => "a",
+        _ => "alpha",
+    };
+    assert_eq!(h.text(), expected, "{cause}");
+    let selections = h.selections();
+    assert!(!selections.selections.is_empty());
+    use tempest_text::{Selection, SelectionSet};
+    let expected_selections = match cause {
+        "plain" | "paste" => SelectionSet::caret(6),
+        "marked" => SelectionSet::caret(8),
+        "undo" => SelectionSet::caret(1),
+        "range" | "click" => SelectionSet::caret(0),
+        "drag" => SelectionSet {
+            selections: vec![Selection { anchor: 0, head: 1 }],
+        },
+        "alt" => SelectionSet {
+            selections: vec![Selection::caret(0), Selection::caret(5)],
+        },
+        _ => SelectionSet::caret(5),
+    };
+    assert_eq!(selections, expected_selections, "{cause}");
+    if matches!(cause, "stop" | "restart") {
+        assert_eq!(
+            h.owner
+                .read_with(&h.v, |v, _| v.completion_ui.unresolved_accepts),
+            1
+        );
+    }
+    if cause == "click" {
+        assert_eq!(selections, tempest_text::SelectionSet::caret(0));
+        crate::completion::DRAIN_CARRIERS.with(|c| assert!(c.borrow()[0].ends_with("editor.rs")));
+    }
+    if cause == "unmark" {
+        assert_eq!(selections, tempest_text::SelectionSet::caret(5));
+        crate::completion::DRAIN_CARRIERS.with(|c| assert!(c.borrow()[0].ends_with("ime.rs")));
+    }
+    if cause == "range" {
+        assert_eq!(selections, tempest_text::SelectionSet::caret(0));
+    }
+    if cause == "alt" {
+        assert_eq!(selections.selections.len(), 2);
+    }
+    if cause == "undo" {
+        h.redo();
+        assert_eq!(h.text(), "alpha");
+    } else if matches!(cause, "plain" | "paste" | "marked") {
+        h.undo();
+        assert_eq!(h.text(), "alpha");
+    }
+    h.undo();
+    assert_eq!(h.text(), "a");
+    assert_eq!(h.selections(), tempest_text::SelectionSet::caret(1));
+    h.advance(1000);
+    assert_eq!(h.accepts(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn plain_input_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    pending_carrier(cx, "plain");
+}
+#[gpui::test]
+fn marked_text_start_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    pending_carrier(cx, "marked");
+}
+#[gpui::test]
+fn unmark_text_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    pending_carrier(cx, "unmark");
+}
+#[gpui::test]
+fn a_selected_range_callback_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    pending_carrier(cx, "range");
+}
+#[gpui::test]
+fn paste_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    pending_carrier(cx, "paste");
+}
+#[gpui::test]
+fn undo_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    pending_carrier(cx, "undo");
+}
+#[gpui::test]
+fn a_click_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    pending_carrier(cx, "click");
+}
+#[gpui::test]
+fn alt_click_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    pending_carrier(cx, "alt");
+}
+#[gpui::test]
+fn a_drag_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    pending_carrier(cx, "drag");
+}
+#[gpui::test]
+fn escape_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    pending_carrier(cx, "escape");
+}
+#[gpui::test]
+fn server_stop_runs_the_pending_accept_unresolved(cx: &mut TestAppContext) {
+    pending_carrier(cx, "stop");
+}
+#[gpui::test]
+fn restart_runs_the_pending_accept_unresolved(cx: &mut TestAppContext) {
+    pending_carrier(cx, "restart");
+}
+#[gpui::test]
+fn a_tab_switch_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "a", true);
+    let first = h.owner.read_with(&h.v, |v, _| v.documents.active.unwrap());
+    let path = h.fixture.root.join("b.ts");
+    std::fs::write(&path, "second").unwrap();
+    h.owner.update(&mut h.v, |v, cx| v.open_document(path, cx));
+    h.until(|v| {
+        v.documents.active().unwrap().name() == "b.ts"
+            && v.documents.active().unwrap().buffer.is_some()
+    });
+    let second = h.owner.read_with(&h.v, |v, _| v.documents.active.unwrap());
+    h.v.update(|w, app| h.owner.update(app, |v, cx| v.switch_document(first, w, cx)));
+    h.caret(1);
+    h.resolve_mode("hold");
+    h.open();
+    h.accept();
+    assert!(h.accepting());
+    h.v.update(|w, app| {
+        h.owner
+            .update(app, |v, cx| v.switch_document(second, w, cx))
+    });
+    h.frame();
+    h.owner.read_with(&h.v, |v, _| {
+        let d = v.documents.get(first).unwrap();
+        assert_eq!(d.buffer.as_ref().unwrap().serialize(), "alpha");
+        assert_eq!(d.selections, tempest_text::SelectionSet::caret(5));
+        assert!(d.completion.pending.is_none());
+        assert_eq!(d.version, 1);
+        assert_eq!(d.completion.next_accept, 1);
+    });
+    h.v.update(|w, app| h.owner.update(app, |v, cx| v.switch_document(first, w, cx)));
+    assert_eq!(h.accepts(), 0); // Leaving-document drains have no UI duties.
+    h.undo();
+    assert_eq!(h.text(), "a");
+    h.shutdown();
+}
+#[gpui::test]
+fn closing_or_reloading_runs_the_pending_accept_first(cx: &mut TestAppContext) {
+    for reload in [false, true] {
+        let mut h = Harness::held(cx);
+        h.owner.update(&mut h.v, |v, cx| {
+            if reload {
+                let id = v.documents.active.unwrap();
+                v.dialog = Some(crate::state::dialog::Dialog::conflict(
+                    id,
+                    "a.ts",
+                    "a.ts".into(),
+                    false,
+                ));
+                v.respond_dialog(crate::state::dialog::Choice::Reload, cx);
+            } else {
+                v.close_tab_action(cx);
+            }
+        });
+        h.frame();
+        assert_eq!(h.accepts(), 1);
+        assert!(!h.accepting());
+        if reload {
+            h.until(|v| v.documents.active().unwrap().file.is_some());
+            assert_eq!(h.text(), "a");
+            h.undo();
+            assert_eq!(h.text(), "alpha");
+        } else {
+            assert_eq!(h.text(), "alpha");
+            assert!(h.owner.read_with(&h.v, |v, _| v.dialog.is_some()));
+            h.v.simulate_keystrokes("escape");
+        }
+        h.undo();
+        assert_eq!(h.text(), "a");
+        assert_eq!(h.selections(), tempest_text::SelectionSet::caret(1));
+        h.advance(1000);
+        assert_eq!(h.accepts(), 1);
+        h.shutdown();
+    }
 }

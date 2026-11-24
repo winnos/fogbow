@@ -34,6 +34,9 @@ pub(crate) struct Controller {
     documentation_task: Option<Task<()>>,
     pub(crate) bounds: Rc<Cell<Rect>>,
     pub(crate) documentation_bounds: Rc<Cell<Rect>>,
+    accept_timer: Option<Task<()>>,
+    pub(crate) accepted: u64,
+    pub(crate) unresolved_accepts: u64,
     seen: Option<Current>,
     delay: Option<u32>,
     epoch: Option<Instant>,
@@ -159,6 +162,19 @@ impl Foundation {
         self.completion_ui.seen = current.clone();
         let Some(current) = current else { return };
         self.receive_completion_resolve(&current);
+        if self.documents.active().is_some_and(|doc| {
+            doc.completion.pending.as_ref().is_some_and(|pending| {
+                matches!(
+                    pending.resolve,
+                    ResolveState::Resolved(_) | ResolveState::Failed(_)
+                )
+            })
+        }) {
+            self.drain_pending_accept(cx);
+        }
+        let Some(current) = self.signature_current() else {
+            return;
+        };
         if self
             .completion_ui
             .answer
@@ -550,6 +566,15 @@ impl Foundation {
         if changed || !self.completion_passive() {
             return;
         }
+        self.send_completion_resolve(identity, current, cx);
+    }
+
+    fn send_completion_resolve(
+        &mut self,
+        identity: ItemIdentity,
+        current: &Current,
+        cx: &mut Context<Self>,
+    ) {
         self.sync_language_server(cx);
         let doc = self.documents.get_mut(current.document.unwrap()).unwrap();
         let list = doc.completion.showing.as_mut().unwrap();
@@ -708,6 +733,156 @@ pub(crate) fn kind_glyph(kind: u32) -> (&'static str, &'static str) {
         _ => ("symbol-variable", "variable"),
     }
 }
+
+impl Foundation {
+    pub(crate) fn accept_completion(
+        &mut self,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::completion_accept::AcceptItem;
+        self.flush_pending_command(cx);
+        if self.composition().is_some() {
+            return false;
+        }
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        let Some(list) = doc.completion.showing.as_ref() else {
+            return false;
+        };
+        let Some(row) = list.view.get(list.selected) else {
+            return false;
+        };
+        let Some(item) = AcceptItem::from_list(list, row.item) else {
+            return false;
+        };
+        let document = doc.id;
+        let identity = item.identity;
+        let can_resolve = self
+            .lsp_status
+            .connection
+            .as_ref()
+            .and_then(|c| c.capabilities.completion.as_ref())
+            .is_some_and(|c| c.resolve);
+        let mut resolve = list
+            .resolve
+            .get(&row.item)
+            .cloned()
+            .unwrap_or(ResolveState::NotRequested);
+        if can_resolve && matches!(resolve, ResolveState::NotRequested) {
+            self.cancel_completion_resolve();
+            let Some(current) = self.signature_current() else {
+                return false;
+            };
+            self.send_completion_resolve(identity, &current, cx);
+            resolve = self
+                .documents
+                .active()
+                .unwrap()
+                .completion
+                .showing
+                .as_ref()
+                .unwrap()
+                .resolve
+                .get(&identity.index)
+                .cloned()
+                .unwrap();
+        }
+        let waiting = can_resolve
+            && matches!(
+                resolve,
+                ResolveState::NotRequested | ResolveState::InFlight { .. }
+            );
+        let wait = Duration::from_millis(
+            cx.global::<ThemeAdapter>()
+                .scales
+                .motion
+                .completion_accept_wait_ms as u64,
+        );
+        let epoch = *self
+            .completion_ui
+            .epoch
+            .get_or_insert_with(|| cx.background_executor().now());
+        let deadline = cx.background_executor().now().duration_since(epoch) + wait;
+        let Some(id) = self
+            .documents
+            .get_mut(document)
+            .unwrap()
+            .hold_pending_accept(item, resolve, deadline, self.settings.auto_closing_brackets)
+        else {
+            return false;
+        };
+        self.close_completion();
+        if waiting {
+            self.completion_ui.accept_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.documents.active().is_some_and(|doc| {
+                        doc.id == document
+                            && doc
+                                .completion
+                                .pending
+                                .as_ref()
+                                .is_some_and(|pending| pending.id == id)
+                    }) {
+                        this.drain_pending_accept(cx);
+                    }
+                });
+            }));
+        } else {
+            self.drain_pending_accept(cx);
+        }
+        cx.notify();
+        true
+    }
+
+    #[track_caller]
+    pub(crate) fn drain_pending_accept(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = self.input_now();
+        let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        else {
+            return false;
+        };
+        if doc.completion.pending.is_none() {
+            return false;
+        }
+        let accepted = doc.drain_pending_accept(now);
+        self.completion_ui.accept_timer = None;
+        self.cancel_completion_resolve();
+        let Some(accepted) = accepted else {
+            return false;
+        };
+        #[cfg(test)]
+        {
+            let carrier = std::panic::Location::caller().file();
+            DRAIN_CARRIERS.with(|carriers| carriers.borrow_mut().push(carrier));
+        }
+        self.completion_ui.accepted += 1;
+        self.completion_ui.unresolved_accepts += u64::from(accepted.unresolved);
+        let doc = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+            .unwrap();
+        doc.history.break_group();
+        doc.viewport.borrow_mut().reveal_caret = true;
+        self.tooltips.hide_on_input();
+        self.diagnostic_hover.hide();
+        self.input.goal = None;
+        self.input.drag = None;
+        self.reset_caret(cx);
+        self.record_edit(self.input_started());
+        self.notify_selection_changed(cx);
+        cx.notify();
+        true
+    }
+}
+#[cfg(test)]
+thread_local! { pub(crate) static DRAIN_CARRIERS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) }; }
 impl Foundation {
     fn sync_completion_documentation(&mut self, cx: &mut Context<Self>) {
         let key = self
