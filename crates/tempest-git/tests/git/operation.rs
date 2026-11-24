@@ -203,3 +203,220 @@ fn operation_execute_commit_and_stash_requests_change_the_repository() {
     assert!(repo.stash_list().unwrap().is_empty());
     assert_eq!(fs::read(f.root.join(path)).unwrap(), b"stashed\n");
 }
+
+#[test]
+fn operation_execute_runs_branch_unstage_stash_history_and_blame_requests() {
+    use std::path::PathBuf;
+
+    use tempest_git::{BlameOptions, Entry};
+
+    let f = Fixture::new();
+    fs::create_dir(f.root.join("folder")).unwrap();
+    let path = PathBuf::from("folder/file");
+    fs::write(f.root.join(&path), "one\ntwo\n").unwrap();
+    f.commit_all("base");
+    fs::write(f.root.join(&path), "one\nchanged\n").unwrap();
+    f.commit_all("second");
+    f.git(&["branch", "other", "HEAD~1"]);
+    let repo = f.open(&f.root);
+
+    let range = execute(
+        &repo,
+        OperationRequest::RangeHistory {
+            path: path.clone(),
+            start_line: 2,
+            end_line: 2,
+            skip: 0,
+            limit: 10,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        range,
+        OperationOutcome::RangeHistory(repo.range_history(&path, 2, 2, 0, 10).unwrap())
+    );
+    let OperationOutcome::RangeHistory(history) = range else {
+        unreachable!()
+    };
+    assert_eq!(
+        history
+            .entries
+            .iter()
+            .map(|entry| entry.commit.subject.as_str())
+            .collect::<Vec<_>>(),
+        ["second", "base"]
+    );
+    let folder = execute(
+        &repo,
+        OperationRequest::FolderHistory {
+            path: "folder".into(),
+            skip: 0,
+            limit: 10,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        folder,
+        OperationOutcome::FolderHistory(repo.folder_history(Path::new("folder"), 0, 10).unwrap())
+    );
+    let blame = execute(
+        &repo,
+        OperationRequest::Blame {
+            path: path.clone(),
+            options: BlameOptions::default(),
+        },
+    )
+    .unwrap();
+    let OperationOutcome::Blame(blame) = blame else {
+        panic!("{blame:?}")
+    };
+    assert_eq!(blame, repo.blame(&path, &BlameOptions::default()).unwrap());
+    assert_eq!(blame.commits[blame.lines[1].commit].summary, "second");
+
+    fs::write(f.root.join(&path), "staged\n").unwrap();
+    repo.stage(&[path.as_path()]).unwrap();
+    assert_eq!(
+        execute(
+            &repo,
+            OperationRequest::Unstage {
+                paths: vec![path.clone()]
+            }
+        )
+        .unwrap(),
+        OperationOutcome::Unstage
+    );
+    assert!(repo.status().unwrap().entries.iter().all(|entry| matches!(
+        entry,
+        Entry::Tracked { index, .. } if *index == tempest_git::Change::Unmodified
+    )));
+    let OperationOutcome::StashSave(Some(stash)) = execute(
+        &repo,
+        OperationRequest::StashSave {
+            message: "kept".into(),
+            include_untracked: false,
+        },
+    )
+    .unwrap() else {
+        panic!("nothing stashed")
+    };
+    assert_eq!(
+        execute(
+            &repo,
+            OperationRequest::StashApply {
+                oid: stash.oid.clone()
+            }
+        )
+        .unwrap(),
+        OperationOutcome::StashApply(ApplyOutcome::Clean)
+    );
+    assert_eq!(fs::read(f.root.join(&path)).unwrap(), b"staged\n");
+    assert_eq!(repo.stash_list().unwrap(), std::slice::from_ref(&stash));
+    assert_eq!(
+        execute(&repo, OperationRequest::StashDrop { oid: stash.oid }).unwrap(),
+        OperationOutcome::StashDrop
+    );
+    assert!(repo.stash_list().unwrap().is_empty());
+
+    f.git(&["checkout", "--", "."]);
+    assert_eq!(
+        execute(
+            &repo,
+            OperationRequest::SwitchBranch {
+                name: "other".into()
+            }
+        )
+        .unwrap(),
+        OperationOutcome::SwitchBranch
+    );
+    assert_eq!(repo.status().unwrap().head.branch.as_deref(), Some("other"));
+    assert_eq!(fs::read(f.root.join(&path)).unwrap(), b"one\ntwo\n");
+}
+
+#[test]
+fn operation_selection_operations_need_a_tracked_selection_and_stash_needs_changes() {
+    let f = Fixture::new();
+    fs::write(f.root.join("tracked"), "base\n").unwrap();
+    f.commit_all("base");
+    fs::write(f.root.join("new"), "untracked\n").unwrap();
+    let repo = f.open(&f.root);
+    let context = repo
+        .operation_context(Some(Selection {
+            path: "new".into(),
+            is_dir: false,
+            lines: Some((1, 1)),
+        }))
+        .unwrap();
+    for id in [
+        OperationId::FileHistory,
+        OperationId::Blame,
+        OperationId::RangeHistory,
+        OperationId::FolderHistory,
+    ] {
+        assert!(
+            matches!(available(id, &context), Availability::Unavailable(_)),
+            "{id:?}"
+        );
+    }
+    assert_eq!(
+        available(OperationId::StashSave, &context),
+        Availability::Available
+    );
+    fs::remove_file(f.root.join("new")).unwrap();
+    let clean = repo.operation_context(None).unwrap();
+    for id in [
+        OperationId::StashSave,
+        OperationId::Stage,
+        OperationId::Commit,
+        OperationId::StashPop,
+    ] {
+        assert!(
+            matches!(available(id, &clean), Availability::Unavailable(_)),
+            "{id:?}"
+        );
+    }
+}
+
+#[test]
+fn operation_stage_is_available_to_mark_a_conflict_resolved() {
+    use tempest_git::Entry;
+
+    let f = Fixture::new();
+    fs::write(f.root.join("file"), "base\n").unwrap();
+    f.commit_all("base");
+    f.git(&["switch", "-c", "other"]);
+    fs::write(f.root.join("file"), "other\n").unwrap();
+    f.commit_all("other");
+    f.git(&["switch", "main"]);
+    fs::write(f.root.join("file"), "main\n").unwrap();
+    f.commit_all("main");
+    assert!(!f.git_output(&["merge", "other"]).status.success());
+    fs::write(f.root.join("file"), "resolved\n").unwrap();
+    let repo = f.open(&f.root);
+    let context = repo.operation_context(None).unwrap();
+    assert!(
+        context
+            .status
+            .entries
+            .iter()
+            .all(|entry| matches!(entry, Entry::Conflicted { .. }))
+    );
+    let availability = available(OperationId::Stage, &context);
+    assert_eq!(
+        execute(
+            &repo,
+            OperationRequest::Stage {
+                paths: vec!["file".into()]
+            }
+        )
+        .unwrap(),
+        OperationOutcome::Stage
+    );
+    assert!(
+        repo.status()
+            .unwrap()
+            .entries
+            .iter()
+            .all(|entry| !matches!(entry, Entry::Conflicted { .. }))
+    );
+    assert_eq!(availability, Availability::Available);
+}

@@ -285,3 +285,35 @@ fn range_history_rejects_invalid_ranges_without_spawning_git() {
     }
     assert!(!f.marker.exists());
 }
+
+#[test]
+fn range_history_maps_working_lines_past_a_deleted_block() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    fs::write(f.root.join(path), "one\ntwo\nthree\nfour\n").unwrap();
+    f.commit_at("create", 1_700_000_001);
+    fs::write(f.root.join(path), "one\ntwo\nthree\nFOUR\n").unwrap();
+    f.commit_at("edit four", 1_700_000_002);
+    fs::write(f.root.join(path), "three\nFOUR\n").unwrap();
+    let repo = f.open(&f.root);
+    let history = repo.range_history(path, 2, 2, 0, 10).unwrap();
+    assert!(!history.uncommitted);
+    assert_eq!(
+        history
+            .entries
+            .iter()
+            .map(|entry| entry.commit.subject.as_str())
+            .collect::<Vec<_>>(),
+        ["edit four", "create"]
+    );
+    assert_eq!(history.entries[0].hunks[0].new_start, 4);
+    let first = repo.range_history(path, 1, 1, 0, 10).unwrap();
+    assert_eq!(
+        first
+            .entries
+            .iter()
+            .map(|entry| entry.commit.subject.as_str())
+            .collect::<Vec<_>>(),
+        ["create"]
+    );
+}

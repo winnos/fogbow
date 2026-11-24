@@ -216,3 +216,103 @@ fn repository_signature_config_is_disabled_and_author_names_are_lossy() {
     assert_eq!(result.rows[0].commit.author_name, "Broken �");
     assert!(!f.root.join(".git/gpg-ran").exists());
 }
+
+fn commit_on(fixture: &Fixture, branch: &str, file: &str, time: i64) {
+    fixture.git(&["switch", branch]);
+    commit(fixture, file, file, time);
+}
+
+fn merge_into(fixture: &Fixture, branch: &str, message: &str, others: &[&str]) {
+    fixture.git(&["switch", branch]);
+    let mut args = vec!["merge", "--no-ff", "-m", message];
+    args.extend(others);
+    fixture.git(&args);
+}
+
+/// Follow one edge leaving `row` on `lane` down through pass-through edges
+/// until it lands on the lane of a later commit.
+fn landing(rows: &[tempest_git::GraphRow], row: usize, mut lane: u16) -> Option<&str> {
+    for next in &rows[row + 1..] {
+        if next.lane == lane {
+            return Some(&next.commit.oid);
+        }
+        lane = next
+            .edges
+            .iter()
+            .find(|edge| edge.kind == EdgeKind::Through && edge.from == lane)?
+            .to;
+    }
+    None
+}
+
+#[test]
+fn every_parent_edge_lands_on_its_parent_across_octopus_criss_cross_and_long_edges() {
+    let f = Fixture::new();
+    commit(&f, "root", "root", 1);
+    f.git(&["branch", "side"]);
+    commit(&f, "b", "b", 2);
+    for branch in ["x", "y", "p", "q"] {
+        f.git(&["branch", branch]);
+    }
+    for (time, file) in [(3, "side-1"), (4, "side-2"), (5, "side-3")] {
+        commit_on(&f, "side", file, time);
+    }
+    commit_on(&f, "x", "x", 6);
+    commit_on(&f, "y", "y", 7);
+    commit_on(&f, "main", "c", 8);
+    merge_into(&f, "main", "octopus", &["x", "y"]);
+    commit_on(&f, "p", "p", 9);
+    commit_on(&f, "q", "q", 10);
+    merge_into(&f, "p", "p takes q", &["q"]);
+    merge_into(&f, "q", "q takes p", &["p~1"]);
+    merge_into(&f, "main", "main takes side", &["side"]);
+    f.git(&["switch", "--orphan", "island"]);
+    commit(&f, "island", "island", 11);
+
+    let page = page(&f, LogRefs::All, 1000);
+    assert!(page.cursor.is_none());
+    let total = String::from_utf8(f.git(&["rev-list", "--all", "--count"])).unwrap();
+    assert_eq!(page.rows.len(), total.trim().parse::<usize>().unwrap());
+    let octopus = page
+        .rows
+        .iter()
+        .find(|row| row.commit.subject == "octopus")
+        .unwrap();
+    assert_eq!(octopus.commit.parents.len(), 3);
+    for (index, row) in page.rows.iter().enumerate() {
+        assert!(row.lane < row.width, "{row:?}");
+        for edge in &row.edges {
+            assert!(edge.from < row.width && edge.to < row.width, "{row:?}");
+        }
+        let mut landed: Vec<_> = row
+            .edges
+            .iter()
+            .filter(|edge| edge.kind != EdgeKind::Through)
+            .map(|edge| {
+                assert_eq!(edge.from, row.lane, "{row:?}");
+                landing(&page.rows, index, edge.to).unwrap_or_else(|| {
+                    panic!("edge {edge:?} of {:?} never lands", row.commit.subject)
+                })
+            })
+            .collect();
+        landed.sort_unstable();
+        let mut parents: Vec<_> = row.commit.parents.iter().map(String::as_str).collect();
+        parents.sort_unstable();
+        assert_eq!(landed, parents, "{:?}", row.commit.subject);
+        let first_parent = row
+            .edges
+            .iter()
+            .filter(|edge| edge.kind == EdgeKind::FirstParent)
+            .map(|edge| landing(&page.rows, index, edge.to).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            first_parent,
+            row.commit
+                .parents
+                .first()
+                .map(String::as_str)
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+    }
+}

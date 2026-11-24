@@ -236,3 +236,39 @@ fn blame_errors_for_untracked_paths_and_rejects_revision_syntax_before_spawn() {
     ));
     assert!(!f.marker.exists());
 }
+
+#[test]
+fn previous_names_the_old_path_when_a_line_changed_in_the_rename_commit() {
+    let f = Fixture::new();
+    fs::write(f.root.join("old"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    f.commit_all("base");
+    let base = oid(&f);
+    f.git(&["mv", "old", "new"]);
+    fs::write(f.root.join("new"), "one\ntwo\nTHREE\nfour\nfive\n").unwrap();
+    f.commit_all("rename and edit");
+    let renamed = oid(&f);
+    let repo = f.open(&f.root);
+    let result = repo
+        .blame(Path::new("new"), &BlameOptions::default())
+        .unwrap();
+    let edited = &result.commits[result.lines[2].commit];
+    assert_eq!(edited.oid, renamed);
+    assert_eq!(edited.filename, Path::new("new"));
+    assert_eq!(edited.previous, Some((base.clone(), "old".into())));
+    let kept = &result.commits[result.lines[0].commit];
+    assert_eq!(kept.oid, base);
+    assert_eq!(kept.filename, Path::new("old"));
+    let older = repo
+        .blame(
+            Path::new("old"),
+            &BlameOptions {
+                revision: Some(&base),
+                ..BlameOptions::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        older.lines[result.lines[2].orig_line as usize - 1].content,
+        b"three"
+    );
+}

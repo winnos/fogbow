@@ -195,3 +195,79 @@ fn stash_pop_keeps_the_entry_when_the_apply_conflicts() {
     assert!(!result.dropped);
     assert_eq!(repo.stash_list().unwrap(), [stash]);
 }
+
+#[test]
+fn stash_pop_restores_untracked_files_and_drops_the_entry() {
+    let (f, repo) = repository();
+    fs::write(f.root.join("file"), "tracked edit\n").unwrap();
+    fs::write(f.root.join("new"), "untracked\n").unwrap();
+    let stash = repo.stash_save("with untracked", true).unwrap().unwrap();
+    assert!(stash.has_untracked);
+    assert!(!f.root.join("new").exists());
+    assert_eq!(fs::read(f.root.join("file")).unwrap(), b"base\n");
+    let result = repo.stash_pop(&stash.oid).unwrap();
+    assert_eq!(result.apply, ApplyOutcome::Clean);
+    assert!(result.dropped);
+    assert_eq!(fs::read(f.root.join("new")).unwrap(), b"untracked\n");
+    assert_eq!(fs::read(f.root.join("file")).unwrap(), b"tracked edit\n");
+    assert!(repo.stash_list().unwrap().is_empty());
+}
+
+#[test]
+fn stash_without_untracked_leaves_new_files_and_saves_nothing_for_them_alone() {
+    let (f, repo) = repository();
+    fs::write(f.root.join("new"), "untracked\n").unwrap();
+    assert_eq!(repo.stash_save("tracked only", false).unwrap(), None);
+    assert_eq!(fs::read(f.root.join("new")).unwrap(), b"untracked\n");
+    assert!(repo.stash_list().unwrap().is_empty());
+    let stash = repo.stash_save("untracked only", true).unwrap().unwrap();
+    assert!(stash.has_untracked);
+    assert!(!f.root.join("new").exists());
+}
+
+#[test]
+fn stash_apply_of_untracked_files_refuses_to_overwrite_and_keeps_the_entry() {
+    let (f, repo) = repository();
+    fs::write(f.root.join("new"), "stashed\n").unwrap();
+    let stash = repo.stash_save("untracked", true).unwrap().unwrap();
+    fs::write(f.root.join("new"), "recreated\n").unwrap();
+    assert!(matches!(
+        repo.stash_apply(&stash.oid),
+        Err(GitError::Failed { code: Some(_), .. })
+    ));
+    assert!(repo.stash_pop(&stash.oid).is_err());
+    assert_eq!(fs::read(f.root.join("new")).unwrap(), b"recreated\n");
+    assert_eq!(repo.stash_list().unwrap(), [stash]);
+}
+
+#[test]
+fn stash_pop_of_an_entry_dropped_elsewhere_changes_nothing() {
+    let (f, repo) = repository();
+    let kept = save(&f, &repo, "kept");
+    let gone = save(&f, &repo, "gone");
+    f.git(&["stash", "drop", "stash@{0}"]);
+    fs::write(f.root.join("file"), "dirty\n").unwrap();
+    assert!(repo.stash_pop(&gone.oid).is_err());
+    assert!(matches!(
+        repo.stash_drop(&gone.oid),
+        Err(GitError::StaleStash {
+            restored: false,
+            dropped: None
+        })
+    ));
+    assert_eq!(fs::read(f.root.join("file")).unwrap(), b"dirty\n");
+    assert_eq!(repo.stash_list().unwrap(), [kept]);
+}
+
+#[test]
+fn stash_pop_keeps_the_entry_when_dirty_changes_block_the_apply() {
+    let (f, repo) = repository();
+    let stash = save(&f, &repo, "stashed");
+    fs::write(f.root.join("file"), "dirty\n").unwrap();
+    assert!(matches!(
+        repo.stash_pop(&stash.oid),
+        Err(GitError::Failed { code: Some(_), .. })
+    ));
+    assert_eq!(fs::read(f.root.join("file")).unwrap(), b"dirty\n");
+    assert_eq!(repo.stash_list().unwrap(), [stash]);
+}

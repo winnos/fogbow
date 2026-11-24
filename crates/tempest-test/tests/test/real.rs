@@ -1348,3 +1348,113 @@ fn jest_coverage_sums_hits_from_separate_failed_file_invocations() {
         },
     );
 }
+
+#[test]
+fn playwright_scoped_runs_resolve_files_under_a_nested_test_dir_with_shared_titles() {
+    with_fixture(
+        PLAYWRIGHT,
+        "playwright_scoped_runs_resolve_files_under_a_nested_test_dir_with_shared_titles",
+        |fixture, _| {
+            let temporary = tempfile::tempdir().unwrap();
+            let root = temporary.path().canonicalize().unwrap();
+            std::os::unix::fs::symlink(
+                fixture.root.join("node_modules"),
+                root.join("node_modules"),
+            )
+            .unwrap();
+            fs::copy(fixture.root.join("package.json"), root.join("package.json")).unwrap();
+            fs::write(
+                root.join("playwright.config.ts"),
+                "import { defineConfig } from '@playwright/test';\nexport default defineConfig({ testDir: './e2e/specs', projects: [{ name: 'node' }], retries: 0 });\n",
+            )
+            .unwrap();
+            let specs = root.join("e2e/specs");
+            fs::create_dir_all(specs.join("nested")).unwrap();
+            let top = specs.join("top.spec.ts");
+            let nested = specs.join("nested/shared.spec.ts");
+            fs::write(
+                &top,
+                "import { expect, test } from '@playwright/test';\ntest('shared title', () => { expect(1).toBe(2); });\ntest('only on top', () => {});\n",
+            )
+            .unwrap();
+            fs::write(
+                &nested,
+                "import { test } from '@playwright/test';\ntest('shared title', () => {});\n",
+            )
+            .unwrap();
+            let support = tempfile::tempdir().unwrap();
+            let mut trust = TrustStore::load(support.path());
+            trust.trust(&root).unwrap();
+            let start = |scope| {
+                let mut tree = TestTree::new();
+                let request = TestRequest {
+                    project_root: &root,
+                    package_dir: &root,
+                    runner: None,
+                    scope,
+                    coverage: false,
+                    path_env: &fixture.path,
+                };
+                let events = drain(&run(&request, &trust).unwrap(), &mut tree, TIMEOUT);
+                (events, tree)
+            };
+            let shared = names(&["shared title"]);
+
+            let (events, tree) = start(Scope::Test {
+                file: nested.clone(),
+                names: shared.clone(),
+            });
+            assert!(report(&events, 0).partial);
+            assert_eq!(
+                finished(&events),
+                [(nested.as_path(), shared.as_slice(), Status::Passed)]
+            );
+            assert!(tree.file(&top).is_none());
+
+            let (events, _) = start(Scope::Test {
+                file: top.clone(),
+                names: shared.clone(),
+            });
+            report(&events, 1);
+            assert_eq!(
+                finished(&events),
+                [(top.as_path(), shared.as_slice(), Status::Failed)]
+            );
+
+            let (events, tree) = start(Scope::File(nested.clone()));
+            assert_eq!(report(&events, 0).files.len(), 1);
+            assert_eq!(tree.files.len(), 1);
+            assert_eq!(
+                finished(&events),
+                [(nested.as_path(), shared.as_slice(), Status::Passed)]
+            );
+
+            let (events, mut tree) = start(Scope::All);
+            assert_eq!(report(&events, 1).files.len(), 2);
+            let failed = tree.failed();
+            assert_eq!(failed, [(top.clone(), shared.clone())]);
+            let rerun = run(
+                &TestRequest {
+                    project_root: &root,
+                    package_dir: &root,
+                    runner: None,
+                    scope: Scope::Failed(failed),
+                    coverage: false,
+                    path_env: &fixture.path,
+                },
+                &trust,
+            )
+            .unwrap();
+            let events = drain(&rerun, &mut tree, TIMEOUT);
+            assert_eq!(
+                finished(&events),
+                [(top.as_path(), shared.as_slice(), Status::Failed)]
+            );
+            assert_eq!(
+                node(&tree, &nested, &["shared title"]).status,
+                Status::Passed
+            );
+            assert_no_browser_directories(&root);
+        },
+    );
+}
