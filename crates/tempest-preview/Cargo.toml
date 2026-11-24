@@ -10,10 +10,10 @@ tempest-process = { path = "../tempest-process" }
 tempest-project = { path = "../tempest-project" }
 tokio = { workspace = true, features = ["net"] }
 hyper = { workspace = true, features = ["server"] }
-http-body-util = { workspace = true, features = ["channel"] }
+http-body-util.workspace = true
 hyper-util.workspace = true
 bytes.workspace = true
-futures-util = { version = "=0.3.34", default-features = false }
+futures-util.workspace = true
 libc.workspace = true
 percent-encoding.workspace = true
 url.workspace = true
