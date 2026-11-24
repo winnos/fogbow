@@ -99,7 +99,7 @@ impl Service {
             return Err(Error::Unsupported);
         }
         workers.start_runtime()?;
-        let session = Session::open_sqlite(admission)?;
+        let session = Session::open_sqlite(admission, self.safe_mode.clone())?;
         workers
             .sessions
             .retain(|worker| worker.upgrade().is_some_and(|worker| worker.is_open()));

@@ -4,10 +4,9 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use rusqlite::InterruptHandle;
-
 use crate::{
-    Admission, Console, Dialect, Error,
+    Admission, Console, Dialect, Error, SafeMode,
+    cancel::{CancelControl, StopReason},
     console::Command,
     engine::{Engine, sqlite::Sqlite},
     service::ThreadGuard,
@@ -25,14 +24,14 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
-    pub(crate) fn open_sqlite(admission: Admission) -> Result<Self, Error> {
+    pub(crate) fn open_sqlite(admission: Admission, safe_mode: SafeMode) -> Result<Self, Error> {
         let (commands, receiver) = mpsc::channel();
         let (ready, started) = mpsc::sync_channel(1);
         let join = thread::Builder::new()
             .name("tempest-db-sqlite".into())
             .spawn(move || {
                 let _live = ThreadGuard::new();
-                let engine = match Sqlite::open(&admission) {
+                let mut engine = match Sqlite::open(&admission) {
                     Ok(engine) => engine,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -40,13 +39,16 @@ impl Session {
                     }
                 };
                 drop(admission);
-                if ready.send(Ok(engine.interrupt_handle())).is_ok() {
-                    engine.serve(&receiver);
+                let control = Arc::new(CancelControl::new(engine.interrupt_handle(), safe_mode));
+                if let Err(error) = engine.install_cancellation(Arc::clone(&control)) {
+                    let _ = ready.send(Err(error));
+                } else if ready.send(Ok(Arc::clone(&control))).is_ok() {
+                    engine.serve(&receiver, &control);
                 }
                 engine.close()
             })?;
-        let interrupt = match started.recv() {
-            Ok(Ok(interrupt)) => interrupt,
+        let control = match started.recv() {
+            Ok(Ok(control)) => control,
             Ok(Err(error)) => {
                 join_session(join)?;
                 return Err(error);
@@ -57,11 +59,10 @@ impl Session {
             }
         };
         Ok(Self {
-            worker: Arc::new(Worker(Mutex::new(Some(WorkerThread {
-                commands,
-                interrupt,
-                join,
-            })))),
+            worker: Arc::new(Worker {
+                thread: Mutex::new(Some(WorkerThread { commands, join })),
+                control,
+            }),
         })
     }
 
@@ -90,11 +91,13 @@ impl Drop for Session {
 
 struct WorkerThread {
     commands: mpsc::Sender<Command>,
-    interrupt: InterruptHandle,
     join: JoinHandle<Result<(), Error>>,
 }
 
-pub(crate) struct Worker(Mutex<Option<WorkerThread>>);
+pub(crate) struct Worker {
+    thread: Mutex<Option<WorkerThread>>,
+    pub(crate) control: Arc<CancelControl>,
+}
 
 impl Worker {
     pub(crate) fn request<T>(
@@ -103,22 +106,29 @@ impl Worker {
     ) -> Result<T, Error> {
         let (reply, receiver) = mpsc::channel();
         self.send(command(reply))?;
-        receiver.recv().map_err(|_| Error::SessionClosed)
+        receiver.recv().map_err(|_| self.close_error())
     }
 
     pub(crate) fn send(&self, command: Command) -> Result<(), Error> {
-        self.0
+        self.thread
             .lock()
             .expect("session lock poisoned")
             .as_ref()
-            .ok_or(Error::SessionClosed)?
+            .ok_or_else(|| self.close_error())?
             .commands
             .send(command)
-            .map_err(|_| Error::SessionClosed)
+            .map_err(|_| self.close_error())
+    }
+
+    fn close_error(&self) -> Error {
+        self.control
+            .closing()
+            .unwrap_or(StopReason::Closed)
+            .close_error()
     }
 
     pub(crate) fn is_open(&self) -> bool {
-        self.0
+        self.thread
             .lock()
             .expect("session lock poisoned")
             .as_ref()
@@ -126,9 +136,9 @@ impl Worker {
     }
 
     pub(crate) fn close(&self) -> Result<(), Error> {
-        let mut worker = self.0.lock().expect("session lock poisoned");
+        let mut worker = self.thread.lock().expect("session lock poisoned");
         if let Some(worker) = worker.take() {
-            worker.interrupt.interrupt();
+            self.control.shutdown();
             let _ = worker.commands.send(Command::Close);
             join_session(worker.join)?;
         }

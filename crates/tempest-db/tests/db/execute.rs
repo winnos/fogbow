@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use tempest_db::{ResultSet, RunOutcome, StatementStatus, Value, live_threads};
+use tempest_db::{PageError, ResultSet, RunOutcome, StatementStatus, Value, live_threads};
 
 use crate::support::{expect_rows, with_sqlite};
 
@@ -99,6 +99,26 @@ fn a_failing_statement_reports_its_error_and_the_rest_are_skipped() {
         ));
         assert!(matches!(
             outcome.statements[3].status,
+            StatementStatus::Skipped
+        ));
+        assert!(
+            last_rows(console.run("SELECT n FROM batch;").unwrap())
+                .next_page(10)
+                .unwrap()
+                .rows
+                .is_empty()
+        );
+
+        let mut run = console.start(
+            "SELECT CASE n WHEN 1 THEN 1 ELSE abs(-9223372036854775808) END
+             FROM (SELECT 1 AS n UNION ALL SELECT 2); INSERT INTO batch VALUES (3);",
+        );
+        let rows = expect_rows(run.next_statement().unwrap().unwrap().status);
+        assert_eq!(rows.next_page(1).unwrap().rows, [vec![Value::Int(1)]]);
+        assert!(matches!(rows.next_page(1), Err(PageError::Query(_))));
+        let rest = run.finish().unwrap();
+        assert!(matches!(
+            rest.statements[0].status,
             StatementStatus::Skipped
         ));
         assert!(

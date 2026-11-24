@@ -2,6 +2,7 @@
 
 #![deny(missing_debug_implementations)]
 
+mod cancel;
 mod console;
 mod engine;
 mod error;
@@ -14,6 +15,7 @@ mod session;
 mod sources;
 mod split;
 
+pub use cancel::Canceller;
 pub use console::{
     Console, Page, PageError, ResultSet, Run, RunOutcome, StatementOutcome, StatementStatus,
 };

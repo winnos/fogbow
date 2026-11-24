@@ -1,3 +1,6 @@
+#[path = "db/cancel.rs"]
+mod cancel;
+
 #[path = "db/execute.rs"]
 mod execute;
 
