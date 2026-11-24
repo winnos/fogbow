@@ -37,6 +37,24 @@ fn remote_node_must_be_absolute_or_a_bare_command() {
 }
 
 #[test]
+fn remote_interpreter_refuses_a_filesystem_root() {
+    for root in ["/", "/app/.."] {
+        let interpreter = Interpreter::Image {
+            endpoint: Endpoint::Unix("/tmp/docker.sock".into()),
+            image: "node:22".into(),
+            remote_root: root.into(),
+        };
+        assert!(
+            matches!(interpreter.validate(), Err(InterpreterError::Invalid(_))),
+            "{root}"
+        );
+    }
+    let mut command = command();
+    command.cwd = "/".into();
+    assert!(command.validate().is_ok());
+}
+
+#[test]
 fn never_forwards_path_or_docker_variables() {
     // All four builders use this same validation before wrapping a command.
     for name in [

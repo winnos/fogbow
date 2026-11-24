@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Endpoint, InterpreterError};
+use crate::{Endpoint, InterpreterError, path_map::normalize_root};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Interpreter {
@@ -100,7 +100,10 @@ pub struct RemoteCommand {
 impl RemoteCommand {
     pub(crate) fn validate(&self) -> Result<(), InterpreterError> {
         require(valid_program(&self.program), "invalid remote program")?;
-        validate_root(&self.cwd)?;
+        require(
+            self.cwd.is_absolute() && no_nul(self.cwd.as_os_str()),
+            "invalid absolute remote path",
+        )?;
         require(
             self.args.iter().all(|arg| no_nul(arg)),
             "NUL in remote argument",
@@ -140,10 +143,7 @@ pub(crate) fn validate_container(name: &str) -> Result<(), InterpreterError> {
 }
 
 fn validate_root(path: &Path) -> Result<(), InterpreterError> {
-    require(
-        path.is_absolute() && no_nul(path.as_os_str()),
-        "invalid absolute remote path",
-    )
+    require(normalize_root(path).is_ok(), "invalid absolute remote path")
 }
 
 pub(crate) fn validate_mount_path(path: &Path) -> Result<(), InterpreterError> {

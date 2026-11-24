@@ -29,8 +29,8 @@ pub struct PathMap {
 impl PathMap {
     pub fn new(local_root: &Path, remote_root: &Path) -> Result<Self, PathError> {
         Ok(Self {
-            local_root: normalize(local_root)?,
-            remote_root: normalize(remote_root)?,
+            local_root: normalize_root(local_root)?,
+            remote_root: normalize_root(remote_root)?,
         })
     }
 
@@ -55,6 +55,14 @@ impl PathMap {
         let suffix = normalized.strip_prefix(&self.remote_root).ok()?;
         Some(self.local_root.join(suffix).components().collect())
     }
+}
+
+pub(crate) fn normalize_root(path: &Path) -> Result<PathBuf, PathError> {
+    let root = normalize(path)?;
+    if root == Path::new("/") {
+        return Err(PathError::Invalid(path.to_owned()));
+    }
+    Ok(root)
 }
 
 pub(crate) fn normalize(path: &Path) -> Result<PathBuf, PathError> {

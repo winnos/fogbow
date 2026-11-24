@@ -78,6 +78,22 @@ fn drops_a_remote_path_outside_the_root() {
 }
 
 #[test]
+fn neither_mapping_side_can_be_the_filesystem_root() {
+    let map = map();
+    for path in ["/", "/project/.."] {
+        let root = Path::new(path);
+        assert_eq!(
+            PathMap::new(root, map.remote_root()),
+            Err(PathError::Invalid(root.into()))
+        );
+        assert_eq!(
+            PathMap::new(map.local_root(), root),
+            Err(PathError::Invalid(root.into()))
+        );
+    }
+}
+
+#[test]
 fn normalizes_the_remote_root() {
     let map = PathMap::new(Path::new("/work/project"), Path::new("/srv/../app/")).unwrap();
     assert_eq!(map.remote_root(), Path::new("/app"));
