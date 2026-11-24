@@ -1,0 +1,116 @@
+use std::{ffi::OsStr, fmt, io, path::Path, time::SystemTime};
+
+use tempest_process::{ProcessError, Running, Spec, spawn};
+use tempest_project::TrustStore;
+use tempest_run::{RunError, RunRequest, run_script};
+
+use crate::{History, Suggestion, Target};
+
+pub struct ExecuteRequest<'a> {
+    pub project_root: &'a Path,
+    pub suggestion: &'a Suggestion,
+    pub path_env: &'a OsStr,
+    /// Pass `None` to skip recording this run.
+    pub history: Option<&'a History>,
+}
+
+pub struct Started {
+    pub running: Running,
+    /// Recording happens after spawn. A history error leaves the run active.
+    pub history: io::Result<()>,
+}
+
+#[derive(Debug)]
+pub enum ExecuteError {
+    Untrusted,
+    OutsideProject,
+    Script(RunError),
+    Process(ProcessError),
+}
+
+impl fmt::Display for ExecuteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Untrusted => f.write_str("Project is not trusted"),
+            Self::OutsideProject => f.write_str("Working directory is outside the project"),
+            Self::Script(error) => error.fmt(f),
+            Self::Process(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ExecuteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Script(error) => Some(error),
+            Self::Process(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Started, ExecuteError> {
+    let running = match &request.suggestion.target {
+        Target::Script {
+            package_dir,
+            script,
+        } => run_script(
+            &RunRequest {
+                project_root: request.project_root,
+                package_dir,
+                script,
+                path_env: request.path_env,
+            },
+            trust,
+        )
+        .map_err(|error| match error {
+            RunError::Untrusted => ExecuteError::Untrusted,
+            other => ExecuteError::Script(other),
+        })?,
+        Target::Command { line, cwd } => run_command(request, trust, line, cwd)?,
+    };
+    let history = request.history.map_or(Ok(()), |history| {
+        history.record(
+            &request.suggestion.display,
+            request.suggestion.kind,
+            SystemTime::now(),
+        )
+    });
+    Ok(Started { running, history })
+}
+
+fn run_command(
+    request: &ExecuteRequest<'_>,
+    trust: &TrustStore,
+    line: &str,
+    cwd: &Path,
+) -> Result<Running, ExecuteError> {
+    let root = request
+        .project_root
+        .canonicalize()
+        .map_err(|_| ExecuteError::Untrusted)?;
+    require_trust(trust, &root)?;
+    let cwd = cwd
+        .canonicalize()
+        .map_err(|_| ExecuteError::OutsideProject)?;
+    if !cwd.starts_with(&root) || !cwd.is_dir() {
+        return Err(ExecuteError::OutsideProject);
+    }
+    let spec = Spec {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), line.into()],
+        cwd,
+        env: vec![("PATH".into(), request.path_env.to_owned())],
+        env_remove: Vec::new(),
+    };
+    require_trust(trust, &root)?;
+    spawn(&spec).map_err(ExecuteError::Process)
+}
+
+fn require_trust(trust: &TrustStore, root: &Path) -> Result<(), ExecuteError> {
+    if TrustStore::load(trust.directory()).is_trusted(root) {
+        Ok(())
+    } else {
+        Err(ExecuteError::Untrusted)
+    }
+}
