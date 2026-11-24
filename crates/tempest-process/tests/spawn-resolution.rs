@@ -59,6 +59,36 @@ fn skips_a_path_match_with_a_missing_shebang_interpreter() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn skips_a_symlink_loop_in_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink("sh", bin.join("sh")).unwrap();
+    assert_eq!(
+        bin.join("sh").metadata().unwrap_err().raw_os_error(),
+        Some(libc::ELOOP)
+    );
+
+    let path = std::env::join_paths([bin.as_path(), Path::new("/bin")]).unwrap();
+    assert_launches(dir.path(), "sh", Path::new(&path));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn skips_an_overlong_path_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let overlong = Path::new("/").join("x".repeat(1250));
+    assert_eq!(
+        overlong.join("sh").metadata().unwrap_err().raw_os_error(),
+        Some(libc::ENAMETOOLONG)
+    );
+
+    let path = std::env::join_paths([overlong.as_path(), Path::new("/bin")]).unwrap();
+    assert_launches(dir.path(), "sh", Path::new(&path));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn reports_not_found_behind_an_unsearchable_path_directory() {
     let dir = tempfile::tempdir().unwrap();
     let blocked = dir.path().join("blocked");

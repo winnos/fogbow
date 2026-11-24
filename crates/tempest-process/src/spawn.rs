@@ -347,11 +347,14 @@ mod apple {
         let mut denied = false;
         for entry in env::split_paths(path_env) {
             let candidate = path::absolute(spec.cwd.join(entry).join(&spec.program))?;
+            if candidate.metadata().is_err() {
+                continue;
+            }
             match spawn_program(&candidate) {
                 Ok(pid) => return Ok(pid),
                 Err(error) => match error.raw_os_error() {
-                    Some(libc::ENOENT | libc::ENOTDIR) => {}
-                    Some(libc::EACCES) => denied |= candidate.metadata().is_ok(),
+                    Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::ENAMETOOLONG) => {}
+                    Some(libc::EACCES) => denied = true,
                     _ => return Err(error),
                 },
             }
