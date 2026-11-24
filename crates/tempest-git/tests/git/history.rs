@@ -391,3 +391,26 @@ fn range_history_pages_across_a_merge_without_a_patch() {
         );
     }
 }
+
+#[test]
+fn range_history_excludes_edits_of_a_deleted_line_between_selected_lines() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    fs::write(f.root.join(path), "one\ntwo\nthree\n").unwrap();
+    f.commit_at("create", 1_700_000_001);
+    fs::write(f.root.join(path), "one\nTWO\nthree\n").unwrap();
+    f.commit_at("edit deleted line", 1_700_000_002);
+    fs::write(f.root.join(path), "one\nTWO\nTHREE\n").unwrap();
+    f.commit_at("edit retained line", 1_700_000_003);
+    fs::write(f.root.join(path), "one\nTHREE\n").unwrap();
+
+    let history = f.open(&f.root).range_history(path, 1, 2, 0, 10).unwrap();
+    assert!(!history.uncommitted);
+    let subjects = history
+        .entries
+        .iter()
+        .map(|entry| entry.commit.subject.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(subjects, ["edit retained line", "create"]);
+    assert_eq!(history.entries[0].hunks[0].new_start, 3);
+}

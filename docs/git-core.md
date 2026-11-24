@@ -43,7 +43,7 @@ Pass a current `WorktreeVsIndex` diff to `stage_hunk`, or an `IndexVsHead` diff 
 
 `file_history` follows a file across renames with Git's `--follow`. Some merges can obscure a rename. File history includes combined changes introduced by merge resolutions and pages over commits that produced a path change. Folder history shows merge changes relative to the first parent. `folder_history` returns one entry per changed path in the folder, so its page limit counts commits and a page can contain several entries for one commit. Paths are relative to the worktree.
 
-`range_history` takes a one-based inclusive range in the working file, maps the unchanged lines to HEAD, and uses `git log -L` to return historical hunks. Added and changed working lines set `uncommitted`. An entirely uncommitted selection has no history entries. A merge emitted by Git without a patch still occupies one entry, with the requested path and no hunks. Git's line walk can be slow on long histories. [History API](../crates/tempest-git/src/history.rs)
+`range_history` takes a one-based inclusive range in the working file, maps the unchanged lines to HEAD, and uses `git log -L` to return historical hunks. Added and changed working lines set `uncommitted`. Deleted lines between surviving selected lines do not contribute their own history. An entirely uncommitted selection has no history entries. A merge emitted by Git without a patch still occupies one entry, with the requested path and no hunks. Git's line walk can be slow on long histories. [History API](../crates/tempest-git/src/history.rs)
 
 ## Blame
 

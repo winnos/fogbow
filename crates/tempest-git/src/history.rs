@@ -63,7 +63,7 @@ impl Repository {
         let mut mapping = RangeMapping {
             start: i64::from(start_line),
             end: i64::from(end_line) + 1,
-            committed: None,
+            committed: Vec::new(),
             uncommitted: false,
         };
         if let Some(patch) = patches.first() {
@@ -87,9 +87,7 @@ impl Repository {
             entries: Vec::new(),
             uncommitted: mapping.uncommitted,
         };
-        if let Some((start, end)) = mapping.committed.filter(|_| limit > 0) {
-            let mut range = OsString::from(format!("{start},{end}:"));
-            range.push(pathspec);
+        if limit > 0 && !mapping.committed.is_empty() {
             let mut args = ["-c", "log.follow=false", "log"]
                 .map(OsString::from)
                 .to_vec();
@@ -100,9 +98,12 @@ impl Repository {
                 format!("--format=%x00{LOG_FORMAT}%x00").into(),
                 format!("--max-count={limit}").into(),
                 format!("--skip={skip}").into(),
-                "-L".into(),
-                range,
             ]);
+            for (start, end) in mapping.committed {
+                let mut range = OsString::from(format!("{start},{end}:"));
+                range.push(&pathspec);
+                args.extend(["-L".into(), range]);
+            }
             let result = self.git.invoke(&args, &[], Mode::Read, None)?;
             let path = path.strip_prefix(&self.worktree).unwrap_or(path);
             history.entries = parse_range_history(&result, path)?;
@@ -274,7 +275,7 @@ fn is_oid(bytes: &[u8]) -> bool {
 struct RangeMapping {
     start: i64,
     end: i64,
-    committed: Option<(i64, i64)>,
+    committed: Vec<(i64, i64)>,
     uncommitted: bool,
 }
 
@@ -308,8 +309,17 @@ impl RangeMapping {
         let start = new.max(self.start);
         let end = (new + len).min(self.end);
         if start < end {
-            let first = self.committed.map_or(start + old - new, |(first, _)| first);
-            self.committed = Some((first, end - 1 + old - new));
+            let first = start + old - new;
+            let last = end - 1 + old - new;
+            if let Some((_, previous)) = self
+                .committed
+                .last_mut()
+                .filter(|(_, previous)| *previous + 1 == first)
+            {
+                *previous = last;
+            } else {
+                self.committed.push((first, last));
+            }
         }
     }
 }
