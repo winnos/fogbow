@@ -553,3 +553,83 @@ fn vitest_project_tree_is_not_modified_by_a_run() {
         check_project_tree,
     );
 }
+
+fn check_streams_before_exit(fixture: &Prepared, sample: Sample) {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().canonicalize().unwrap();
+    fs::copy(fixture.root.join("package.json"), root.join("package.json")).unwrap();
+    std::os::unix::fs::symlink(fixture.root.join("node_modules"), root.join("node_modules"))
+        .unwrap();
+    fs::create_dir(root.join("src")).unwrap();
+    let gate = root.join("gate");
+    let wait = format!(
+        "test('waits for the gate', async () => {{\n  while (!fs.existsSync({:?})) await new Promise(r => setTimeout(r, 20));\n}}, 300000);\n",
+        gate.to_str().unwrap()
+    );
+    let header = match sample.kind {
+        RunnerKind::Jest => "const fs = require('fs');\n",
+        RunnerKind::Vitest => "import fs from 'node:fs';\nimport { test } from 'vitest';\n",
+    };
+    let file = root.join("src/gate.test.js");
+    fs::write(&file, format!("{header}test('first', () => {{}});\n{wait}")).unwrap();
+    let support = tempfile::tempdir().unwrap();
+    let mut trust = TrustStore::load(support.path());
+    trust.trust(&root).unwrap();
+
+    let running = run(
+        &TestRequest {
+            project_root: &root,
+            package_dir: &root,
+            scope: Scope::All,
+            path_env: &fixture.path,
+        },
+        &trust,
+    )
+    .unwrap();
+    let mut tree = TestTree::new();
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let event = running
+            .events()
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|error| panic!("no streamed result before exit: {error}; {seen:?}"));
+        assert!(
+            !matches!(event, TestEvent::Completed { .. }),
+            "the run ended before the gate opened: {seen:?}"
+        );
+        tree.apply(&event);
+        let first = matches!(&event, TestEvent::Finished { file: path, test }
+            if *path == file && test.names == ["first"] && test.status == Status::Passed);
+        seen.push(event);
+        if first {
+            break;
+        }
+    }
+    assert!(!gate.exists());
+    fs::write(&gate, "").unwrap();
+    let events = drain(&running, &mut tree, TIMEOUT);
+    assert!(!report(&events, 0).partial);
+    assert_eq!(
+        node(&tree, &file, &["waits for the gate"]).status,
+        Status::Passed
+    );
+}
+
+#[test]
+fn jest_streams_a_result_while_the_run_is_still_going() {
+    with_fixture(
+        JEST,
+        "jest_streams_a_result_while_the_run_is_still_going",
+        check_streams_before_exit,
+    );
+}
+
+#[test]
+fn vitest_streams_a_result_while_the_run_is_still_going() {
+    with_fixture(
+        VITEST,
+        "vitest_streams_a_result_while_the_run_is_still_going",
+        check_streams_before_exit,
+    );
+}

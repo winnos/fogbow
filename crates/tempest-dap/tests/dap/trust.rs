@@ -123,3 +123,111 @@ fn launch_reports_node_missing_from_the_supplied_path() {
     );
     assert!(matches!(result, Err(SessionError::NodeNotFound)));
 }
+
+struct MarkerNode {
+    bin: tempfile::TempDir,
+    marker: std::path::PathBuf,
+}
+
+impl MarkerNode {
+    fn new() -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = tempfile::tempdir().unwrap();
+        let marker = bin.path().join("node-ran");
+        let node = bin.path().join("node");
+        fs::write(
+            &node,
+            format!("#!/bin/sh\n: > '{}'\nexit 1\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+        Self { bin, marker }
+    }
+
+    fn path_env(&self) -> &OsStr {
+        self.bin.path().as_os_str()
+    }
+
+    fn ran(&self) -> bool {
+        self.marker.exists()
+    }
+}
+
+impl Project {
+    fn launch_with_node(&self, node: &MarkerNode, trust: &TrustStore) -> Result<(), SessionError> {
+        let program = self.files.path().join("app.js");
+        Session::launch(
+            &self.js_debug,
+            LaunchConfig {
+                project_root: self.files.path(),
+                program: &program,
+                args: &[],
+                cwd: self.files.path(),
+                stop_on_entry: false,
+                path_env: node.path_env(),
+                breakpoints: Vec::new(),
+            },
+            trust,
+        )
+        .map(drop)
+    }
+
+    fn attach_with_node(&self, node: &MarkerNode, trust: &TrustStore) -> Result<(), SessionError> {
+        Session::attach(
+            &self.js_debug,
+            AttachConfig {
+                project_root: self.files.path(),
+                host: "127.0.0.1",
+                port: DEFAULT_ATTACH_PORT,
+                path_env: node.path_env(),
+                breakpoints: Vec::new(),
+            },
+            trust,
+        )
+        .map(drop)
+    }
+}
+
+#[test]
+fn a_trusted_launch_and_attach_do_spawn_node_from_the_supplied_path() {
+    let project = Project::new();
+    let trust = project.trust();
+    for start in [Project::launch_with_node, Project::attach_with_node] {
+        let node = MarkerNode::new();
+        assert!(matches!(
+            start(&project, &node, &trust),
+            Err(SessionError::Adapter(_))
+        ));
+        assert!(node.ran());
+    }
+}
+
+#[test]
+fn untrusted_launch_and_attach_never_spawn_node() {
+    let project = Project::new();
+    let trust = TrustStore::load(project.support.path());
+    for start in [Project::launch_with_node, Project::attach_with_node] {
+        let node = MarkerNode::new();
+        assert!(matches!(
+            start(&project, &node, &trust),
+            Err(SessionError::Untrusted)
+        ));
+        assert!(!node.ran());
+    }
+}
+
+#[test]
+fn revoked_launch_and_attach_never_spawn_node_while_a_stale_store_still_approves() {
+    let project = Project::new();
+    let trust = project.trust();
+    fs::write(project.support.path().join("trust.json"), "[]").unwrap();
+    assert!(trust.is_trusted(project.files.path()));
+    for start in [Project::launch_with_node, Project::attach_with_node] {
+        let node = MarkerNode::new();
+        assert!(matches!(
+            start(&project, &node, &trust),
+            Err(SessionError::Untrusted)
+        ));
+        assert!(!node.ran());
+    }
+}

@@ -483,3 +483,166 @@ fn launch_without_js_debug_reports_where_it_looked() {
     assert!(error.to_string().contains(expected.to_str().unwrap()));
     assert!(error.to_string().contains(JS_DEBUG_ENV));
 }
+
+fn line_breakpoint(line: u32) -> SourceBreakpoint {
+    SourceBreakpoint {
+        line,
+        condition: None,
+        log_message: None,
+    }
+}
+
+#[test]
+fn step_in_enters_the_callee_step_out_returns_and_a_bad_evaluate_fails() {
+    let Some((js_debug, path)) =
+        prerequisites("step_in_enters_the_callee_step_out_returns_and_a_bad_evaluate_fails")
+    else {
+        return;
+    };
+    let project = Project::new();
+    let program = project.root.join("app.js");
+    let (session, mut trace) = project.launch(
+        &js_debug,
+        &path,
+        &program,
+        vec![(program.clone(), vec![line_breakpoint(7)])],
+    );
+    let child = trace.child();
+    let (thread, _) = trace.stopped(child, Some("breakpoint"));
+    let verified = |state: &DebugState| {
+        state
+            .session(child)
+            .and_then(|child| child.breakpoints.get(&program))
+            .is_some_and(|breakpoints| {
+                breakpoints
+                    .iter()
+                    .any(|breakpoint| breakpoint.verified && breakpoint.line == Some(7))
+            })
+    };
+    if !verified(&trace.state) {
+        trace.wait_for(
+            Duration::from_secs(5),
+            "verified line-7 breakpoint",
+            |_, state| verified(state),
+        );
+    }
+    let frame = top_frame(&session, child, thread, &mut trace);
+    assert_eq!(frame.line, 7);
+    assert!(!frame.name.ends_with("add"), "{frame:?}");
+
+    match session
+        .evaluate(child, Some(frame.id), "noSuchName")
+        .wait(REQUEST_TIMEOUT)
+    {
+        Err(tempest_dap::RequestError::Failed { command, message }) => {
+            assert_eq!(command, "evaluate");
+            assert!(message.contains("noSuchName"), "{message}");
+        }
+        other => panic!("expected a failed evaluate, got {other:?}"),
+    }
+
+    session
+        .step_in(child, thread)
+        .wait(REQUEST_TIMEOUT)
+        .unwrap();
+    let (thread, _) = trace.stopped(child, Some("step"));
+    let frame = top_frame(&session, child, thread, &mut trace);
+    assert_eq!(frame.line, 2, "stepIn stopped at {frame:?}");
+    assert!(frame.name.ends_with("add"), "{frame:?}");
+    let caller_depth = session
+        .stack_trace(child, thread)
+        .wait(REQUEST_TIMEOUT)
+        .unwrap()
+        .len();
+
+    session
+        .step_out(child, thread)
+        .wait(REQUEST_TIMEOUT)
+        .unwrap();
+    let (thread, _) = trace.stopped(child, Some("step"));
+    let frames = session
+        .stack_trace(child, thread)
+        .wait(REQUEST_TIMEOUT)
+        .unwrap();
+    let frame = frames.first().expect("no frames after stepOut").clone();
+    assert!(
+        (6..=7).contains(&frame.line),
+        "stepOut stopped at {frame:?}"
+    );
+    assert!(!frame.name.ends_with("add"), "{frame:?}");
+    assert_eq!(frames.len() + 1, caller_depth, "{frames:#?}");
+
+    session.disconnect().unwrap();
+    trace.ended(EndReason::Disconnected);
+}
+
+#[test]
+fn killing_the_adapter_mid_session_ends_the_session_and_fails_requests() {
+    let Some((js_debug, path)) =
+        prerequisites("killing_the_adapter_mid_session_ends_the_session_and_fails_requests")
+    else {
+        return;
+    };
+    let wrapper_dir = tempfile::tempdir().unwrap();
+    let pid_file = wrapper_dir.path().join("adapter.pid");
+    let wrapper = wrapper_dir.path().join("server.js");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "require('fs').writeFileSync({:?}, String(process.pid));\nrequire({:?});\n",
+            pid_file.to_str().unwrap(),
+            js_debug.server.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let wrapped = JsDebug {
+        directory: js_debug.directory.clone(),
+        server: wrapper,
+    };
+    let project = Project::new();
+    let program = project.root.join("app.js");
+    let (session, mut trace) = project.launch(
+        &wrapped,
+        &path,
+        &program,
+        vec![(program.clone(), vec![line_breakpoint(2)])],
+    );
+    let child = trace.child();
+    let (thread, _) = trace.stopped(child, Some("breakpoint"));
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let status = std::process::Command::new("/bin/kill")
+        .args(["-KILL", pid.trim()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let event = trace.wait_for(EVENT_TIMEOUT, "session end", |event, _| {
+        matches!(event, SessionEvent::Ended { .. })
+    });
+    let SessionEvent::Ended { reason } = event else {
+        unreachable!("the predicate selects the end")
+    };
+    assert!(
+        matches!(
+            reason,
+            EndReason::AdapterExited {
+                code: None,
+                signal: Some(9)
+            } | EndReason::ConnectionClosed
+        ),
+        "{reason:?}; events: {:#?}",
+        trace.seen
+    );
+    assert_eq!(trace.state.ended, Some(reason));
+    assert_eq!(
+        trace.events.recv_timeout(REQUEST_TIMEOUT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+    assert!(session.threads(child).wait(REQUEST_TIMEOUT).is_err());
+    assert!(
+        session
+            .continue_(child, thread)
+            .wait(REQUEST_TIMEOUT)
+            .is_err()
+    );
+}
