@@ -60,14 +60,14 @@ fn wait(
     panic!("language server did not settle");
 }
 
-fn offer(view: &mut Foundation, snippet: &str) {
+fn offer(view: &mut Foundation, text: &str, snippet: bool) {
     let doc = view
         .documents
         .get_mut(view.documents.active.unwrap())
         .unwrap();
     let mut item = completion::tests::payload("function");
-    item.insert = snippet.into();
-    item.snippet = true;
+    item.insert = text.into();
+    item.snippet = snippet;
     let start = doc.selections.selections[0].range().start;
     let query = doc
         .buffer
@@ -117,7 +117,7 @@ fn offer(view: &mut Foundation, snippet: &str) {
 }
 
 fn accept(owner: &Entity<Foundation>, v: &mut VisualTestContext, snippet: &str) {
-    owner.update(v, |view, _| offer(view, snippet));
+    owner.update(v, |view, _| offer(view, snippet, true));
     v.simulate_keystrokes("tab");
     assert!(active(owner, v));
 }
@@ -285,6 +285,33 @@ fn tab_with_the_popup_open_accepts_instead_of_moving(cx: &mut TestAppContext) {
     accept(&owner, &mut v, "${1:replacement}$0");
     assert_eq!(state(&owner, &v).0, "f(replacement, b)");
     assert_eq!(state(&owner, &v).1.range(), 2..13);
+}
+
+#[gpui::test]
+fn a_plain_accept_keeps_tab_stepping_through_the_placeholders(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"");
+    accept(&owner, &mut v, "f(${1:a}, ${2:b})$0");
+    owner.update(&mut v, |view, _| offer(view, "alpha", false));
+    v.simulate_keystrokes("tab tab");
+    let (text, selection) = state(&owner, &v);
+    assert_eq!(text, "f(alpha, b)");
+    assert_eq!(selection.range(), 9..10);
+    assert!(active(&owner, &v));
+}
+
+#[gpui::test]
+fn a_snippet_accept_replaces_the_outer_session(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"");
+    accept(&owner, &mut v, "f(${1:a}, ${2:b})$0");
+    accept(&owner, &mut v, "g(${1:c}, ${2:d})$0");
+    v.simulate_keystrokes("tab");
+    assert_eq!(state(&owner, &v).1.range(), 7..8);
+    v.simulate_keystrokes("tab");
+    assert_eq!(
+        state(&owner, &v),
+        ("f(g(c, d), b)".into(), Selection::caret(9))
+    );
+    assert!(!active(&owner, &v));
 }
 
 #[gpui::test]

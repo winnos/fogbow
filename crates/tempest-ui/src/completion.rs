@@ -1267,9 +1267,9 @@ impl Foundation {
             .active
             .and_then(|id| self.documents.get_mut(id))
             .unwrap();
-        doc.snippet = accepted
-            .stops
-            .and_then(|stops| crate::state::snippet::SnippetSession::start(stops, &doc.selections));
+        if let Some(stops) = accepted.stops {
+            doc.snippet = crate::state::snippet::SnippetSession::start(stops, &doc.selections);
+        }
         doc.history.break_group();
         doc.viewport.borrow_mut().reveal_caret = true;
         self.tooltips.hide_on_input();
