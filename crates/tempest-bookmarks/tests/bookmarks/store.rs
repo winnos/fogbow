@@ -1,10 +1,8 @@
 use super::{Project, file, line};
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    os::unix::fs::{PermissionsExt, symlink},
-    path::Path,
-};
+#[cfg(unix)]
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::{fs, path::Path};
 use tempest_bookmarks::{AnchorState, BookmarkError, BookmarkStore, Mnemonic, NewBookmark, Target};
 
 #[test]
@@ -36,12 +34,15 @@ fn line_and_file_bookmarks_survive_a_reopen() {
 #[test]
 fn store_file_is_named_by_the_root_hash_under_bookmarks_v1() {
     let project = Project::new();
-    let alias = project.root.with_file_name("project-link");
-    symlink(&project.root, &alias).unwrap();
-    BookmarkStore::open(&project.support, &alias)
-        .unwrap()
-        .add(file("main.ts"))
-        .unwrap();
+    #[cfg(unix)]
+    let mut store = {
+        let alias = project.root.with_file_name("project-link");
+        symlink(&project.root, &alias).unwrap();
+        BookmarkStore::open(&project.support, &alias).unwrap()
+    };
+    #[cfg(not(unix))]
+    let mut store = project.open();
+    store.add(file("main.ts")).unwrap();
 
     let root = project.root.canonicalize().unwrap();
     let hash = format!("{:x}", Sha256::digest(root.as_os_str().as_encoded_bytes()));
@@ -58,6 +59,16 @@ fn store_file_is_named_by_the_root_hash_under_bookmarks_v1() {
     assert_eq!(snapshot["root"], root.to_str().unwrap());
 }
 
+#[test]
+fn bookmarks_directory_can_be_created_and_reopened() {
+    let project = Project::new();
+    assert!(!project.support.exists());
+    assert!(project.open().bookmarks().is_empty());
+    assert!(project.support.join("bookmarks/v1").is_dir());
+    assert!(project.open().bookmarks().is_empty());
+}
+
+#[cfg(unix)]
 #[test]
 fn bookmarks_directory_is_private_to_the_user() {
     let project = Project::new();
@@ -92,13 +103,18 @@ fn path_outside_the_project_is_refused() {
     let mut store = project.open();
     let outside = project.root.with_file_name("outside");
     fs::create_dir(&outside).unwrap();
-    symlink(&outside, project.root.join("link")).unwrap();
-    symlink(outside.join("missing"), project.root.join("dangling")).unwrap();
+    #[cfg(unix)]
+    {
+        symlink(&outside, project.root.join("link")).unwrap();
+        symlink(outside.join("missing"), project.root.join("dangling")).unwrap();
+    }
     let absolute = outside.join("main.ts");
     for path in [
         absolute.as_path(),
         Path::new("../outside/main.ts"),
+        #[cfg(unix)]
         Path::new("link/main.ts"),
+        #[cfg(unix)]
         Path::new("dangling"),
     ] {
         assert!(matches!(

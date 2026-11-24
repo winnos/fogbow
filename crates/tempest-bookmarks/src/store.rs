@@ -9,7 +9,6 @@ use std::{
     fmt,
     fs::{self, File, OpenOptions},
     io,
-    os::unix::fs::DirBuilderExt,
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -164,7 +163,13 @@ impl BookmarkStore {
         }
         let bookmarks = app_support.join("bookmarks");
         fs::create_dir_all(app_support)?;
-        match fs::DirBuilder::new().mode(0o700).create(&bookmarks) {
+        let builder = &mut fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&bookmarks) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && bookmarks.is_dir() => {}
             Err(error) => return Err(error.into()),
