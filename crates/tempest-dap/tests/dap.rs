@@ -6,3 +6,6 @@ mod locate;
 mod protocol;
 #[path = "dap/state.rs"]
 mod state;
+#[cfg(unix)]
+#[path = "dap/trust.rs"]
+mod trust;
