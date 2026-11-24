@@ -24,7 +24,10 @@ pub use console::{
 };
 pub use error::Error;
 pub use gate::{Admission, Gate};
-pub use grid::{EditableGrid, Grid, GridColumn, GridError, PendingEdit, ReadOnlyReason};
+pub use grid::{
+    EditFailure, EditableGrid, Grid, GridColumn, GridError, PendingEdit, ReadOnlyReason,
+    SubmitError,
+};
 pub use model::{QueryError, Value};
 pub use private::{Credentials, PrivateStore};
 pub use schema::{

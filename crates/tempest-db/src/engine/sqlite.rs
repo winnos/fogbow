@@ -1,13 +1,18 @@
-use std::sync::{Arc, mpsc};
+use std::{
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
 use rusqlite::{
     Connection, InterruptHandle, OpenFlags, OptionalExtension, Row, Rows, Statement, params,
-    types::ValueRef,
+    params_from_iter,
+    types::{ToSqlOutput, ValueRef},
 };
 
 use crate::{
-    Admission, Column, EditableGrid, Error, ForeignKey, ForeignKeyTarget, GridColumn, Index, Page,
-    PageError, QueryError, ReadOnlyReason, Schema, Table, TableKind, Value,
+    Admission, Column, EditFailure, EditableGrid, Error, ForeignKey, ForeignKeyTarget, GridColumn,
+    Index, Page, PageError, Preview, QueryError, ReadOnlyReason, Schema, SubmitError, Table,
+    TableKind, Value,
     cancel::{CancelControl, RunSignal, StopReason},
     console::{Command, Execution, RunCommand, TransactionState},
     split::sqlite_top_level_tokens,
@@ -17,6 +22,9 @@ use super::Engine;
 
 pub(crate) struct Sqlite(Connection);
 
+// Dedicated submit and import connections fail immediately on a competing lock.
+const WRITE_BUSY_TIMEOUT: Duration = Duration::ZERO;
+
 impl Sqlite {
     pub(crate) fn introspect(admission: &Admission) -> Result<Schema, Error> {
         let mut engine = Self::open(admission)?;
@@ -24,6 +32,32 @@ impl Sqlite {
         let schema = read_schema(&transaction).map_err(sqlite_error)?;
         transaction.commit().map_err(sqlite_error)?;
         Ok(schema)
+    }
+
+    pub(crate) fn submit(admission: &Admission, preview: &Preview) -> Result<(), SubmitError> {
+        let mut engine = Self::open(admission).map_err(SubmitError::Connection)?;
+        let transaction_error = |error| SubmitError::Transaction(query_error(error));
+        engine
+            .0
+            .busy_timeout(WRITE_BUSY_TIMEOUT)
+            .map_err(transaction_error)?;
+        let transaction = engine.0.transaction().map_err(transaction_error)?;
+        for (index, statement) in preview.statements().iter().enumerate() {
+            let parameters = params_from_iter(statement.parameters().iter().map(sqlite_parameter));
+            let affected = transaction
+                .execute(statement.sql(), parameters)
+                .map_err(|error| SubmitError::Edit {
+                    index,
+                    failure: EditFailure::Query(query_error(error)),
+                })?;
+            if affected != 1 {
+                return Err(SubmitError::Edit {
+                    index,
+                    failure: EditFailure::AffectedRows(affected),
+                });
+            }
+        }
+        transaction.commit().map_err(transaction_error)
     }
 
     pub(crate) fn interrupt_handle(&self) -> InterruptHandle {
@@ -246,6 +280,16 @@ fn query_error(error: rusqlite::Error) -> QueryError {
 
 fn sqlite_error(error: rusqlite::Error) -> Error {
     Error::Query(query_error(error))
+}
+
+fn sqlite_parameter(value: &Value) -> ToSqlOutput<'_> {
+    ToSqlOutput::Borrowed(match value {
+        Value::Null => ValueRef::Null,
+        Value::Int(value) => ValueRef::Integer(*value),
+        Value::Real(value) => ValueRef::Real(*value),
+        Value::Text(value) => ValueRef::Text(value.as_bytes()),
+        Value::Bytes(value) => ValueRef::Blob(value),
+    })
 }
 
 fn sqlite_editability(

@@ -34,4 +34,7 @@ mod settings;
 #[path = "db/splitter.rs"]
 mod splitter;
 
+#[path = "db/submit.rs"]
+mod submit;
+
 mod support;

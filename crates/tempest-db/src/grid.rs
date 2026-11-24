@@ -1,3 +1,9 @@
+use std::{fmt, path::Path};
+
+use crate::{
+    Dialect, EngineKind, Error, Gate, Preview, QueryError, Value, engine::sqlite::Sqlite, sqlgen,
+};
+
 /// Why a result cannot be edited through the grid.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadOnlyReason {
@@ -43,10 +49,6 @@ impl EditableGrid {
         &self.key_columns
     }
 }
-use std::fmt;
-
-use crate::{Dialect, Preview, Value, sqlgen};
-
 /// Pending edits to one editable result.
 #[derive(Debug)]
 pub struct Grid {
@@ -94,6 +96,48 @@ impl fmt::Display for GridError {
 }
 
 impl std::error::Error for GridError {}
+
+#[derive(Debug)]
+pub enum SubmitError {
+    Connection(Error),
+    StalePreview,
+    Transaction(QueryError),
+    /// The index is zero-based in both the pending edits and the preview.
+    Edit {
+        index: usize,
+        failure: EditFailure,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EditFailure {
+    Query(QueryError),
+    AffectedRows(usize),
+}
+
+impl fmt::Display for SubmitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connection(error) => error.fmt(f),
+            Self::StalePreview => f.write_str("The preview no longer matches the pending edits"),
+            Self::Transaction(error) => write!(f, "Grid transaction failed: {error}"),
+            Self::Edit {
+                index,
+                failure: EditFailure::Query(error),
+            } => write!(f, "Grid edit {} failed: {error}", index + 1),
+            Self::Edit {
+                index,
+                failure: EditFailure::AffectedRows(count),
+            } => write!(
+                f,
+                "Grid edit {} affected {count} rows, expected one",
+                index + 1
+            ),
+        }
+    }
+}
+
+impl std::error::Error for SubmitError {}
 
 impl Grid {
     pub fn new(target: &EditableGrid) -> Self {
@@ -157,6 +201,29 @@ impl Grid {
 
     pub fn preview(&self, dialect: Dialect) -> Result<Preview, GridError> {
         sqlgen::preview(&self.target, &self.edits, dialect)
+    }
+
+    /// Apply the confirmed preview on a dedicated connection to the selected source.
+    /// Pending edits are cleared only after the transaction commits.
+    pub fn submit(
+        &mut self,
+        gate: &Gate,
+        project_root: &Path,
+        source_id: &str,
+        preview: &Preview,
+    ) -> Result<(), SubmitError> {
+        let admission = gate
+            .admit(project_root, source_id)
+            .map_err(SubmitError::Connection)?;
+        if admission.source().engine != EngineKind::Sqlite {
+            return Err(SubmitError::Connection(Error::Unsupported));
+        }
+        if self.preview(Dialect::Sqlite).as_ref() != Ok(preview) {
+            return Err(SubmitError::StalePreview);
+        }
+        Sqlite::submit(&admission, preview)?;
+        self.edits.clear();
+        Ok(())
     }
 
     fn original_key(&self, row: &[Value]) -> Result<Vec<Value>, GridError> {
