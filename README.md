@@ -161,7 +161,7 @@ terminal, debugger, plugins or packaging/updater.
 
 ## Workspace and licences
 
-Twenty-six crates separate the application, UI, text, syntax, language-server,
+Thirty-one crates separate the application, UI, text, syntax, language-server,
 project, formatting and backend service layers. UI state remains toolkit-free.
 Only `tempest` and `tempest-ui` depend on GPUI. `tempest-lsp` depends on neither
 UI nor syntax. The commands in [AGENTS.md](AGENTS.md) check build/tests,
@@ -197,6 +197,8 @@ Post-M6 adds Karma and Cypress to `tempest-test`. [Test-runner core](docs/test-r
 
 Post-M6 adds named lists and per-branch sets to `tempest-bookmarks`. [Bookmarks core](docs/bookmarks.md)
 
+- `tempest-audit` runs explicit dependency audits for a project package. [Dependency audit](docs/dependency-audit.md)
+- `tempest-http` runs `.http` and `.rest` request files with environments and history. [HTTP client](docs/http-client.md)
 - `tempest-frameworks` resolves which framework applies to a file. [Framework mapping](docs/framework-mapping.md)
 - `tempest-scaffold` generates new projects from official templates. [Project scaffold](docs/project-scaffold.md)
 - `tempest-cssmodules` extracts CSS Modules exports for completion and definition lookup. [CSS Modules core](docs/css-modules.md)
