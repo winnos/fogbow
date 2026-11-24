@@ -62,6 +62,10 @@ impl Tunnel {
             .process_group(0)
             .kill_on_drop(true);
         cli.check_trust(&spec.cwd)?;
+        let close_fds =
+            tempest_process::close_inherited_fds_on_exec().map_err(DockerError::Connect)?;
+        // SAFETY: the hook only calls async-signal-safe functions before exec.
+        unsafe { command.pre_exec(close_fds) };
         let mut child = command.spawn().map_err(DockerError::Connect)?;
         let group = child.id().map(|pid| pid as libc::pid_t);
         let stdout = child.stdout.take().expect("piped tunnel stdout");

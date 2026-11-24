@@ -16,7 +16,7 @@ use std::{
 };
 
 use crate::{
-    ProcessError, Spec,
+    ProcessError, Spec, close_inherited_fds_on_exec,
     unix::{KILL_GRACE, observe_exit, signal_group},
 };
 
@@ -98,14 +98,16 @@ impl Killer {
 /// Start a child in its own process group with no stdin.
 pub fn spawn(spec: &Spec) -> Result<Running, ProcessError> {
     let (wake, stop) = UnixStream::pair().map_err(ProcessError::Io)?;
-    let mut child = spec
-        .command()
+    let mut command = spec.command();
+    command
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(ProcessError::Spawn)?;
+        .stderr(Stdio::piped());
+    let close_fds = close_inherited_fds_on_exec().map_err(ProcessError::Io)?;
+    // SAFETY: the hook only calls async-signal-safe functions before exec.
+    unsafe { command.pre_exec(close_fds) };
+    let mut child = command.spawn().map_err(ProcessError::Spawn)?;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let killer = Killer {
