@@ -400,7 +400,7 @@ fn scoped_paths(mut scope: Scope, package: &Path, root: &Path) -> Result<Scope, 
     Ok(scope)
 }
 
-fn resolve_path(path: &Path, links_left: u8) -> io::Result<PathBuf> {
+pub(crate) fn resolve_path(path: &Path, links_left: u8) -> io::Result<PathBuf> {
     match path.canonicalize() {
         Ok(path) => return Ok(path),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}

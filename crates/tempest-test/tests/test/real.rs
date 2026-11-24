@@ -5,6 +5,7 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    process::Command,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -12,8 +13,9 @@ use std::{
 use tempest_process::find_executable_in;
 use tempest_project::TrustStore;
 use tempest_test::{
-    Modifier, NodeKind, Report, RunnerKind, Scope, Status, TestEvent, TestNode, TestRequest,
-    TestRun, TestTree, TreeNode, detect, list_tests, list_tests_for, run,
+    Coverage, LineState, Modifier, NodeKind, Report, RunnerKind, Scope, Status, TestEvent,
+    TestNode, TestRequest, TestRun, TestTree, TreeNode, detect, list_tests, list_tests_for,
+    parse_istanbul, run,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -1076,6 +1078,71 @@ fn playwright_source_listing_matches_every_reported_test() {
             for (path, listed) in &listings {
                 compare(listed, &tree.file(path).unwrap().children);
             }
+        },
+    );
+}
+
+fn generate_jest_coverage(fixture: &Prepared, reporter: &str) -> tempfile::TempDir {
+    let output = tempfile::tempdir().unwrap();
+    let mut directory = OsString::from("--coverageDirectory=");
+    directory.push(output.path());
+    let run = Command::new(fixture.root.join("node_modules/.bin/jest"))
+        .current_dir(&fixture.root)
+        .env("PATH", &fixture.path)
+        .args(["--runInBand", "--coverage"])
+        .arg(format!("--coverageReporters={reporter}"))
+        .arg(directory)
+        .arg("--runTestsByPath")
+        .arg(fixture.clean())
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{:?}\n{}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    output
+}
+
+const SHAPE_STATES: [Option<LineState>; 3] = [
+    Some(LineState::Covered),
+    Some(LineState::Partial),
+    Some(LineState::Uncovered),
+];
+
+fn shape_states(coverage: &Coverage, root: &Path, covered_marker: &str) -> [Option<LineState>; 3] {
+    let path = root.join("src/shape.js");
+    let file = coverage
+        .files
+        .iter()
+        .find(|file| file.path == path)
+        .unwrap_or_else(|| panic!("Missing {path:?} in {coverage:?}"));
+    let source = fs::read_to_string(path).unwrap();
+    [covered_marker, "return n < 0 ?", "return 'unused'"].map(|marker| {
+        let line = source
+            .lines()
+            .position(|line| line.contains(marker))
+            .unwrap() as u32
+            + 1;
+        file.line_state(line)
+    })
+}
+
+#[test]
+fn jest_generated_istanbul_coverage_has_all_three_line_states() {
+    with_fixture(
+        JEST,
+        "jest_generated_istanbul_coverage_has_all_three_line_states",
+        |fixture, _| {
+            let output = generate_jest_coverage(fixture, "json");
+            let json = fs::read(output.path().join("coverage-final.json")).unwrap();
+            let coverage = parse_istanbul(&json, &fixture.root, &fixture.root).unwrap();
+            assert!(coverage.complete);
+            assert_eq!(
+                shape_states(&coverage, &fixture.root, "module.exports"),
+                SHAPE_STATES
+            );
         },
     );
 }
