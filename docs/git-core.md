@@ -1,6 +1,6 @@
 # Git core
 
-`tempest-git` provides synchronous Git services for a background executor. It uses the system Git CLI for reads and writes. This reuses Git's index, hooks, filters and ownership checks and avoids a native Git library or a large new dependency tree. The read API could move selected operations to gix later. The core supports local worktrees and local branches. Submodule operations are outside its scope. [Public exports](../crates/tempest-git/src/lib.rs)
+`tempest-git` provides synchronous Git services for a background executor. It uses the system Git CLI for reads and writes. This reuses Git's index, hooks, filters and ownership checks and avoids a native Git library or a large new dependency tree. The read API could move selected operations to gix later. The core supports local worktrees, local branch operations and reads across local branches, remote-tracking refs and tags. Submodule operations are outside its scope. [Public exports](../crates/tempest-git/src/lib.rs)
 
 ## Opening and trust
 
@@ -34,3 +34,47 @@ Pass a current `WorktreeVsIndex` diff to `stage_hunk`, or an `IndexVsHead` diff 
 `conflict_regions(path)` parses complete conflict blocks from the working file, so it reflects manual edits and partial resolutions. `parse_conflict_markers` recognizes merge, diff3 and zdiff3 markers, keeps LF and CRLF in the content, and returns unfinished blocks as common text. Conflict payloads omit the marker lines. For the working file, `conflict-marker-size` comes from Git attributes and defaults to seven.
 
 `conflict_three_way(entry)` uses the object IDs from an `Entry::Conflicted` status entry. Stage 1 is the base, stage 2 is ours (HEAD), and stage 3 is theirs. During a rebase, ours refers to the upstream side onto which commits are being replayed. A both-modified conflict with three text blobs yields `ThreeWay::Regions` from a diff3 preview made in a temporary directory outside the worktree. Other conflict kinds and blobs containing NUL yield `ThreeWay::Sides` with the available whole-file contents. The preview leaves the working file and index intact. [Conflict API](../crates/tempest-git/src/conflict.rs)
+
+## Commit log
+
+`log(LogQuery)` walks from HEAD, all branch and tag refs, or explicitly named refs. It returns commit summaries in topological order with a lane, row width and edges to parent and through lanes. `log_more` resumes from the opaque cursor, which keeps the original start commits and lane state. Git supplies the ref decorations when each page is read. Paging re-walks history, and later pages can get slower on repositories without a commit-graph file. Log reads use the 30-second timeout. [Commit log API](../crates/tempest-git/src/log.rs) · [Lane assignment](../crates/tempest-git/src/graph.rs)
+
+## History
+
+`file_history` follows a file across renames with Git's `--follow`. Some merges can obscure a rename. `folder_history` returns one entry per changed path in the folder, so its page limit counts commits and a page can contain several entries for one commit. Paths are relative to the worktree.
+
+`range_history` takes a one-based inclusive range in the working file, maps the unchanged lines to HEAD, and uses `git log -L` to return historical hunks. Added and changed working lines set `uncommitted`. An entirely uncommitted selection has no history entries. Git's line walk can be slow on long histories. [History API](../crates/tempest-git/src/history.rs)
+
+## Blame
+
+`blame` returns a commit table and one record per attributed line. A line refers to the table by index and stores its original line number, final line number and content. Pass a full commit ID for a historical view or supply bytes for an unsaved buffer. Whitespace and move options correspond to Git's `-w`, `-M` and `-C`. Git's all-zero ID marks uncommitted lines. When present, the previous commit and path support a follow-up blame. Blame uses a 120-second timeout. [Blame API](../crates/tempest-git/src/blame.rs)
+
+## Stashes
+
+The stack is shared across the repository's worktrees. `stash_save` saves changes across the entire worktree, including outside the opened project folder. With `include_untracked`, Git removes the saved untracked files and can remove directories that become empty. If this removes the opened project directory, the next trust check fails. Open the containing worktree to list and restore the saved entry. Concurrent saves can cause the returned entry to refer to another session's save.
+
+Apply, pop and drop take a stash commit ID. Apply returns the conflicting paths when Git leaves conflicts. Pop leaves the entry on a conflict. After a clean apply with an unsuccessful drop, pop returns `dropped: false`, so a caller can refresh the stack without applying again.
+
+Drop re-reads the stack before dropping by index and checks Git's reported commit ID afterwards. If a concurrent change caused Git to drop a different entry, Tempest attempts to restore it once and returns `StaleStash` with the dropped ID and restore status. To recover a dropped commit after an unsuccessful restore, run `git stash store -m "<message>" <oid>` while the object is still available. [Stash API](../crates/tempest-git/src/stash.rs)
+
+## Operations
+
+`operations()` enumerates the stable IDs and English labels. Obtain a snapshot with `operation_context`, which reads worktree status, local branches and stashes. `available` works entirely from that snapshot and spawns no Git process. Pass a typed `OperationRequest` to `execute` for the corresponding outcome.
+
+| ID | Label | Input |
+| --- | --- | --- |
+| `git.commit` | Commit | Message |
+| `git.branch.switch` | Switch Branch | Branch |
+| `git.stage` | Stage | Paths |
+| `git.unstage` | Unstage | Paths |
+| `git.stash.save` | Stash Changes | Message |
+| `git.stash.apply` | Apply Stash | Stash |
+| `git.stash.pop` | Pop Stash | Stash |
+| `git.stash.drop` | Drop Stash | Stash |
+| `git.log` | Show Log | None |
+| `git.history.file` | Show File History | Path |
+| `git.history.folder` | Show Folder History | Path |
+| `git.history.selection` | Show History for Selection | Line range |
+| `git.blame` | Annotate with Blame | Path |
+
+[Operations API](../crates/tempest-git/src/operation.rs)
