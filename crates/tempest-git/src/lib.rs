@@ -1,5 +1,6 @@
 //! Git repository services for Tempest.
 
+mod blame;
 mod branch;
 mod commit;
 mod conflict;
@@ -23,6 +24,7 @@ mod test_support;
 
 use std::{fmt, path::PathBuf};
 
+pub use blame::{Blame, BlameCommit, BlameLine, BlameMoves, BlameOptions};
 pub use branch::Branch;
 pub use conflict::{Region, ThreeWay, parse_conflict_markers};
 pub use diff::DiffTarget;

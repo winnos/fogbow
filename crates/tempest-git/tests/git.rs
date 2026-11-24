@@ -1,3 +1,5 @@
+#[path = "git/blame.rs"]
+mod blame;
 #[path = "git/branch.rs"]
 mod branch;
 #[path = "git/commit.rs"]
