@@ -85,6 +85,8 @@ The caller obtains a fresh `Head` from repository status through
 store, before handing out any bookmark IDs. Use freshly read heads for later
 updates too. On a `Switch` of `Restored` or `Forked`, reconcile every open
 document with `reconcile(path, text)` and refresh the displayed bookmarks.
+If an edit returns `BookmarkError::ActiveSetChanged`, re-read the store's
+active state, reconcile every open document and let the user retry.
 Switching drops unsaved live positions. The bookmark store itself requires no
 folder trust.
 

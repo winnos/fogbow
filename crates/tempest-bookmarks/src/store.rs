@@ -125,7 +125,9 @@ pub struct NewBookmark<'a> {
 
 #[derive(Debug)]
 pub enum BookmarkError {
-    Conflict { existing: BookmarkId },
+    Conflict {
+        existing: BookmarkId,
+    },
     OutsideProject,
     LineOutOfRange,
     UnknownBookmark,
@@ -133,6 +135,8 @@ pub enum BookmarkError {
     InvalidListName,
     DuplicateListName,
     DefaultList,
+    /// The persisted set changed. Refresh the view before retrying the edit.
+    ActiveSetChanged,
     Io(io::Error),
 }
 
@@ -147,6 +151,7 @@ impl fmt::Display for BookmarkError {
             Self::InvalidListName => f.write_str("Bookmark list name is empty"),
             Self::DuplicateListName => f.write_str("Bookmark list name is already in use"),
             Self::DefaultList => f.write_str("Cannot delete the default bookmark list"),
+            Self::ActiveSetChanged => f.write_str("The active bookmark set changed"),
             Self::Io(error) => error.fmt(f),
         }
     }
@@ -381,7 +386,7 @@ impl BookmarkStore {
 
     /// Enable branch following or freeze the currently active set.
     pub fn set_follow_branches(&mut self, follow: bool) -> Result<(), BookmarkError> {
-        self.transaction(|data| {
+        self.transaction(true, |data| {
             let changed = data.follow_branches != follow;
             data.follow_branches = follow;
             Ok(((), changed))
@@ -395,7 +400,8 @@ impl BookmarkStore {
 
     /// Apply a freshly read git HEAD and report whether the UI should reconcile open files.
     pub fn follow_head(&mut self, head: &Head) -> Result<Switch, BookmarkError> {
-        self.transaction(|data| {
+        let previous = self.active_branch().map(str::to_owned);
+        let switch = self.transaction(true, |data| {
             let Some(branch) = head.branch.as_deref() else {
                 return Ok((Switch::Unchanged, false));
             };
@@ -414,7 +420,12 @@ impl BookmarkStore {
             data.active = data.sets.len();
             data.sets.push(fork);
             Ok((Switch::Forked, true))
-        })
+        })?;
+        if switch == Switch::Unchanged && self.active_branch() != previous.as_deref() {
+            Ok(Switch::Restored)
+        } else {
+            Ok(switch)
+        }
     }
 
     /// Lists in display order for the active set.
@@ -454,7 +465,7 @@ impl BookmarkStore {
 
     /// Change a list's display name without changing its ID or position.
     pub fn rename_list(&mut self, id: ListId, name: &str) -> Result<(), BookmarkError> {
-        self.transaction(|data| {
+        self.transaction(false, |data| {
             let set = data.active_mut();
             let index = set.list_index(id)?;
             let name = set.validate_list_name(name, Some(id))?;
@@ -469,7 +480,7 @@ impl BookmarkStore {
 
     /// Route subsequent new bookmarks to this list.
     pub fn set_default_list(&mut self, id: ListId) -> Result<(), BookmarkError> {
-        self.transaction(|data| {
+        self.transaction(false, |data| {
             let set = data.active_mut();
             set.list_index(id)?;
             let changed = set.default_list != id;
@@ -534,7 +545,7 @@ impl BookmarkStore {
         list: ListId,
         index: Option<usize>,
     ) -> Result<(), BookmarkError> {
-        self.transaction(|data| {
+        self.transaction(false, |data| {
             let set = data.active_mut();
             let current = set.index(id)?;
             set.list_index(list)?;
@@ -584,7 +595,7 @@ impl BookmarkStore {
     }
 
     fn move_adjacent(&mut self, id: BookmarkId, up: bool) -> Result<(), BookmarkError> {
-        self.transaction(|data| {
+        self.transaction(false, |data| {
             let set = data.active_mut();
             let current = set.index(id)?;
             let bookmarks = &mut set.bookmarks;
@@ -681,7 +692,7 @@ impl BookmarkStore {
     pub fn reconcile(&mut self, path: &Path, text: &str) -> Result<(), BookmarkError> {
         let path = self.relative_path(path)?;
         let lines = Lines::new(text);
-        self.transaction(|data| {
+        self.transaction(false, |data| {
             let data = data.active_mut();
             let mut changed = false;
             for bookmark in data
@@ -728,11 +739,12 @@ impl BookmarkStore {
         &mut self,
         change: impl FnOnce(&mut StoreData) -> Result<T, BookmarkError>,
     ) -> Result<T, BookmarkError> {
-        self.transaction(|data| Ok((change(data)?, true)))
+        self.transaction(false, |data| Ok((change(data)?, true)))
     }
 
     fn transaction<T>(
         &mut self,
+        adopt_active_set: bool,
         change: impl FnOnce(&mut StoreData) -> Result<(T, bool), BookmarkError>,
     ) -> Result<T, BookmarkError> {
         let _lock = lock(&self.file)?;
@@ -740,9 +752,12 @@ impl BookmarkStore {
         if data.active().branch == self.data.active().branch {
             data.active_mut().restore_live_lines(self.data.active());
         } else {
-            // Adopt the saved set even if the request used an ID from the old branch.
-            self.data = data.clone();
             self.live_end_columns.clear();
+            if !adopt_active_set {
+                self.data = data;
+                return Err(BookmarkError::ActiveSetChanged);
+            }
+            self.data = data.clone();
         }
         let (result, changed) = change(&mut data)?;
         if changed {

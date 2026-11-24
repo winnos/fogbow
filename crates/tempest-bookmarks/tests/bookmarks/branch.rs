@@ -206,7 +206,7 @@ fn a_stale_store_adopts_the_persisted_set_before_mutating() {
 
     assert!(matches!(
         first.remove(old),
-        Err(BookmarkError::UnknownBookmark)
+        Err(BookmarkError::ActiveSetChanged)
     ));
     assert_eq!(first.active_branch(), Some("feature"));
     assert_eq!(first.bookmarks()[0].target, Target::Line(1));
@@ -287,4 +287,58 @@ fn reenabling_follow_restores_a_saved_branch_set() {
     store.set_follow_branches(true).unwrap();
     assert_eq!(store.follow_head(&feature).unwrap(), Switch::Restored);
     assert_eq!(store.in_file(Path::new("feature.ts"))[0].id, feature_id);
+}
+
+#[test]
+fn stale_handle_cannot_delete_a_list_from_the_persisted_branch() {
+    let project = Project::new();
+    let mut stale = project.open();
+    stale.follow_head(&head("main")).unwrap();
+    let work = stale.create_list("Work").unwrap();
+    stale.add(file("kept.ts")).unwrap();
+    let mut current = project.open();
+    current.follow_head(&head("feature")).unwrap();
+
+    assert!(matches!(
+        stale.delete_list(work),
+        Err(BookmarkError::ActiveSetChanged)
+    ));
+    assert_eq!(project.open().lists()[1].id, work);
+    assert_eq!(stale.active_branch(), Some("feature"));
+}
+
+#[test]
+fn stale_handle_cannot_add_to_the_persisted_branch_until_retry() {
+    let project = Project::new();
+    let mut stale = project.open();
+    stale.follow_head(&head("main")).unwrap();
+    let mut current = project.open();
+    current.follow_head(&head("feature")).unwrap();
+
+    assert!(matches!(
+        stale.add(file("new.ts")),
+        Err(BookmarkError::ActiveSetChanged)
+    ));
+    assert!(project.open().bookmarks().is_empty());
+    assert_eq!(stale.active_branch(), Some("feature"));
+    let added = stale.add(file("new.ts")).unwrap();
+    assert_eq!(project.open().bookmarks()[0].id, added);
+}
+
+#[test]
+fn stale_handle_reports_a_restored_set_when_following_the_persisted_head() {
+    let project = Project::new();
+    let mut stale = project.open();
+    stale.follow_head(&head("main")).unwrap();
+    stale.add(line("main.ts", 1, SOURCE)).unwrap();
+    insert_unsaved_line(&mut stale);
+    let mut current = project.open();
+    let feature = head("feature");
+    current.follow_head(&feature).unwrap();
+
+    assert_eq!(stale.follow_head(&feature).unwrap(), Switch::Restored);
+    assert_eq!(stale.active_branch(), Some("feature"));
+    assert_eq!(stale.bookmarks()[0].target, Target::Line(1));
+    assert_eq!(stale.bookmarks()[0].id, current.bookmarks()[0].id);
+    assert_eq!(stale.follow_head(&feature).unwrap(), Switch::Unchanged);
 }
