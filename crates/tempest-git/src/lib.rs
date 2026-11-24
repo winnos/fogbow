@@ -2,6 +2,7 @@
 
 mod blame;
 mod branch;
+mod cherry_pick;
 mod commit;
 mod conflict;
 mod diff;

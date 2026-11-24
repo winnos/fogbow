@@ -2,6 +2,8 @@
 mod blame;
 #[path = "git/branch.rs"]
 mod branch;
+#[path = "git/cherry_pick.rs"]
+mod cherry_pick;
 #[path = "git/commit.rs"]
 mod commit;
 #[path = "git/conflict.rs"]
