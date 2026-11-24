@@ -70,9 +70,11 @@ fn member<'a>(root: Node<'_>, source: &'a str, offset: usize) -> Option<(&'a str
     let leaf = root.descendant_for_byte_range(previous, offset)?;
     let mut candidate = None;
     let mut current = Some(leaf);
+    let mut inside_substitution = false;
     while let Some(node) = current {
         match node.kind() {
-            "comment" | "string" | "template_string" | "regex" | "jsx_text" => return None,
+            "comment" | "string" | "regex" | "jsx_text" => return None,
+            "template_string" if !inside_substitution => return None,
             "member_expression" if candidate.is_none() => {
                 if let Some(object) = node.child_by_field_name("object")
                     && object.kind() == "identifier"
@@ -110,6 +112,7 @@ fn member<'a>(root: Node<'_>, source: &'a str, offset: usize) -> Option<(&'a str
             }
             _ => {}
         }
+        inside_substitution = node.kind() == "template_substitution";
         current = node.parent();
     }
     let (object, range) = candidate?;

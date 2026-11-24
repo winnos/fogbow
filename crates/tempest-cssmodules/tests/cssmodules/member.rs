@@ -148,7 +148,7 @@ fn ignores_non_member_contexts_and_invalid_inputs() {
         "/* s.| */",
         "'s.|'",
         "`s.|`",
-        "`x${s.fo|o}`",
+        "`x${`s.fo|o`}`",
         "other.|",
         "other.s.|",
         "s['fo|o']",
@@ -191,5 +191,17 @@ fn finds_an_incomplete_member_initializer_before_a_semicolon() {
         let offset = source.find('|').unwrap();
         assert_eq!(result.prefix, "", "{file}");
         assert_eq!(result.replace, offset..offset, "{file}");
+    }
+}
+
+#[test]
+fn finds_members_inside_template_substitutions() {
+    let project = TempDir::new().unwrap();
+    for expression in ["`x${s.fo|o}`", "<p className={`${s.fo|o}`} />"] {
+        let source = format!("import s from './a.module.css'; {expression}");
+        let result =
+            query(project.path(), "main.tsx", &source).unwrap_or_else(|| panic!("{source}"));
+        assert_eq!(result.prefix, "fo");
+        assert_eq!(&source.replace('|', "")[result.replace], "foo");
     }
 }
