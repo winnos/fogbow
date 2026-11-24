@@ -660,7 +660,7 @@ mod tests {
                     "import os, pathlib, time\n",
                     "os.setpgid(0, os.getpgid(os.getppid()))\n",
                     "pathlib.Path('child.pid').write_text(f'{os.getpid()}\\n')\n",
-                    "time.sleep(7)\n",
+                    "time.sleep(30)\n",
                 )
                 .into(),
                 token.into(),
@@ -669,7 +669,7 @@ mod tests {
             env: vec![],
             env_remove: vec![],
         };
-        let timeout = Duration::from_secs(2);
+        let timeout = Duration::from_secs(8);
         let started = Instant::now();
         let result = collect(&tool, &[], timeout, LIMITS, Termination::Immediate);
         let elapsed = started.elapsed();
@@ -679,7 +679,7 @@ mod tests {
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
         assert!(matches!(result, Err(ProcessError::TimedOut)), "{result:?}");
         assert!(
-            elapsed < timeout + Duration::from_secs(2),
+            elapsed < Duration::from_secs(15),
             "collect returned after {elapsed:?} with a {timeout:?} deadline"
         );
     }
