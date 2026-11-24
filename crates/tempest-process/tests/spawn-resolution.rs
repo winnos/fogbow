@@ -57,6 +57,37 @@ fn skips_a_path_match_with_a_missing_shebang_interpreter() {
     assert_launches(dir.path(), program, Path::new(&path));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn reports_not_found_behind_an_unsearchable_path_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = dir.path().join("blocked");
+    fs::create_dir(&blocked).unwrap();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+    let program = "tempest-spawn-resolution-missing";
+    let spec = Spec {
+        program: program.into(),
+        args: vec![],
+        cwd: dir.path().to_owned(),
+        env: vec![(
+            "PATH".into(),
+            std::env::join_paths([blocked.as_path(), Path::new("/usr/bin"), Path::new("/bin")])
+                .unwrap(),
+        )],
+        env_remove: vec![],
+    };
+    let stat = blocked.join(program).metadata();
+    let result = spawn(&spec);
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(stat.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    let error = match result {
+        Err(ProcessError::Spawn(error)) => error,
+        Err(error) => panic!("expected a spawn error, got {error:?}"),
+        Ok(_) => panic!("missing tool launched"),
+    };
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+}
+
 fn assert_launches(cwd: &Path, program: &str, path: &Path) {
     let spec = Spec {
         program: program.into(),
