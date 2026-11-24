@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::{Future, poll_fn};
 use std::net::TcpListener as StdTcpListener;
+use std::net::{SocketAddr, TcpStream as StdTcpStream};
 use std::os::unix::net::{UnixListener as StdUnixListener, UnixStream as StdUnixStream};
 use std::path::Path;
 use std::pin::Pin;
@@ -309,15 +310,43 @@ impl Drop for Engine {
         if !thread::panicking() {
             result.unwrap();
             assert_eq!(self.active_connections(), 0);
-            let error = match &self.endpoint {
-                Endpoint::Unix(path) => StdUnixStream::connect(path).unwrap_err(),
-                Endpoint::Tcp { host, port, .. } => {
-                    std::net::TcpStream::connect((host.as_str(), *port)).unwrap_err()
-                }
-                _ => unreachable!(),
-            };
-            assert_eq!(error.kind(), io::ErrorKind::ConnectionRefused);
+            wait_for_listener_to_close(&self.endpoint);
         }
+    }
+}
+
+fn wait_for_listener_to_close(endpoint: &Endpoint) {
+    // A concurrently spawned child can still hold the listener until exec.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "Engine listener still open after 2 s");
+        let result = match endpoint {
+            Endpoint::Unix(path) => StdUnixStream::connect(path).map(drop),
+            Endpoint::Tcp { host, port, .. } => {
+                let address = SocketAddr::new(host.parse().unwrap(), *port);
+                StdTcpStream::connect_timeout(&address, remaining).map(drop)
+            }
+            _ => unreachable!(),
+        };
+        match result {
+            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => return,
+            // TCP can reset a queued connection when the last listener closes.
+            Err(error)
+                if matches!(endpoint, Endpoint::Tcp { .. })
+                    && error.kind() == io::ErrorKind::ConnectionReset =>
+            {
+                return;
+            }
+            Err(error) if error.kind() != io::ErrorKind::TimedOut => {
+                panic!("Engine listener closure probe failed: {error}");
+            }
+            _ => {}
+        }
+        // Keep the probes from filling the backlog of a leaked listener.
+        thread::sleep(
+            Duration::from_millis(25).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 }
 
