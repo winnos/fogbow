@@ -55,7 +55,20 @@ pub struct CsvReader<R> {
 impl<R: BufRead> CsvReader<R> {
     pub fn new(input: R) -> Result<Self, CsvError> {
         let mut input = input.bytes();
-        let columns = read_record(&mut input)?
+        let mut prefix = Vec::new();
+        if let Some(first) = input.next().transpose()? {
+            prefix.push(first);
+            if first == 0xef {
+                for byte in input.by_ref().take(2) {
+                    prefix.push(byte?);
+                }
+                if prefix == [0xef, 0xbb, 0xbf] {
+                    prefix.clear();
+                }
+            }
+        }
+        let mut header = prefix.into_iter().map(Ok).chain(input.by_ref());
+        let columns = read_record(&mut header)?
             .ok_or(CsvError::MissingHeader)?
             .into_iter()
             .map(|name| name.ok_or(CsvError::NullColumnName))
@@ -159,7 +172,9 @@ fn write_field(output: &mut impl Write, field: &str) -> io::Result<()> {
     output.write_all(b"\"")
 }
 
-fn read_record<R: BufRead>(input: &mut Bytes<R>) -> Result<Option<Vec<Option<String>>>, CsvError> {
+fn read_record(
+    input: &mut impl Iterator<Item = io::Result<u8>>,
+) -> Result<Option<Vec<Option<String>>>, CsvError> {
     let mut start = input.next().transpose()?;
     // EOF between records ends the file. A bare record terminator is a NULL row.
     if start.is_none() {
@@ -198,7 +213,9 @@ fn read_record<R: BufRead>(input: &mut Bytes<R>) -> Result<Option<Vec<Option<Str
     }
 }
 
-fn read_quoted<R: BufRead>(input: &mut Bytes<R>) -> Result<(Vec<u8>, Option<u8>), CsvError> {
+fn read_quoted(
+    input: &mut impl Iterator<Item = io::Result<u8>>,
+) -> Result<(Vec<u8>, Option<u8>), CsvError> {
     let mut field = Vec::new();
     while let Some(byte) = input.next().transpose()? {
         if byte == b'"' {

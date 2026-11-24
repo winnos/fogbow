@@ -146,3 +146,12 @@ proptest! {
         prop_assert_eq!(reader.read_row().unwrap(), None);
     }
 }
+
+#[test]
+fn a_leading_utf8_bom_is_removed_before_the_csv_header() {
+    for input in ["\u{feff}name\nvalue\n", "\u{feff}\"name\"\nvalue\n"] {
+        let mut reader = CsvReader::new(input.as_bytes()).unwrap();
+        assert_eq!(reader.columns(), ["name"]);
+        assert_eq!(reader.read_row().unwrap(), Some(vec![Some("value".into())]));
+    }
+}
