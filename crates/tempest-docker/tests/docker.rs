@@ -6,6 +6,9 @@ mod compose;
 #[path = "docker/connection.rs"]
 mod connection;
 
+#[path = "docker/lifecycle.rs"]
+mod lifecycle;
+
 #[path = "docker/list.rs"]
 mod list;
 
