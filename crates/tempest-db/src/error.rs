@@ -4,6 +4,9 @@ use std::{fmt, io};
 pub enum Error {
     Io(io::Error),
     SharedJson { line: usize, column: usize },
+    PrivateJson { line: usize, column: usize },
+    InvalidGitMarker,
+    PrivateStoreInProject,
 }
 
 impl fmt::Display for Error {
@@ -12,6 +15,16 @@ impl fmt::Display for Error {
             Self::Io(error) => error.fmt(f),
             Self::SharedJson { line, column } => {
                 write!(f, "Invalid data sources at line {line}, column {column}")
+            }
+            Self::PrivateJson { line, column } => {
+                write!(
+                    f,
+                    "Invalid private data sources at line {line}, column {column}"
+                )
+            }
+            Self::InvalidGitMarker => f.write_str("Invalid Git marker"),
+            Self::PrivateStoreInProject => {
+                f.write_str("Private data sources must be outside the project")
             }
         }
     }
