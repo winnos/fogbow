@@ -1,0 +1,179 @@
+use tempest_db::{EngineKind, Error, SafeMode, Service, Sources, live_threads};
+use tempest_project::TrustStore;
+
+use crate::support::{Project, assert_no_live_threads, seed_sqlite, source, with_thread_check};
+
+const SOURCE_ID: &str = "sample";
+const SAMPLE_FILE: &str = "sample.sqlite";
+
+fn configured(path: &str) -> Project {
+    let project = Project::new();
+    let mut config = source(EngineKind::Sqlite);
+    config.path = Some(path.into());
+    Sources::new(project.root.path())
+        .save(SOURCE_ID, &config)
+        .unwrap();
+    project
+}
+
+fn trust(project: &Project) {
+    TrustStore::load(project.app_support.path())
+        .trust(project.root.path())
+        .unwrap();
+}
+
+fn seeded() -> Project {
+    let project = configured(SAMPLE_FILE);
+    seed_sqlite(&project.root.path().join(SAMPLE_FILE));
+    project
+}
+
+#[test]
+fn opens_a_sqlite_file_through_the_gate() {
+    with_thread_check(|| {
+        let project = seeded();
+        trust(&project);
+        let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+        let session = service.open(project.root.path(), SOURCE_ID).unwrap();
+        assert!(session.is_open());
+        assert_eq!(live_threads(), 2);
+        session.close().unwrap();
+        assert!(!session.is_open());
+        assert_eq!(live_threads(), 1);
+    });
+}
+
+#[test]
+fn a_missing_sqlite_file_is_an_error_and_is_not_created() {
+    with_thread_check(|| {
+        let project = configured(SAMPLE_FILE);
+        trust(&project);
+        let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+        let file = project.root.path().join(SAMPLE_FILE);
+        let result = service.open(project.root.path(), SOURCE_ID);
+        assert!(!file.exists());
+        assert!(matches!(result, Err(Error::SqliteOpen)));
+        assert_eq!(live_threads(), 1);
+        seed_sqlite(&file);
+        assert!(
+            service
+                .open(project.root.path(), SOURCE_ID)
+                .unwrap()
+                .is_open()
+        );
+    });
+}
+
+#[test]
+fn a_relative_path_resolves_against_the_project_root() {
+    with_thread_check(|| {
+        let project = configured("data/sample.sqlite");
+        trust(&project);
+        let path = project.root.path().join("data");
+        std::fs::create_dir(&path).unwrap();
+        seed_sqlite(&path.join(SAMPLE_FILE));
+        let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+        assert!(
+            service
+                .open(project.root.path(), SOURCE_ID)
+                .unwrap()
+                .is_open()
+        );
+    });
+}
+
+#[test]
+fn safe_mode_refuses_a_new_session() {
+    with_thread_check(|| {
+        let project = seeded();
+        trust(&project);
+        let safe_mode = SafeMode::default();
+        safe_mode.set_enabled(true);
+        let service = Service::new(project.app_support.path(), safe_mode.clone()).unwrap();
+        assert!(matches!(
+            service.open(project.root.path(), SOURCE_ID),
+            Err(Error::SafeMode)
+        ));
+        assert_no_live_threads();
+        safe_mode.set_enabled(false);
+        assert!(
+            service
+                .open(project.root.path(), SOURCE_ID)
+                .unwrap()
+                .is_open()
+        );
+
+        for engine in [EngineKind::Postgres, EngineKind::Mysql] {
+            Sources::new(project.root.path())
+                .save(SOURCE_ID, &source(engine))
+                .unwrap();
+            assert!(matches!(
+                service.open(project.root.path(), SOURCE_ID),
+                Err(Error::Unsupported)
+            ));
+        }
+    });
+}
+
+#[test]
+fn an_untrusted_project_gets_no_session() {
+    with_thread_check(|| {
+        let project = seeded();
+        let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+        assert!(matches!(
+            service.open(project.root.path(), SOURCE_ID),
+            Err(Error::Untrusted)
+        ));
+        assert_eq!(live_threads(), 1);
+        trust(&project);
+        assert!(
+            service
+                .open(project.root.path(), SOURCE_ID)
+                .unwrap()
+                .is_open()
+        );
+    });
+}
+
+#[test]
+fn turning_safe_mode_on_closes_live_sessions() {
+    with_thread_check(|| {
+        let project = seeded();
+        trust(&project);
+        let safe_mode = SafeMode::default();
+        let service = Service::new(project.app_support.path(), safe_mode.clone()).unwrap();
+        let first = service.open(project.root.path(), SOURCE_ID).unwrap();
+        let second = service.open(project.root.path(), SOURCE_ID).unwrap();
+        assert!(first.is_open() && second.is_open());
+        assert_eq!(live_threads(), 3);
+        safe_mode.set_enabled(true);
+        assert_no_live_threads();
+        assert!(!first.is_open() && !second.is_open());
+        assert!(matches!(
+            service.open(project.root.path(), SOURCE_ID),
+            Err(Error::SafeMode)
+        ));
+        safe_mode.set_enabled(false);
+        let reopened = service.open(project.root.path(), SOURCE_ID).unwrap();
+        assert!(reopened.is_open());
+        assert!(!first.is_open() && !second.is_open());
+        drop(reopened);
+        assert_eq!(live_threads(), 1);
+    });
+}
+
+#[test]
+fn dropping_the_service_closes_every_session() {
+    with_thread_check(|| {
+        let project = seeded();
+        trust(&project);
+        let service = Service::new(project.app_support.path(), SafeMode::default()).unwrap();
+        let first = service.open(project.root.path(), SOURCE_ID).unwrap();
+        let second = service.open(project.root.path(), SOURCE_ID).unwrap();
+        assert!(first.is_open() && second.is_open());
+        assert_eq!(live_threads(), 3);
+        drop(service);
+        assert_no_live_threads();
+        assert!(!first.is_open() && !second.is_open());
+    });
+}

@@ -1,9 +1,9 @@
 use std::{fs, io, path::Path};
 
-use tempest_db::{EngineKind, Error, Gate, PrivateStore, SafeMode, Sources, Tls};
+use tempest_db::{EngineKind, Error, Gate, PrivateStore, SafeMode, Service, Sources, Tls};
 use tempest_project::TrustStore;
 
-use crate::support::{Project, source};
+use crate::support::{Project, seed_sqlite, source, with_thread_check};
 
 fn contains_marker(directory: &Path, marker: &str) -> bool {
     fs::read_dir(directory).unwrap().any(|entry| {
@@ -67,6 +67,17 @@ fn debug_and_display_never_show_the_password() {
     );
     assert!(!configs.contains(&marker));
 
+    with_thread_check(|| {
+        let path = project.root.path().join("sample.sqlite");
+        seed_sqlite(&path);
+        let mut config = source(EngineKind::Sqlite);
+        config.path = Some(path);
+        sources.save("one", &config).unwrap();
+        let service = Service::new(project.app_support.path(), safe_mode).unwrap();
+        let session = service.open(project.root.path(), "one").unwrap();
+        assert!(!format!("{service:?} {session:?}").contains(&marker));
+    });
+
     for error in [
         Error::Io(io::Error::other("unavailable")),
         Error::SharedJson { line: 1, column: 2 },
@@ -76,6 +87,12 @@ fn debug_and_display_never_show_the_password() {
         Error::SafeMode,
         Error::Untrusted,
         Error::UnknownSource,
+        Error::Unsupported,
+        Error::MissingSqlitePath,
+        Error::SqliteOpen,
+        Error::SqliteClose,
+        Error::SessionClosed,
+        Error::SessionThreadPanicked,
     ] {
         assert!(!format!("{error} {error:?}").contains(&marker));
     }

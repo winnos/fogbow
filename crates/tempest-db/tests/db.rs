@@ -7,6 +7,9 @@ mod redaction;
 #[path = "db/secrets.rs"]
 mod secrets;
 
+#[path = "db/session.rs"]
+mod session;
+
 #[path = "db/settings.rs"]
 mod settings;
 

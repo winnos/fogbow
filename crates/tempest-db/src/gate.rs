@@ -1,28 +1,8 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::path::{Path, PathBuf};
 
 use tempest_project::TrustStore;
 
-use crate::{Credentials, DataSource, Error, PrivateStore, Sources};
-
-/// Transient application state shared by the database gate and its callers.
-#[derive(Clone, Debug, Default)]
-pub struct SafeMode(Arc<AtomicBool>);
-
-impl SafeMode {
-    pub fn is_enabled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
-    }
-
-    pub fn set_enabled(&self, enabled: bool) {
-        self.0.store(enabled, Ordering::SeqCst);
-    }
-}
+use crate::{Credentials, DataSource, Error, PrivateStore, SafeMode, Sources};
 
 #[derive(Debug)]
 pub struct Gate {

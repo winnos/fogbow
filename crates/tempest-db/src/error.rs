@@ -10,6 +10,12 @@ pub enum Error {
     SafeMode,
     Untrusted,
     UnknownSource,
+    Unsupported,
+    MissingSqlitePath,
+    SqliteOpen,
+    SqliteClose,
+    SessionClosed,
+    SessionThreadPanicked,
 }
 
 impl fmt::Display for Error {
@@ -32,6 +38,12 @@ impl fmt::Display for Error {
             Self::SafeMode => f.write_str("Database connections are disabled in Safe Mode"),
             Self::Untrusted => f.write_str("The project is not trusted"),
             Self::UnknownSource => f.write_str("Unknown data source"),
+            Self::Unsupported => f.write_str("Unsupported database operation"),
+            Self::MissingSqlitePath => f.write_str("The SQLite data source needs a file path"),
+            Self::SqliteOpen => f.write_str("Could not open the SQLite database"),
+            Self::SqliteClose => f.write_str("Could not close the SQLite database"),
+            Self::SessionClosed => f.write_str("Database session closed"),
+            Self::SessionThreadPanicked => f.write_str("Session thread panicked"),
         }
     }
 }
