@@ -79,6 +79,9 @@ impl Live {
     }
 
     fn container(&self, command: &[&str]) -> ContainerGuard<'_> {
+        let env = self.cli.env();
+        let cwd = env.project_root.canonicalize().unwrap();
+        assert!(TrustStore::load(env.trust.directory()).is_trusted(&cwd));
         let suffix = self.cli.path().file_name().unwrap().to_string_lossy();
         let name = format!("tempest-live-{suffix}");
         let container = ContainerGuard {
@@ -99,8 +102,6 @@ impl Live {
         );
         args.extend(command.iter().map(OsString::from));
 
-        let env = self.cli.env();
-        let cwd = env.project_root.canonicalize().unwrap();
         let program =
             find_executable(OsStr::new("docker"), &self.path).expect("instrumented Docker CLI");
         let spec = Spec {

@@ -1,4 +1,4 @@
-use tempest_docker::{Endpoint, TlsFiles};
+use tempest_docker::{DockerEnv, Endpoint, TlsFiles};
 
 #[path = "docker/compose.rs"]
 mod compose;

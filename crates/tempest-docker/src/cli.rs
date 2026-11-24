@@ -158,6 +158,11 @@ fn url_host(host: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(dead_code)] // The integration tests use the other fake CLI operations.
+#[path = "../tests/support/cli.rs"]
+mod fixture;
+
+#[cfg(test)]
 mod tests {
     use crate::TlsFiles;
 
@@ -204,5 +209,29 @@ mod tests {
                 .to_string(),
             "invalid Docker CLI endpoint"
         );
+    }
+
+    #[test]
+    fn refuses_to_spawn_a_prepared_context_command_after_trust_is_revoked() {
+        let fixture = super::fixture::Cli::new(true);
+        fixture.install("docker", "exit 23");
+        let env = fixture.env();
+        let cli = CliEnv::from(&env);
+        let spec = cli
+            .make_spec(
+                OsStr::new("docker"),
+                ["context", "ls", "--format", "json"]
+                    .map(OsString::from)
+                    .into(),
+            )
+            .unwrap();
+
+        std::fs::remove_file(env.trust.directory().join("trust.json")).unwrap();
+        let result = cli.collect(&spec, b"");
+        assert!(
+            matches!(result, Err(DockerError::Untrusted)),
+            "prepared context command reached spawn after trust was revoked"
+        );
+        assert!(fixture.children.pids().is_empty());
     }
 }

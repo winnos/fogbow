@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use std::{fs, io, thread};
 
-use tempest_docker::DockerEnv;
+use crate::DockerEnv;
 use tempest_project::TrustStore;
 use tempfile::TempDir;
 
