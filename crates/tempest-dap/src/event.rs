@@ -1,6 +1,88 @@
+use crate::protocol::Breakpoint;
+use std::path::PathBuf;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct SessionId(pub u32);
 
 impl SessionId {
     pub const ROOT: SessionId = SessionId(0);
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum OutputCategory {
+    Console,
+    Stdout,
+    Stderr,
+    Other(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EndReason {
+    Terminated,
+    Disconnected,
+    ConnectionClosed,
+    AdapterExited {
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+    StartFailed(String),
+    Untrusted,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionEvent {
+    ChildStarted {
+        session: SessionId,
+        parent: SessionId,
+        name: String,
+    },
+    ChildEnded {
+        session: SessionId,
+    },
+    Thread {
+        session: SessionId,
+        thread_id: i64,
+        started: bool,
+    },
+    Stopped {
+        session: SessionId,
+        thread_id: Option<i64>,
+        reason: String,
+        description: Option<String>,
+        hit_breakpoint_ids: Vec<i64>,
+        all_threads_stopped: bool,
+    },
+    Continued {
+        session: SessionId,
+        thread_id: i64,
+        all_threads_continued: bool,
+    },
+    Breakpoints {
+        session: SessionId,
+        source: PathBuf,
+        breakpoints: Vec<Breakpoint>,
+    },
+    BreakpointChanged {
+        session: SessionId,
+        reason: String,
+        breakpoint: Breakpoint,
+    },
+    Output {
+        session: SessionId,
+        category: OutputCategory,
+        text: String,
+        source: Option<PathBuf>,
+        line: Option<u32>,
+    },
+    Exited {
+        session: SessionId,
+        exit_code: i64,
+    },
+    AdapterLog {
+        stderr: bool,
+        text: String,
+    },
+    Ended {
+        reason: EndReason,
+    },
 }

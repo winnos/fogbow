@@ -4,3 +4,5 @@ mod framing;
 mod locate;
 #[path = "dap/protocol.rs"]
 mod protocol;
+#[path = "dap/state.rs"]
+mod state;
