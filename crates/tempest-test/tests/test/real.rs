@@ -720,7 +720,10 @@ enum KarmaRun {
     Tests,
     Coverage,
     CancelAfterFirstResult,
+    CancelAfterBrowserReady,
 }
+
+const KARMA_BROWSER_READY: &str = "tempest: ChromeHeadless cancellation spec entered";
 
 fn karma_run(fixture: &Prepared, package: &Path, scope: Scope, mode: KarmaRun) -> Vec<TestEvent> {
     let mut children = FixtureProcesses::snapshot(&fixture.root, RunnerKind::Karma);
@@ -739,23 +742,55 @@ fn karma_run(fixture: &Prepared, package: &Path, scope: Scope, mode: KarmaRun) -
     children.remaining().unwrap();
     let mut first_events = Vec::new();
     let deadline = Instant::now() + TIMEOUT;
-    if mode == KarmaRun::CancelAfterFirstResult {
+    if matches!(
+        mode,
+        KarmaRun::CancelAfterFirstResult | KarmaRun::CancelAfterBrowserReady
+    ) {
+        let mut browser_output = Vec::new();
         loop {
             let event = run
                 .events()
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .unwrap_or_else(|err| {
-                    panic!("Karma did not stream a result: {err}; events: {first_events:?}")
+                    panic!("Karma did not reach the cancellation trigger: {err}; events: {first_events:?}")
                 });
-            let finished = matches!(&event, TestEvent::Finished { .. });
+            let ready = match (&event, mode) {
+                (TestEvent::Finished { .. }, KarmaRun::CancelAfterFirstResult) => true,
+                (
+                    TestEvent::Output {
+                        stderr: false,
+                        bytes,
+                    },
+                    KarmaRun::CancelAfterBrowserReady,
+                ) => {
+                    browser_output.extend_from_slice(bytes);
+                    browser_output
+                        .windows(KARMA_BROWSER_READY.len())
+                        .any(|window| window == KARMA_BROWSER_READY.as_bytes())
+                }
+                _ => false,
+            };
             assert!(
                 !matches!(&event, TestEvent::Completed { .. }),
-                "Karma exited before a result: {first_events:?}"
+                "Karma exited before the cancellation trigger: {first_events:?}"
             );
             first_events.push(event);
-            if finished {
-                children.remaining().unwrap();
-                assert!(run.killer().kill());
+            if ready {
+                let running_children = children.remaining().unwrap();
+                if mode == KarmaRun::CancelAfterBrowserReady {
+                    let profile_base = fixture.root.join("browser-tmp");
+                    assert!(
+                        running_children.iter().any(|child| command_has_path(
+                            &child.command,
+                            profile_base.to_str().unwrap()
+                        )),
+                        "Karma did not have a browser running in the private profile directory"
+                    );
+                }
+                assert!(
+                    run.killer().kill(),
+                    "Karma had already exited after: {first_events:?}"
+                );
                 break;
             }
         }
@@ -1290,8 +1325,13 @@ fn karma_file_scope_runs_only_the_selected_explicit_spec_with_a_shared_title() {
         KARMA,
         "karma_file_scope_runs_only_the_selected_explicit_spec_with_a_shared_title",
         |fixture, _| {
-            let fixture =
-                copy_karma_package(fixture, &fixture.root, "src/clean.test.js", None, false);
+            let fixture = copy_karma_package(
+                fixture,
+                &fixture.root,
+                "src/clean.test.js",
+                None,
+                KarmaRun::Tests,
+            );
             let selected = fixture.clean();
             let sibling = fixture.root.join("src/sibling.test.js");
             fs::write(&selected, "it('works', () => expect(true).toBe(true));").unwrap();
@@ -1324,7 +1364,7 @@ fn copy_karma_package(
     package: &Path,
     spec: &str,
     chrome_bin: Option<&Path>,
-    slow: bool,
+    mode: KarmaRun,
 ) -> Prepared {
     // Give the real browser an in-flight spec to cancel without changing the fixture.
     let support = tempfile::tempdir().unwrap();
@@ -1336,15 +1376,32 @@ fn copy_karma_package(
     let mut config = fs::read_to_string(package.join("karma.conf.js")).unwrap();
     if let Some(chrome_bin) = chrome_bin {
         let chrome_bin = serde_json::to_string(chrome_bin).unwrap();
-        config.push_str(&format!("\nprocess.env.CHROME_BIN = {chrome_bin};\n"));
+        let browser_temp = root.join("browser-tmp");
+        fs::create_dir(&browser_temp).unwrap();
+        let browser_temp = serde_json::to_string(&browser_temp).unwrap();
+        config.push_str(&format!("\nprocess.env.CHROME_BIN = {chrome_bin};\nprocess.env.TMPDIR = {browser_temp};\nprocess.env.TMP = {browser_temp};\n"));
     }
-    if slow {
-        config.push_str("\nconst configure = module.exports;\nmodule.exports = config => {\n  configure(config);\n  config.set({ client: { jasmine: { random: false } } });\n};\n");
+    let holds = matches!(
+        mode,
+        KarmaRun::CancelAfterFirstResult | KarmaRun::CancelAfterBrowserReady
+    );
+    if holds {
+        let transport = if mode == KarmaRun::CancelAfterBrowserReady {
+            // Karma batches spec results on polling until suite completion.
+            "transports: ['polling'], "
+        } else {
+            ""
+        };
+        config.push_str(&format!("\nconst configure = module.exports;\nmodule.exports = config => {{\n  configure(config);\n  config.set({{ {transport}client: {{ jasmine: {{ random: false }} }} }});\n}};\n"));
     }
     fs::write(root.join("karma.conf.js"), config).unwrap();
     let mut source = fs::read_to_string(package.join(spec)).unwrap();
-    if slow {
-        source.push_str("\nit('is still running when cancelled', done => {\n  setTimeout(done, 20_000);\n}, 25_000);\n");
+    if holds {
+        source.push_str("\nit('is still running when cancelled', done => {\n");
+        if mode == KarmaRun::CancelAfterBrowserReady {
+            source.push_str(&format!("  console.info('{KARMA_BROWSER_READY}');\n"));
+        }
+        source.push_str("  setTimeout(done, 20_000);\n}, 25_000);\n");
     }
     let spec_path = root.join(spec);
     fs::create_dir_all(spec_path.parent().unwrap()).unwrap();
@@ -1383,8 +1440,13 @@ fn karma_jsdom_cancels_after_streaming_a_result() {
         KARMA,
         "karma_jsdom_cancels_after_streaming_a_result",
         |fixture, _| {
-            let fixture =
-                copy_karma_package(fixture, &fixture.root, "src/clean.test.js", None, true);
+            let fixture = copy_karma_package(
+                fixture,
+                &fixture.root,
+                "src/clean.test.js",
+                None,
+                KarmaRun::CancelAfterFirstResult,
+            );
             let events = karma_run(
                 &fixture,
                 &fixture.root,
@@ -1418,40 +1480,47 @@ fn karma_runs_in_chrome_headless() {
         .into_iter()
         .map(Path::new)
         .find(|path| path.is_file());
-        if chrome_bin.is_none() && system_chrome.is_none() && chromium.is_none() {
+        let Some(chrome_bin) = chrome_bin.as_deref().or(system_chrome).or(chromium) else {
             eprintln!(
                 "skipped: karma_runs_in_chrome_headless: CHROME_BIN or a system Chrome/Chromium is required"
             );
             return;
-        }
+        };
         let before = paths_under(&fixture.root);
         let headless = fixture.root.join("headless");
-        let fallback = chrome_bin
-            .is_none()
-            .then_some(system_chrome.or(chromium))
-            .flatten();
-        let copy = fallback
-            .filter(|_| system_chrome.is_none())
-            .map(|bin| copy_karma_package(fixture, &headless, "smoke.test.js", Some(bin), false));
-        let (smoke, package) = copy.as_ref().map_or((fixture, headless.as_path()), |copy| {
-            (copy, copy.root.as_path())
-        });
-        let events = karma_run(smoke, package, Scope::All, KarmaRun::Tests);
+        let smoke = copy_karma_package(
+            fixture,
+            &headless,
+            "smoke.test.js",
+            Some(chrome_bin),
+            KarmaRun::Tests,
+        );
+        let events = karma_run(&smoke, &smoke.root, Scope::All, KarmaRun::Tests);
         let report = report(&events, 0);
         assert_eq!(report.files.len(), 1);
-        assert_eq!(report.files[0].path, package.join("smoke.test.js"));
+        assert_eq!(report.files[0].path, smoke.root.join("smoke.test.js"));
         assert_eq!(report.files[0].tests.len(), 1);
         assert_eq!(report.files[0].tests[0].names, ["runs in ChromeHeadless"]);
         assert_eq!(report.files[0].tests[0].status, Status::Passed);
 
-        let cancelled = copy_karma_package(fixture, &headless, "smoke.test.js", fallback, true);
-        let events = karma_run(
-            &cancelled,
-            &cancelled.root,
-            Scope::All,
-            KarmaRun::CancelAfterFirstResult,
+        let mode = KarmaRun::CancelAfterBrowserReady;
+        let cancelled =
+            copy_karma_package(fixture, &headless, "smoke.test.js", Some(chrome_bin), mode);
+        let events = karma_run(&cancelled, &cancelled.root, Scope::All, mode);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, TestEvent::Finished { test, .. }
+                if test.names == ["is still running when cancelled"])),
+            "{events:?}"
         );
-        assert_karma_cancelled(&events, &cancelled.root.join("smoke.test.js"));
+        assert!(
+            matches!(
+                events.last(),
+                Some(TestEvent::Completed { report: None, .. })
+            ),
+            "{events:?}"
+        );
         assert_eq!(paths_under(&fixture.root), before);
     });
 }
