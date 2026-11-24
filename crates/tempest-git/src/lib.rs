@@ -10,6 +10,7 @@ mod graph;
 mod history;
 mod invoke;
 mod log;
+mod operation;
 mod repo;
 mod stage;
 mod stash;
@@ -33,6 +34,10 @@ pub use discover::{Discovered, discover};
 pub use graph::{Edge, EdgeKind};
 pub use history::{PathChange, PathHistoryEntry, RangeHistory, RangeHistoryEntry};
 pub use log::{CommitSummary, GraphRow, LogCursor, LogPage, LogQuery, LogRefs};
+pub use operation::{
+    Availability, OperationContext, OperationId, OperationInfo, OperationInput, OperationOutcome,
+    OperationRequest, Selection, available, execute, operations,
+};
 pub use repo::Repository;
 pub use stash::{ApplyOutcome, PopOutcome, Stash};
 pub use status::{Change, ConflictKind, Entry, Head, Status};

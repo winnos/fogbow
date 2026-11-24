@@ -18,6 +18,8 @@ mod history;
 mod log;
 #[path = "git/open.rs"]
 mod open;
+#[path = "git/operation.rs"]
+mod operation;
 #[path = "git/stage_file.rs"]
 mod stage_file;
 #[path = "git/stage_hunk.rs"]
