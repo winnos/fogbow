@@ -21,6 +21,8 @@ def check_size(path, scale, bounds):
     values = [bounds.get(key) for key in ['X', 'Y', 'Width', 'Height']]
     if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in values) or values[2] <= 0 or values[3] <= 0:
         raise RuntimeError(f'invalid owned-window bounds: {bounds}')
+    if values[2:] != [1440, 900]:
+        raise RuntimeError(f'{path}: owned-window size {values[2]}x{values[3]}, expected 1440x900 points')
     output = subprocess.check_output(['/usr/bin/sips', '-g', 'pixelWidth', '-g', 'pixelHeight', str(path)], text=True)
     dimensions = tuple(int(re.search(key + r':\s*(\d+)', output)[1]) for key in ['pixelWidth', 'pixelHeight'])
     expected = (round(values[2] * scale), round(values[3] * scale))
