@@ -34,7 +34,7 @@ For blank input, recent entries sort by last run, followed by configurations in 
 
 ## History and privacy
 
-`History::open` locates `<app-support>/run-anything/v1/<canonical-root-SHA256>.json`. The filename hashes the canonical project's platform-encoded path bytes in lowercase hexadecimal. The `run-anything` directory is created with mode `0700` on Unix and new JSON files with mode `0600`. A sibling `.lock` serializes updates before atomic publication.
+`History::open` locates `<app-support>/run-anything/v1/<canonical-root-SHA256>.json`. The filename hashes the canonical project's platform-encoded path bytes in lowercase hexadecimal. The `run-anything` directory is created with mode `0700` on Unix and new JSON files with mode `0600`. A sibling `.lock` serializes updates before atomic publication. Execution rejects a history handle opened for a different canonical project root before spawning.
 
 The file is a JSON object with `version: 1` and an `entries` list. Each entry stores `line`, `kind` (`script`, `command`, or `config`), `last_run_ms` (Unix epoch milliseconds), and `count`. The line is the suggestion's display text, including the package label for workspace scripts. Recording moves that line to the front, increments its count, and retains at most 50 entries. Missing, corrupt, or unknown-version history reads as empty.
 

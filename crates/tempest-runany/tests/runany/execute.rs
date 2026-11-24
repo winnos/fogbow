@@ -3,8 +3,8 @@ use std::{fs, os::unix::fs::symlink, path::Path};
 use tempest_process::{ExitStatus, ProcessError};
 use tempest_run::{PackageManager, RunError};
 use tempest_runany::{
-    Catalog, EntryKind, ExecuteError, ExecuteRequest, Query, RunConfiguration, Source, Suggestion,
-    Target, execute, suggest,
+    Catalog, EntryKind, ExecuteError, ExecuteRequest, History, Query, RunConfiguration, Source,
+    Suggestion, Target, execute, suggest,
 };
 
 use crate::support::{Fixture, until_exit};
@@ -292,6 +292,28 @@ fn skips_history_for_a_leading_space_through_suggest_and_execute() {
     assert_eq!(stdout, b"private");
     started.history.unwrap();
     history_unwritten(&fixture);
+}
+
+#[test]
+fn refuses_history_opened_for_another_project_before_spawn() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let other = fixture.project.with_file_name("other");
+    fs::create_dir(&other).unwrap();
+    let history = History::open(&fixture.app_support, &other).unwrap();
+    let suggestion = typed(&fixture, "printf unexpected");
+    let request = ExecuteRequest {
+        history: Some(&history),
+        ..fixture.request(&suggestion)
+    };
+    let result = execute(&request, &fixture.trust);
+    if let Ok(started) = &result {
+        until_exit(&started.running);
+        fixture.pids.assert_gone(1);
+    }
+    assert!(matches!(result, Err(ExecuteError::HistoryRootMismatch)));
+    history_unwritten(&fixture);
+    fixture.pids.assert_gone(0);
 }
 
 #[test]

@@ -35,6 +35,8 @@ struct StoredHistory {
 
 pub struct History {
     file: PathBuf,
+    #[cfg(unix)]
+    pub(crate) root: PathBuf,
 }
 
 impl History {
@@ -64,6 +66,8 @@ impl History {
         let hash = Sha256::digest(root.as_os_str().as_encoded_bytes());
         Ok(Self {
             file: directory.join(format!("{hash:x}.json")),
+            #[cfg(unix)]
+            root,
         })
     }
 

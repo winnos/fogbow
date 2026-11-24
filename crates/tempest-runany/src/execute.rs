@@ -24,6 +24,7 @@ pub struct Started {
 pub enum ExecuteError {
     Untrusted,
     OutsideProject,
+    HistoryRootMismatch,
     Script(RunError),
     Process(ProcessError),
 }
@@ -33,6 +34,7 @@ impl fmt::Display for ExecuteError {
         match self {
             Self::Untrusted => f.write_str("Project is not trusted"),
             Self::OutsideProject => f.write_str("Working directory is outside the project"),
+            Self::HistoryRootMismatch => f.write_str("History belongs to another project"),
             Self::Script(error) => error.fmt(f),
             Self::Process(error) => error.fmt(f),
         }
@@ -50,13 +52,25 @@ impl std::error::Error for ExecuteError {
 }
 
 pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Started, ExecuteError> {
+    let project_root = if let Some(history) = request.history {
+        let root = request
+            .project_root
+            .canonicalize()
+            .map_err(|_| ExecuteError::Untrusted)?;
+        if history.root != root {
+            return Err(ExecuteError::HistoryRootMismatch);
+        }
+        history.root.as_path()
+    } else {
+        request.project_root
+    };
     let running = match &request.suggestion.target {
         Target::Script {
             package_dir,
             script,
         } => run_script(
             &RunRequest {
-                project_root: request.project_root,
+                project_root,
                 package_dir,
                 script,
                 path_env: request.path_env,
@@ -67,7 +81,9 @@ pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Start
             RunError::Untrusted => ExecuteError::Untrusted,
             other => ExecuteError::Script(other),
         })?,
-        Target::Command { line, cwd } => run_command(request, trust, line, cwd)?,
+        Target::Command { line, cwd } => {
+            run_command(project_root, request.path_env, trust, line, cwd)?
+        }
     };
     let history = request
         .history
@@ -83,13 +99,13 @@ pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Start
 }
 
 fn run_command(
-    request: &ExecuteRequest<'_>,
+    project_root: &Path,
+    path_env: &OsStr,
     trust: &TrustStore,
     line: &str,
     cwd: &Path,
 ) -> Result<Running, ExecuteError> {
-    let root = request
-        .project_root
+    let root = project_root
         .canonicalize()
         .map_err(|_| ExecuteError::Untrusted)?;
     require_trust(trust, &root)?;
@@ -103,7 +119,7 @@ fn run_command(
         program: "/bin/sh".into(),
         args: vec!["-c".into(), line.into()],
         cwd,
-        env: vec![("PATH".into(), request.path_env.to_owned())],
+        env: vec![("PATH".into(), path_env.to_owned())],
         env_remove: Vec::new(),
     };
     require_trust(trust, &root)?;
