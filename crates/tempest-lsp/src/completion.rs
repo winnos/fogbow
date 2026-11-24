@@ -72,7 +72,7 @@ struct WireItem {
     #[serde(default)]
     deprecated: bool,
     #[serde(default)]
-    tags: Vec<u32>,
+    tags: Option<Vec<u32>>,
     #[serde(default)]
     preselect: bool,
     sort_text: Option<String>,
@@ -81,7 +81,7 @@ struct WireItem {
     insert_text_format: Option<u32>,
     text_edit: Option<Edit>,
     #[serde(default)]
-    additional_text_edits: Vec<TextEdit>,
+    additional_text_edits: Option<Vec<TextEdit>>,
 }
 fn item(raw: Value) -> Result<Item, Error> {
     let wire: WireItem =
@@ -98,7 +98,7 @@ fn item(raw: Value) -> Result<Item, Error> {
         kind: wire.kind.unwrap_or(0),
         detail: wire.detail,
         documentation: hover::documentation(wire.documentation)?,
-        deprecated: wire.deprecated || wire.tags.contains(&1),
+        deprecated: wire.deprecated || wire.tags.unwrap_or_default().contains(&1),
         preselect: wire.preselect,
         sort_text: wire.sort_text,
         filter_text: wire.filter_text,
@@ -111,6 +111,7 @@ fn item(raw: Value) -> Result<Item, Error> {
         }),
         additional: wire
             .additional_text_edits
+            .unwrap_or_default()
             .into_iter()
             .map(|edit| (edit.range, edit.new_text))
             .collect(),
@@ -283,6 +284,62 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [0, 0, 1, 999]
             );
+        });
+    }
+    #[test]
+    fn null_optional_arrays_are_absent_in_lists_and_resolve_answers() {
+        run(async {
+            for raw in [
+                json!({"label":"name","tags":null}),
+                json!({"label":"name","additionalTextEdits":null}),
+                json!({"label":"name","tags":null,"additionalTextEdits":null,"commitCharacters":null}),
+            ] {
+                let listed = list(json!([raw.clone()])).await;
+                assert!(listed.is_ok(), "null arrays must be absent: {listed:?}");
+                let listed = listed.unwrap().items.remove(0);
+                assert!(!listed.deprecated);
+                assert!(listed.additional.is_empty());
+                assert_eq!(*listed.raw, raw);
+                let resolved = answer(
+                    raw.clone(),
+                    "completionItem/resolve",
+                    json!({"label":"name"}),
+                    |connection| {
+                        Box::pin(async move { resolve(connection, &json!({"label":"name"})).await })
+                    },
+                )
+                .await;
+                assert!(
+                    resolved.is_ok(),
+                    "null resolve arrays must be absent: {resolved:?}"
+                );
+                let resolved = resolved.unwrap();
+                assert!(!resolved.deprecated);
+                assert!(resolved.additional.is_empty());
+                assert_eq!(*resolved.raw, raw);
+            }
+            for field in ["tags", "additionalTextEdits"] {
+                for value in [json!("bad"), json!(3), json!({}), json!([null])] {
+                    let mut raw = json!({"label":"name"});
+                    raw[field] = value;
+                    assert!(matches!(
+                        list(json!([raw.clone()])).await,
+                        Err(Error::Protocol(_))
+                    ));
+                    assert!(matches!(
+                        answer(
+                            raw,
+                            "completionItem/resolve",
+                            json!({"label":"name"}),
+                            |connection| Box::pin(async move {
+                                resolve(connection, &json!({"label":"name"})).await
+                            })
+                        )
+                        .await,
+                        Err(Error::Protocol(_))
+                    ));
+                }
+            }
         });
     }
     #[test]
