@@ -496,6 +496,39 @@ fn leaving_the_document_ends_the_session(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn policy_transitions_end_the_snippet_session(cx: &mut TestAppContext) {
+    let mut remains = Vec::new();
+    let mut after_tab = Vec::new();
+    for read_only in [true, false] {
+        let (_temp, owner, mut v) = setup(cx, b"");
+        accept(&owner, &mut v, "f(${1:a}, ${2:b})$0");
+        owner.update(&mut v, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            if read_only {
+                doc.read_only_reason = Some("became read only".into());
+            } else {
+                doc.mode = crate::state::file_policy::FileMode::Large {
+                    size_bytes: 21_000_000,
+                };
+            }
+            cx.notify();
+        });
+        v.update(|window, app| window.simulate_next_frame(app));
+        v.run_until_parked();
+        remains.push(active(&owner, &v));
+        v.simulate_keystrokes("tab");
+        after_tab.push(state(&owner, &v));
+    }
+    assert_eq!(remains, [false, false], "read-only then large");
+    assert_eq!(after_tab[0].0, "f(a, b)");
+    assert_eq!(after_tab[0].1.range(), 2..3);
+    assert_eq!(after_tab[1], ("f(    , b)".into(), Selection::caret(6)));
+}
+
+#[gpui::test]
 fn a_server_restart_keeps_the_session(cx: &mut TestAppContext) {
     let (_temp, owner, mut v) = setup(cx, b"");
     accept(&owner, &mut v, "${1:local}$0");

@@ -21,10 +21,11 @@ impl Foundation {
             .documents
             .active
             .and_then(|id| self.documents.get_mut(id))
-            && doc
-                .snippet
-                .as_ref()
-                .is_some_and(|session| !session.mirror_complete(&doc.selections))
+            && doc.snippet.as_ref().is_some_and(|session| {
+                doc.read_only_reason.is_some()
+                    || !doc.mode.language_features_enabled()
+                    || !session.mirror_complete(&doc.selections)
+            })
         {
             doc.snippet = None;
         }
