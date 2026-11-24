@@ -41,6 +41,8 @@ A squash merge with unmerged entries reports `Sequence::SquashMerge` and can be 
 
 `rebase_interactive` validates a `RebasePlan` and runs it through `GIT_SEQUENCE_EDITOR`. Scratch todo and message files live under `<git-dir>/tempest/rebase/` and are cleaned up on completion or abort through Tempest. Supplied reword and squash messages use verbatim cleanup, including lines that start with `#`. Message-only amends use `--no-verify` so pre-commit and commit-msg hooks do not rerun for the unchanged tree. Other hooks, including prepare-commit-msg and post-rewrite, can still run and the user's signing configuration still applies.
 
+Both rebase entry points return `GitError::IgnoredCheckout` when the checkout of the target tree would overwrite an ignored local path.
+
 If an interactive rebase times out mid-plan and Git still has rebase state, the call returns the stopped sequence. Refresh `sequence()`, then use `sequence_abort` to ask Git to restore the original state. A remaining `index.lock` produces `GitError::Locked` with the lock path. Verify that the process owning the lock has exited before clearing a stale lock and retrying abort. [Rebase API](../crates/tempest-git/src/rebase.rs)
 
 ## Conflict views

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     ffi::{OsStr, OsString},
     fmt, fs, io,
     os::unix::ffi::{OsStrExt, OsStringExt},
@@ -10,7 +10,9 @@ use std::{
 use tempest_process::ProcessError;
 use tempfile::Builder;
 
-use crate::{GitError, Repository, Sequence, SequenceOutcome, invoke::Mode, log::valid_oid};
+use crate::{
+    GitError, Repository, Sequence, SequenceOutcome, invoke::Mode, log::valid_oid, path_from_bytes,
+};
 
 impl Repository {
     pub fn rebase(
@@ -22,6 +24,7 @@ impl Repository {
         if let Err(error) = self
             .require_no_sequence()
             .and_then(|()| self.require_clean(false))
+            .and_then(|()| self.protect_ignored_paths(onto.unwrap_or(upstream), onto.is_some()))
         {
             return SequenceOutcome::Failed(error);
         }
@@ -31,6 +34,75 @@ impl Repository {
         }
         args.extend(["--", upstream]);
         self.run_sequence(&args, timeout, &[])
+    }
+
+    fn protect_ignored_paths(&self, target: &str, allow_merge_base: bool) -> Result<(), GitError> {
+        let ignored = self.git.invoke(
+            &[
+                "ls-files",
+                "--full-name",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "-z",
+            ]
+            .map(OsString::from),
+            &[],
+            Mode::Read,
+            None,
+        )?;
+        if ignored.is_empty() {
+            return Ok(());
+        }
+        // Git accepts a unique merge base as an explicit --onto value.
+        let target = if allow_merge_base && let Some((left, right)) = target.split_once("...") {
+            let left = if left.is_empty() { "HEAD" } else { left };
+            let right = if right.is_empty() { "HEAD" } else { right };
+            let bases = self.git.invoke(
+                &["merge-base", "--all", "--", left, right].map(OsString::from),
+                &[],
+                Mode::Read,
+                None,
+            )?;
+            let base = String::from_utf8_lossy(&bases).trim_end().to_owned();
+            if !valid_oid(&base) {
+                return Err(GitError::Parse(
+                    "rebase target has no unique merge base".into(),
+                ));
+            }
+            base
+        } else {
+            self.resolve_commit(target)?
+                .ok_or_else(|| GitError::Parse("cannot resolve rebase target".into()))?
+        };
+        let tracked = self.git.invoke(
+            &["ls-tree", "--full-tree", "-r", "--name-only", "-z", &target].map(OsString::from),
+            &[],
+            Mode::Read,
+            None,
+        )?;
+        let paths = |bytes: &[u8]| {
+            bytes
+                .split(|&byte| byte == 0)
+                .filter(|record| !record.is_empty())
+                .map(|record| {
+                    path_from_bytes(record.to_vec())
+                        .map_err(|error| GitError::Parse(error.to_string()))
+                })
+                .collect::<Result<BTreeSet<_>, _>>()
+        };
+        let tracked = paths(&tracked)?;
+        for path in paths(&ignored)? {
+            if path.ancestors().any(|parent| tracked.contains(parent))
+                || tracked
+                    .range(path.clone()..)
+                    .next()
+                    .is_some_and(|child| child.starts_with(&path))
+            {
+                return Err(GitError::IgnoredCheckout { path });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -288,6 +360,7 @@ impl Repository {
             PlanError::SequenceInProgress => GitError::SequenceInProgress,
             error => GitError::InvalidRebasePlan(Box::new(error)),
         })?;
+        self.protect_ignored_paths(&base, false)?;
         let scratch = self.git_dir()?.join("tempest/rebase");
         if scratch
             .as_os_str()

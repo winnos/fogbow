@@ -69,6 +69,9 @@ pub enum GitError {
     OutsideProject,
     TimedOut,
     Dirty,
+    IgnoredCheckout {
+        path: PathBuf,
+    },
     Park(String),
     NoSequence,
     Locked {
@@ -116,6 +119,13 @@ impl fmt::Display for GitError {
             }
             Self::Park(reason) => write!(f, "Parked changes: {reason}"),
             Self::Dirty => f.write_str("The index or worktree has changes"),
+            Self::IgnoredCheckout { path } => {
+                write!(
+                    f,
+                    "Rebase would overwrite an ignored path: {}",
+                    path.display()
+                )
+            }
             Self::TimedOut => f.write_str("Git timed out"),
             Self::Failed { code, stderr } => write!(f, "Git failed ({code:?}): {stderr}"),
             Self::StalePatch => f.write_str("The index changed since the patch was created"),

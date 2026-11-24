@@ -216,6 +216,46 @@ fn abort_restores_the_branch_ref_head_index_and_worktree() {
 }
 
 #[test]
+fn rebase_refuses_to_overwrite_an_ignored_file_from_the_target() {
+    for interactive in [true, false] {
+        let fixture = diverged();
+        fixture.git(&["switch", "other"]);
+        let file = fixture.root.join("ignored");
+        fs::write(&file, "upstream\n").unwrap();
+        fixture.commit_all("track ignored path upstream");
+        fixture.git(&["switch", "main"]);
+        fs::write(fixture.root.join(".git/info/exclude"), "/ignored\n").unwrap();
+        fs::write(&file, "local bytes\n").unwrap();
+        let repo = fixture.open(&fixture.root);
+        let result = if interactive {
+            repo.rebase_interactive(
+                &RebasePlan {
+                    base: oid(&fixture, "other"),
+                    steps: vec![pick(&fixture, "HEAD")],
+                },
+                None,
+            )
+        } else {
+            repo.rebase("HEAD^", Some("other"), None)
+        };
+        if matches!(&result, SequenceOutcome::Stopped(_)) {
+            repo.sequence_abort().unwrap();
+        }
+        assert_eq!(
+            fs::read(&file).ok().as_deref(),
+            Some(b"local bytes\n".as_slice()),
+            "{result:?}"
+        );
+        assert!(
+            matches!(result, SequenceOutcome::Failed(GitError::IgnoredCheckout { ref path }) if path == std::path::Path::new("ignored")),
+            "{result:?}"
+        );
+        assert_eq!(repo.sequence().unwrap(), Sequence::None);
+        assert_eq!(fixture.git(&["symbolic-ref", "HEAD"]), b"refs/heads/main\n");
+    }
+}
+
+#[test]
 fn works_in_a_repository_path_with_spaces_and_quotes() {
     let (mut fixture, mut plan) = two_steps();
     let renamed = fixture.root.with_file_name("a repo with 'quotes'");
