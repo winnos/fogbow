@@ -565,6 +565,25 @@ exec "$@"
     };
     executable(&c8, &wrapper("c8"));
     executable(&nyc, &wrapper("nyc"));
+    // Pay macOS's first-exec cost before waiting on the timed runs.
+    assert!(
+        Command::new(&mocha)
+            .current_dir(&fixture.package)
+            .status()
+            .unwrap()
+            .success()
+    );
+    for stub in [&c8, &nyc] {
+        assert!(
+            Command::new(stub)
+                .args(["warm-up", "warm-up", "warm-up", "/usr/bin/true"])
+                .current_dir(&fixture.package)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    fs::remove_file(fixture.scratch.join("wrapper")).unwrap();
     let request = TestRequest {
         coverage: true,
         ..fixture.request(Scope::All)
