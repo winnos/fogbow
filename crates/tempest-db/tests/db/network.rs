@@ -5,7 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tempest_db::{EngineKind, Error, PageError, PrivateStore, SafeMode, Service, Tls};
+use tempest_db::{
+    EngineKind, Error, Gate, PageError, PrivateStore, SafeMode, Service, Tls, introspect,
+};
 
 use crate::support::{Project, SOURCE_ID, assert_no_live_threads, expect_rows, with_thread_check};
 
@@ -13,6 +15,35 @@ const WAIT: Duration = Duration::from_secs(5);
 const SSL_REQUEST: u32 = 80877103;
 const CANCEL_REQUEST: u32 = 80877102;
 const STARTUP: u32 = 196608;
+
+#[test]
+fn safe_mode_closes_a_pending_dedicated_postgres_connection() {
+    with_thread_check(|| {
+        let listener = listen();
+        let project = Project::postgres(listener.local_addr().unwrap().port(), Tls::Disable);
+        project.trust();
+        let safe_mode = SafeMode::default();
+        let gate = Gate::new(project.app_support.path(), safe_mode.clone());
+        with_server(
+            || {
+                let mut stream = accept(&listener, WAIT).expect("dedicated startup");
+                assert_eq!(request_code(&mut stream), STARTUP);
+                safe_mode.set_enabled(true);
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                expect_eof(&mut stream);
+                no_pending_connection(&listener);
+            },
+            || {
+                assert!(matches!(
+                    introspect(&gate, project.root.path(), SOURCE_ID),
+                    Err(Error::SafeMode)
+                ));
+            },
+        );
+    });
+}
 
 #[test]
 fn mysql_a_refused_admission_opens_no_socket() {

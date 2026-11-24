@@ -1,4 +1,10 @@
-use std::fs;
+use std::{
+    fs,
+    io::{self, Read, Write},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 use rusqlite::{Connection, ffi, types::Value as SqliteValue};
 use tempest_db::{
@@ -6,7 +12,136 @@ use tempest_db::{
     export_table, import_table, read_json,
 };
 
-use crate::support::{Project, expect_rows, with_sqlite};
+use crate::support::{Project, expect_rows, with_sqlite, with_thread_check};
+
+#[test]
+fn safe_mode_rolls_back_a_paused_sqlite_import() {
+    with_thread_check(|| {
+        let project = Project::sqlite();
+        let safe_mode = SafeMode::default();
+        let gate = Gate::new(project.app_support.path(), safe_mode.clone());
+        let connection = Connection::open(project.sqlite_path()).unwrap();
+        connection
+            .execute("CREATE TABLE incoming (id INTEGER)", [])
+            .unwrap();
+        let result = pause_transfer(&safe_mode, |pause| {
+            let mut prefix = b"id\n1\n".as_slice();
+            let input = io::Read::by_ref(&mut prefix).chain(move_reader(pause));
+            import_table(
+                &gate,
+                project.root.path(),
+                "sample",
+                "incoming",
+                TransferFormat::Csv,
+                input,
+            )
+        });
+        assert!(
+            read_rows(&connection, "SELECT * FROM incoming").is_empty(),
+            "Safe Mode must roll back the first imported row"
+        );
+        assert!(matches!(
+            result,
+            Err(TransferError::Connection(Error::SafeMode))
+        ));
+    });
+}
+
+#[test]
+fn safe_mode_stops_a_paused_sqlite_export() {
+    with_thread_check(|| {
+        let project = Project::sqlite();
+        let safe_mode = SafeMode::default();
+        let gate = Gate::new(project.app_support.path(), safe_mode.clone());
+        let connection = Connection::open(project.sqlite_path()).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE outgoing (id INTEGER); INSERT INTO outgoing VALUES (1), (2)",
+            )
+            .unwrap();
+        let mut output = Vec::new();
+        let result = pause_transfer(&safe_mode, |pause| {
+            let mut pause = Some(pause);
+            let mut writer = PauseWriter(|buffer: &[u8]| {
+                if output.ends_with(b"1}")
+                    && let Some(pause) = pause.take()
+                {
+                    pause();
+                }
+                output.write(buffer)
+            });
+            export_table(
+                &gate,
+                project.root.path(),
+                "sample",
+                "outgoing",
+                TransferFormat::Json,
+                &mut writer,
+            )
+        });
+        assert!(
+            !output.ends_with(b"]"),
+            "cancelled export must be incomplete"
+        );
+        assert!(matches!(
+            result,
+            Err(TransferError::Connection(Error::SafeMode))
+        ));
+    });
+}
+
+fn pause_transfer<T: Send>(
+    safe_mode: &SafeMode,
+    transfer: impl FnOnce(Box<dyn FnOnce()>) -> T + Send,
+) -> T {
+    thread::scope(|scope| {
+        let (paused, wait) = mpsc::channel();
+        let (resume, resumed) = mpsc::channel();
+        let worker = scope.spawn(move || {
+            transfer(Box::new(move || {
+                paused.send(()).unwrap();
+                resumed.recv_timeout(Duration::from_secs(5)).unwrap();
+            }))
+        });
+        let reached_pause = wait.recv_timeout(Duration::from_secs(5));
+        safe_mode.set_enabled(true);
+        safe_mode.set_enabled(false);
+        let _ = resume.send(());
+        let result = worker.join().unwrap();
+        reached_pause.expect("transfer reached the I/O pause");
+        result
+    })
+}
+
+fn move_reader(pause: Box<dyn FnOnce()>) -> impl Read {
+    let mut pause = Some(pause);
+    PauseReader(move |_: &mut [u8]| {
+        if let Some(pause) = pause.take() {
+            pause();
+        }
+        Ok(0)
+    })
+}
+
+struct PauseReader<F>(F);
+
+impl<F: FnMut(&mut [u8]) -> io::Result<usize>> Read for PauseReader<F> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        (self.0)(buffer)
+    }
+}
+
+struct PauseWriter<F>(F);
+
+impl<F: FnMut(&[u8]) -> io::Result<usize>> Write for PauseWriter<F> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        (self.0)(buffer)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 fn read_rows(connection: &Connection, sql: &str) -> Vec<Vec<SqliteValue>> {
     let mut statement = connection.prepare(sql).unwrap();

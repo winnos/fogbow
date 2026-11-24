@@ -97,12 +97,17 @@ fn start_operation<T: Send + 'static, E: Send + 'static>(
     let (send, receive) = mpsc::sync_channel(1);
     runtime
         .spawn(async move {
-            let outcome = match connect(&admission).await {
+            let guard = admission.operation().clone();
+            let outcome = match guard
+                .run(connect(&admission))
+                .await
+                .and_then(|result| result)
+            {
                 Ok(mut conn) => {
                     drop(admission);
-                    let result = operation(&mut conn).await;
+                    let result = guard.run(operation(&mut conn)).await;
                     let _ = conn.disconnect().now_or_never();
-                    result
+                    result.map_err(connection_error).and_then(|result| result)
                 }
                 Err(error) => Err(connection_error(error)),
             };

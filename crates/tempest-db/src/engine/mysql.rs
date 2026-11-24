@@ -61,9 +61,7 @@ fn connection_options(source: &DataSource, credentials: &Credentials) -> Connect
 
 async fn connect(admission: &Admission) -> Result<Conn, Error> {
     let options = connection_options(admission.source(), admission.credentials());
-    if admission.safe_mode().is_enabled() {
-        return Err(Error::SafeMode);
-    }
+    admission.operation().check()?;
     timeout(CONNECT_TIMEOUT, Conn::new(options.0))
         .await
         .map_err(|_| Error::MysqlConnect)?
@@ -78,7 +76,12 @@ pub(crate) async fn serve(
     control: &CancelControl,
     ready: mpsc::SyncSender<Result<(), Error>>,
 ) {
-    let mut conn = match connect(&admission).await {
+    let mut conn = match admission
+        .operation()
+        .run(connect(&admission))
+        .await
+        .and_then(|result| result)
+    {
         Ok(conn) => conn,
         Err(error) => {
             let _ = ready.send(Err(error));

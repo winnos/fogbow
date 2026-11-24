@@ -39,7 +39,12 @@ pub(crate) async fn serve(
     control: &CancelControl,
     ready: mpsc::SyncSender<Result<(), Error>>,
 ) {
-    let (engine, connection) = match Postgres::open(&admission).await {
+    let (engine, connection) = match admission
+        .operation()
+        .run(Postgres::open(&admission))
+        .await
+        .and_then(|result| result)
+    {
         Ok(open) => open,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -104,9 +109,7 @@ impl Postgres {
         if let Some(password) = &credentials.password {
             config.password(password.expose());
         }
-        if admission.safe_mode().is_enabled() {
-            return Err(Error::SafeMode);
-        }
+        admission.operation().check()?;
         let (client, connection) = timeout(CONNECT_TIMEOUT, config.connect(tls.clone()))
             .await
             .map_err(|_| Error::PostgresConnect)?

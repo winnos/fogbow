@@ -12,8 +12,9 @@ use std::{
 };
 
 use futures_util::future::{Either, select};
+use rusqlite::InterruptHandle;
 use tokio::{
-    sync::mpsc as async_mpsc,
+    sync::{mpsc as async_mpsc, watch},
     task::{AbortHandle, JoinSet},
 };
 
@@ -23,10 +24,22 @@ use crate::{EngineKind, Error, Gate, Session, session::Worker};
 #[derive(Clone, Default)]
 pub struct SafeMode(Arc<SafeModeState>);
 
-#[derive(Default)]
 struct SafeModeState {
     enabled: AtomicBool,
     services: Mutex<Vec<Weak<Mutex<Workers>>>>,
+    sweep: watch::Sender<()>,
+    sqlite: Mutex<Vec<Weak<InterruptHandle>>>,
+}
+
+impl Default for SafeModeState {
+    fn default() -> Self {
+        Self {
+            enabled: AtomicBool::default(),
+            services: Mutex::default(),
+            sweep: watch::channel(()).0,
+            sqlite: Mutex::default(),
+        }
+    }
 }
 
 impl fmt::Debug for SafeMode {
@@ -46,6 +59,16 @@ impl SafeMode {
         let mut services = self.0.services.lock().expect("Safe Mode lock poisoned");
         self.0.enabled.store(enabled, Ordering::SeqCst);
         if enabled {
+            let mut sqlite = self.0.sqlite.lock().expect("Safe Mode lock poisoned");
+            self.0.sweep.send_replace(());
+            sqlite.retain(|operation| {
+                let Some(handle) = operation.upgrade() else {
+                    return false;
+                };
+                handle.interrupt();
+                true
+            });
+            drop(sqlite);
             services.retain(|service| {
                 let Some(service) = service.upgrade() else {
                     return false;
@@ -53,6 +76,54 @@ impl SafeMode {
                 service.lock().expect("service lock poisoned").shutdown();
                 true
             });
+        }
+    }
+
+    pub(crate) fn operation(&self) -> Operation {
+        Operation {
+            safe_mode: self.clone(),
+            sweep: self.0.sweep.subscribe(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Operation {
+    safe_mode: SafeMode,
+    sweep: watch::Receiver<()>,
+}
+
+impl Operation {
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        if self.safe_mode.is_enabled() || self.sweep.has_changed().unwrap_or(true) {
+            return Err(Error::SafeMode);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn register_sqlite(
+        &self,
+        handle: InterruptHandle,
+    ) -> Result<Arc<InterruptHandle>, Error> {
+        let mut sqlite = self
+            .safe_mode
+            .0
+            .sqlite
+            .lock()
+            .expect("Safe Mode lock poisoned");
+        self.check()?;
+        let handle = Arc::new(handle);
+        sqlite.retain(|operation| operation.strong_count() != 0);
+        sqlite.push(Arc::downgrade(&handle));
+        Ok(handle)
+    }
+
+    pub(crate) async fn run<T>(&self, work: impl Future<Output = T>) -> Result<T, Error> {
+        self.check()?;
+        let mut sweep = self.sweep.clone();
+        match select(std::pin::pin!(sweep.changed()), std::pin::pin!(work)).await {
+            Either::Left(_) => Err(Error::SafeMode),
+            Either::Right((result, _)) => Ok(result),
         }
     }
 }
@@ -96,33 +167,47 @@ impl Service {
 
     pub fn open(&self, project_root: &Path, source_id: &str) -> Result<Session, Error> {
         let admission = self.gate.admit(project_root, source_id)?;
+        let operation = admission.operation().clone();
         // Hold the same lock Safe Mode takes to sweep this service's workers.
         let mut workers = self.workers.lock().expect("service lock poisoned");
         if self.safe_mode.is_enabled() {
             return Err(Error::SafeMode);
         }
-        let session = match admission.source().engine {
+        let (session, ready) = match admission.source().engine {
             EngineKind::Sqlite => {
                 workers.start_runtime()?;
-                Session::open_sqlite(admission, self.safe_mode.clone())?
+                (
+                    Session::open_sqlite(admission, self.safe_mode.clone())?,
+                    None,
+                )
             }
             EngineKind::Postgres | EngineKind::Mysql => {
                 workers.start_runtime()?;
-                Session::open_network(
+                let (session, ready) = Session::start_network(
                     workers.runtime.as_ref().expect("runtime started"),
                     self.gate.clone(),
                     admission,
                     source_id.to_owned(),
-                )?
+                )?;
+                (session, Some(ready))
             }
         };
         workers
             .sessions
             .retain(|worker| worker.upgrade().is_some_and(|worker| worker.is_open()));
         workers.sessions.push(Arc::downgrade(&session.worker));
-        if self.safe_mode.is_enabled() {
+        drop(workers);
+        if let Some(ready) = ready
+            && let Err(error) = ready
+                .recv()
+                .unwrap_or_else(|_| Err(session.worker.close_error()))
+        {
             session.close()?;
-            return Err(Error::SafeMode);
+            return Err(error);
+        }
+        if let Err(error) = operation.check() {
+            session.close()?;
+            return Err(error);
         }
         Ok(session)
     }

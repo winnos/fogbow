@@ -1,8 +1,9 @@
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     io::{BufReader, Read, Write},
-    sync::mpsc,
 };
+
+use tokio::sync::mpsc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use tokio_postgres::{
@@ -12,7 +13,10 @@ use tokio_postgres::{
 
 use crate::{
     Admission, CsvReader, Error, JsonRow, QueryError, TransferError, TransferFormat, Value,
-    read_json, service::RuntimeThread, sqlgen::quote_identifier, transfer::RowWriter,
+    read_json,
+    service::{Operation, RuntimeThread},
+    sqlgen::quote_identifier,
+    transfer::{RowWriter, wait_for_channel},
 };
 
 use super::super::next_row;
@@ -30,13 +34,15 @@ impl Postgres {
         output: impl Write,
     ) -> Result<(), TransferError> {
         let runtime = RuntimeThread::start().map_err(TransferError::Connection)?;
-        let (send, rows) = mpsc::sync_channel(16);
+        let (send, rows) = mpsc::channel(16);
         let table = table.to_owned();
+        let guard = admission.operation().clone();
         let outcome = start_operation(&runtime, admission, TransferError::Connection, |client| {
             read_export(client, table, send)
         })?;
-        let written = write_export(rows, format, output);
+        let written = write_export(rows, format, output, &guard);
         let database = receive(outcome, TransferError::Connection);
+        guard.check().map_err(TransferError::Connection)?;
         written?;
         database
     }
@@ -48,7 +54,7 @@ impl Postgres {
         input: impl Read,
     ) -> Result<usize, TransferError> {
         let runtime = RuntimeThread::start().map_err(TransferError::Connection)?;
-        let (send, rows) = mpsc::sync_channel(16);
+        let (send, rows) = mpsc::channel(16);
         let table = table.to_owned();
         let outcome = start_operation(
             &runtime,
@@ -62,6 +68,9 @@ impl Postgres {
         )?;
         let parsed = parse_input(send, format, input);
         let database = receive(outcome, TransferError::Connection);
+        if matches!(database, Err(TransferError::Connection(Error::SafeMode))) {
+            return database;
+        }
         parsed?;
         database
     }
@@ -75,7 +84,7 @@ enum ExportPart {
 async fn read_export(
     client: Client,
     table: String,
-    send: mpsc::SyncSender<ExportPart>,
+    send: mpsc::Sender<ExportPart>,
 ) -> Result<(), TransferError> {
     let relation = resolve_table(&client, &table, false).await?;
     let sql = format!("SELECT * FROM {}", relation.name);
@@ -91,7 +100,7 @@ async fn read_export(
         .map(|column| column.type_().clone())
         .collect();
     drop(statement);
-    if send.send(ExportPart::Columns(columns)).is_err() {
+    if send.send(ExportPart::Columns(columns)).await.is_err() {
         return Ok(());
     }
     let mut stream = Some(Box::pin(
@@ -116,7 +125,7 @@ async fn read_export(
         .await
         .map_err(TransferError::Query)?
     {
-        if send.send(ExportPart::Row(row)).is_err() {
+        if send.send(ExportPart::Row(row)).await.is_err() {
             break;
         }
     }
@@ -124,18 +133,21 @@ async fn read_export(
 }
 
 fn write_export(
-    rows: mpsc::Receiver<ExportPart>,
+    mut rows: mpsc::Receiver<ExportPart>,
     format: TransferFormat,
     output: impl Write,
+    guard: &Operation,
 ) -> Result<(), TransferError> {
-    let Ok(ExportPart::Columns(columns)) = rows.recv() else {
+    let Some(ExportPart::Columns(columns)) = wait_for_channel(rows.recv()) else {
         // Opening the connection or preparing the query may have failed.
         return Ok(());
     };
     let mut writer = RowWriter::new(format, output, &columns)?;
-    while let Ok(ExportPart::Row(row)) = rows.recv() {
+    while let Some(ExportPart::Row(row)) = wait_for_channel(rows.recv()) {
+        guard.check().map_err(TransferError::Connection)?;
         writer.write_row(&row)?;
     }
+    guard.check().map_err(TransferError::Connection)?;
     writer.finish()
 }
 
@@ -146,15 +158,16 @@ enum ImportPart {
 }
 
 fn parse_input(
-    send: mpsc::SyncSender<ImportPart>,
+    send: mpsc::Sender<ImportPart>,
     format: TransferFormat,
     input: impl Read,
 ) -> Result<(), TransferError> {
+    let send = |part| wait_for_channel(send.send(part));
     match format {
         TransferFormat::Csv => {
             let mut reader = CsvReader::new(BufReader::new(input)).map_err(TransferError::Csv)?;
             let columns = reader.columns().to_owned();
-            if send.send(ImportPart::Header(columns.clone())).is_err() {
+            if send(ImportPart::Header(columns.clone())).is_err() {
                 return Ok(());
             }
             while let Some(row) = reader.read_row().map_err(TransferError::Csv)? {
@@ -166,20 +179,20 @@ fn parse_input(
                             .map(|cell| cell.map_or(Value::Null, Value::Text)),
                     )
                     .collect();
-                if send.send(ImportPart::Row(fields)).is_err() {
+                if send(ImportPart::Row(fields)).is_err() {
                     return Ok(());
                 }
             }
         }
         TransferFormat::Json => {
             for row in read_json(input).map_err(TransferError::Json)? {
-                if send.send(ImportPart::Row(row)).is_err() {
+                if send(ImportPart::Row(row)).is_err() {
                     return Ok(());
                 }
             }
         }
     }
-    let _ = send.send(ImportPart::End);
+    let _ = send(ImportPart::End);
     Ok(())
 }
 
@@ -230,7 +243,7 @@ struct ImportColumn {
 async fn insert_input(
     transaction: &Transaction<'_>,
     table: &str,
-    rows: mpsc::Receiver<ImportPart>,
+    mut rows: mpsc::Receiver<ImportPart>,
 ) -> Result<usize, TransferError> {
     let relation = resolve_table(transaction, table, true).await?;
     let columns = import_columns(transaction, relation.oid).await?;
@@ -248,7 +261,7 @@ async fn insert_input(
     let mut prepared = HashMap::new();
     let mut number = 0;
     let mut count = 0;
-    while let Ok(part) = rows.recv() {
+    while let Some(part) = rows.recv().await {
         match part {
             ImportPart::End => return Ok(count),
             ImportPart::Header(header) => {

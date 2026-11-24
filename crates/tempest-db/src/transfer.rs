@@ -1,8 +1,35 @@
 use std::{
     fmt,
+    future::Future,
     io::{Read, Write},
     path::Path,
+    sync::Arc,
+    task::{Context, Poll, Wake, Waker},
+    thread,
 };
+
+// Network operations await bounded channels on their runtime thread. The
+// synchronous API waits for those same channels on the caller's thread,
+// including when the caller itself is running inside an async runtime.
+pub(crate) fn wait_for_channel<T>(future: impl Future<Output = T>) -> T {
+    struct Unpark(thread::Thread);
+
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(tokio::task::coop::unconstrained(future));
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => thread::park(),
+        }
+    }
+}
 
 use crate::{
     CsvError, CsvWriter, EngineKind, Error, Gate, JsonError, JsonWriter, PageError, QueryError,

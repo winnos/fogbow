@@ -77,14 +77,19 @@ where
     let (send, receive) = mpsc::sync_channel(1);
     runtime
         .spawn(async move {
-            let result = match Postgres::open(&admission).await {
+            let guard = admission.operation().clone();
+            let result = match guard
+                .run(Postgres::open(&admission))
+                .await
+                .and_then(|result| result)
+            {
                 Ok((engine, connection)) => {
                     drop(admission);
                     let mut connections = JoinSet::new();
                     connections.spawn(connection);
-                    let result = operation(engine.client).await;
+                    let result = guard.run(operation(engine.client)).await;
                     connections.shutdown().await;
-                    result
+                    result.map_err(connection_error).and_then(|result| result)
                 }
                 Err(error) => Err(connection_error(error)),
             };

@@ -72,12 +72,12 @@ impl Session {
         ))
     }
 
-    pub(crate) fn open_network(
+    pub(crate) fn start_network(
         runtime: &RuntimeThread,
         gate: Gate,
         admission: Admission,
         source_id: String,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, mpsc::Receiver<Result<(), Error>>), Error> {
         let dialect = match admission.source().engine {
             EngineKind::Postgres => Dialect::Postgres,
             EngineKind::Mysql => Dialect::Mysql,
@@ -102,17 +102,7 @@ impl Session {
             let _ = finished.send(());
         })?;
         let join = Join::Task(handle, done);
-        match started.recv() {
-            Ok(Ok(())) => Ok(Self::new(commands, join, control, dialect)),
-            Ok(Err(error)) => {
-                join.wait()?;
-                Err(error)
-            }
-            Err(_) => {
-                join.wait()?;
-                Err(Error::SessionClosed)
-            }
-        }
+        Ok((Self::new(commands, join, control, dialect), started))
     }
 
     fn new(
@@ -205,7 +195,7 @@ impl Worker {
             .map_err(|_| self.close_error())
     }
 
-    fn close_error(&self) -> Error {
+    pub(crate) fn close_error(&self) -> Error {
         self.control
             .closing()
             .unwrap_or(StopReason::Closed)

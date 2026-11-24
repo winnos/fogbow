@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use tempest_project::TrustStore;
 
+use crate::service::Operation;
 use crate::{Credentials, DataSource, Error, PrivateStore, SafeMode, Sources};
 
 #[derive(Clone, Debug)]
@@ -19,9 +20,8 @@ impl Gate {
     }
 
     pub fn admit(&self, project_root: &Path, source_id: &str) -> Result<Admission, Error> {
-        if self.safe_mode.is_enabled() {
-            return Err(Error::SafeMode);
-        }
+        let operation = self.safe_mode.operation();
+        operation.check()?;
         let project_root = project_root.canonicalize().map_err(|_| Error::Untrusted)?;
         if !TrustStore::load(&self.app_support).is_trusted(&project_root) {
             return Err(Error::Untrusted);
@@ -34,6 +34,7 @@ impl Gate {
         Ok(Admission(
             (project_root, source, credentials),
             self.safe_mode.clone(),
+            operation,
         ))
     }
 }
@@ -69,7 +70,7 @@ impl Gate {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
-pub struct Admission((PathBuf, DataSource, Credentials), SafeMode);
+pub struct Admission((PathBuf, DataSource, Credentials), SafeMode, Operation);
 
 impl Admission {
     pub fn project_root(&self) -> &Path {
@@ -86,5 +87,9 @@ impl Admission {
 
     pub(crate) fn safe_mode(&self) -> &SafeMode {
         &self.1
+    }
+
+    pub(crate) fn operation(&self) -> &Operation {
+        &self.2
     }
 }

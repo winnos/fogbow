@@ -20,6 +20,7 @@ use crate::{
     cancel::{CancelControl, RunSignal, StopReason},
     console::{Command, Execution, RunCommand, TransactionState},
     read_json,
+    service::Operation,
     split::sqlite_top_level_tokens,
     transfer::RowWriter,
 };
@@ -32,38 +33,71 @@ pub(crate) struct Sqlite(Connection);
 const WRITE_BUSY_TIMEOUT: Duration = Duration::ZERO;
 
 impl Sqlite {
+    fn dedicated<T, E>(
+        admission: &Admission,
+        connection_error: fn(Error) -> E,
+        work: impl FnOnce(&mut Connection, &Operation) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let operation = admission.operation();
+        let mut engine = Self::open(admission).map_err(connection_error)?;
+        let _interrupt = operation
+            .register_sqlite(engine.interrupt_handle())
+            .map_err(connection_error)?;
+        let progress = operation.clone();
+        engine
+            .0
+            .progress_handler(1000, Some(move || progress.check().is_err()))
+            .map_err(|_| connection_error(Error::SqliteOpen))?;
+        work(&mut engine.0, operation)
+            .map_err(|error| operation.check().err().map_or(error, connection_error))
+    }
+
     pub(crate) fn introspect(admission: &Admission) -> Result<Schema, Error> {
-        let mut engine = Self::open(admission)?;
-        let transaction = engine.0.transaction().map_err(sqlite_error)?;
-        let schema = read_schema(&transaction).map_err(sqlite_error)?;
-        transaction.commit().map_err(sqlite_error)?;
-        Ok(schema)
+        Self::dedicated(
+            admission,
+            |error| error,
+            |connection, operation| {
+                let transaction = connection.transaction().map_err(sqlite_error)?;
+                let schema = read_schema(&transaction).map_err(sqlite_error)?;
+                operation.check()?;
+                transaction.commit().map_err(sqlite_error)?;
+                Ok(schema)
+            },
+        )
     }
 
     pub(crate) fn submit(admission: &Admission, preview: &Preview) -> Result<(), SubmitError> {
-        let mut engine = Self::open(admission).map_err(SubmitError::Connection)?;
-        let transaction_error = |error| SubmitError::Transaction(query_error(error));
-        engine
-            .0
-            .busy_timeout(WRITE_BUSY_TIMEOUT)
-            .map_err(transaction_error)?;
-        let transaction = engine.0.transaction().map_err(transaction_error)?;
-        for (index, statement) in preview.statements().iter().enumerate() {
-            let parameters = params_from_iter(statement.parameters().iter().map(sqlite_parameter));
-            let affected = transaction
-                .execute(statement.sql(), parameters)
-                .map_err(|error| SubmitError::Edit {
-                    index,
-                    failure: EditFailure::Query(query_error(error)),
-                })?;
-            if affected != 1 {
-                return Err(SubmitError::Edit {
-                    index,
-                    failure: EditFailure::AffectedRows(affected),
-                });
-            }
-        }
-        transaction.commit().map_err(transaction_error)
+        Self::dedicated(
+            admission,
+            SubmitError::Connection,
+            |connection, operation| {
+                let transaction_error = |error| SubmitError::Transaction(query_error(error));
+                connection
+                    .busy_timeout(WRITE_BUSY_TIMEOUT)
+                    .map_err(transaction_error)?;
+                let transaction = connection.transaction().map_err(transaction_error)?;
+                for (index, statement) in preview.statements().iter().enumerate() {
+                    operation.check().map_err(SubmitError::Connection)?;
+                    let parameters =
+                        params_from_iter(statement.parameters().iter().map(sqlite_parameter));
+                    let affected =
+                        transaction
+                            .execute(statement.sql(), parameters)
+                            .map_err(|error| SubmitError::Edit {
+                                index,
+                                failure: EditFailure::Query(query_error(error)),
+                            })?;
+                    if affected != 1 {
+                        return Err(SubmitError::Edit {
+                            index,
+                            failure: EditFailure::AffectedRows(affected),
+                        });
+                    }
+                }
+                operation.check().map_err(SubmitError::Connection)?;
+                transaction.commit().map_err(transaction_error)
+            },
+        )
     }
 
     pub(crate) fn export_table(
@@ -72,19 +106,30 @@ impl Sqlite {
         format: TransferFormat,
         output: impl Write,
     ) -> Result<(), TransferError> {
-        let engine = Self::open(admission).map_err(TransferError::Connection)?;
-        let table = qualified_table(table)?;
-        let mut statement = engine
-            .0
-            .prepare(&format!("SELECT * FROM {table}"))
-            .map_err(transfer_query)?;
-        let columns: Vec<_> = statement.column_names().map(str::to_owned).collect();
-        let mut writer = RowWriter::new(format, output, &columns)?;
-        let mut rows = statement.query([]).map_err(transfer_query)?;
-        while let Some(row) = read_next(&mut rows, columns.len()).map_err(TransferError::Query)? {
-            writer.write_row(&row)?;
-        }
-        writer.finish()
+        Self::dedicated(
+            admission,
+            TransferError::Connection,
+            |connection, operation| {
+                let table = qualified_table(table)?;
+                let mut statement = connection
+                    .prepare(&format!("SELECT * FROM {table}"))
+                    .map_err(transfer_query)?;
+                let columns: Vec<_> = statement.column_names().map(str::to_owned).collect();
+                let mut writer = RowWriter::new(format, output, &columns)?;
+                let mut rows = statement.query([]).map_err(transfer_query)?;
+                loop {
+                    operation.check().map_err(TransferError::Connection)?;
+                    let Some(row) =
+                        read_next(&mut rows, columns.len()).map_err(TransferError::Query)?
+                    else {
+                        break;
+                    };
+                    writer.write_row(&row)?;
+                }
+                writer.finish()?;
+                operation.check().map_err(TransferError::Connection)
+            },
+        )
     }
 
     pub(crate) fn import_table(
@@ -93,38 +138,48 @@ impl Sqlite {
         format: TransferFormat,
         input: impl Read,
     ) -> Result<usize, TransferError> {
-        let mut engine = Self::open(admission).map_err(TransferError::Connection)?;
-        engine
-            .0
-            .busy_timeout(WRITE_BUSY_TIMEOUT)
-            .map_err(transfer_query)?;
-        let transaction = engine.0.transaction().map_err(transfer_query)?;
-        let qualified = qualified_table(table)?;
-        let exists: bool = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
+        Self::dedicated(
+            admission,
+            TransferError::Connection,
+            |connection, operation| {
+                connection
+                    .busy_timeout(WRITE_BUSY_TIMEOUT)
+                    .map_err(transfer_query)?;
+                let transaction = connection.transaction().map_err(transfer_query)?;
+                let qualified = qualified_table(table)?;
+                let exists: bool = transaction
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
                  WHERE type = 'table' AND name = ?1 COLLATE NOCASE)",
-                [table],
-                |row| row.get(0),
-            )
-            .map_err(transfer_query)?;
-        if !exists {
-            return Err(TransferError::MissingTable);
-        }
-        let (columns, _) = read_columns(&transaction, "main", table).map_err(transfer_query)?;
-        let columns: Vec<_> = columns
-            .into_iter()
-            .map(|column| ImportColumn {
-                name: column.name,
-                storage: ImportStorage::from_declared_type(&column.data_type),
-            })
-            .collect();
-        let count = match format {
-            TransferFormat::Csv => import_csv(&transaction, &qualified, &columns, input)?,
-            TransferFormat::Json => import_json(&transaction, &qualified, &columns, input)?,
-        };
-        transaction.commit().map_err(transfer_query)?;
-        Ok(count)
+                        [table],
+                        |row| row.get(0),
+                    )
+                    .map_err(transfer_query)?;
+                if !exists {
+                    return Err(TransferError::MissingTable);
+                }
+                let (columns, _) =
+                    read_columns(&transaction, "main", table).map_err(transfer_query)?;
+                let columns: Vec<_> = columns
+                    .into_iter()
+                    .map(|column| ImportColumn {
+                        name: column.name,
+                        storage: ImportStorage::from_declared_type(&column.data_type),
+                    })
+                    .collect();
+                let count = match format {
+                    TransferFormat::Csv => {
+                        import_csv(&transaction, &qualified, &columns, input, operation)?
+                    }
+                    TransferFormat::Json => {
+                        import_json(&transaction, &qualified, &columns, input, operation)?
+                    }
+                };
+                operation.check().map_err(TransferError::Connection)?;
+                transaction.commit().map_err(transfer_query)?;
+                Ok(count)
+            },
+        )
     }
 
     pub(crate) fn interrupt_handle(&self) -> InterruptHandle {
@@ -433,6 +488,7 @@ fn import_csv(
     table: &str,
     columns: &[ImportColumn],
     input: impl Read,
+    operation: &Operation,
 ) -> Result<usize, TransferError> {
     let mut reader = CsvReader::new(BufReader::new(input)).map_err(TransferError::Csv)?;
     let layout = reader
@@ -444,6 +500,7 @@ fn import_csv(
     let mut row_number = 0;
     let mut count = 0;
     while let Some(row) = reader.read_row().map_err(TransferError::Csv)? {
+        operation.check().map_err(TransferError::Connection)?;
         row_number += 1;
         let values = row
             .into_iter()
@@ -458,11 +515,13 @@ fn import_json(
     table: &str,
     columns: &[ImportColumn],
     input: impl Read,
+    operation: &Operation,
 ) -> Result<usize, TransferError> {
     let rows = read_json(input).map_err(TransferError::Json)?;
     let mut statements = HashMap::new();
     let mut count = 0;
     for (index, row) in rows.into_iter().enumerate() {
+        operation.check().map_err(TransferError::Connection)?;
         let mut fields = row
             .into_iter()
             .map(|(name, value)| Ok((import_column_index(columns, &name)?, value)))
@@ -909,6 +968,7 @@ impl Engine for Sqlite {
             .as_ref()
             .ok_or(Error::MissingSqlitePath)?;
         let path = admission.project_root().join(path);
+        admission.operation().check()?;
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map(Self)
             .map_err(|_| Error::SqliteOpen)
@@ -916,5 +976,42 @@ impl Engine for Sqlite {
 
     fn close(self) -> Result<(), Error> {
         self.0.close().map_err(|_| Error::SqliteClose)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{DataSource, EngineKind, Gate, SafeMode, Sources};
+
+    use super::*;
+
+    #[test]
+    fn dedicated_open_rechecks_safe_mode_after_admission() {
+        let root = tempfile::tempdir().unwrap();
+        let app_support = tempfile::tempdir().unwrap();
+        tempest_project::TrustStore::load(app_support.path())
+            .trust(root.path())
+            .unwrap();
+        Connection::open(root.path().join("sample.db")).unwrap();
+        Sources::new(root.path())
+            .save(
+                "sample",
+                &DataSource {
+                    name: "Sample".into(),
+                    engine: EngineKind::Sqlite,
+                    path: Some("sample.db".into()),
+                    host: None,
+                    port: None,
+                    database: None,
+                    user: None,
+                    tls: None,
+                },
+            )
+            .unwrap();
+        let safe_mode = SafeMode::default();
+        let gate = Gate::new(app_support.path(), safe_mode.clone());
+        let admission = gate.admit(root.path(), "sample").unwrap();
+        safe_mode.set_enabled(true);
+        assert!(matches!(Sqlite::open(&admission), Err(Error::SafeMode)));
     }
 }

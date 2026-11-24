@@ -55,16 +55,19 @@ cannot open even a local SQLite file. Relative SQLite paths resolve from the
 canonical project root.
 
 The gate also admits each dedicated connection used for schema inspection,
-grid submit and table transfer. The network adapters recheck Safe Mode
-immediately before dialing and obtain fresh admission for cancellation sockets.
+grid submit and table transfer. Each engine rechecks Safe Mode before opening
+its connection. The network adapters obtain fresh admission for cancellation
+sockets.
 
 ## Safe Mode
 
-Enabling Safe Mode refuses connection attempts for every engine and closes
-active console sessions. If a PostgreSQL cancel request or MySQL `KILL QUERY`
-would need a fresh socket while Safe Mode is on, the adapter closes its
-existing connection. A query already running on the server can continue there
-after Tempest closes the socket.
+Enabling Safe Mode refuses new connections, closes active console sessions
+and stops dedicated schema, grid submit and table transfer operations. An
+interrupted import or submit rolls back work that has yet to commit. If a
+caller-provided reader or writer is blocked, the transfer returns a Safe Mode
+error after that I/O returns. Tempest closes network connections without
+opening a cancellation socket. A query already running on a server can
+continue there after Tempest closes the socket.
 
 ## Console, schema and transfer
 
