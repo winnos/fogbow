@@ -6,6 +6,8 @@ use std::{
 use tempest_frameworks::{Framework, Frameworks, FrameworksError, Resolved, Source};
 use tempfile::TempDir;
 
+#[path = "frameworks/config.rs"]
+mod config;
 #[path = "frameworks/detect.rs"]
 mod detect;
 

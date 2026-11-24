@@ -1,5 +1,6 @@
 //! Resolve a project file's framework without executing project code.
 
+mod config;
 mod detect;
 
 use std::{
@@ -7,6 +8,10 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
 };
+
+use tempest_project::jsonc::ConfigError;
+
+pub const CONFIG_PATH: &str = ".tempest/frameworks.json";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Framework {
@@ -42,6 +47,7 @@ impl Framework {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Source {
+    Rule(usize),
     Extension,
     Manifest(PathBuf),
 }
@@ -56,6 +62,7 @@ pub struct Resolved {
 pub enum FrameworksError {
     OutsideProject,
     Io(io::Error),
+    Config(ConfigError),
 }
 
 impl fmt::Display for FrameworksError {
@@ -63,6 +70,7 @@ impl fmt::Display for FrameworksError {
         match self {
             Self::OutsideProject => f.write_str("Path is outside the project"),
             Self::Io(error) => error.fmt(f),
+            Self::Config(error) => error.fmt(f),
         }
     }
 }
@@ -72,6 +80,7 @@ impl std::error::Error for FrameworksError {
         match self {
             Self::OutsideProject => None,
             Self::Io(error) => Some(error),
+            Self::Config(error) => Some(error),
         }
     }
 }
@@ -79,13 +88,24 @@ impl std::error::Error for FrameworksError {
 #[derive(Debug)]
 pub struct Frameworks {
     root: PathBuf,
+    rules: Vec<config::Rule>,
 }
 
 impl Frameworks {
     /// Auto-detection only. Reads no framework configuration file.
     pub fn auto(project_root: &Path) -> Result<Self, FrameworksError> {
         let root = project_root.canonicalize().map_err(FrameworksError::Io)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            rules: Vec::new(),
+        })
+    }
+
+    /// Load project glob rules and enable auto-detection. A missing file means no rules.
+    pub fn load(project_root: &Path) -> Result<Self, FrameworksError> {
+        let mut frameworks = Self::auto(project_root)?;
+        frameworks.rules = config::read(&frameworks.root)?;
+        Ok(frameworks)
     }
 
     /// Resolve an absolute file path, including a file that has yet to be saved.
@@ -94,10 +114,10 @@ impl Frameworks {
             return Err(FrameworksError::OutsideProject);
         }
         let path = detect::resolve_path(path).map_err(FrameworksError::Io)?;
-        if !path.starts_with(&self.root) {
-            return Err(FrameworksError::OutsideProject);
-        }
-        Ok(detect::framework(&self.root, &path))
+        let relative = path
+            .strip_prefix(&self.root)
+            .map_err(|_| FrameworksError::OutsideProject)?;
+        Ok(config::resolve(&self.rules, relative).or_else(|| detect::framework(&self.root, &path)))
     }
 }
 

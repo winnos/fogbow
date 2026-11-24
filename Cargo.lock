@@ -6385,7 +6385,9 @@ dependencies = [
 name = "tempest-frameworks"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "serde_json",
+ "tempest-project",
  "tempfile",
 ]
 
