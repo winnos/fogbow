@@ -103,6 +103,7 @@ becomes GET for POST. Those rewrites drop the body and its length, type and
 transfer encoding headers. A 307 or 308 preserves the method and body.
 When the origin changes, the client strips `Authorization`, `Cookie`,
 `Proxy-Authorization`, a custom `Host` and the TLS client identity.
+It also drops the custom CA and restores certificate verification.
 HTTPS-to-HTTP redirects fail with `RedirectDowngrade`. The client drops
 each intermediate redirect body before following the next hop.
 

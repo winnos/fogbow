@@ -49,8 +49,7 @@ pub(crate) fn follow(
         request.headers.retain(|(name, _)| {
             name != AUTHORIZATION && name != PROXY_AUTHORIZATION && name != COOKIE && name != HOST
         });
-        request.tls.client_cert = None;
-        request.tls.client_key = None;
+        request.tls = Default::default();
     }
     if status == StatusCode::SEE_OTHER
         || (request.method == Method::POST

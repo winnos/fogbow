@@ -168,6 +168,53 @@ fn keeps_credentials_on_the_same_origin() {
     runtime(redirected_credentials(false));
 }
 
+async fn redirect_tls_options(verify: bool) {
+    let key = certificate();
+    let target = Server::start(Some(tls_config(&key)), |_| async {
+        Response::new(body("target"))
+    });
+    let url = target.url("/");
+    let source = Server::start(Some(tls_config(&key)), move |req| {
+        let url = url.clone();
+        async move {
+            match req.uri().path() {
+                "/same" => redirect(302, "/done"),
+                "/done" => Response::new(body("same origin")),
+                _ => redirect(302, &url),
+            }
+        }
+    });
+    let temp = tempfile::tempdir().unwrap();
+    let mut req = request(source.url("/same"));
+    req.tls.verify = verify;
+    if verify {
+        let ca = temp.path().join("ca.pem");
+        std::fs::write(&ca, key.cert.pem()).unwrap();
+        req.tls.ca = Some(ca);
+    }
+    let client = HttpClient::new().unwrap();
+    assert_eq!(
+        collect(client.send(req.clone())).await.unwrap().body,
+        "same origin"
+    );
+    req.url = source.url("/cross").parse().unwrap();
+    let result = collect(client.send(req)).await;
+    assert!(
+        matches!(result, Err(HttpError::Transport(ref detail)) if detail.contains("UnknownIssuer")),
+        "cross-origin redirect accepted the untrusted target"
+    );
+}
+
+#[test]
+fn cross_origin_redirect_restores_certificate_verification() {
+    runtime(redirect_tls_options(false));
+}
+
+#[test]
+fn cross_origin_redirect_drops_the_custom_ca() {
+    runtime(redirect_tls_options(true));
+}
+
 #[test]
 fn refuses_a_downgrade_from_https_to_http() {
     runtime(async {
