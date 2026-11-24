@@ -6,6 +6,6 @@ mod store;
 mod track;
 
 pub use store::{
-    AnchorState, Bookmark, BookmarkError, BookmarkId, BookmarkStore, List, ListId, Mnemonic,
-    NewBookmark, Switch, Target,
+    AnchorState, Bookmark, BookmarkError, BookmarkId, BookmarkStore, Breakpoint, List, ListId,
+    ListView, Mnemonic, NewBookmark, Switch, Target,
 };

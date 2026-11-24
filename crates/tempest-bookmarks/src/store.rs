@@ -92,6 +92,26 @@ pub struct Bookmark {
     pub state: AnchorState,
 }
 
+/// A caller-supplied breakpoint. Its line is zero-based.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Breakpoint {
+    /// Absolute or project-relative on input, project-relative in the returned view.
+    pub path: PathBuf,
+    pub line: usize,
+}
+
+/// Display data for one bookmark list or the read-only breakpoints list.
+#[derive(Debug)]
+pub enum ListView<'a> {
+    Bookmarks {
+        list: &'a List,
+        bookmarks: Vec<&'a Bookmark>,
+    },
+    Breakpoints {
+        groups: Vec<(PathBuf, Vec<Breakpoint>)>,
+    },
+}
+
 pub struct NewBookmark<'a> {
     /// Absolute or project-relative path inside the project root.
     pub path: &'a Path,
@@ -477,6 +497,33 @@ impl BookmarkStore {
             });
             Ok(())
         })
+    }
+
+    /// Group one list by first file appearance, preserving bookmark order within each file.
+    pub fn grouped(&self, list: ListId) -> Vec<(PathBuf, Vec<&Bookmark>)> {
+        group_by_file(self.in_list(list), |bookmark| &bookmark.path)
+    }
+
+    /// Build the display lists and append one read-only view from the caller's breakpoints.
+    pub fn views(&self, breakpoints: &[Breakpoint]) -> Vec<ListView<'_>> {
+        let mut views: Vec<_> = self
+            .lists()
+            .iter()
+            .map(|list| ListView::Bookmarks {
+                list,
+                bookmarks: self.in_list(list.id),
+            })
+            .collect();
+        let breakpoints = breakpoints.iter().filter_map(|point| {
+            self.relative_path(&point.path).ok().map(|path| Breakpoint {
+                path,
+                line: point.line,
+            })
+        });
+        views.push(ListView::Breakpoints {
+            groups: group_by_file(breakpoints, |point| &point.path),
+        });
+        views
     }
 
     /// Move a bookmark to a zero-based index within a list after removing it from its old position.
@@ -1046,6 +1093,27 @@ impl SnapshotSet {
             lines,
         })
     }
+}
+
+fn group_by_file<T>(
+    items: impl IntoIterator<Item = T>,
+    path: impl Fn(&T) -> &Path,
+) -> Vec<(PathBuf, Vec<T>)> {
+    let mut indices = HashMap::new();
+    let mut groups = Vec::<(PathBuf, Vec<T>)>::new();
+    for item in items {
+        let path = path(&item);
+        let index = if let Some(&index) = indices.get(path) {
+            index
+        } else {
+            let index = groups.len();
+            indices.insert(path.to_owned(), index);
+            groups.push((path.to_owned(), Vec::new()));
+            index
+        };
+        groups[index].1.push(item);
+    }
+    groups
 }
 
 fn valid_relative(path: &Path) -> bool {

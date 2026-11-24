@@ -25,6 +25,8 @@ mod store;
 mod support;
 #[path = "bookmarks/track.rs"]
 mod track;
+#[path = "bookmarks/views.rs"]
+mod views;
 
 struct Project {
     _directory: TempDir,
