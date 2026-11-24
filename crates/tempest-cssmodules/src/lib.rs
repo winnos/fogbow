@@ -1,1 +1,63 @@
 //! CSS Modules class extraction and source queries.
+
+mod extract;
+
+use std::ops::Range;
+use std::path::Path;
+
+/// The stylesheet syntax used by a CSS Module.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Dialect {
+    Css,
+    Scss,
+    Less,
+}
+
+impl Dialect {
+    /// Recognizes the supported CSS Module filename suffixes.
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let name = path.file_name()?.to_str()?;
+        [
+            (".module.css", Self::Css),
+            (".module.scss", Self::Scss),
+            (".module.less", Self::Less),
+        ]
+        .into_iter()
+        .find_map(|(suffix, dialect)| name.ends_with(suffix).then_some(dialect))
+    }
+}
+
+/// A class token in the original stylesheet. Lines and byte columns are zero-based.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Location {
+    pub range: Range<usize>,
+    pub line: usize,
+    pub column: usize,
+}
+
+/// A decoded class name and its occurrences in source order.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Class {
+    pub name: String,
+    pub locations: Vec<Location>,
+}
+
+/// The classes found in caller-supplied stylesheet text.
+#[derive(Debug)]
+pub struct CssModule {
+    classes: Vec<Class>,
+}
+
+impl CssModule {
+    /// Extracts classes from style rules, including rules in incomplete editor buffers.
+    pub fn parse(text: &str, dialect: Dialect) -> Self {
+        Self {
+            classes: extract::classes(text, dialect),
+        }
+    }
+
+    /// Returns classes in the order of their first occurrence.
+    pub fn classes(&self) -> &[Class] {
+        &self.classes
+    }
+}
