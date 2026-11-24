@@ -596,8 +596,16 @@ fn server_code(error: &mysql_async::Error) -> Option<u16> {
 fn transaction_after(sql: &str, was_open: bool) -> bool {
     let mut words = top_level_tokens(sql, Dialect::Mysql).map(str::to_ascii_uppercase);
     match words.next().as_deref() {
-        Some("BEGIN") => true,
-        Some("START") if words.next().as_deref() == Some("TRANSACTION") => true,
+        Some("BEGIN") => !was_open,
+        Some("START") if words.next().as_deref() == Some("TRANSACTION") => !was_open,
+        Some("CREATE" | "DROP") => words.next().as_deref() == Some("TEMPORARY") && was_open,
+        Some("ALTER" | "RENAME" | "TRUNCATE" | "GRANT" | "REVOKE") => false,
+        Some("LOCK" | "UNLOCK") if words.next().as_deref() == Some("TABLES") => false,
+        Some("SET") if words.next().as_deref() == Some("PASSWORD") => false,
+        Some("ANALYZE" | "OPTIMIZE" | "REPAIR") if words.next().as_deref() == Some("TABLE") => {
+            false
+        }
+        Some("LOAD") if words.next().as_deref() == Some("DATA") => false,
         Some("COMMIT" | "ROLLBACK") => {
             let mut words = words.filter(|word| word != "WORK");
             match words.next().as_deref() {
@@ -638,6 +646,50 @@ mod tests {
                 .0
                 .client_found_rows()
         );
+    }
+
+    #[test]
+    fn mysql_implicit_commit_clears_transaction_state() {
+        for sql in [
+            "CREATE TABLE t (id INT)",
+            "ALTER TABLE t ADD c INT",
+            "DROP TABLE t",
+            "RENAME TABLE t TO u",
+            "TRUNCATE TABLE t",
+            "LOCK TABLES t WRITE",
+            "UNLOCK TABLES",
+            "GRANT SELECT ON t TO u",
+            "REVOKE SELECT ON t FROM u",
+            "SET PASSWORD = 'example'",
+            "CREATE USER u",
+            "ALTER USER u",
+            "DROP USER u",
+            "ANALYZE TABLE t",
+            "OPTIMIZE TABLE t",
+            "REPAIR TABLE t",
+            "LOAD DATA INFILE 'input' INTO TABLE t",
+            "START TRANSACTION",
+            "BEGIN",
+        ] {
+            assert!(
+                !transaction_after(sql, true),
+                "{sql} must end the open transaction"
+            );
+        }
+        for sql in [
+            "INSERT INTO t VALUES (1)",
+            "SET @x = 1",
+            "CREATE TEMPORARY TABLE t (id INT)",
+            "DROP TEMPORARY TABLE t",
+            "ROLLBACK TO SAVEPOINT p",
+        ] {
+            assert!(
+                transaction_after(sql, true),
+                "{sql} must preserve the open transaction"
+            );
+        }
+        assert!(transaction_after("START TRANSACTION", false));
+        assert!(transaction_after("BEGIN", false));
     }
 
     #[test]
