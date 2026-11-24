@@ -68,6 +68,10 @@ pub enum GitError {
     TimedOut,
     Dirty,
     NoSequence,
+    Locked {
+        path: PathBuf,
+    },
+    InvalidRebasePlan(Box<PlanError>),
     SequenceInProgress,
     UnresolvedConflicts {
         paths: Vec<PathBuf>,
@@ -96,6 +100,8 @@ impl fmt::Display for GitError {
             Self::GitNotFound => f.write_str("Git was not found on PATH"),
             Self::UnsafeDirectory => f.write_str("Git rejected the repository's ownership"),
             Self::OutsideProject => f.write_str("The repository does not contain the project"),
+            Self::Locked { path } => write!(f, "Git operation is locked: {}", path.display()),
+            Self::InvalidRebasePlan(error) => error.fmt(f),
             Self::NoSequence => f.write_str("No Git sequence supports this action"),
             Self::SequenceInProgress => f.write_str("A Git sequence is already in progress"),
             Self::UnresolvedConflicts { paths } => {
@@ -131,6 +137,7 @@ impl std::error::Error for GitError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Process(error) => Some(error),
+            Self::InvalidRebasePlan(error) => Some(error.as_ref()),
             _ => None,
         }
     }

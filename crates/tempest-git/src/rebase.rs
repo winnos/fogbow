@@ -1,12 +1,16 @@
-use std::{collections::HashSet, ffi::OsString, fmt, time::Duration};
-#[cfg(test)]
 use std::{
-    ffi::OsStr,
-    os::unix::ffi::OsStrExt,
+    collections::HashSet,
+    ffi::{OsStr, OsString},
+    fmt, fs, io,
+    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use crate::{GitError, Repository, SequenceOutcome, invoke::Mode, log::valid_oid};
+use tempest_process::ProcessError;
+use tempfile::Builder;
+
+use crate::{GitError, Repository, Sequence, SequenceOutcome, invoke::Mode, log::valid_oid};
 
 impl Repository {
     pub fn rebase(
@@ -164,13 +168,11 @@ impl Repository {
     }
 }
 
-#[cfg(test)]
 struct RenderedTodo {
     text: Vec<u8>,
     messages: Vec<(PathBuf, String)>,
 }
 
-#[cfg(test)]
 fn render_todo(plan: &RebasePlan, directory: &Path) -> RenderedTodo {
     let mut todo = RenderedTodo {
         text: Vec::new(),
@@ -206,7 +208,6 @@ fn render_todo(plan: &RebasePlan, directory: &Path) -> RenderedTodo {
     todo
 }
 
-#[cfg(test)]
 impl RenderedTodo {
     fn amend(&mut self, directory: &Path, message: &str) {
         let path = directory.join(format!("message-{}", self.messages.len()));
@@ -218,7 +219,6 @@ impl RenderedTodo {
     }
 }
 
-#[cfg(test)]
 fn quote_shell_word(word: &OsStr) -> Vec<u8> {
     let mut quoted = vec![b'\x27'];
     for &byte in word.as_bytes() {
@@ -265,4 +265,96 @@ mod rebase_plan_tests {
             b"'/tmp/the repo'\\''s git/message-0'"
         );
     }
+}
+
+impl Repository {
+    pub fn rebase_interactive(
+        &self,
+        plan: &RebasePlan,
+        timeout: Option<Duration>,
+    ) -> SequenceOutcome {
+        self.start_interactive(plan, timeout)
+            .unwrap_or_else(SequenceOutcome::Failed)
+    }
+
+    fn start_interactive(
+        &self,
+        plan: &RebasePlan,
+        timeout: Option<Duration>,
+    ) -> Result<SequenceOutcome, GitError> {
+        let base = self.validated_base(plan).map_err(|error| match error {
+            PlanError::Git(error) => error,
+            PlanError::Dirty => GitError::Dirty,
+            PlanError::SequenceInProgress => GitError::SequenceInProgress,
+            error => GitError::InvalidRebasePlan(Box::new(error)),
+        })?;
+        let scratch = self.git_dir()?.join("tempest/rebase");
+        if scratch
+            .as_os_str()
+            .as_bytes()
+            .iter()
+            .any(|byte| matches!(byte, b'\r' | b'\n'))
+        {
+            return Err(GitError::Parse(
+                "rebase scratch path contains a line break".into(),
+            ));
+        }
+        fs::create_dir_all(&scratch).map_err(rebase_io)?;
+        // Isolate preparation from any earlier plan until Git takes the todo.
+        let staging = Builder::new()
+            .prefix("plan-")
+            .tempdir_in(&scratch)
+            .map_err(rebase_io)?;
+        let todo = render_todo(plan, staging.path());
+        let todo_path = staging.path().join("todo");
+        fs::write(&todo_path, todo.text).map_err(rebase_io)?;
+        for (path, message) in todo.messages {
+            fs::write(path, message).map_err(rebase_io)?;
+        }
+        let mut editor = b"cp -- ".to_vec();
+        editor.extend(quote_shell_word(todo_path.as_os_str()));
+        let editor = OsString::from_vec(editor);
+        let outcome = self.run_sequence(
+            &[
+                "rebase",
+                "-i",
+                "--no-fork-point",
+                "--no-rebase-merges",
+                "--reapply-cherry-picks",
+                "--",
+                &base,
+            ],
+            timeout,
+            &[("GIT_SEQUENCE_EDITOR", editor.as_os_str())],
+        );
+        if matches!(outcome, SequenceOutcome::Stopped(Sequence::Rebase { .. })) {
+            let _ = staging.keep();
+        } else {
+            staging.close().map_err(rebase_io)?;
+            // There may be other prepared plans, or files left after a shell-run rebase.
+            // Keep those files intact while removing the parent when it is empty.
+            match fs::remove_dir(&scratch) {
+                Ok(()) => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                    ) => {}
+                Err(error) => return Err(rebase_io(error)),
+            }
+        }
+        Ok(outcome)
+    }
+}
+
+pub(crate) fn remove_rebase_scratch(dir: &Path) -> Result<(), GitError> {
+    match fs::remove_dir_all(dir.join("tempest/rebase")) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(rebase_io(error)),
+    }
+}
+
+fn rebase_io(error: io::Error) -> GitError {
+    GitError::Process(ProcessError::Io(error))
 }

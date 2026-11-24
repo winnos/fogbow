@@ -102,10 +102,17 @@ impl Repository {
         let paths = conflict_paths(self.status_for(None)?);
         let done = todo_lines(read_state(dir.join("done"))?);
         let remaining = todo_lines(read_state(dir.join("git-rebase-todo"))?);
-        let reason = if paths.is_empty() {
-            StopReason::Other
-        } else {
+        let failed_exec = done.last().filter(|last| {
+            matches!(last.command.as_str(), "exec" | "x") && remaining.first() == Some(last)
+        });
+        let reason = if !paths.is_empty() {
             StopReason::Conflict { paths }
+        } else if let Some(line) = failed_exec {
+            StopReason::ExecFailed {
+                command: line.arguments.clone(),
+            }
+        } else {
+            StopReason::Other
         };
         Ok(Sequence::Rebase {
             interactive: dir.join("interactive").exists(),
@@ -213,6 +220,10 @@ impl Repository {
     ) -> Result<SequenceOutcome, GitError> {
         match self.invoke_sequence(args, timeout, extra) {
             Ok(_) => {
+                let sequence = self.sequence()?;
+                if sequence != Sequence::None {
+                    return Ok(SequenceOutcome::Stopped(sequence));
+                }
                 let head = self
                     .resolve_commit("HEAD")?
                     .ok_or_else(|| GitError::Parse("missing HEAD after sequence command".into()))?;
@@ -222,9 +233,21 @@ impl Repository {
                 Sequence::None => Err(error),
                 sequence => Ok(SequenceOutcome::Stopped(sequence)),
             },
+            Err(GitError::TimedOut) if args.first() == Some(&"rebase") => match self.sequence()? {
+                mut sequence @ Sequence::Rebase {
+                    interactive: true, ..
+                } => {
+                    if let Sequence::Rebase { reason, .. } = &mut sequence {
+                        *reason = StopReason::Other;
+                    }
+                    Ok(SequenceOutcome::Stopped(sequence))
+                }
+                _ => Err(GitError::TimedOut),
+            },
             Err(error) => Err(error),
         }
     }
+
     fn invoke_sequence(
         &self,
         args: &[&str],
@@ -265,23 +288,45 @@ impl Repository {
             })
         };
         match prepare() {
-            Ok(args) => self.run_sequence(&args, timeout, &[]),
+            Ok(args) => self.finish_sequence_step(&args, timeout),
             Err(error) => SequenceOutcome::Failed(error),
         }
     }
 
     pub fn sequence_abort(&self) -> Result<(), GitError> {
         let verb = self.sequence()?.verb()?;
+        let dir = self.git_dir()?;
+        let path = dir.join("index.lock");
+        match fs::symlink_metadata(&path) {
+            Ok(_) => return Err(GitError::Locked { path }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(GitError::Process(ProcessError::Io(error))),
+        }
         self.invoke_sequence(&[verb, "--abort"], None, &[])?;
+        if verb == "rebase" {
+            crate::rebase::remove_rebase_scratch(&dir)?;
+        }
         Ok(())
     }
 
     pub fn sequence_skip(&self, timeout: Option<Duration>) -> SequenceOutcome {
         match self.sequence().and_then(|sequence| sequence.verb()) {
             Ok("merge") => SequenceOutcome::Failed(GitError::NoSequence),
-            Ok(verb) => self.run_sequence(&[verb, "--skip"], timeout, &[]),
+            Ok(verb) => self.finish_sequence_step(&[verb, "--skip"], timeout),
             Err(error) => SequenceOutcome::Failed(error),
         }
+    }
+    fn finish_sequence_step(&self, args: &[&str], timeout: Option<Duration>) -> SequenceOutcome {
+        let outcome = self.run_sequence(args, timeout, &[]);
+        if args.first() == Some(&"rebase")
+            && matches!(outcome, SequenceOutcome::Completed { .. })
+            && let Err(error) = self
+                .git_dir()
+                .and_then(|dir| crate::rebase::remove_rebase_scratch(&dir))
+        {
+            return SequenceOutcome::Failed(error);
+        }
+        outcome
     }
 }
 

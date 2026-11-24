@@ -26,6 +26,8 @@ mod open;
 mod operation;
 #[path = "git/rebase.rs"]
 mod rebase;
+#[path = "git/rebase_interactive.rs"]
+mod rebase_interactive;
 #[path = "git/rebase_plan.rs"]
 mod rebase_plan;
 #[path = "git/sequence.rs"]
