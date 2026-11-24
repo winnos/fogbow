@@ -2424,3 +2424,139 @@ fn closing_or_reloading_runs_the_pending_accept_first(cx: &mut TestAppContext) {
         h.shutdown();
     }
 }
+
+const COMPLETION_IMPORT: &str = "import { format } from \"./format\";\n";
+fn import_completion(cx: &mut TestAppContext) -> Harness {
+    let mut h = Harness::new(cx, "// header\n\nfor", true);
+    h.caret(h.text().len());
+    h.items(serde_json::json!([{"label":"format"}]));
+    h.resolve_answer(serde_json::json!({"insertText":"format(${1:value}, ${2:options})$0","insertTextFormat":2,"additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":COMPLETION_IMPORT}]}));
+    h.open();
+    h.resolved(0);
+    h
+}
+#[gpui::test]
+fn accepting_an_unimported_export_adds_its_import_in_the_same_transaction(cx: &mut TestAppContext) {
+    let mut h = import_completion(cx);
+    h.accept();
+    assert_eq!(
+        h.text(),
+        format!("{COMPLETION_IMPORT}// header\n\nformat(value, options)")
+    );
+    let start = h.text().find("value").unwrap();
+    assert_eq!(h.selections().selections[0].range(), start..start + 5);
+    assert_eq!(h.accepts(), 1);
+    h.shutdown();
+}
+#[gpui::test]
+fn undo_removes_the_text_and_the_import_together(cx: &mut TestAppContext) {
+    let mut h = import_completion(cx);
+    h.accept();
+    h.undo();
+    assert_eq!(h.text(), "// header\n\nfor");
+    assert_eq!(h.selections(), tempest_text::SelectionSet::caret(14));
+    h.shutdown();
+}
+#[gpui::test]
+fn redo_restores_both(cx: &mut TestAppContext) {
+    let mut h = import_completion(cx);
+    h.accept();
+    let accepted = h.text();
+    let selected = h.selections();
+    h.undo();
+    h.redo();
+    assert_eq!(h.text(), accepted);
+    assert_eq!(h.selections(), selected);
+    h.shutdown();
+}
+#[gpui::test]
+fn an_invalid_import_set_is_dropped_whole_and_logged_once(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "// header\n\nfor", true);
+    h.caret(h.text().len());
+    h.items(serde_json::json!([{"label":"format"}]));
+    h.resolve_answer(serde_json::json!({"insertText":"format()","additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":COMPLETION_IMPORT},{"range":{"start":{"line":999,"character":0},"end":{"line":999,"character":0}},"newText":"invalid"}]}));
+    h.open();
+    h.resolved(0);
+    h.accept();
+    assert_eq!(h.text(), "// header\n\nformat()");
+    assert_eq!(
+        h.owner.read_with(&h.v, |v, _| v
+            .documents
+            .active()
+            .unwrap()
+            .completion
+            .accept_logs),
+        1
+    );
+    h.undo();
+    assert_eq!(h.text(), "// header\n\nfor");
+    h.shutdown();
+}
+#[gpui::test]
+fn edits_after_the_answer_shift_the_import_range(cx: &mut TestAppContext) {
+    let mut h = Harness::new(cx, "// header\n\nfor", true);
+    let end = h.text().len();
+    h.owner.update(&mut h.v, |v, cx| {
+        v.documents
+            .active
+            .and_then(|id| v.documents.get_mut(id))
+            .unwrap()
+            .selections = tempest_text::SelectionSet {
+            selections: vec![
+                tempest_text::Selection::caret(end),
+                tempest_text::Selection::caret(0),
+            ],
+        };
+        cx.notify();
+    });
+    h.items(serde_json::json!([{"label":"format"}]));
+    h.resolve_answer(serde_json::json!({"insertText":"format()","additionalTextEdits":[{"range":{"start":{"line":1,"character":0},"end":{"line":1,"character":0}},"newText":COMPLETION_IMPORT}]}));
+    h.open();
+    h.resolved(0);
+    h.v.update(|w, app| {
+        h.owner.update(app, |v, cx| {
+            v.replace_text_in_range(None, "m", w, cx);
+            assert!(v.accept_completion(w, cx));
+        })
+    });
+    h.frame();
+    assert_eq!(
+        h.text(),
+        format!("m// header\n{COMPLETION_IMPORT}\nformat()")
+    );
+    assert_eq!(h.selections().selections.len(), 2);
+    h.undo();
+    assert_eq!(h.text(), "m// header\n\nform");
+    h.shutdown();
+}
+#[gpui::test]
+fn import_is_applied_once_with_several_carets(cx: &mut TestAppContext) {
+    let text = "// header\n\nfor\nfor\nfor";
+    let mut h = Harness::new(cx, text, true);
+    let carets: Vec<_> = text
+        .match_indices("for")
+        .map(|(at, _)| tempest_text::Selection::caret(at + 3))
+        .collect();
+    h.owner.update(&mut h.v, |v, cx| {
+        v.documents
+            .active
+            .and_then(|id| v.documents.get_mut(id))
+            .unwrap()
+            .selections = tempest_text::SelectionSet { selections: carets };
+        cx.notify();
+    });
+    h.items(serde_json::json!([{"label":"format"}]));
+    h.resolve_answer(serde_json::json!({"insertText":"format()","additionalTextEdits":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":COMPLETION_IMPORT}]}));
+    h.open();
+    h.resolved(0);
+    h.accept();
+    assert_eq!(
+        h.text(),
+        format!("{COMPLETION_IMPORT}// header\n\nformat()\nformat()\nformat()")
+    );
+    assert_eq!(h.text().matches(COMPLETION_IMPORT).count(), 1);
+    assert_eq!(h.selections().selections.len(), 3);
+    h.undo();
+    assert_eq!(h.text(), text);
+    h.shutdown();
+}

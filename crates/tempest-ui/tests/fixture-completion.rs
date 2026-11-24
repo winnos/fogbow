@@ -405,3 +405,107 @@ fn the_global_list_in_checker_ts_has_at_least_1000_items() {
         fixture.session.shutdown().await;
     });
 }
+
+#[test]
+fn auto_import_against_the_project_server() {
+    run(async {
+        use tempest_ui::state::{
+            completion,
+            completion_accept::AcceptItem,
+            documents::Documents,
+            lsp::{Answer, Query},
+            requests::{Anchor, Current},
+        };
+        let (text, byte) = unimported_source();
+        let mut fixture = Fixture::source("uses-format.ts", &text).await;
+        let (reply, incoming) = tokio::sync::oneshot::channel();
+        fixture.session.send(Command::Request {
+            key: Some(fixture.key.clone()),
+            version: fixture.version,
+            generation: fixture.connection.generation,
+            query: Query::Completion {
+                byte,
+                trigger: Trigger::Invoked,
+            },
+            reply,
+        });
+        let Answer::Completion(answer) = incoming.await.unwrap().unwrap() else {
+            panic!("expected completion answer");
+        };
+        let mut documents = Documents::default();
+        let opened = documents
+            .request_open(fixture.key.path().to_owned(), None)
+            .unwrap();
+        let doc = documents.get_mut(opened.id).unwrap();
+        doc.buffer = Some(fixture.buffer.snapshot());
+        doc.selections = SelectionSet::caret(byte);
+        let current = Current {
+            session: 1,
+            generation: Some(fixture.connection.generation),
+            document: Some(doc.id),
+            version: doc.version,
+            anchor: Anchor::Selections(doc.selections.clone()),
+        };
+        let request = doc.completion.begin(&current, byte - 3, byte, true);
+        let list = completion::List::prepare(doc.completion.next_list_id(), &request, answer);
+        let index = list
+            .payload
+            .iter()
+            .position(|item| item.label == "format")
+            .unwrap() as u32;
+        let item = AcceptItem::from_list(&list, index).unwrap();
+        let (reply, incoming) = tokio::sync::oneshot::channel();
+        fixture.session.send(Command::Request {
+            key: Some(fixture.key.clone()),
+            version: fixture.version,
+            generation: fixture.connection.generation,
+            query: Query::Resolve {
+                raw: item.payload.raw.clone(),
+                identity: item.identity,
+            },
+            reply,
+        });
+        let Answer::Resolved(answer) = incoming.await.unwrap().unwrap() else {
+            panic!("expected resolved answer");
+        };
+        assert_eq!(answer.text.as_ref().unwrap(), &(SNIPPET.into(), true));
+        assert_eq!(
+            answer.additional,
+            completion::Additional::Valid(vec![(
+                0..0,
+                "import { format } from \"./format\";\n\n".into()
+            )])
+        );
+        doc.hold_pending_accept(
+            item,
+            completion::ResolveState::NotRequested,
+            Duration::ZERO,
+            true,
+        )
+        .unwrap();
+        assert!(doc.feed_pending_resolve(answer));
+        let accepted = doc.drain_pending_accept(Duration::ZERO).unwrap();
+        assert!(!accepted.unresolved);
+        let accepted = doc.buffer.as_ref().unwrap().serialize();
+        assert_eq!(accepted, USES.replacen("./format.js", "./format", 1));
+        assert_eq!(
+            accepted.lines().next(),
+            Some("import { format } from \"./format\";")
+        );
+        assert!(accepted.contains("export const formatted = format(value, options);"));
+        doc.apply(
+            tempest_ui::state::documents::DocumentEdit::Undo,
+            tempest_text::EditKind::Isolated,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), text);
+        fixture.change(&accepted).await;
+        let diagnostics = fixture.diagnostics().await;
+        assert!(
+            diagnostics.iter().all(|d| d.severity != Some(1)),
+            "{diagnostics:?}"
+        );
+        fixture.session.shutdown().await;
+    });
+}
