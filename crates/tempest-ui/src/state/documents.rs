@@ -49,6 +49,7 @@ pub struct Document {
     pub find: super::find::Marks,
     pub usages: super::usages::Usages,
     pub completion: super::completion::Completion,
+    pub snippet: Option<super::snippet::SnippetSession>,
     pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
     pub(crate) editorconfig: Option<EditorConfig>,
 }
@@ -109,6 +110,14 @@ impl Document {
         }
         let buffer = self.buffer.as_mut().ok_or("The file is still loading")?;
         let edit = edit.into();
+        if !matches!(edit, DocumentEdit::Transaction(_))
+            || self
+                .snippet
+                .as_ref()
+                .is_some_and(|session| !session.mirror_complete(&self.selections))
+        {
+            self.snippet = None;
+        }
         self.pairs.observe(&self.selections);
         if !matches!(edit, DocumentEdit::Transaction(_)) {
             self.pairs.clear();
@@ -131,6 +140,23 @@ impl Document {
             self.find.edited(&records);
             self.usages.edited(&records, self.version);
             self.completion.edited(&records, self.version);
+            if self
+                .snippet
+                .as_mut()
+                .is_some_and(|session| !session.edited(&records))
+            {
+                self.snippet = None;
+            }
+            if self.snippet.as_ref().is_some_and(|session| {
+                !session.mirror_complete(&self.selections)
+                    || session.stops.iter().flatten().any(|range| {
+                        let buffer = self.buffer.as_ref().unwrap();
+                        !super::completion::grapheme_boundary(buffer, range.start)
+                            || !super::completion::grapheme_boundary(buffer, range.end)
+                    })
+            }) {
+                self.snippet = None;
+            }
             if let Some(key) = self.key() {
                 let mut pending = self.history_edits.borrow_mut();
                 for (index, record) in records
@@ -210,6 +236,7 @@ impl Documents {
     pub(crate) fn prepare_document(&mut self, id: DocumentId) {
         if let Some(doc) = self.get_mut(id) {
             doc.drain_pending_accept(Duration::ZERO);
+            doc.snippet = None;
             if doc.completion.has_state() {
                 doc.completion.close();
             }
@@ -289,6 +316,7 @@ impl Documents {
             find: Default::default(),
             usages: Default::default(),
             completion: Default::default(),
+            snippet: None,
             lsp_edits: None,
             editorconfig: None,
         });

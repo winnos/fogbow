@@ -6,6 +6,9 @@ mod completion;
 mod completion_tests;
 pub mod foundation;
 mod language;
+mod snippet;
+#[cfg(test)]
+mod snippet_tests;
 pub mod specimen;
 pub mod state;
 pub mod theme_adapter;

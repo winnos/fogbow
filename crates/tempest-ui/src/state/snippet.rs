@@ -23,6 +23,117 @@ pub struct Snippet {
     pub text: String,
     pub stops: Vec<Stop>,
 }
+
+/// Local placeholder state; the last stop is always the final caret stop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnippetSession {
+    pub stops: Vec<Vec<Range<usize>>>,
+    pub current: usize,
+}
+impl SnippetSession {
+    pub fn start(
+        stops: Vec<Vec<Range<usize>>>,
+        selections: &tempest_text::SelectionSet,
+    ) -> Option<Self> {
+        let session = Self { stops, current: 0 };
+        (session.stops.len() > 1 && session.mirror_complete(selections)).then_some(session)
+    }
+
+    pub fn mirror_complete(&self, selections: &tempest_text::SelectionSet) -> bool {
+        let ranges = &self.stops[self.current];
+        if ranges.len() != selections.selections.len() {
+            return false;
+        }
+        let mut ranges = ranges.iter().collect::<Vec<_>>();
+        ranges.sort_by_key(|range| (range.start, range.end));
+        ranges
+            .iter()
+            .zip(selections.in_document_order())
+            .all(|(range, (_, selection))| {
+                let selected = selection.range();
+                range.start <= selected.start && selected.end <= range.end
+            })
+    }
+
+    pub fn step(&mut self, backwards: bool) -> tempest_text::SelectionSet {
+        self.current = if backwards {
+            self.current.saturating_sub(1)
+        } else {
+            (self.current + 1).min(self.stops.len() - 1)
+        };
+        let mut selections = tempest_text::SelectionSet {
+            selections: self.stops[self.current]
+                .iter()
+                .map(|range| tempest_text::Selection {
+                    anchor: range.start,
+                    head: range.end,
+                })
+                .collect(),
+        };
+        selections.normalize();
+        selections
+    }
+
+    pub fn finished(&self) -> bool {
+        self.current + 1 == self.stops.len()
+    }
+
+    /// Applied edits are sequential coordinates, including within one transaction.
+    pub fn edited(&mut self, records: &[tempest_text::AppliedTransaction]) -> bool {
+        for record in records {
+            for edit in &record.edits {
+                let old = &edit.old_range;
+                if !self.stops[self.current]
+                    .iter()
+                    .any(|range| range.start <= old.start && old.end <= range.end)
+                {
+                    return false;
+                }
+                let current = self.current;
+                let last = self.stops.len() - 1;
+                let mut removed_before = 0;
+                let mut index = 0;
+                self.stops.retain_mut(|ranges| {
+                    let active = index == current;
+                    let final_stop = index == last;
+                    index += 1;
+                    let intersects = |range: &Range<usize>| {
+                        if old.is_empty() {
+                            range.start < old.start && old.start < range.end
+                        } else {
+                            old.start < range.end && range.start < old.end
+                                || (range.is_empty()
+                                    && old.start <= range.start
+                                    && range.start < old.end)
+                        }
+                    };
+                    if !active && !final_stop && ranges.iter().any(intersects) {
+                        removed_before += usize::from(index - 1 < current);
+                        return false;
+                    }
+                    let delta = edit.new_range.len() as isize - old.len() as isize;
+                    let map = |byte: usize, right: bool| {
+                        if byte < old.start || (byte == old.start && !right) {
+                            byte
+                        } else if byte > old.end || (byte == old.end && right) {
+                            byte.checked_add_signed(delta).unwrap()
+                        } else {
+                            edit.new_range.start + if right { edit.new_range.len() } else { 0 }
+                        }
+                    };
+                    for range in ranges {
+                        let empty = Range::is_empty(range);
+                        range.start = map(range.start, !active);
+                        range.end = map(range.end, active || empty);
+                    }
+                    true
+                });
+                self.current -= removed_before;
+            }
+        }
+        true
+    }
+}
 enum Node {
     Text(String),
     Stop(u32, Option<Vec<usize>>),

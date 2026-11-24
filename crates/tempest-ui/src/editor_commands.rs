@@ -89,6 +89,32 @@ commands! {
     Outdent => Command::Indent(true),
 }
 impl Foundation {
+    pub(crate) fn snippet_action(&mut self, id: ActionId, cx: &mut Context<Self>) -> bool {
+        if self.composition().is_some() {
+            return false;
+        }
+        if matches!(
+            id,
+            ActionId::Indent | ActionId::Outdent | ActionId::CollapseSelections
+        ) {
+            self.flush_pending_command(cx);
+        }
+        self.sync_snippet();
+        if self
+            .documents
+            .active()
+            .is_none_or(|doc| doc.snippet.is_none())
+        {
+            return false;
+        }
+        match id {
+            ActionId::Indent => self.step_snippet(false, cx),
+            ActionId::Outdent => self.step_snippet(true, cx),
+            ActionId::CollapseSelections => self.end_snippet(cx),
+            _ => false,
+        }
+    }
+
     pub(crate) fn flush_document_syntax(
         &mut self,
         document: crate::state::documents::DocumentId,

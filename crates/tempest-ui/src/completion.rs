@@ -164,6 +164,7 @@ impl Foundation {
     }
 
     pub(crate) fn sync_completion(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_snippet();
         if std::mem::take(&mut self.completion_ui.dismiss_empty)
             && let Some(id) = self.documents.active
             && self.documents.get(id).is_some_and(|doc| {
@@ -899,6 +900,9 @@ impl Foundation {
             .active
             .and_then(|id| self.documents.get_mut(id))
             .unwrap();
+        doc.snippet = accepted
+            .stops
+            .and_then(|stops| crate::state::snippet::SnippetSession::start(stops, &doc.selections));
         doc.history.break_group();
         doc.viewport.borrow_mut().reveal_caret = true;
         self.tooltips.hide_on_input();
@@ -988,7 +992,7 @@ impl Foundation {
                 _ => false,
             }
         } else {
-            false
+            self.snippet_action(id, cx)
         }
     }
     pub(crate) fn completion_key(

@@ -1557,6 +1557,13 @@ impl Render for Foundation {
                 }
                 if event.keystroke.key == "escape"
                     && this.composition().is_none()
+                    && this.end_snippet(cx)
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.keystroke.key == "escape"
+                    && this.composition().is_none()
                     && hover_was_shown
                 {
                     this.close_signature();

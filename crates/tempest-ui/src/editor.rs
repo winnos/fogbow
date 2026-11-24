@@ -33,6 +33,8 @@ pub(crate) struct EditorElement {
     diagnostics: Arc<Vec<crate::state::diagnostics::Diagnostic>>,
     find: Option<FindPaint>,
     usages: UsagePaint,
+    snippet_fills: Vec<std::ops::Range<usize>>,
+    snippet_active: Vec<std::ops::Range<usize>>,
 }
 struct UsagePaint {
     marks: crate::state::usages::Usages,
@@ -329,6 +331,7 @@ impl Foundation {
         let mut syntax = doc.syntax.spans.clone();
         let mut diagnostics = doc.diagnostics.entries.clone();
         let mut find_preview = None;
+        let mut snippet = doc.snippet.clone();
         if let Some(composition) = self.composition() {
             let mut original = doc.buffer.as_ref()?.snapshot();
             let mut selections = doc.selections.clone();
@@ -338,6 +341,9 @@ impl Foundation {
             {
                 tempest_syntax::shift_spans(Arc::make_mut(&mut syntax), &record);
                 find_preview = Some(record.clone());
+                if let Some(session) = &mut snippet {
+                    session.edited(std::slice::from_ref(&record));
+                }
                 let mut preview = crate::state::diagnostics::Diagnostics {
                     entries: diagnostics,
                     ..Default::default()
@@ -346,6 +352,18 @@ impl Foundation {
                 diagnostics = preview.entries;
             }
         }
+        let mut snippet_fills = snippet.as_ref().map_or_else(Vec::new, |session| {
+            session.stops[..session.stops.len() - 1]
+                .iter()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>()
+        });
+        snippet_fills.sort_by_key(|range| (range.start, range.end));
+        let mut snippet_active = snippet
+            .as_ref()
+            .map_or_else(Vec::new, |session| session.stops[session.current].clone());
+        snippet_active.sort_by_key(|range| (range.start, range.end));
         Some(EditorElement {
             owner: cx.entity(),
             document: doc.id,
@@ -365,6 +383,8 @@ impl Foundation {
                 .map(|c| c.range.start..c.range.start + c.text.len()),
             syntax,
             diagnostics,
+            snippet_fills,
+            snippet_active,
             usages: UsagePaint {
                 marks: if doc.usages.version == doc.version {
                     doc.usages.clone()
@@ -1139,6 +1159,15 @@ impl Element for EditorElement {
                                 ));
                             }
                         }
+                        for (range, row) in
+                            find_row_ranges(&self.snippet_fills, &layout.rows, &self.buffer)
+                        {
+                            if let Some(rect) =
+                                find_bounds(range, row, &self.buffer, &v, layout, bounds, text_left)
+                            {
+                                window.paint_quad(fill(rect, color(c.editor_snippet_placeholder)));
+                            }
+                        }
                         if let Some(find) = &find {
                             for (range, row) in
                                 find_row_ranges(&find.ranges, &layout.rows, &self.buffer)
@@ -1245,6 +1274,22 @@ impl Element for EditorElement {
                                         BorderStyle::Solid,
                                     ));
                                 }
+                            }
+                        }
+                        for (range, row) in
+                            find_row_ranges(&self.snippet_active, &layout.rows, &self.buffer)
+                        {
+                            if let Some(rect) =
+                                find_bounds(range, row, &self.buffer, &v, layout, bounds, text_left)
+                            {
+                                window.paint_quad(
+                                    outline(
+                                        rect,
+                                        color(c.editor_snippet_placeholder_active),
+                                        BorderStyle::Solid,
+                                    )
+                                    .border_widths(length(s.border.hairline)),
+                                );
                             }
                         }
                         if let Some(find) = &find
