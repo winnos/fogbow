@@ -158,8 +158,11 @@ pub(crate) fn validate_mount_path(path: &Path) -> Result<(), InterpreterError> {
 }
 
 fn validate_node(node: &Path) -> Result<(), InterpreterError> {
+    let executable = node.as_os_str();
     require(
-        valid_program(node.as_os_str()) && !node.as_os_str().as_bytes().contains(&b'='),
+        valid_program(executable)
+            && !executable.as_bytes().contains(&b'=')
+            && (node.is_absolute() || !executable.as_bytes().contains(&b'/')),
         "invalid remote Node executable",
     )
 }

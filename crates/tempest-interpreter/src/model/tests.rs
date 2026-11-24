@@ -10,6 +10,33 @@ fn command() -> RemoteCommand {
 }
 
 #[test]
+fn remote_node_must_be_absolute_or_a_bare_command() {
+    for (node, accepted) in [
+        ("node", true),
+        ("/usr/bin/node", true),
+        ("./tools/node", false),
+        ("tools/node", false),
+    ] {
+        let interpreter = Interpreter::Container {
+            endpoint: Endpoint::Unix("/tmp/docker.sock".into()),
+            container: "web".into(),
+            remote_root: "/app".into(),
+            node: node.into(),
+        };
+        let result = interpreter.validate();
+        if accepted {
+            assert!(result.is_ok(), "{node}: {result:?}");
+        } else {
+            assert!(
+                matches!(&result, Err(InterpreterError::Invalid(message))
+                    if message == "invalid remote Node executable"),
+                "{node}: {result:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn never_forwards_path_or_docker_variables() {
     // All four builders use this same validation before wrapping a command.
     for name in [
