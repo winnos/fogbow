@@ -52,6 +52,17 @@ struct Fixture {
 }
 impl Fixture {
     async fn start(root: PathBuf, path: PathBuf, text: &str) -> Self {
+        let language = if path.extension().unwrap() == "tsx" {
+            "typescriptreact"
+        } else {
+            "typescript"
+        };
+        let mut fixture = Self::open(root, path, text, language).await;
+        // Ready/Synced precedes semantic project loading; diagnostics are its barrier.
+        fixture.initial_diagnostics = Some(fixture.diagnostics().await);
+        fixture
+    }
+    async fn open(root: PathBuf, path: PathBuf, text: &str, language: &str) -> Self {
         let bin = sample().join("node_modules/.bin");
         assert!(
             bin.join("typescript-language-server").is_file(),
@@ -67,11 +78,6 @@ impl Fixture {
         let key = DocumentKey::new(path).unwrap();
         let uri = key_to_uri(&key).unwrap();
         let buffer = Buffer::new(text);
-        let language = if key.path().extension().unwrap() == "tsx" {
-            "typescriptreact"
-        } else {
-            "typescript"
-        };
         let (session, mut events) = Session::start(root, true, environment);
         session.send(Command::Open {
             key: key.clone(),
@@ -100,7 +106,7 @@ impl Fixture {
                 _ => (),
             }
         }
-        let mut fixture = Self {
+        Self {
             session,
             events,
             connection: connection.unwrap(),
@@ -109,10 +115,7 @@ impl Fixture {
             buffer,
             version: 0,
             initial_diagnostics: None,
-        };
-        // Ready/Synced precedes semantic project loading; diagnostics are its barrier.
-        fixture.initial_diagnostics = Some(fixture.diagnostics().await);
-        fixture
+        }
     }
     async fn source(name: &str, text: &str) -> Self {
         let root = sample();
@@ -177,6 +180,45 @@ impl Fixture {
         }
     }
 }
+
+fn private_jsx_project(source: &str) -> (tempfile::TempDir, PathBuf) {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    std::fs::write(
+        root.join("tsconfig.json"),
+        r#"{"compilerOptions":{"allowJs":true,"checkJs":true,"jsx":"preserve"}}"#,
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(sample().join("node_modules"), root.join("node_modules")).unwrap();
+    std::fs::write(root.join("view.jsx"), source).unwrap();
+    (project, root)
+}
+
+#[test]
+fn jsx_tag_and_attribute_completion_answer_in_a_jsx_file() {
+    run(async {
+        let source = "/** @param {{ title: string }} props */\n\
+                      function Panel({ title }) {\n    return <h1>{title}</h1>;\n}\n\
+                      export const tag = <Pa />;\n\
+                      export const attribute = <Panel ti />;\n";
+        let (_project, root) = private_jsx_project(source);
+        let path = root.join("view.jsx");
+        let language = tempest_syntax::language_for_path(&path)
+            .unwrap()
+            .lsp_language_id;
+        let fixture = Fixture::open(root, path, source, language).await;
+        let tag = source.find("<Pa />").unwrap() + "<Pa".len();
+        let attribute = source.find("<Panel ti").unwrap() + "<Panel ti".len();
+        let panel = named(&fixture.request(tag, Trigger::Invoked).await, "Panel");
+        let title = named(&fixture.request(attribute, Trigger::Invoked).await, "title");
+        println!(
+            "JSX didOpen languageId={language}; tag={}; attribute={}",
+            panel.raw, title.raw
+        );
+        fixture.session.shutdown().await;
+    });
+}
+
 fn unimported_source() -> (String, usize) {
     let source = USES.replace("import { format } from \"./format.js\";\n\n", "");
     let start = source.find("format(value, options)").unwrap();
