@@ -81,6 +81,29 @@ fn squash_merge_stages_without_committing() {
 }
 
 #[test]
+fn conflicting_squash_merge_can_be_aborted() {
+    let fixture = diverged();
+    let repo = fixture.open(&fixture.root);
+    let head = fixture.git(&["rev-parse", "HEAD"]);
+    let index = fixture.git(&["ls-files", "--stage"]);
+    let file = fixture.root.join("f");
+    let original = fs::read(&file).unwrap();
+    let result = repo.merge("other", MergeMode::Squash, None);
+    assert!(matches!(result, SequenceOutcome::Stopped(_)), "{result:?}");
+    assert!(!fixture.git(&["ls-files", "-u"]).is_empty());
+    assert!(matches!(
+        repo.sequence_continue(None),
+        SequenceOutcome::Failed(GitError::UnresolvedConflicts { .. })
+    ));
+    repo.sequence_abort().unwrap();
+    assert_eq!(repo.sequence().unwrap(), Sequence::None);
+    assert!(!fixture.root.join(".git/SQUASH_MSG").exists());
+    assert_eq!(fixture.git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fixture.git(&["ls-files", "--stage"]), index);
+    assert_eq!(fs::read(&file).unwrap(), original);
+}
+
+#[test]
 fn stops_on_conflict_and_lists_the_paths() {
     let fixture = diverged();
     let repo = fixture.open(&fixture.root);

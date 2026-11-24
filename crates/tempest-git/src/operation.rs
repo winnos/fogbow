@@ -254,7 +254,11 @@ pub fn available(id: OperationId, context: &OperationContext) -> Availability {
             check(supported_sequence, "No supported Git operation in progress")
         }
         OperationId::SequenceSkip => check(
-            supported_sequence && !matches!(context.sequence, Sequence::Merge { .. }),
+            supported_sequence
+                && !matches!(
+                    context.sequence,
+                    Sequence::Merge { .. } | Sequence::SquashMerge
+                ),
             "No Git operation that supports skipping",
         ),
         OperationId::ParkSave => check(

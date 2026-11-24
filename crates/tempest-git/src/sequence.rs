@@ -15,6 +15,7 @@ pub enum Sequence {
     Merge {
         head: String,
     },
+    SquashMerge,
     CherryPick {
         head: Option<String>,
     },
@@ -96,6 +97,11 @@ impl Repository {
                 Some("revert") => return Ok(Sequence::Revert { head: None }),
                 _ => {}
             }
+        }
+        if read_state(dir.join("SQUASH_MSG"))?.is_some()
+            && !conflict_paths(self.status_for(None)?).is_empty()
+        {
+            return Ok(Sequence::SquashMerge);
         }
         Ok(Sequence::None)
     }
@@ -296,7 +302,8 @@ impl Repository {
     }
 
     pub fn sequence_abort(&self) -> Result<(), GitError> {
-        let verb = self.sequence()?.verb()?;
+        let sequence = self.sequence()?;
+        let verb = sequence.verb()?;
         let dir = self.git_dir()?;
         let path = dir.join("index.lock");
         match fs::symlink_metadata(&path) {
@@ -304,7 +311,12 @@ impl Repository {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(GitError::Process(ProcessError::Io(error))),
         }
-        self.invoke_sequence(&[verb, "--abort"], None, &[])?;
+        let args = if sequence == Sequence::SquashMerge {
+            ["reset", "--merge"]
+        } else {
+            [verb, "--abort"]
+        };
+        self.invoke_sequence(&args, None, &[])?;
         if verb == "rebase" {
             crate::rebase::remove_rebase_scratch(&dir)?;
         }
@@ -335,7 +347,7 @@ impl Repository {
 impl Sequence {
     fn verb(&self) -> Result<&'static str, GitError> {
         match self {
-            Self::Merge { .. } => Ok("merge"),
+            Self::Merge { .. } | Self::SquashMerge => Ok("merge"),
             Self::CherryPick { .. } => Ok("cherry-pick"),
             Self::Revert { .. } => Ok("revert"),
             Self::Rebase { .. } => Ok("rebase"),
