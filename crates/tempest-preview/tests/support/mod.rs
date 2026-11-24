@@ -160,3 +160,6 @@ impl Sse {
         serde_json::from_slice(json).unwrap()
     }
 }
+
+#[cfg(unix)]
+pub mod opener;

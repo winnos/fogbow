@@ -1,5 +1,6 @@
 //! Local project preview server for Tempest.
 
+mod browser;
 mod mime;
 mod port;
 mod reload;
@@ -7,6 +8,7 @@ mod route;
 mod server;
 mod watch;
 
+pub use browser::{BrowserCommand, BrowserError, Platform, browser_command, launch};
 pub use port::{PORT_WINDOW, preferred_port};
 pub use server::PreviewServer;
 pub use watch::PreviewEvent;

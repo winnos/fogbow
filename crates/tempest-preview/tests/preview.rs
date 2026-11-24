@@ -1,3 +1,5 @@
+#[path = "preview/browser.rs"]
+mod browser;
 #[path = "preview/port.rs"]
 mod port;
 #[path = "preview/reload.rs"]
