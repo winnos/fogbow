@@ -479,6 +479,85 @@ impl BookmarkStore {
         })
     }
 
+    /// Move a bookmark to a zero-based index within a list after removing it from its old position.
+    /// A missing index or an index past the end appends.
+    pub fn move_to_list(
+        &mut self,
+        id: BookmarkId,
+        list: ListId,
+        index: Option<usize>,
+    ) -> Result<(), BookmarkError> {
+        self.transaction(|data| {
+            let set = data.active_mut();
+            let current = set.index(id)?;
+            set.list_index(list)?;
+            let bookmarks = &mut set.bookmarks;
+            if bookmarks[current].list == list {
+                let before = bookmarks[..current]
+                    .iter()
+                    .filter(|item| item.list == list)
+                    .count();
+                let after = bookmarks[current + 1..]
+                    .iter()
+                    .filter(|item| item.list == list)
+                    .count();
+                let end = before + after;
+                if index.unwrap_or(end).min(end) == before {
+                    return Ok(((), false));
+                }
+            }
+
+            let mut bookmark = bookmarks.remove(current);
+            bookmark.list = list;
+            let mut positions = bookmarks
+                .iter()
+                .enumerate()
+                .filter_map(|(position, item)| (item.list == list).then_some(position));
+            let insertion = index
+                .and_then(|index| positions.nth(index))
+                .unwrap_or_else(|| {
+                    bookmarks
+                        .iter()
+                        .rposition(|item| item.list == list)
+                        .map_or(bookmarks.len(), |position| position + 1)
+                });
+            bookmarks.insert(insertion, bookmark);
+            Ok(((), true))
+        })
+    }
+
+    /// Move one position toward the beginning of the bookmark's own list.
+    pub fn move_up(&mut self, id: BookmarkId) -> Result<(), BookmarkError> {
+        self.move_adjacent(id, true)
+    }
+
+    /// Move one position toward the end of the bookmark's own list.
+    pub fn move_down(&mut self, id: BookmarkId) -> Result<(), BookmarkError> {
+        self.move_adjacent(id, false)
+    }
+
+    fn move_adjacent(&mut self, id: BookmarkId, up: bool) -> Result<(), BookmarkError> {
+        self.transaction(|data| {
+            let set = data.active_mut();
+            let current = set.index(id)?;
+            let bookmarks = &mut set.bookmarks;
+            let list = bookmarks[current].list;
+            let same_list = |item: &Bookmark| item.list == list;
+            let neighbor = if up {
+                bookmarks[..current].iter().rposition(same_list)
+            } else {
+                bookmarks[current + 1..]
+                    .iter()
+                    .position(same_list)
+                    .map(|offset| current + 1 + offset)
+            };
+            if let Some(neighbor) = neighbor {
+                bookmarks.swap(current, neighbor);
+            }
+            Ok(((), neighbor.is_some()))
+        })
+    }
+
     pub fn in_file(&self, path: &Path) -> Vec<&Bookmark> {
         let Ok(relative) = self.relative_path(path) else {
             return Vec::new();

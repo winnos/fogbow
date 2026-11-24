@@ -17,6 +17,8 @@ mod lists;
 mod migrate;
 #[path = "bookmarks/mnemonic.rs"]
 mod mnemonic;
+#[path = "bookmarks/order.rs"]
+mod order;
 #[path = "bookmarks/store.rs"]
 mod store;
 #[cfg(unix)]
