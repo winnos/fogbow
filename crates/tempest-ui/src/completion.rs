@@ -1020,8 +1020,7 @@ impl Foundation {
             if let Some((key, answer)) = self.completion_ui.resolved_view.clone() {
                 let markup = answer.documentation.clone().into_iter().collect();
                 self.completion_ui.documentation_task = Some(cx.spawn(async move |this, cx| {
-                    let mut document = markdown::parse(markup).await;
-                    markdown::color_code_blocks(&mut document);
+                    let document = markdown::parse_colored(markup).await;
                     let _ = this.update(cx, |this, cx| {
                         this.completion_ui.documentation_ready = Some((key, document));
                         cx.notify();

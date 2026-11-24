@@ -540,6 +540,21 @@ pub fn parse(markup: Vec<Markup>) -> impl Future<Output = Document> + Send + 'st
     }
 }
 
+/// Parse and color one document in the same job on the markdown thread.
+pub fn parse_colored(markup: Vec<Markup>) -> impl Future<Output = Document> + Send + 'static {
+    let parsed = on_parse_thread(move || {
+        let mut caps = Caps {
+            input_left: INPUT_LIMIT,
+            lines_left: LINE_LIMIT,
+            markers_left: MARKER_LIMIT,
+        };
+        let mut document = parse_here(&markup, &mut caps);
+        color_code_blocks(&mut document);
+        document
+    });
+    async move { parsed.await.unwrap_or_default() }
+}
+
 /// Parse the documents of one reply under one set of input, line and marker caps, so
 /// the reply costs at most one worst case on the markdown thread.
 pub fn parse_together<const N: usize>(
@@ -652,6 +667,8 @@ pub fn color_code_blocks(document: &mut Document) {
                     text,
                     spans,
                 } if text.len() <= 20_000 => {
+                    #[cfg(test)]
+                    tests::observe_coloring(text);
                     let path = match language.as_str() {
                         "ts" | "typescript" => "code.ts",
                         "tsx" => "code.tsx",
@@ -1137,6 +1154,19 @@ pub(crate) mod tests {
     pub(crate) static PARSE_OBSERVER: std::sync::Mutex<
         Option<(String, mpsc::Sender<std::thread::ThreadId>)>,
     > = std::sync::Mutex::new(None);
+
+    pub(crate) static COLOR_OBSERVER: std::sync::Mutex<
+        Option<(String, mpsc::Sender<std::thread::ThreadId>)>,
+    > = std::sync::Mutex::new(None);
+
+    pub(super) fn observe_coloring(text: &str) {
+        let observer = COLOR_OBSERVER.lock().unwrap();
+        if let Some((source, observed)) = observer.as_ref()
+            && source == text
+        {
+            observed.send(std::thread::current().id()).unwrap();
+        }
+    }
 
     pub(super) fn observe_parse(markup: &[Markup]) {
         let observer = PARSE_OBSERVER.lock().unwrap();

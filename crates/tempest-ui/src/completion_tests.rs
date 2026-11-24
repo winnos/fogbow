@@ -1763,6 +1763,26 @@ fn documentation_is_parsed_off_the_ui_thread(cx: &mut TestAppContext) {
     h.shutdown();
 }
 #[gpui::test]
+fn documentation_code_is_colored_off_the_ui_thread(cx: &mut TestAppContext) {
+    use crate::state::markdown::{Block, tests::COLOR_OBSERVER};
+    let code = "const completionColorThread = 42;";
+    let (observed, colored_on) = std::sync::mpsc::channel();
+    *COLOR_OBSERVER.lock().unwrap() = Some((code.into(), observed));
+    let mut h = Harness::middle(cx, false);
+    h.docs(&format!("```ts\n{code}\n```"));
+    *COLOR_OBSERVER.lock().unwrap() = None;
+    assert_ne!(
+        colored_on.try_recv().expect("the code block was colored"),
+        std::thread::current().id()
+    );
+    h.owner.read_with(&h.v, |v, _| {
+        assert!(v.completion_ui.documentation.as_ref().unwrap().blocks.iter().any(
+            |block| matches!(block, Block::Code { text, spans, .. } if text == code && !spans.is_empty())
+        ));
+    });
+    h.shutdown();
+}
+#[gpui::test]
 fn showing_completion_closes_the_caret_hover_card(cx: &mut TestAppContext) {
     let mut h = Harness::new(cx, "alpha", true);
     h.mode("hold");
