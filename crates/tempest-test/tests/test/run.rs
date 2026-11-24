@@ -5,7 +5,7 @@ use std::{
     os::unix::fs::{PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::mpsc::RecvTimeoutError,
+    sync::{OnceLock, mpsc::RecvTimeoutError},
     thread,
     time::{Duration, Instant},
 };
@@ -60,18 +60,48 @@ exit 0
 
 const WAIT_FOR_GATE: &str = "while [ ! -f \"$scratch/gate\" ]; do /bin/sleep 0.02; done\n";
 
-struct Fixture {
+const KARMA_RUNNER: &str = r#"set -eu
+scratch=$(cd "$(dirname "$0")/../../../.." && pwd -P)
+echo "$$" > "$scratch/karma.pid"
+printf '%s\n' "$TEMPEST_KARMA_CONFIG" >> "$scratch/karma.config"
+printf '%s' "${TEMPEST_KARMA_GREP:-}" > "$scratch/karma.grep"
+test "$1" = start && test -f "$2" && test -f "${2%/*}/karma-reporter.cjs"
+if [ -f "$scratch/records" ]; then
+    while IFS= read -r record; do
+        printf '%s%s\n' "$TEMPEST_TEST_MARKER" "$record"
+    done < "$scratch/records"
+fi
+if [ -f "$scratch/body" ]; then
+    . "$scratch/body"
+fi
+"#;
+
+pub(super) struct Fixture {
     _temporary: tempfile::TempDir,
-    scratch: PathBuf,
+    pub(super) scratch: PathBuf,
     project: PathBuf,
-    package: PathBuf,
-    file: PathBuf,
+    pub(super) package: PathBuf,
+    pub(super) file: PathBuf,
     bin: PathBuf,
     path: OsString,
     trust: TrustStore,
 }
 
 impl Fixture {
+    pub(super) fn karma() -> Self {
+        let mut fixture = Self::new();
+        fixture.approve();
+        fs::write(
+            fixture.package.join("package.json"),
+            r#"{"devDependencies":{"karma":"6.4.4"}}"#,
+        )
+        .unwrap();
+        let shims = fixture.bin.parent().unwrap();
+        fs::write(shims.join("tool.sh"), KARMA_RUNNER).unwrap();
+        symlink(tool_wrapper(), shims.join("karma")).unwrap();
+        fixture
+    }
+
     fn new() -> Self {
         let temporary = tempfile::tempdir().unwrap();
         let scratch = temporary.path().canonicalize().unwrap();
@@ -121,7 +151,7 @@ impl Fixture {
         }
     }
 
-    fn start(&self, scope: Scope) -> TestRun {
+    pub(super) fn start(&self, scope: Scope) -> TestRun {
         run(&self.request(scope), &self.trust).unwrap()
     }
 
@@ -133,7 +163,7 @@ impl Fixture {
         fs::read_to_string(self.scratch.join(name)).unwrap()
     }
 
-    fn records(&self, records: &[Value]) {
+    pub(super) fn records(&self, records: &[Value]) {
         let mut lines = String::new();
         for record in records {
             lines.push_str(&record.to_string());
@@ -145,6 +175,27 @@ impl Fixture {
     fn report(&self, files: &[Value]) {
         self.write("report", json!({ "testResults": files }).to_string());
     }
+
+    pub(super) fn assert_karma_exited(&self) {
+        let pid = self.read("karma.pid").trim().parse().unwrap();
+        assert!(!pid_exists(pid), "Karma process {pid} survived");
+    }
+}
+
+fn tool_wrapper() -> PathBuf {
+    static WRAPPER_DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let dir = WRAPPER_DIR.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let wrapper = dir.path().join("tool");
+        executable(
+            &wrapper,
+            "#!/bin/sh\nexec /bin/sh \"$(/usr/bin/dirname \"$0\")/tool.sh\" \"$@\"\n",
+        );
+        fs::write(dir.path().join("tool.sh"), "exit 0\n").unwrap();
+        assert!(Command::new(wrapper).status().unwrap().success());
+        dir
+    });
+    dir.path().join("tool")
 }
 
 fn executable(path: &Path, script: &str) {
@@ -168,7 +219,7 @@ fn result_record(path: &Path, name: &str) -> Value {
     json!({ "event": "result", "file": path, "names": [name], "status": "passed", "line": 4, "messages": [] })
 }
 
-fn until_completed(run: &TestRun) -> Vec<TestEvent> {
+pub(super) fn until_completed(run: &TestRun) -> Vec<TestEvent> {
     let mut events = Vec::new();
     let deadline = Instant::now() + TIMEOUT;
     loop {
@@ -482,6 +533,7 @@ fn vitest_coverage_requires_a_provider_inside_the_project() {
 
 #[test]
 fn mocha_coverage_prefers_c8_and_falls_back_to_executable_nyc() {
+    let _slot = super::real::other_runner_slot();
     let mut fixture = Fixture::new();
     fixture.approve();
     fs::write(
@@ -955,6 +1007,203 @@ fn pid_exists(pid: u32) -> bool {
         .status()
         .unwrap()
         .success()
+}
+
+#[test]
+fn karma_passes_the_config_and_grep_for_each_scope() {
+    let fixture = Fixture::karma();
+    let config = fixture.package.join(".config/karma.conf.cjs");
+    fs::create_dir(config.parent().unwrap()).unwrap();
+    fs::write(&config, "module.exports = () => {};").unwrap();
+    fs::write(
+        &fixture.file,
+        "describe('math', () => { it('passes', () => {}); it('fails (deliberate)', () => {}); });",
+    )
+    .unwrap();
+    let other = fixture.package.join("other.test.js");
+    fs::write(&other, "it(`dynamic ${name}`, () => {});").unwrap();
+    let selected = vec!["math".into(), "fails (deliberate)".into()];
+    let cases = [
+        (Scope::All, ""),
+        (
+            Scope::Test {
+                file: fixture.file.clone(),
+                names: selected.clone(),
+            },
+            r"^math fails \(deliberate\)$",
+        ),
+        (
+            Scope::File(fixture.file.clone()),
+            r"^(math passes|math fails \(deliberate\))$",
+        ),
+        (Scope::File(other.clone()), ""),
+        (
+            Scope::Failed(vec![
+                (fixture.file.clone(), selected),
+                (other, vec!["dynamic row".into()]),
+            ]),
+            r"^(math fails \(deliberate\)|dynamic row)$",
+        ),
+    ];
+    for (index, (scope, grep)) in cases.into_iter().enumerate() {
+        let run = fixture.start(scope);
+        assert!(matches!(
+            until_completed(&run).last(),
+            Some(TestEvent::Completed { code: Some(0), .. })
+        ));
+        fixture.assert_karma_exited();
+        let launches = fixture.read("karma.config");
+        assert_eq!(
+            launches.lines().collect::<Vec<_>>(),
+            vec![config.to_str().unwrap(); index + 1]
+        );
+        assert_eq!(fixture.read("karma.grep"), grep);
+    }
+}
+
+#[test]
+fn karma_requires_a_config_and_trust_before_spawning() {
+    let fixture = Fixture::karma();
+    assert!(matches!(
+        run(&fixture.request(Scope::All), &fixture.trust),
+        Err(TestError::ConfigNotFound(RunnerKind::Karma))
+    ));
+    assert!(!fixture.scratch.join("karma.config").exists());
+
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    fs::write(fixture.trust.directory().join("trust.json"), "[]").unwrap();
+    assert!(matches!(
+        run(&fixture.request(Scope::All), &fixture.trust),
+        Err(TestError::Untrusted)
+    ));
+    assert!(!fixture.scratch.join("karma.config").exists());
+}
+
+#[test]
+fn karma_coverage_is_unavailable_without_spawning() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CoverageUnavailable(RunnerKind::Karma))
+    ));
+    assert!(!fixture.scratch.join("karma.config").exists());
+}
+
+const KARMA_SLEEP: &str = "/bin/sleep 30 &\necho $! > \"$scratch/karma-child.pid\"\nwait\n";
+
+struct KarmaSleeper(Option<PathBuf>);
+
+impl KarmaSleeper {
+    fn new(fixture: &Fixture) -> Self {
+        fixture.write("body", KARMA_SLEEP);
+        Self(Some(fixture.scratch.join("karma-child.pid")))
+    }
+
+    fn pid(&self) -> Option<u32> {
+        fs::read_to_string(self.0.as_ref()?)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&pid| pid > 0)
+    }
+
+    fn wait_for_pid(&self) -> u32 {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(pid) = self.pid() {
+                assert!(pid_exists(pid), "Karma child {pid} did not start");
+                return pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Karma did not publish its child's PID"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn assert_gone(mut self, pid: u32) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while pid_exists(pid) {
+            assert!(Instant::now() < deadline, "Karma child {pid} survived");
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.0 = None;
+    }
+}
+
+impl Drop for KarmaSleeper {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid() {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[test]
+fn killing_karma_removes_its_descendant() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    let sleeper = KarmaSleeper::new(&fixture);
+    let run = fixture.start(Scope::All);
+    let pid = sleeper.wait_for_pid();
+    assert!(run.killer().kill());
+    assert!(matches!(
+        until_completed(&run).last(),
+        Some(TestEvent::Completed {
+            code: None,
+            signal: Some(_),
+            ..
+        })
+    ));
+    sleeper.assert_gone(pid);
+    fixture.assert_karma_exited();
+}
+
+#[test]
+fn dropping_karma_removes_its_descendant() {
+    let fixture = Fixture::karma();
+    fs::write(
+        fixture.package.join("karma.conf.js"),
+        "module.exports = () => {};",
+    )
+    .unwrap();
+    let sleeper = KarmaSleeper::new(&fixture);
+    let run = fixture.start(Scope::All);
+    let pid = sleeper.wait_for_pid();
+    drop(run);
+    sleeper.assert_gone(pid);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let leader = fixture.read("karma.pid").trim().parse().unwrap();
+    while pid_exists(leader) {
+        assert!(
+            Instant::now() < deadline,
+            "Karma process {leader} survived TestRun drop"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

@@ -26,7 +26,7 @@ use crate::{
     coverage::MAX_COVERAGE_BYTES,
     detect,
     detect::{ancestry, binary},
-    detect_all, parse_istanbul, parse_report, reporter_source,
+    detect_all, karma, parse_istanbul, parse_report, reporter_source,
 };
 
 const PLAYWRIGHT_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -48,6 +48,7 @@ pub enum TestError {
     EmptyFailedSelection,
     NoRunner,
     RunnerNotInstalled(RunnerKind),
+    ConfigNotFound(RunnerKind),
     CoverageUnavailable(RunnerKind),
     NodeNotFound,
     Io(io::Error),
@@ -62,6 +63,7 @@ impl fmt::Display for TestError {
             Self::EmptyFailedSelection => f.write_str("No failed tests selected"),
             Self::NoRunner => f.write_str("No test runner found"),
             Self::RunnerNotInstalled(kind) => write!(f, "{} is not installed", kind.name()),
+            Self::ConfigNotFound(kind) => write!(f, "Config not found for {}", kind.name()),
             Self::CoverageUnavailable(kind) => {
                 write!(f, "Coverage is unavailable for {}", kind.name())
             }
@@ -155,6 +157,11 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         DetectError::Io(error) => TestError::Io(error),
     })?
     .ok_or(TestError::NoRunner)?;
+    let karma_config = (runner.kind == RunnerKind::Karma)
+        .then(|| {
+            karma::config_path(&runner.package_dir).ok_or(TestError::ConfigNotFound(runner.kind))
+        })
+        .transpose()?;
     let (wrapper, vitest_istanbul) = if request.coverage {
         match runner.kind {
             RunnerKind::Jest => (None, false),
@@ -163,7 +170,9 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 Some(mocha_coverage_wrapper(&runner.package_dir, &root)?),
                 false,
             ),
-            RunnerKind::Playwright => return Err(TestError::CoverageUnavailable(runner.kind)),
+            RunnerKind::Karma | RunnerKind::Playwright => {
+                return Err(TestError::CoverageUnavailable(runner.kind));
+            }
         }
     } else {
         (None, false)
@@ -197,23 +206,27 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     let marker = new_marker()?;
     let report_directory = directory.path().to_owned();
     let coverage_requested = request.coverage;
-    let mut jobs = invocations(&scope)
-        .into_iter()
-        .enumerate()
-        .map(move |(index, invocation)| {
-            let filename = if index == 0 {
-                "result.json".into()
-            } else {
-                format!("result-{index}.json")
-            };
-            Job {
-                invocation,
-                output: report_directory.join(filename),
-                vitest_istanbul,
-                coverage: coverage_requested
-                    .then(|| report_directory.join(format!("coverage-{index}"))),
-            }
-        });
+    let mut jobs = invocations(if karma_config.is_some() {
+        &Scope::All
+    } else {
+        &scope
+    })
+    .into_iter()
+    .enumerate()
+    .map(move |(index, invocation)| {
+        let filename = if index == 0 {
+            "result.json".into()
+        } else {
+            format!("result-{index}.json")
+        };
+        Job {
+            invocation,
+            output: report_directory.join(filename),
+            vitest_istanbul,
+            coverage: coverage_requested
+                .then(|| report_directory.join(format!("coverage-{index}"))),
+        }
+    });
     let mut job = jobs.next().expect("validated nonempty scope");
     let mut preflight = runner.kind == RunnerKind::Playwright && !matches!(scope, Scope::All);
     let mut aggregate = Some(Report {
@@ -231,6 +244,19 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         ],
         env_remove: Vec::new(),
     };
+    if let Some(config) = &karma_config {
+        fs::write(
+            reporter.with_file_name("karma.conf.cjs"),
+            karma::CONFIG_SOURCE,
+        )?;
+        spec.env
+            .push((karma::CONFIG_ENV.into(), config.as_os_str().to_owned()));
+        if let Some(grep) = karma::grep(&scope) {
+            spec.env.push((karma::GREP_ENV.into(), grep.into()));
+        } else {
+            spec.env_remove.push(karma::GREP_ENV.into());
+        }
+    }
     if preflight {
         spec.args = playwright_arguments(&reporter);
         spec.args.push("--list".into());
@@ -270,6 +296,9 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
         let mut code = Some(0);
         let mut signal = None;
         let mut playwright_root = None;
+        let mut karma = karma_config
+            .as_deref()
+            .map(|config| karma::Results::new(&root, config, &scope));
         let mut coverage = coverage_requested.then(|| Coverage {
             files: Vec::new(),
             complete: true,
@@ -281,6 +310,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 &marker,
                 (!preflight).then_some(&job.invocation),
                 preflight_deadline.take(),
+                karma.as_mut(),
             ) else {
                 *state.lock().unwrap() = RunState::Finished;
                 aggregate = None;
@@ -297,7 +327,20 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                         signal = Some(status);
                     }
                 }
-                match (&mut aggregate, read_report(&job.output, &job.invocation)) {
+                let files = if let Some(karma) = &mut karma {
+                    let files = karma.take_files();
+                    for file in &files {
+                        let _ = sender.send(TestEvent::FileFinished {
+                            file: file.path.clone(),
+                            failed: file.failed,
+                            message: file.message.clone(),
+                        });
+                    }
+                    (signal.is_none() && (code == Some(0) || !files.is_empty())).then_some(files)
+                } else {
+                    read_report(&job.output, &job.invocation)
+                };
+                match (&mut aggregate, files) {
                     (Some(report), Some(files)) => report.files.extend(files),
                     _ => aggregate = None,
                 }
@@ -321,6 +364,10 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
             let mut state = state.lock().unwrap();
             if matches!(*state, RunState::Cancelled) {
                 coverage = None;
+                if karma.is_some() {
+                    // Karma traps SIGTERM and can exit with a successful code.
+                    aggregate = None;
+                }
             }
             if preflight {
                 preflight = false;
@@ -577,8 +624,12 @@ fn pump(
     marker: &str,
     invocation: Option<&Invocation>,
     mut deadline: Option<Instant>,
+    mut karma: Option<&mut karma::Results<'_>>,
 ) -> Option<(ExitStatus, Option<PathBuf>)> {
     let mut splitter = StreamSplitter::new(marker);
+    if let Some(results) = &karma {
+        splitter = splitter.with_karma(results.root, results.config);
+    }
     let mut timed_out = false;
     loop {
         let events = running.events();
@@ -611,9 +662,10 @@ fn pump(
             Event::Exited(status) => (splitter.finish(), Some(status)),
         };
         for mut event in events {
-            let include = match invocation {
-                Some(invocation) => normalize_event(&mut event, invocation),
-                None => matches!(event, TestEvent::Output { .. }),
+            let include = match (&mut karma, invocation) {
+                (Some(results), _) => results.record(&event),
+                (_, Some(invocation)) => normalize_event(&mut event, invocation),
+                _ => matches!(event, TestEvent::Output { .. }),
             };
             if include && sender.send(event).is_err() {
                 return None;

@@ -66,14 +66,31 @@ fn test_call(call: Node<'_>, source: &str, runner: RunnerKind) -> Option<TestNod
     if callee.kind() != "identifier" {
         return None;
     }
-    let kind = match source.get(callee.byte_range())? {
+    let callee = source.get(callee.byte_range())?;
+    let kind = match callee {
         "describe" | "suite" => NodeKind::Suite,
         "it" | "test" => NodeKind::Test,
+        "fdescribe" | "xdescribe" if runner == RunnerKind::Karma => {
+            modifier = Some(karma_modifier(callee));
+            NodeKind::Suite
+        }
+        "fit" | "xit" if runner == RunnerKind::Karma => {
+            modifier = Some(karma_modifier(callee));
+            NodeKind::Test
+        }
         "context" if runner == RunnerKind::Mocha => NodeKind::Suite,
         "specify" if runner == RunnerKind::Mocha => NodeKind::Test,
         _ => return None,
     };
     build_node(call, source, runner, kind, modifier, dynamic, false)
+}
+
+fn karma_modifier(callee: &str) -> Modifier {
+    if callee.starts_with('f') {
+        Modifier::Only
+    } else {
+        Modifier::Skip
+    }
 }
 
 fn playwright_members<'a>(call: Node<'_>, source: &'a str) -> Option<Vec<&'a str>> {

@@ -17,7 +17,7 @@ pub enum Scope {
 /// Build the runner's anchored name pattern for the supplied chains.
 pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
     let joiner = match kind {
-        RunnerKind::Jest | RunnerKind::Mocha => " ",
+        RunnerKind::Jest | RunnerKind::Karma | RunnerKind::Mocha => " ",
         RunnerKind::Vitest => " > ",
         RunnerKind::Playwright => " › ",
     };
@@ -98,6 +98,9 @@ pub fn arguments(
     output: &Path,
     coverage: Option<&Path>,
 ) -> Vec<Vec<OsString>> {
+    if kind == RunnerKind::Karma {
+        return vec![karma_arguments(reporter)];
+    }
     invocations(scope)
         .into_iter()
         .map(|invocation| {
@@ -151,6 +154,7 @@ impl Invocation {
                 "--includeTaskLocation".into(),
             ],
             RunnerKind::Mocha => vec!["--reporter".into(), reporter.as_os_str().to_owned()],
+            RunnerKind::Karma => return karma_arguments(reporter),
             RunnerKind::Playwright => unreachable!("Playwright uses test lists"),
         };
         if let Some(file) = &self.file {
@@ -180,7 +184,7 @@ impl Invocation {
                     path_option("--coverage.reportsDirectory=", directory),
                     "--coverage.reportOnFailure=true".into(),
                 ]),
-                RunnerKind::Mocha | RunnerKind::Playwright => {}
+                RunnerKind::Karma | RunnerKind::Mocha | RunnerKind::Playwright => {}
             }
         }
         args
@@ -219,6 +223,15 @@ impl Invocation {
         }
         Some(list)
     }
+}
+
+fn karma_arguments(reporter: &Path) -> Vec<OsString> {
+    vec![
+        "start".into(),
+        reporter.with_file_name("karma.conf.cjs").into_os_string(),
+        "--single-run".into(),
+        "--no-auto-watch".into(),
+    ]
 }
 
 pub(crate) fn playwright_arguments(reporter: &Path) -> Vec<OsString> {

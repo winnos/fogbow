@@ -5,8 +5,9 @@ use std::{
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::Command,
-    sync::Mutex,
+    process::{Command, Stdio},
+    sync::{Mutex, RwLock, RwLockReadGuard},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -25,8 +26,16 @@ const FAIL: &[&str] = &["math", "add", "fails on purpose"];
 
 static JEST_LOCK: Mutex<()> = Mutex::new(());
 static VITEST_LOCK: Mutex<()> = Mutex::new(());
+static KARMA_LOCK: Mutex<()> = Mutex::new(());
 static MOCHA_LOCK: Mutex<()> = Mutex::new(());
 static PLAYWRIGHT_LOCK: Mutex<()> = Mutex::new(());
+static FIXTURE_RUNS: RwLock<()> = RwLock::new(());
+
+pub(super) fn other_runner_slot() -> RwLockReadGuard<'static, ()> {
+    FIXTURE_RUNS
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+}
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -47,6 +56,12 @@ const VITEST: Sample = Sample {
     kind: RunnerKind::Vitest,
     line_offset: 1,
     lock: &VITEST_LOCK,
+};
+const KARMA: Sample = Sample {
+    name: "karma-sample",
+    kind: RunnerKind::Karma,
+    line_offset: 0,
+    lock: &KARMA_LOCK,
 };
 const MOCHA: Sample = Sample {
     name: "mocha-sample",
@@ -144,13 +159,26 @@ fn with_fixture(sample: Sample, test: &str, check: fn(&Prepared, Sample)) {
         .lock
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if let Some(fixture) = prepared(
-        test,
-        Path::new(sample.name),
-        sample.kind.name(),
-        io::stderr().lock(),
-    ) {
-        check(&fixture, sample);
+    let check_fixture = || {
+        if let Some(fixture) = prepared(
+            test,
+            Path::new(sample.name),
+            sample.kind.name(),
+            io::stderr().lock(),
+        ) {
+            check(&fixture, sample);
+        }
+    };
+    // Browser startup and process snapshots compete with cold runner execs.
+    // Keep each Karma case exclusive while other runners retain their locks.
+    if sample.kind == RunnerKind::Karma {
+        let _slot = FIXTURE_RUNS
+            .write()
+            .unwrap_or_else(|error| error.into_inner());
+        check_fixture();
+    } else {
+        let _slot = other_runner_slot();
+        check_fixture();
     }
 }
 
@@ -467,6 +495,478 @@ fn check_project_tree(fixture: &Prepared, _: Sample) {
     let mut tree = TestTree::new();
     report(&fixture.run(Scope::All, &mut tree), 1);
     assert_eq!(paths_under(&fixture.root), before);
+}
+
+struct Process {
+    pid: u32,
+    parent: u32,
+    command: String,
+}
+
+fn processes() -> io::Result<Vec<Process>> {
+    let output = Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid=,command="])
+        .output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(String::from_utf8_lossy(&output.stderr)));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
+            let (parent, command) = rest.trim_start().split_once(char::is_whitespace)?;
+            Some(Process {
+                pid: pid.parse().ok()?,
+                parent: parent.parse().ok()?,
+                command: command.trim_start().into(),
+            })
+        })
+        .collect())
+}
+
+struct KarmaProcesses<'a> {
+    fixture: &'a Path,
+    before: BTreeSet<u32>,
+    tracked: BTreeSet<u32>,
+    run_temp: Option<String>,
+    checked: bool,
+}
+
+impl<'a> KarmaProcesses<'a> {
+    fn snapshot(fixture: &'a Path) -> Self {
+        Self {
+            fixture,
+            before: processes()
+                .unwrap()
+                .into_iter()
+                .map(|process| process.pid)
+                .collect(),
+            tracked: BTreeSet::new(),
+            run_temp: None,
+            checked: false,
+        }
+    }
+
+    fn remaining(&mut self) -> io::Result<Vec<Process>> {
+        let mut processes = processes()?;
+        processes.retain(|process| !self.before.contains(&process.pid));
+        let fixture = self.fixture.to_str().unwrap();
+        let temp_prefix = env::temp_dir().canonicalize()?.join("tempest-test-");
+        let temp_prefix = temp_prefix.to_str().unwrap();
+        for process in &processes {
+            if process.command.contains(fixture) {
+                self.tracked.insert(process.pid);
+                if let Some((_, suffix)) = process.command.split_once(temp_prefix)
+                    && let Some((id, _)) = suffix.split_once('/')
+                {
+                    self.run_temp = Some(format!("{temp_prefix}{id}"));
+                }
+            }
+            if let Some((_, profile)) = process.command.split_once("--user-data-dir=")
+                && profile.split_whitespace().next().is_some_and(|path| {
+                    Path::new(path)
+                        .file_name()
+                        .and_then(OsStr::to_str)
+                        .is_some_and(|name| name.starts_with("karma-"))
+                })
+            {
+                self.tracked.insert(process.pid);
+            }
+        }
+        for process in &processes {
+            if self
+                .run_temp
+                .as_ref()
+                .is_some_and(|temp| process.command.contains(temp))
+            {
+                self.tracked.insert(process.pid);
+            }
+        }
+        loop {
+            let known = self.tracked.len();
+            for process in &processes {
+                if self.tracked.contains(&process.parent) {
+                    self.tracked.insert(process.pid);
+                }
+            }
+            if self.tracked.len() == known {
+                break;
+            }
+        }
+        processes.retain(|process| self.tracked.contains(&process.pid));
+        Ok(processes)
+    }
+
+    fn assert_exited(mut self) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let remaining = self.remaining().unwrap();
+            if remaining.is_empty() {
+                self.checked = true;
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Karma left processes behind: {:?}",
+                remaining
+                    .iter()
+                    .map(|process| (process.pid, &process.command))
+                    .collect::<Vec<_>>()
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for KarmaProcesses<'_> {
+    fn drop(&mut self) {
+        if !self.checked {
+            for process in self.remaining().unwrap_or_default() {
+                let _ = Command::new("/bin/kill")
+                    .args(["-KILL", &process.pid.to_string()])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        }
+    }
+}
+
+fn karma_run(
+    fixture: &Prepared,
+    package: &Path,
+    scope: Scope,
+    cancel_after_first: bool,
+) -> Vec<TestEvent> {
+    let mut children = KarmaProcesses::snapshot(&fixture.root);
+    let run = run(
+        &TestRequest {
+            project_root: &fixture.root,
+            package_dir: package,
+            scope,
+            runner: None,
+            coverage: false,
+            path_env: &fixture.path,
+        },
+        &fixture.trust,
+    )
+    .unwrap();
+    children.remaining().unwrap();
+    let mut first_events = Vec::new();
+    let deadline = Instant::now() + TIMEOUT;
+    if cancel_after_first {
+        loop {
+            let event = run
+                .events()
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|err| {
+                    panic!("Karma did not stream a result: {err}; events: {first_events:?}")
+                });
+            let finished = matches!(&event, TestEvent::Finished { .. });
+            assert!(
+                !matches!(&event, TestEvent::Completed { .. }),
+                "Karma exited before a result: {first_events:?}"
+            );
+            first_events.push(event);
+            if finished {
+                children.remaining().unwrap();
+                assert!(run.killer().kill());
+                break;
+            }
+        }
+    }
+    let mut tree = TestTree::new();
+    first_events.extend(drain(
+        &run,
+        &mut tree,
+        deadline.saturating_duration_since(Instant::now()),
+    ));
+    drop(run);
+    children.assert_exited();
+    first_events
+}
+
+fn listed_chain(nodes: &[TestNode], chain: &[String]) -> bool {
+    let Some((name, rest)) = chain.split_first() else {
+        return false;
+    };
+    nodes
+        .iter()
+        .filter(|node| node.name.as_ref() == Some(name))
+        .any(|node| {
+            if rest.is_empty() {
+                node.kind == NodeKind::Test
+            } else {
+                listed_chain(&node.children, rest)
+            }
+        })
+}
+
+#[test]
+fn karma_jsdom_reports_the_test_tree_and_filters_all_scopes() {
+    with_fixture(
+        KARMA,
+        "karma_jsdom_reports_the_test_tree_and_filters_all_scopes",
+        |fixture, _| {
+            let before = paths_under(&fixture.root);
+            let math = fixture.math();
+            let clean = fixture.clean();
+            let runner = detect(&fixture.root, &fixture.root).unwrap().unwrap();
+            assert_eq!(runner.kind, RunnerKind::Karma);
+            let all = karma_run(fixture, &fixture.root, Scope::All, false);
+            let all_report = report(&all, 1);
+            assert!(all_report.all_files);
+            assert!(!all_report.partial);
+            assert_eq!(all_report.files.len(), 2);
+            assert!(
+                !all.iter()
+                    .any(|event| matches!(event, TestEvent::Started { .. }))
+            );
+
+            let mut tree = TestTree::new();
+            for file in &all_report.files {
+                let listing = list_tests_for(
+                    RunnerKind::Karma,
+                    &file.path,
+                    &fs::read_to_string(&file.path).unwrap(),
+                );
+                assert!(!file.tests.is_empty());
+                assert!(
+                    file.tests
+                        .iter()
+                        .all(|test| listed_chain(&listing, &test.names)),
+                    "{file:?}"
+                );
+                tree.set_listed(&file.path, &listing);
+                assert_eq!(all.iter().filter(|event| matches!(event, TestEvent::FileFinished { file: path, .. } if path == &file.path)).count(), 1);
+            }
+            for event in &all {
+                tree.apply(event);
+            }
+            assert!(tree.complete);
+            assert_eq!(node(&tree, &math, PASS).status, Status::Passed);
+            assert_eq!(node(&tree, &math, FAIL).status, Status::Failed);
+            assert_eq!(
+                node(&tree, &math, &["math", "add", "skipped alias"]).status,
+                Status::Skipped
+            );
+            assert_eq!(
+                node(&tree, &clean, &["clean", "passes"]).status,
+                Status::Passed
+            );
+
+            for (scope, file, chain, code, partial) in [
+                (
+                    Scope::File(clean.clone()),
+                    &clean,
+                    &["clean", "passes"][..],
+                    0,
+                    false,
+                ),
+                (
+                    Scope::Test {
+                        file: math.clone(),
+                        names: names(PASS),
+                    },
+                    &math,
+                    PASS,
+                    0,
+                    true,
+                ),
+                (
+                    Scope::Test {
+                        file: math.clone(),
+                        names: names(&["math", "add", "focused alias"]),
+                    },
+                    &math,
+                    &["math", "add", "focused alias"],
+                    0,
+                    true,
+                ),
+                (Scope::Failed(tree.failed()), &math, FAIL, 1, true),
+            ] {
+                let events = karma_run(fixture, &fixture.root, scope, false);
+                let report = report(&events, code);
+                assert_eq!(report.partial, partial);
+                assert!(!report.all_files);
+                assert_eq!(report.files.len(), 1);
+                assert_eq!(&report.files[0].path, file);
+                assert_eq!(report.files[0].tests.len(), 1);
+                assert_eq!(report.files[0].tests[0].names, chain);
+                let status = if code == 0 {
+                    Status::Passed
+                } else {
+                    Status::Failed
+                };
+                assert_eq!(report.files[0].tests[0].status, status);
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|event| matches!(event, TestEvent::Finished { .. }))
+                        .count(),
+                    1
+                );
+            }
+            assert_eq!(paths_under(&fixture.root), before);
+        },
+    );
+}
+
+#[test]
+fn karma_uses_the_mocha_dialect_from_the_evaluated_config() {
+    with_fixture(
+        KARMA,
+        "karma_uses_the_mocha_dialect_from_the_evaluated_config",
+        |fixture, _| {
+            let before = paths_under(&fixture.root);
+            let package = fixture.root.join("mocha");
+            let file = package.join("math.test.js");
+            let chain = names(&["math", "adds two numbers"]);
+            let events = karma_run(
+                fixture,
+                &package,
+                Scope::Test {
+                    file: file.clone(),
+                    names: chain.clone(),
+                },
+                false,
+            );
+            let report = report(&events, 0);
+            assert_eq!(report.files.len(), 1);
+            assert_eq!(report.files[0].path, file);
+            assert_eq!(report.files[0].tests.len(), 1);
+            assert_eq!(report.files[0].tests[0].names, chain);
+            assert_eq!(report.files[0].tests[0].status, Status::Passed);
+            assert_eq!(paths_under(&fixture.root), before);
+        },
+    );
+}
+
+fn copy_karma_package(
+    fixture: &Prepared,
+    package: &Path,
+    spec: &str,
+    chrome_bin: Option<&Path>,
+    slow: bool,
+) -> Prepared {
+    // Give the real browser an in-flight spec to cancel without changing the fixture.
+    let support = tempfile::tempdir().unwrap();
+    let root = support.path().canonicalize().unwrap().join("project");
+    fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(fixture.root.join("node_modules"), root.join("node_modules"))
+        .unwrap();
+    fs::copy(package.join("package.json"), root.join("package.json")).unwrap();
+    let mut config = fs::read_to_string(package.join("karma.conf.js")).unwrap();
+    if let Some(chrome_bin) = chrome_bin {
+        let chrome_bin = serde_json::to_string(chrome_bin).unwrap();
+        config.push_str(&format!("\nprocess.env.CHROME_BIN = {chrome_bin};\n"));
+    }
+    if slow {
+        config.push_str("\nconst configure = module.exports;\nmodule.exports = config => {\n  configure(config);\n  config.set({ client: { jasmine: { random: false } } });\n};\n");
+    }
+    fs::write(root.join("karma.conf.js"), config).unwrap();
+    let mut source = fs::read_to_string(package.join(spec)).unwrap();
+    if slow {
+        source.push_str("\nit('is still running when cancelled', done => {\n  setTimeout(done, 20_000);\n}, 25_000);\n");
+    }
+    let spec_path = root.join(spec);
+    fs::create_dir_all(spec_path.parent().unwrap()).unwrap();
+    fs::write(spec_path, source).unwrap();
+    let mut trust = TrustStore::load(support.path().join("trust"));
+    trust.trust(&root).unwrap();
+    Prepared {
+        root,
+        path: fixture.path.clone(),
+        trust,
+        _support: support,
+    }
+}
+
+fn assert_karma_cancelled(events: &[TestEvent], path: &Path) {
+    let finished: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TestEvent::Finished { file, test } => Some((file.as_path(), test.status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished, [(path, Status::Passed)], "{events:?}");
+    assert!(
+        matches!(
+            events.last(),
+            Some(TestEvent::Completed { report: None, .. })
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn karma_jsdom_cancels_after_streaming_a_result() {
+    with_fixture(
+        KARMA,
+        "karma_jsdom_cancels_after_streaming_a_result",
+        |fixture, _| {
+            let fixture =
+                copy_karma_package(fixture, &fixture.root, "src/clean.test.js", None, true);
+            let events = karma_run(&fixture, &fixture.root, Scope::All, true);
+            assert_karma_cancelled(&events, &fixture.clean());
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires a system Chrome or Chromium"]
+fn karma_runs_in_chrome_headless() {
+    with_fixture(KARMA, "karma_runs_in_chrome_headless", |fixture, _| {
+        let chrome_bin = env::var_os("CHROME_BIN").map(PathBuf::from);
+        let system_chrome = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/usr/bin/google-chrome",
+            "/usr/bin/google-chrome-stable",
+        ]
+        .into_iter()
+        .map(Path::new)
+        .find(|path| path.is_file());
+        let chromium = [
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+            "/snap/bin/chromium",
+        ]
+        .into_iter()
+        .map(Path::new)
+        .find(|path| path.is_file());
+        if chrome_bin.is_none() && system_chrome.is_none() && chromium.is_none() {
+            eprintln!(
+                "skipped: karma_runs_in_chrome_headless: CHROME_BIN or a system Chrome/Chromium is required"
+            );
+            return;
+        }
+        let before = paths_under(&fixture.root);
+        let headless = fixture.root.join("headless");
+        let fallback = chrome_bin
+            .is_none()
+            .then_some(system_chrome.or(chromium))
+            .flatten();
+        let copy = fallback
+            .filter(|_| system_chrome.is_none())
+            .map(|bin| copy_karma_package(fixture, &headless, "smoke.test.js", Some(bin), false));
+        let (smoke, package) = copy.as_ref().map_or((fixture, headless.as_path()), |copy| {
+            (copy, copy.root.as_path())
+        });
+        let events = karma_run(smoke, package, Scope::All, false);
+        let report = report(&events, 0);
+        assert_eq!(report.files.len(), 1);
+        assert_eq!(report.files[0].path, package.join("smoke.test.js"));
+        assert_eq!(report.files[0].tests.len(), 1);
+        assert_eq!(report.files[0].tests[0].names, ["runs in ChromeHeadless"]);
+        assert_eq!(report.files[0].tests[0].status, Status::Passed);
+
+        let cancelled = copy_karma_package(fixture, &headless, "smoke.test.js", fallback, true);
+        let events = karma_run(&cancelled, &cancelled.root, Scope::All, true);
+        assert_karma_cancelled(&events, &cancelled.root.join("smoke.test.js"));
+        assert_eq!(paths_under(&fixture.root), before);
+    });
 }
 
 #[test]
@@ -787,6 +1287,7 @@ fn check_streams_before_exit(fixture: &Prepared, sample: Sample) {
             .unwrap();
             "import fs from 'node:fs';\nimport { test } from '@playwright/test';\n"
         }
+        RunnerKind::Karma => unreachable!("Karma has a browser cancellation test"),
     };
     let file = root.join("src/gate.test.js");
     fs::write(

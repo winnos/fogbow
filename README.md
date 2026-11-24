@@ -193,6 +193,8 @@ M6 adds the commit graph log, file, folder and line-range history, blame,
 stashes and an operations API to `tempest-git`. It adds Mocha, Playwright
 and coverage to `tempest-test`. [Git core](docs/git-core.md) · [Test-runner core](docs/test-runner.md)
 
+Post-M6 adds Karma to `tempest-test`. [Test-runner core](docs/test-runner.md)
+
 Major dependencies include GPUI/gpui-component (Apache-2.0), Ropey (MIT),
 tree-sitter and its JS/TS/JSON grammars (MIT), Tokio (MIT), ureq
 (MIT OR Apache-2.0), rustls (Apache-2.0 OR ISC OR MIT), and nodejs-semver

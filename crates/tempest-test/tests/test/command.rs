@@ -36,6 +36,37 @@ fn names(chain: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn karma_always_starts_the_temp_config_with_one_invocation() {
+    let file = "/p/math.test.js".into();
+    for scope in [
+        Scope::All,
+        Scope::File(file),
+        Scope::Test {
+            file: "/p/math.test.js".into(),
+            names: names(&["math", "passed"]),
+        },
+        Scope::Failed(vec![
+            ("/p/math.test.js".into(), names(&["math", "failed"])),
+            ("/p/other.test.js".into(), names(&["other", "failed"])),
+        ]),
+    ] {
+        assert_eq!(
+            args(RunnerKind::Karma, &scope),
+            [
+                "start",
+                "/tmp/karma.conf.cjs",
+                "--single-run",
+                "--no-auto-watch"
+            ]
+        );
+    }
+    assert_eq!(
+        name_filter(RunnerKind::Karma, &[names(&["math", "passed"])]),
+        "^math passed$"
+    );
+}
+
+#[test]
 fn jest_runs_everything_with_json_location_and_reporter_flags() {
     assert_eq!(args(RunnerKind::Jest, &Scope::All), JEST);
 }

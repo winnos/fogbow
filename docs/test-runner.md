@@ -1,6 +1,6 @@
 # Test-runner core
 
-`tempest-test` is a GPUI-free backend for Jest, Vitest, Mocha and Playwright.
+`tempest-test` is a GPUI-free backend for Jest, Vitest, Karma, Mocha and Playwright.
 [Public exports](../crates/tempest-test/src/lib.rs)
 
 ## Detection
@@ -8,7 +8,7 @@
 `detect` walks from the canonical package directory up to and including the
 canonical project root. The nearest `package.json` with a string entry
 under `dependencies` or `devDependencies` determines the runner. The
-precedence within a manifest is Vitest, Jest, Mocha, then Playwright.
+precedence within a manifest is Vitest, Jest, Karma, Mocha, then Playwright.
 Playwright's declaration is `@playwright/test` and its binary is `playwright`.
 
 Detection searches the same directories for the selected runner's executable
@@ -34,6 +34,10 @@ Mocha's `exports` interface is outside static listing. Playwright lists
 `test.describe` and its suite modifiers, plus `test`, `test.only` and
 named `test.skip` and `test.fixme` declarations. Hooks, steps and
 configuration calls are excluded from Playwright listings.
+Karma adds Jasmine's `fdescribe` and `fit` as focused declarations, and
+`xdescribe` and `xit` as skipped declarations. During a run, Tempest uses
+the Mocha dialect if the evaluated Karma config enables Mocha and omits
+Jasmine.
 [Listing implementation](../crates/tempest-test/src/discover.rs)
 
 ## Running
@@ -47,6 +51,7 @@ The installed runner starts in the package directory, with Node.js on PATH.
 ```text
 jest --json --outputFile=<file> --testLocationInResults --reporters=<reporter.cjs>
 vitest run --reporter=<reporter.mjs> --reporter=json --outputFile.json=<file> --includeTaskLocation
+karma start <karma.conf.cjs> --single-run --no-auto-watch
 mocha --reporter <reporter.cjs> [<file>] [--grep <pattern>]
 playwright test --reporter=<reporter.mjs> [--test-list=<file>]
 ```
@@ -57,6 +62,15 @@ receives `--runTestsByPath`. For a named selection, Jest and Vitest use
 and joins them with a space for Jest and Mocha or ` > ` for Vitest.
 Several name chains in a file form alternatives in the same expression.
 Whole-file runs omit the name pattern.
+
+Karma uses a private wrapper config that loads `TEMPEST_KARMA_CONFIG` and
+adds the Tempest reporter. Tempest looks for `karma.conf.js` and
+`karma.conf.cjs` in the package directory, then in its `.config/` directory.
+An omitted `basePath` uses the user config's directory, and relative values
+resolve from the same directory. The wrapper uses the project's configured
+browsers. It passes `TEMPEST_KARMA_GREP` through the Jasmine and Mocha
+adapters. Each scope starts Karma once. File selections with dynamic names
+run without grep and filter the results by attributed path.
 
 Playwright uses one extra `playwright test --list` invocation per scoped
 run to obtain the evaluated test root from the reporter. The preflight
@@ -79,8 +93,9 @@ temporary directory outside the project. Mocha and Playwright read that
 path from `TEMPEST_TEST_REPORT`. The reporter emits one JSON record
 per stdout line, prefixed by the per-run `TEMPEST_TEST_MARKER`. A test can
 read the marker and forge a record, which can only affect the displayed
-tree. The runner's JSON report is authoritative at exit. When there is no
-usable JSON, the tree keeps the streamed results and `complete` is false.
+tree. Jest, Vitest, Mocha and Playwright use the runner's JSON report at
+exit. When there is no usable report, the tree keeps the streamed results
+and `complete` is false.
 Ordinary stdout and stderr are delivered as output events.
 [Execution implementation](../crates/tempest-test/src/run.rs)
 
@@ -98,6 +113,12 @@ leaves the tree incomplete and prints the error to stderr. The final report
 keeps the last attempt for
 each project and combines matching tests across projects, with failed
 ahead of passed and skipped.
+
+Karma sends the served source paths and the full name chain of each finished
+spec. Tempest matches those chains to declarations in the served project
+files outside `node_modules`. Unmatched or ambiguous chains and browser
+errors are attributed to the user config file. Tempest builds its report
+from the attributed results and emits one `FileFinished` per file at exit.
 
 ## Result tree
 
@@ -124,7 +145,8 @@ Runners can include unselected tests in filtered reports. Tempest filters
 results by file and name chain and merges single-test
 and failed-rerun results into the existing tree. Rerun-failed uses the tree's
 failed selections and applies the path and name filters in a separate
-invocation for each file. The invocations run sequentially and share one
+invocation for each file, except Karma, which combines the name chains in
+one grep. Multiple invocations run sequentially and share one
 completion event. Cancellation stops the current invocation and prevents
 the remaining invocations from starting. Jest's
 `--onlyFailures` is unused.
@@ -173,20 +195,27 @@ result incomplete while valid records are retained. [Coverage implementation](..
   `test-results/`, at the start of each test invocation. Runs and failed
   reruns against the same package can replace earlier artifacts.
   Concurrent runs share that directory.
+- Karma supports plain `karma start`. Angular CLI `ng test` and
+  `karma.conf.ts` are outside this path. Bundled setups attribute results
+  to the config file when Karma serves only the bundle. Karma has no
+  running state per test.
 - The backend runs on Unix.
 
 ## Fixtures and tests
 
-The fixtures pin Jest 30.5.2, Vitest 5.1.0, Mocha 12.0.3 and Playwright
-1.65.0. Vitest also pins Vite 8.3.7 and its V8 coverage provider 5.1.0.
+The fixtures pin Jest 30.5.2, Vitest 5.1.0, Karma 6.4.4, Mocha 12.0.3 and
+Playwright 1.65.0. Vitest also pins Vite 8.3.7 and its V8 coverage provider 5.1.0.
 The Mocha fixture includes c8 12.0.0. Each `prepare.sh` installs from its
 lockfile. The Mocha and Playwright scripts create and remove their own
 temporary npm caches. Playwright preparation unsets
 `PLAYWRIGHT_BROWSERS_PATH` and sets `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`.
 The Playwright fixture uses Node and HTTP requests, so it requires no
-browser. The Vitest script uses `--legacy-peer-deps` for npm 10.9.9.
+browser. The Karma fixture uses jsdom by default. Its ignored ChromeHeadless
+test uses a local Chrome or Chromium, with `CHROME_BIN` as an override.
+The Vitest script uses `--legacy-peer-deps` for npm 10.9.9.
 [Jest fixture](../fixtures/jest-sample/README.md)
 [Vitest fixture](../fixtures/vitest-sample/README.md)
+[Karma fixture](../fixtures/karma-sample/README.md)
 [Mocha fixture](../fixtures/mocha-sample/README.md)
 [Playwright fixture](../fixtures/playwright-sample/README.md)
 
@@ -197,9 +226,11 @@ browser. The Vitest script uses `--legacy-peer-deps` for npm 10.9.9.
   npm_config_cache="$cache" fixtures/jest-sample/prepare.sh
   npm_config_cache="$cache" fixtures/vitest-sample/prepare.sh
 )
+fixtures/karma-sample/prepare.sh
 fixtures/mocha-sample/prepare.sh
 fixtures/playwright-sample/prepare.sh
 cargo test -p tempest-test
+cargo test -p tempest-test karma_runs_in_chrome_headless -- --ignored --nocapture
 ```
 
 Detection, listing, command, reporter, report and tree tests run without
@@ -212,6 +243,6 @@ case prints a `skipped:` line if a prerequisite is missing.
 
 ## Out of scope
 
-Watch mode, snapshot updates, Karma, Cypress, saved coverage suites,
+Watch mode, snapshot updates, Cypress, saved coverage suites,
 cross-run coverage merging and navigation from a test to its subject
 are outside the scope of this backend.

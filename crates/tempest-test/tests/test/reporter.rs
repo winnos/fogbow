@@ -1,6 +1,9 @@
+use serde_json::json;
 use tempest_test::{
     Failure, Location, RunnerKind, Status, StreamSplitter, TestEvent, TestReport, reporter_source,
 };
+
+use super::run::Fixture;
 
 const MARKER: &str = "@@tempest:1234@@";
 const START: &str = r#"{"event":"start","file":"/p/test.js","names":["math","test"]}"#;
@@ -152,4 +155,90 @@ fn a_reporter_record_can_follow_partial_stdout() {
         splitter.push(&record(START)),
         [stdout(b"ordinary \xff"), start()]
     );
+}
+
+#[test]
+fn karma_attributes_fileless_results_and_omits_started_events() {
+    let fixture = Fixture::karma();
+    let config = fixture.package.join("karma.conf.js");
+    let second = fixture.package.join("clean.test.js");
+    let external = fixture.scratch.join("external.js");
+    let dependency = fixture.package.join("node_modules/dependency.js");
+    let aliased_dependency = fixture.package.join("aliased-dependency.js");
+    for (path, source) in [
+        (
+            &fixture.file,
+            "fit('focused', () => {}); it('duplicate', () => {});",
+        ),
+        (&second, "it('clean', () => {}); it('duplicate', () => {});"),
+        (&external, "it('external', () => {});"),
+        (&dependency, "it('dependency', () => {});"),
+    ] {
+        std::fs::write(path, source).unwrap();
+    }
+    std::os::unix::fs::symlink(&dependency, &aliased_dependency).unwrap();
+    std::fs::write(&config, "module.exports = () => {};").unwrap();
+    let paths = [
+        &fixture.file,
+        &second,
+        &external,
+        &dependency,
+        &aliased_dependency,
+    ];
+    let chains = [
+        "focused",
+        "clean",
+        "duplicate",
+        "unknown",
+        "external",
+        "dependency",
+    ];
+    let mut records =
+        vec![json!({ "event": "files", "paths": paths, "frameworks": ["jasmine", "mocha"] })];
+    records.extend(chains.iter().map(|name| {
+        json!({
+            "event": "result", "names": [name], "status": "passed", "messages": [],
+        })
+    }));
+    records.push(
+        json!({ "event": "file", "file": config, "failed": true, "message": "browser error" }),
+    );
+    fixture.records(&records);
+    let run = fixture.start(tempest_test::Scope::All);
+    let events = super::run::until_completed(&run);
+    fixture.assert_karma_exited();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TestEvent::Started { .. }))
+    );
+    let results: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            TestEvent::Finished { file, test } => Some((test.names[0].as_str(), file)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("focused", &fixture.file),
+            ("clean", &second),
+            ("duplicate", &config),
+            ("unknown", &config),
+            ("external", &config),
+            ("dependency", &config),
+        ]
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, TestEvent::FileFinished { .. }))
+            .count(),
+        3
+    );
+    assert!(events.iter().any(|event| matches!(event,
+        TestEvent::FileFinished { file, failed: true, message: Some(message) }
+        if file == &config && message == "browser error"
+    )));
 }
