@@ -59,7 +59,7 @@ Drop re-reads the stack before dropping by index and checks Git's reported commi
 
 ## Operations
 
-`operations()` enumerates the stable IDs and English labels. Obtain a snapshot with `operation_context`, which reads worktree status, local branches and stashes. `available` works entirely from that snapshot and spawns no Git process. Pass a typed `OperationRequest` to `execute` for the corresponding outcome.
+`operations()` enumerates the stable IDs and English labels. Obtain a snapshot with `operation_context`, which reads worktree status, local branches, stashes and whether a merge is in progress. Commit is available during a merge even when the index matches HEAD, once all conflicts are resolved. `available` works entirely from that snapshot and spawns no Git process. Pass a typed `OperationRequest` to `execute` for the corresponding outcome.
 
 | ID | Label | Input |
 | --- | --- | --- |

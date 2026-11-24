@@ -416,3 +416,50 @@ fn operation_stage_is_available_to_mark_a_conflict_resolved() {
     );
     assert_eq!(availability, Availability::Available);
 }
+
+#[test]
+fn operation_can_commit_a_merge_with_no_staged_changes() {
+    let f = Fixture::new();
+    let file = f.root.join("file");
+    fs::write(&file, "base\n").unwrap();
+    f.commit_all("base");
+    f.git(&["switch", "-c", "side"]);
+    fs::write(&file, "agreed\n").unwrap();
+    f.commit_all("side agrees");
+    f.git(&["switch", "main"]);
+    fs::write(&file, "agreed\n").unwrap();
+    f.commit_all("main agrees");
+    f.git(&["merge", "--no-ff", "--no-commit", "side"]);
+
+    let repo = f.open(&f.root);
+    let context = repo.operation_context(None).unwrap();
+    assert!(context.status.entries.is_empty());
+    assert_eq!(
+        available(OperationId::Unstage, &context),
+        Availability::Unavailable("No staged changes")
+    );
+    let availability = available(OperationId::Commit, &context);
+    assert_eq!(
+        execute(
+            &repo,
+            OperationRequest::Commit {
+                message: "record the merge".into()
+            }
+        )
+        .unwrap(),
+        OperationOutcome::Commit
+    );
+    let parents = f.git(&["show", "-s", "--format=%P", "HEAD"]);
+    assert_eq!(
+        String::from_utf8(parents)
+            .unwrap()
+            .split_whitespace()
+            .count(),
+        2
+    );
+    assert_eq!(availability, Availability::Available);
+    assert_eq!(
+        available(OperationId::Commit, &repo.operation_context(None).unwrap()),
+        Availability::Unavailable("No staged changes")
+    );
+}

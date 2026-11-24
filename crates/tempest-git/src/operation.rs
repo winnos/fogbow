@@ -108,6 +108,7 @@ pub struct OperationContext {
     pub status: Status,
     pub branches: Vec<Branch>,
     pub stashes: Vec<Stash>,
+    pub merge_in_progress: bool,
     pub selection: Option<Selection>,
 }
 
@@ -120,6 +121,7 @@ impl Repository {
             status: self.status_for(None)?,
             branches: self.branches()?,
             stashes: self.stash_list()?,
+            merge_in_progress: self.resolve_commit("MERGE_HEAD")?.is_some(),
             selection,
         })
     }
@@ -170,7 +172,11 @@ pub fn available(id: OperationId, context: &OperationContext) -> Availability {
         {
             Availability::Unavailable("Resolve merge conflicts before committing")
         }
-        OperationId::Commit | OperationId::Unstage => check(index_changed(), "No staged changes"),
+        OperationId::Commit => check(
+            index_changed() || context.merge_in_progress,
+            "No staged changes",
+        ),
+        OperationId::Unstage => check(index_changed(), "No staged changes"),
         OperationId::Stage => check(worktree_changed(), "No worktree changes"),
         OperationId::SwitchBranch => check(
             context.branches.iter().any(|branch| !branch.current),
