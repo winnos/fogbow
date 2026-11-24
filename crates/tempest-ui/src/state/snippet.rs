@@ -5,7 +5,13 @@ use std::{
 };
 
 pub const INPUT_LIMIT: usize = 65_536;
+const WORK_LIMIT: usize = 65_536;
 const DEPTH_LIMIT: usize = 16;
+
+#[cfg(test)]
+thread_local! {
+    static EXPANSION_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stop {
@@ -197,7 +203,14 @@ fn expand(nodes: &[Node], roots: &[usize]) -> Option<Snippet> {
         .rev()
         .map(|id| Task::Visit(*id, true))
         .collect();
+    let mut steps = 0;
     while let Some(task) = pending.pop() {
+        steps += 1;
+        #[cfg(test)]
+        EXPANSION_STEPS.with(|count| count.set(count.get() + 1));
+        if steps > WORK_LIMIT {
+            return None;
+        }
         match task {
             Task::Visit(id, record) => match &nodes[id] {
                 Node::Text(value) => {
@@ -260,6 +273,35 @@ pub fn parse(input: &str) -> Snippet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_defaults_stop_at_the_expansion_work_limit() {
+        for (end, expected_steps) in [(8, 1_004), (12, 16_356), (16, WORK_LIMIT + 1)] {
+            let input = (1..end)
+                .map(|i| format!("${{{i}:${}${}}}", i + 1, i + 1))
+                .collect::<String>()
+                + &format!("${{{end}:}}");
+            EXPANSION_STEPS.with(|count| count.set(0));
+            let result = parse(&input);
+            let steps = EXPANSION_STEPS.with(|count| count.get());
+            eprintln!("last default={end}, expansion steps={steps}");
+            assert_eq!(
+                steps, expected_steps,
+                "expansion must stop at the work limit"
+            );
+            if end == 16 {
+                assert_eq!(
+                    result,
+                    Snippet {
+                        text: input,
+                        stops: vec![]
+                    }
+                );
+            } else {
+                assert_eq!(result.text, "");
+                assert!(!result.stops.is_empty());
+            }
+        }
+    }
     #[test]
     fn amplified_defaults_over_the_output_limit_are_literal_text() {
         let input = (1..20)
