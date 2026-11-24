@@ -32,7 +32,17 @@ type Cursor<'a> = QueryResult<'a, 'static, TextProtocol>;
 // The driver's Opts Debug includes its password.
 struct ConnectionOptions(Opts);
 
-fn connection_options(source: &DataSource, credentials: &Credentials) -> ConnectionOptions {
+#[derive(Clone, Copy)]
+enum ConnectionPurpose {
+    Query,
+    Submit,
+}
+
+fn connection_options(
+    source: &DataSource,
+    credentials: &Credentials,
+    purpose: ConnectionPurpose,
+) -> ConnectionOptions {
     let ssl = (source.effective_tls() == Tls::Require).then(|| {
         let mut valid = rustls::RootCertStore::empty();
         let roots = rustls_native_certs::load_native_certs()
@@ -55,12 +65,17 @@ fn connection_options(source: &DataSource, credentials: &Credentials) -> Connect
             .ssl_opts(ssl)
             // A server-supplied @@socket must never redirect an admitted TCP connection.
             .prefer_socket(false)
+            .client_found_rows(matches!(purpose, ConnectionPurpose::Submit))
             .into(),
     )
 }
 
 async fn connect(admission: &Admission) -> Result<Conn, Error> {
-    let options = connection_options(admission.source(), admission.credentials());
+    connect_for(admission, ConnectionPurpose::Query).await
+}
+
+async fn connect_for(admission: &Admission, purpose: ConnectionPurpose) -> Result<Conn, Error> {
+    let options = connection_options(admission.source(), admission.credentials(), purpose);
     admission.operation().check()?;
     timeout(CONNECT_TIMEOUT, Conn::new(options.0))
         .await
@@ -601,6 +616,31 @@ mod tests {
     use crate::EngineKind;
 
     #[test]
+    fn mysql_submit_requests_found_rows_only_for_its_connection() {
+        let source = DataSource {
+            name: "Submit".into(),
+            engine: EngineKind::Mysql,
+            path: None,
+            host: Some("127.0.0.1".into()),
+            port: None,
+            database: None,
+            user: None,
+            tls: Some(Tls::Disable),
+        };
+        let credentials = Credentials::default();
+        assert!(
+            connection_options(&source, &credentials, ConnectionPurpose::Submit)
+                .0
+                .client_found_rows()
+        );
+        assert!(
+            !connection_options(&source, &credentials, ConnectionPurpose::Query)
+                .0
+                .client_found_rows()
+        );
+    }
+
+    #[test]
     fn mysql_options_keep_tls_connections_on_tcp() {
         let source = DataSource {
             name: "TLS".into(),
@@ -612,7 +652,8 @@ mod tests {
             user: None,
             tls: Some(Tls::Require),
         };
-        let ConnectionOptions(options) = connection_options(&source, &Credentials::default());
+        let ConnectionOptions(options) =
+            connection_options(&source, &Credentials::default(), ConnectionPurpose::Query);
         assert!(!options.prefer_socket());
         assert!(options.socket().is_none());
         assert!(options.local_infile_handler().is_none());

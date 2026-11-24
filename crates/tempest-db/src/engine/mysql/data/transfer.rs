@@ -36,6 +36,7 @@ impl Mysql {
         let outcome = start_operation(
             &runtime,
             admission,
+            super::ConnectionPurpose::Query,
             TransferError::Connection,
             move |conn| Box::pin(read_export(conn, table, send)),
         )?;
@@ -58,6 +59,7 @@ impl Mysql {
         let outcome = start_operation(
             &runtime,
             admission,
+            super::ConnectionPurpose::Query,
             TransferError::Connection,
             move |conn| {
                 Box::pin(async move {

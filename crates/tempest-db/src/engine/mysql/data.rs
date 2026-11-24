@@ -8,7 +8,7 @@ use crate::{
     service::RuntimeThread, sqlgen::quote_identifier,
 };
 
-use super::{connect, query_error};
+use super::{ConnectionPurpose, connect_for, query_error};
 
 mod catalog;
 mod transfer;
@@ -24,9 +24,13 @@ impl Mysql {
         preview: Preview,
     ) -> Result<(), SubmitError> {
         let runtime = RuntimeThread::start().map_err(SubmitError::Connection)?;
-        let outcome = start_operation(&runtime, admission, SubmitError::Connection, move |conn| {
-            Box::pin(submit(conn, target, preview))
-        })?;
+        let outcome = start_operation(
+            &runtime,
+            admission,
+            ConnectionPurpose::Submit,
+            SubmitError::Connection,
+            move |conn| Box::pin(submit(conn, target, preview)),
+        )?;
         receive(outcome, SubmitError::Connection)
     }
 }
@@ -91,6 +95,7 @@ type Operation<'a, T, E> = Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'a
 fn start_operation<T: Send + 'static, E: Send + 'static>(
     runtime: &RuntimeThread,
     admission: Admission,
+    purpose: ConnectionPurpose,
     connection_error: fn(Error) -> E,
     operation: impl FnOnce(&mut Conn) -> Operation<'_, T, E> + Send + 'static,
 ) -> Result<mpsc::Receiver<Result<T, E>>, E> {
@@ -99,7 +104,7 @@ fn start_operation<T: Send + 'static, E: Send + 'static>(
         .spawn(async move {
             let guard = admission.operation().clone();
             let outcome = match guard
-                .run(connect(&admission))
+                .run(connect_for(&admission, purpose))
                 .await
                 .and_then(|result| result)
             {

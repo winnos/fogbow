@@ -43,6 +43,7 @@ impl Mysql {
         let outcome = start_operation(
             &runtime,
             admission,
+            super::ConnectionPurpose::Query,
             |error| error,
             |conn| {
                 Box::pin(async {
