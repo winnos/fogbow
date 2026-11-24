@@ -47,7 +47,7 @@ Pass a current `WorktreeVsIndex` diff to `stage_hunk`, or an `IndexVsHead` diff 
 
 ## Blame
 
-`blame` returns a commit table and one record per attributed line. A line refers to the table by index and stores its original line number, final line number and content. Pass a full commit ID for a historical view or supply bytes for an unsaved buffer. Whitespace and move options correspond to Git's `-w`, `-M` and `-C`. Git's all-zero ID marks uncommitted lines. When present, the previous commit and path support a follow-up blame. Blame uses a 120-second timeout. [Blame API](../crates/tempest-git/src/blame.rs)
+`blame` returns a commit table and one record per attributed line. A line refers to the table by index and stores its original line number, final line number and content. Pass a full commit ID for a historical view or supply bytes for an unsaved buffer. Combining both options returns a `GitError` before Git starts. Whitespace and move options correspond to Git's `-w`, `-M` and `-C`. Git's all-zero ID marks uncommitted lines. When present, the previous commit and path support a follow-up blame. Blame uses a 120-second timeout. [Blame API](../crates/tempest-git/src/blame.rs)
 
 ## Stashes
 

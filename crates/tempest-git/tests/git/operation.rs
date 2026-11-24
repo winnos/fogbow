@@ -463,3 +463,33 @@ fn operation_can_commit_a_merge_with_no_staged_changes() {
         Availability::Unavailable("No staged changes")
     );
 }
+
+#[test]
+fn ignored_file_history_and_blame_return_normal_results() {
+    let f = Fixture::new();
+    fs::write(f.root.join(".gitignore"), "ignored\n").unwrap();
+    f.commit_all("ignore file");
+    let path = Path::new("ignored");
+    fs::write(f.root.join(path), "ignored contents\n").unwrap();
+    let repo = f.open(&f.root);
+    let context = repo
+        .operation_context(Some(Selection {
+            path: path.into(),
+            is_dir: false,
+            lines: None,
+        }))
+        .unwrap();
+    assert_eq!(
+        available(OperationId::FileHistory, &context),
+        Availability::Available
+    );
+    assert_eq!(
+        available(OperationId::Blame, &context),
+        Availability::Available
+    );
+    assert_eq!(repo.file_history(path, 0, 10).unwrap(), []);
+    assert!(matches!(
+        repo.blame(path, &Default::default()),
+        Err(tempest_git::GitError::Failed { .. })
+    ));
+}

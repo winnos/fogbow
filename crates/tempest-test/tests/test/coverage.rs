@@ -1,9 +1,7 @@
-use std::{fs, path::PathBuf};
+use std::path::PathBuf;
 
 use serde_json::json;
-use tempest_test::{
-    BranchHits, Coverage, FileCoverage, LineHits, LineState, parse_istanbul, parse_lcov,
-};
+use tempest_test::{BranchHits, FileCoverage, LineHits, LineState, parse_istanbul, parse_lcov};
 
 #[test]
 fn coverage_states_support_lines_and_branches_independently() {
@@ -83,54 +81,6 @@ fn istanbul_coverage_uses_the_max_statement_count_and_decision_line() {
     assert_eq!(file.line_state(2), Some(LineState::Partial));
     assert_eq!(file.line_state(4), None);
     assert!(parse_istanbul(b"{broken", dir.path(), dir.path()).is_err());
-}
-
-#[test]
-fn istanbul_coverage_deduplicates_paths_and_filters_outside_the_project() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap().join("project");
-    fs::create_dir(&root).unwrap();
-    let outside = dir.path().join("other");
-    fs::create_dir(&outside).unwrap();
-    std::os::unix::fs::symlink(&outside, root.join("portal")).unwrap();
-    let entry = |path: &str, count| {
-        json!({
-            "path": path,
-            "statementMap": {"0":{"start":{"line":2}}},
-            "s":{"0":count},
-            "branchMap":{"5":{"loc":{"start":{"line":2}}}},
-            "b":{"5":[count, null]}
-        })
-    };
-    let raw = json!({
-        "first": entry("shape.js", 2),
-        "second": entry(&format!("file://{}/shape.js", root.display()), 3),
-        "out": entry("../other/old.js", 100),
-        "symlink": entry("portal/deleted.js", 100)
-    });
-    let parsed = parse_istanbul(raw.to_string().as_bytes(), &root, &root).unwrap();
-    assert_eq!(parsed.files.len(), 1);
-    let file = &parsed.files[0];
-    assert_eq!(file.path, root.join("shape.js"));
-    assert_eq!(file.lines, [LineHits { line: 2, hits: 5 }]);
-    assert_eq!(
-        file.branches
-            .iter()
-            .map(|branch| branch.hits)
-            .collect::<Vec<_>>(),
-        [Some(5), None]
-    );
-
-    let mut merged = Coverage {
-        files: Vec::new(),
-        complete: false,
-    };
-    merged.merge(parsed.clone());
-    merged.merge(parsed);
-    assert!(!merged.complete);
-    assert_eq!(merged.files[0].lines[0].hits, 10);
-    assert_eq!(merged.files[0].branches[0].hits, Some(10));
-    assert_eq!(merged.files[0].branches[1].hits, None);
 }
 
 #[test]

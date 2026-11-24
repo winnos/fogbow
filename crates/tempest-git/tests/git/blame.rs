@@ -58,12 +58,10 @@ fn working_edits_and_unsaved_content_use_the_zero_commit() {
     let working = repo.blame(path, &BlameOptions::default()).unwrap();
     assert!(!working.commits[working.lines[0].commit].uncommitted);
     assert!(working.commits[working.lines[1].commit].uncommitted);
-    let revision = oid(&f);
     let unsaved = repo
         .blame(
             path,
             &BlameOptions {
-                revision: Some(&revision),
                 contents: Some(b"base\nbuffer\n"),
                 ..BlameOptions::default()
             },
@@ -270,5 +268,31 @@ fn previous_names_the_old_path_when_a_line_changed_in_the_rename_commit() {
     assert_eq!(
         older.lines[result.lines[2].orig_line as usize - 1].content,
         b"three"
+    );
+}
+
+#[test]
+fn blame_rejects_revision_with_contents_before_spawning_git() {
+    let f = Fixture::new();
+    let path = Path::new("file");
+    fs::write(f.root.join(path), "base\n").unwrap();
+    f.commit_all("base");
+    let repo = f.open(&f.root);
+    let revision = oid(&f);
+    fs::remove_file(&f.marker).unwrap();
+    let result = repo.blame(
+        path,
+        &BlameOptions {
+            revision: Some(&revision),
+            contents: Some(b"base\nbuffer\n"),
+            ..BlameOptions::default()
+        },
+    );
+    assert!(
+        !f.marker.exists(),
+        "Git was spawned for incompatible options: {result:?}"
+    );
+    assert!(
+        matches!(result, Err(GitError::Failed { code: None, stderr }) if stderr == "Blame cannot combine a revision with unsaved contents")
     );
 }

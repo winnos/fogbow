@@ -54,6 +54,12 @@ pub struct Blame {
 
 impl Repository {
     pub fn blame(&self, path: &Path, options: &BlameOptions<'_>) -> Result<Blame, GitError> {
+        if options.revision.is_some() && options.contents.is_some() {
+            return Err(GitError::Failed {
+                code: None,
+                stderr: "Blame cannot combine a revision with unsaved contents".into(),
+            });
+        }
         if options.revision.is_some_and(|oid| !valid_oid(oid)) {
             return Err(GitError::Failed {
                 code: None,

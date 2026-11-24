@@ -70,6 +70,14 @@ impl FileCoverage {
     }
 }
 
+/// Coverage returned by a test run or parsed from a report.
+///
+/// ```compile_fail,E0624
+/// # use tempest_test::Coverage;
+/// # fn merge(mut coverage: Coverage, incoming: Coverage) {
+/// coverage.merge(incoming);
+/// # }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Coverage {
     pub files: Vec<FileCoverage>,
@@ -78,7 +86,7 @@ pub struct Coverage {
 
 impl Coverage {
     /// Sum observed hits by file, line and branch.
-    pub fn merge(&mut self, other: Self) {
+    pub(crate) fn merge(&mut self, other: Self) {
         self.complete &= other.complete;
         self.files = merge_files(
             std::mem::take(&mut self.files)
@@ -352,4 +360,61 @@ fn read_branch_hits<'a>(fields: &mut impl Iterator<Item = &'a str>) -> Option<Br
         branch,
         hits,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn istanbul_coverage_deduplicates_paths_and_filters_outside_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("project");
+        fs::create_dir(&root).unwrap();
+        let outside = dir.path().join("other");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("portal")).unwrap();
+        let entry = |path: &str, count| {
+            json!({
+                "path": path,
+                "statementMap": {"0":{"start":{"line":2}}},
+                "s":{"0":count},
+                "branchMap":{"5":{"loc":{"start":{"line":2}}}},
+                "b":{"5":[count, null]}
+            })
+        };
+        let raw = json!({
+            "first": entry("shape.js", 2),
+            "second": entry(&format!("file://{}/shape.js", root.display()), 3),
+            "out": entry("../other/old.js", 100),
+            "symlink": entry("portal/deleted.js", 100)
+        });
+        let parsed = parse_istanbul(raw.to_string().as_bytes(), &root, &root).unwrap();
+        assert_eq!(parsed.files.len(), 1);
+        let file = &parsed.files[0];
+        assert_eq!(file.path, root.join("shape.js"));
+        assert_eq!(file.lines, [LineHits { line: 2, hits: 5 }]);
+        assert_eq!(
+            file.branches
+                .iter()
+                .map(|branch| branch.hits)
+                .collect::<Vec<_>>(),
+            [Some(5), None]
+        );
+
+        let mut merged = Coverage {
+            files: Vec::new(),
+            complete: false,
+        };
+        merged.merge(parsed.clone());
+        merged.merge(parsed);
+        assert!(!merged.complete);
+        assert_eq!(merged.files[0].lines[0].hits, 10);
+        assert_eq!(merged.files[0].branches[0].hits, Some(10));
+        assert_eq!(merged.files[0].branches[1].hits, None);
+    }
 }
