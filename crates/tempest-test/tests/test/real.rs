@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     env,
     ffi::{OsStr, OsString},
     fs,
@@ -500,12 +500,14 @@ fn check_project_tree(fixture: &Prepared, _: Sample) {
 struct Process {
     pid: u32,
     parent: u32,
+    started: String,
     command: String,
 }
 
 fn processes() -> io::Result<Vec<Process>> {
     let output = Command::new("/bin/ps")
-        .args(["-axo", "pid=,ppid=,command="])
+        .args(["-ww", "-axo", "pid=,ppid=,lstart=,command="])
+        .env("LC_ALL", "C")
         .output()?;
     if !output.status.success() {
         return Err(io::Error::other(String::from_utf8_lossy(&output.stderr)));
@@ -514,11 +516,18 @@ fn processes() -> io::Result<Vec<Process>> {
         .lines()
         .filter_map(|line| {
             let (pid, rest) = line.trim_start().split_once(char::is_whitespace)?;
-            let (parent, command) = rest.trim_start().split_once(char::is_whitespace)?;
+            let (parent, rest) = rest.trim_start().split_once(char::is_whitespace)?;
+            let started = rest.trim_start();
+            let mut command = started;
+            // lstart is five fields: weekday, month, day, time, year.
+            for _ in 0..5 {
+                command = command.split_once(char::is_whitespace)?.1.trim_start();
+            }
             Some(Process {
                 pid: pid.parse().ok()?,
                 parent: parent.parse().ok()?,
-                command: command.trim_start().into(),
+                started: started[..started.len() - command.len()].trim_end().into(),
+                command: command.into(),
             })
         })
         .collect())
@@ -527,8 +536,8 @@ fn processes() -> io::Result<Vec<Process>> {
 struct FixtureProcesses<'a> {
     fixture: &'a Path,
     kind: RunnerKind,
-    before: BTreeSet<u32>,
-    tracked: BTreeSet<u32>,
+    before: BTreeMap<u32, String>,
+    tracked: BTreeMap<u32, String>,
     run_temp: Option<String>,
     checked: bool,
 }
@@ -541,64 +550,63 @@ impl<'a> FixtureProcesses<'a> {
             before: processes()
                 .unwrap()
                 .into_iter()
-                .map(|process| process.pid)
+                .map(|process| (process.pid, process.started))
                 .collect(),
-            tracked: BTreeSet::new(),
+            tracked: BTreeMap::new(),
             run_temp: None,
             checked: false,
         }
     }
 
     fn remaining(&mut self) -> io::Result<Vec<Process>> {
-        let mut processes = processes()?;
-        processes.retain(|process| !self.before.contains(&process.pid));
-        let fixture = self.fixture.to_str().unwrap();
         let temp_prefix = env::temp_dir().canonicalize()?.join("tempest-test-");
-        let temp_prefix = temp_prefix.to_str().unwrap();
+        Ok(self.run_processes(processes()?, temp_prefix.to_str().unwrap()))
+    }
+
+    fn run_processes(&mut self, mut processes: Vec<Process>, temp_prefix: &str) -> Vec<Process> {
+        processes.retain(|process| self.before.get(&process.pid) != Some(&process.started));
+        self.tracked.retain(|pid, started| {
+            processes
+                .iter()
+                .any(|process| process.pid == *pid && process.started == *started)
+        });
+        let fixture = self.fixture.to_str().unwrap();
         for process in &processes {
-            let cypress =
-                self.kind == RunnerKind::Cypress && process.command.contains("Cypress.app");
-            if process.command.contains(fixture) || cypress {
-                self.tracked.insert(process.pid);
-                if let Some((_, suffix)) = process.command.split_once(temp_prefix)
-                    && let Some((id, _)) = suffix.split_once('/')
-                {
-                    self.run_temp = Some(format!("{temp_prefix}{id}"));
-                }
+            if !command_has_path(&process.command, fixture) {
+                continue;
             }
-            if let Some((_, profile)) = process.command.split_once("--user-data-dir=")
-                && profile.split_whitespace().next().is_some_and(|path| {
-                    Path::new(path)
-                        .file_name()
-                        .and_then(OsStr::to_str)
-                        .is_some_and(|name| name.starts_with("karma-"))
-                })
+            self.tracked.insert(process.pid, process.started.clone());
+            if process.parent == std::process::id()
+                && let Some((_, suffix)) = process.command.split_once(temp_prefix)
+                && let Some((id, _)) = suffix.split_once('/')
+                && !id.is_empty()
+                && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
             {
-                self.tracked.insert(process.pid);
+                self.run_temp = Some(format!("{temp_prefix}{id}"));
             }
         }
         for process in &processes {
             if self
                 .run_temp
                 .as_ref()
-                .is_some_and(|temp| process.command.contains(temp))
+                .is_some_and(|temp| command_has_path(&process.command, temp))
             {
-                self.tracked.insert(process.pid);
+                self.tracked.insert(process.pid, process.started.clone());
             }
         }
         loop {
             let known = self.tracked.len();
             for process in &processes {
-                if self.tracked.contains(&process.parent) {
-                    self.tracked.insert(process.pid);
+                if self.tracked.contains_key(&process.parent) {
+                    self.tracked.insert(process.pid, process.started.clone());
                 }
             }
             if self.tracked.len() == known {
                 break;
             }
         }
-        processes.retain(|process| self.tracked.contains(&process.pid));
-        Ok(processes)
+        processes.retain(|process| self.tracked.contains_key(&process.pid));
+        processes
     }
 
     fn assert_exited(mut self) {
@@ -615,12 +623,82 @@ impl<'a> FixtureProcesses<'a> {
                 self.kind.name(),
                 remaining
                     .iter()
-                    .map(|process| (process.pid, &process.command))
+                    .map(|process| process.pid)
                     .collect::<Vec<_>>()
             );
             thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+fn command_has_path(command: &str, path: &str) -> bool {
+    command.match_indices(path).any(|(start, _)| {
+        let boundary = |ch: char| ch.is_whitespace() || matches!(ch, '\'' | '"' | '=' | ':');
+        command[..start].chars().next_back().is_none_or(boundary)
+            && command[start + path.len()..]
+                .chars()
+                .next()
+                .is_none_or(|ch| ch == '/' || boundary(ch))
+    })
+}
+
+#[test]
+fn browser_cleanup_tracks_only_this_runs_processes() {
+    let mut tracker = FixtureProcesses {
+        fixture: Path::new("/private/fixtures/owned"),
+        kind: RunnerKind::Cypress,
+        before: BTreeMap::from([(8, "first".into())]),
+        tracked: BTreeMap::new(),
+        run_temp: None,
+        checked: true,
+    };
+    let process = |pid, parent, command: &str| Process {
+        pid,
+        parent,
+        started: "first".into(),
+        command: command.into(),
+    };
+    let owned = tracker.run_processes(
+        vec![
+            process(1, 0, "launchd"),
+            process(2, 1, "/Applications/Cypress.app/Cypress"),
+            process(3, 1, "Chrome --user-data-dir=/tmp/karma-personal"),
+            process(4, std::process::id(), "node /private/fixtures/owned/.bin/cypress --reporter /tmp/tempest-test-owned/reporter.cjs"),
+            process(5, 4, "Electron helper"),
+            process(6, 1, "Chrome --flag=/tmp/tempest-test-owned/working"),
+            process(7, 1, "GoogleUpdater --wake --system"),
+            process(8, 1, "/private/fixtures/owned/already-running"),
+            process(9, 2, "Other Cypress helper"),
+            process(10, 1, "/private/fixtures/owned-other/.bin/cypress"),
+        ],
+        "/tmp/tempest-test-",
+    );
+    assert_eq!(
+        owned
+            .into_iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>(),
+        [4, 5, 6]
+    );
+    let reused = Process {
+        started: "later".into(),
+        ..process(4, 1, "unrelated process")
+    };
+    let remaining = tracker.run_processes(
+        vec![
+            reused,
+            process(5, 1, "Electron helper"),
+            process(11, 4, "unrelated child"),
+        ],
+        "/tmp/tempest-test-",
+    );
+    assert_eq!(
+        remaining
+            .into_iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>(),
+        [5]
+    );
 }
 
 impl Drop for FixtureProcesses<'_> {
