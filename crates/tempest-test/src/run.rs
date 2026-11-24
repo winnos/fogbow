@@ -406,20 +406,21 @@ fn run_inner(
         let mut unmapped = HashSet::new();
         let mut normalize_path = |file: &mut PathBuf| {
             if let Some(paths) = paths {
-                let Some(local) = paths.to_local(file) else {
-                    if unmapped.insert(file.clone()) {
-                        let _ = sender.send(TestEvent::Output {
-                            stderr: true,
-                            bytes: format!(
-                                "Test result outside the mapped root: {}\n",
-                                file.display()
-                            )
-                            .into_bytes(),
-                        });
+                if let Some(mut local) = paths.to_local(file) {
+                    canonicalize(&mut local);
+                    if local.starts_with(paths.local_root()) {
+                        *file = local;
+                        return true;
                     }
-                    return false;
-                };
-                *file = local;
+                }
+                if unmapped.insert(file.clone()) {
+                    let _ = sender.send(TestEvent::Output {
+                        stderr: true,
+                        bytes: format!("Test result outside the mapped root: {}\n", file.display())
+                            .into_bytes(),
+                    });
+                }
+                return false;
             }
             canonicalize(file);
             true

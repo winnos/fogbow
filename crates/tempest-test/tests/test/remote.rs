@@ -434,6 +434,32 @@ fn results_outside_the_mapped_root_are_dropped_with_a_note() {
 }
 
 #[test]
+fn results_through_a_symlink_outside_the_mapped_root_are_dropped_with_a_note() {
+    let fixture = Fixture::new(RunnerKind::Jest);
+    let sibling = fixture.fake.cli.path().join("sibling");
+    fs::create_dir(&sibling).unwrap();
+    fs::write(sibling.join("escape.test.js"), "").unwrap();
+    symlink(&sibling, fixture.package.join("linked")).unwrap();
+    let outside = format!("{REMOTE_ROOT}/member/linked/escape.test.js");
+    fixture.records(&[
+        (&outside, &["outside"]),
+        (&format!("{REMOTE_ROOT}/member/math.test.js"), &["selected"]),
+    ]);
+    fixture.workload("");
+    let events = fixture.results(&fixture.start(Kind::Container, Scope::All));
+    assert_eq!(
+        events.iter().filter_map(event_file).collect::<Vec<_>>(),
+        [&fixture.file; 3]
+    );
+    assert_eq!(report(&events).files.len(), 1);
+    assert_eq!(report(&events).files[0].path, fixture.file);
+    assert_eq!(
+        stderr(&events),
+        format!("Test result outside the mapped root: {outside}\n")
+    );
+}
+
+#[test]
 fn staging_directory_is_private_self_ignored_and_removed() {
     let fixture = Fixture::new(RunnerKind::Jest);
     fixture.records(&[]);
