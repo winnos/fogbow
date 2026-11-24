@@ -6,13 +6,15 @@ use tempest_project::{atomic, jsonc::ConfigError};
 use crate::{CONFIG_PATH, LangLevelError, Level, config};
 
 /// Set the project level, or remove it to use the default for unmatched files.
-/// Rewrites the project configuration as plain JSON, dropping JSONC comments.
+/// A changed value rewrites the configuration as plain JSON, dropping JSONC comments.
 pub fn set_project_level(root: &Path, level: Option<Level>) -> Result<(), LangLevelError> {
-    edit(root, |settings| settings.level = level)
+    edit(root, level, |settings, level| {
+        std::mem::replace(&mut settings.level, level) != level
+    })
 }
 
 /// Set or remove one override for a project-relative folder.
-/// Rewrites the project configuration as plain JSON, dropping JSONC comments.
+/// A changed value rewrites the configuration as plain JSON, dropping JSONC comments.
 pub fn set_folder_level(
     root: &Path,
     folder: &Path,
@@ -22,13 +24,9 @@ pub fn set_folder_level(
         .to_str()
         .and_then(config::normalize_folder)
         .ok_or_else(|| LangLevelError::InvalidFolder(folder.to_owned()))?;
-    edit(root, |settings| match level {
-        Some(level) => {
-            settings.folders.insert(folder, level);
-        }
-        None => {
-            settings.folders.remove(&folder);
-        }
+    edit(root, level, |settings, level| match level {
+        Some(level) => settings.folders.insert(folder, level) != Some(level),
+        None => settings.folders.remove(&folder).is_some(),
     })
 }
 
@@ -40,10 +38,31 @@ struct Output<'a> {
     folders: BTreeMap<Cow<'a, str>, &'static str>,
 }
 
-fn edit(root: &Path, update: impl FnOnce(&mut config::Settings)) -> Result<(), LangLevelError> {
+fn edit(
+    root: &Path,
+    level: Option<Level>,
+    update: impl FnOnce(&mut config::Settings, Option<Level>) -> bool,
+) -> Result<(), LangLevelError> {
     let root = root.canonicalize()?;
+    let path = root.join(CONFIG_PATH);
+    let directory = config::confined_path(&root, path.parent().expect("configuration directory"))?;
+    let lock = match fs::File::open(&directory) {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            if level.is_none() {
+                return Ok(());
+            }
+            fs::create_dir_all(&directory)?;
+            fs::File::open(&directory)?
+        }
+        Err(error) => return Err(error.into()),
+    };
+    // Atomic publication replaces the file inode. The directory stays stable.
+    lock.lock()?;
     let mut settings = config::read(&root)?;
-    update(&mut settings);
+    if !update(&mut settings, level) {
+        return Ok(());
+    }
 
     let output = Output {
         level: settings.level.map(Level::name),
@@ -54,7 +73,6 @@ fn edit(root: &Path, update: impl FnOnce(&mut config::Settings)) -> Result<(), L
             .collect(),
     };
     let bytes = serde_json::to_vec(&output).map_err(io::Error::from)?;
-    let path = root.join(CONFIG_PATH);
     if bytes.len() as u64 > config::MAX_CONFIG_BYTES {
         return Err(LangLevelError::Config(ConfigError::at(
             &path.to_string_lossy(),

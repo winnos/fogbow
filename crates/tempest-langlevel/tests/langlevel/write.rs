@@ -156,3 +156,69 @@ fn confines_both_the_directory_and_the_file_before_publishing() {
     assert!(inside.is_file());
     assert_eq!(project.resolve("app.js").configured, Level::Es6);
 }
+
+#[test]
+fn concurrent_edits_wait_for_the_directory_lock_and_keep_both_changes() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let project = Project::new();
+    let config = project.write_config("{}");
+    let directory = fs::File::open(config.parent().unwrap()).unwrap();
+    directory.lock().unwrap();
+
+    thread::scope(|scope| {
+        let (ready, started) = mpsc::channel();
+        let (done, completed) = mpsc::channel();
+        let root = &project.root;
+        let first_ready = ready.clone();
+        let first_done = done.clone();
+        let first = scope.spawn(move || {
+            first_ready.send(()).unwrap();
+            let result = set_project_level(root, Some(Level::Es6));
+            first_done.send(()).unwrap();
+            result
+        });
+        let second = scope.spawn(move || {
+            ready.send(()).unwrap();
+            let result = set_folder_level(root, Path::new("legacy"), Some(Level::Es5_1));
+            done.send(()).unwrap();
+            result
+        });
+        let both_started = started.recv_timeout(Duration::from_secs(2)).is_ok()
+            && started.recv_timeout(Duration::from_secs(2)).is_ok();
+        let could_finish_while_locked = completed.recv_timeout(Duration::from_millis(200)).is_ok();
+        let bytes_while_locked = fs::read(&config);
+        drop(directory);
+        first.join().unwrap().unwrap();
+        second.join().unwrap().unwrap();
+
+        assert!(
+            both_started,
+            "both writers must start while the lock is held"
+        );
+        assert!(
+            !could_finish_while_locked,
+            "a writer bypassed the directory lock"
+        );
+        assert_eq!(bytes_while_locked.unwrap(), b"{}");
+    });
+    assert_eq!(project.resolve("app.js").configured, Level::Es6);
+    assert_eq!(project.resolve("legacy/app.js").configured, Level::Es5_1);
+}
+
+#[test]
+fn unchanged_levels_preserve_jsonc_and_do_not_create_missing_configuration() {
+    let project = Project::new();
+    set_project_level(&project.root, None).unwrap();
+    set_folder_level(&project.root, Path::new("missing"), None).unwrap();
+    let created = project.root.join(".tempest").exists();
+
+    let source =
+        "{\n  // Keep my comment\n  \"level\": \"es6\", \"folders\": {\"src\": \"es5.1\",},\n}";
+    let config = project.write_config(source);
+    set_project_level(&project.root, Some(Level::Es6)).unwrap();
+    set_folder_level(&project.root, Path::new("src"), Some(Level::Es5_1)).unwrap();
+    set_folder_level(&project.root, Path::new("missing"), None).unwrap();
+    assert_eq!(fs::read_to_string(config).unwrap(), source);
+    assert!(!created, "unchanged levels created the settings directory");
+}

@@ -70,4 +70,6 @@ The future settings UI can call `set_project_level` and `set_folder_level`
 with a level to set it or with `None` to remove it. The folder setter returns
 `LangLevelError::InvalidFolder` for an invalid folder argument. Both writers
 validate the existing file and publish plain JSON inside the canonical
-project root. Rewriting drops JSONC comments.
+project root. An advisory lock on the settings directory serializes edits.
+Setting an unchanged value preserves the existing file and its JSONC comments.
+Publishing a changed value drops JSONC comments.
