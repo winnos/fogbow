@@ -404,3 +404,132 @@ fn rejects_a_malformed_patch() {
     assert!(store.list().unwrap().is_empty());
     assert_eq!(fs::read(fixture.root.join("f")).unwrap(), b"base\n");
 }
+
+#[test]
+fn parks_a_deletion_and_a_rename_and_restores_both() {
+    let fixture = fixture();
+    fs::write(fixture.root.join("gone"), "delete me\n").unwrap();
+    fs::write(fixture.root.join("old"), "move me\n").unwrap();
+    fixture.commit_all("more");
+    fixture.git(&["rm", "--quiet", "gone"]);
+    fixture.git(&["mv", "old", "new"]);
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    let entry = store.save("moves", paths(&["gone", "new"])).unwrap();
+    let statuses: Vec<_> = entry
+        .files
+        .iter()
+        .map(|file| (file.path.clone(), file.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            (PathBuf::from("gone"), ParkFileStatus::Deleted),
+            (PathBuf::from("new"), ParkFileStatus::Renamed),
+        ]
+    );
+    assert!(fixture.git(&["status", "--porcelain=v2"]).is_empty());
+    assert_eq!(fs::read(fixture.root.join("gone")).unwrap(), b"delete me\n");
+    assert_eq!(fs::read(fixture.root.join("old")).unwrap(), b"move me\n");
+    assert!(!fixture.root.join("new").exists());
+
+    assert!(matches!(
+        store.restore(&entry.id, true),
+        RestoreOutcome::Clean
+    ));
+    assert!(!fixture.root.join("gone").exists());
+    assert!(!fixture.root.join("old").exists());
+    assert_eq!(fs::read(fixture.root.join("new")).unwrap(), b"move me\n");
+    assert!(store.list().unwrap().is_empty());
+}
+
+#[test]
+fn refuses_a_selection_without_changes_and_stores_nothing() {
+    let fixture = fixture();
+    fs::write(fixture.root.join("other"), "unselected\n").unwrap();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    assert!(matches!(
+        store.save("nothing", paths(&["f"])),
+        Err(tempest_git::GitError::Park(message)) if message.contains("no changes")
+    ));
+    assert!(store.list().unwrap().is_empty());
+    assert_eq!(
+        fs::read(fixture.root.join("other")).unwrap(),
+        b"unselected\n"
+    );
+}
+
+#[test]
+fn refuses_a_conflicted_path_and_leaves_the_merge_untouched() {
+    let fixture = fixture();
+    fixture.git(&["switch", "--quiet", "-c", "other"]);
+    fs::write(fixture.root.join("f"), "theirs\n").unwrap();
+    fixture.commit_all("theirs");
+    fixture.git(&["switch", "--quiet", "main"]);
+    fs::write(fixture.root.join("f"), "ours\n").unwrap();
+    fixture.commit_all("ours");
+    assert!(!fixture.git_output(&["merge", "other"]).status.success());
+    let conflicted = fs::read(fixture.root.join("f")).unwrap();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    assert!(matches!(
+        store.save("conflict", paths(&["f"])),
+        Err(tempest_git::GitError::UnresolvedConflicts { paths }) if paths == [PathBuf::from("f")]
+    ));
+    assert!(store.list().unwrap().is_empty());
+    assert_eq!(fs::read(fixture.root.join("f")).unwrap(), conflicted);
+    assert!(fixture.root.join(".git/MERGE_HEAD").exists());
+}
+
+#[test]
+fn refuses_a_path_outside_the_worktree() {
+    let fixture = fixture();
+    fs::write(fixture.root.join("f"), "changed\n").unwrap();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    // An empty path would otherwise select every change in the worktree.
+    for path in ["", "../f", "/etc/hosts", "./f"] {
+        let result = store.save("escape", paths(&[path]));
+        assert!(
+            matches!(&result, Err(tempest_git::GitError::Park(message)) if message.contains("worktree-relative")),
+            "{path:?}: {result:?}"
+        );
+    }
+    assert!(store.list().unwrap().is_empty());
+    assert_eq!(fs::read(fixture.root.join("f")).unwrap(), b"changed\n");
+}
+
+#[test]
+fn parks_a_final_hunk_without_a_trailing_newline_and_restores_it() {
+    let fixture = fixture();
+    let file = fixture.root.join("f");
+    let text = (1..=30).map(|n| format!("line {n}\n")).collect::<String>() + "end";
+    fs::write(&file, &text).unwrap();
+    fixture.commit_all("no trailing newline");
+    let modified = text
+        .replace("line 3\n", "changed 3\n")
+        .replace("end", "new end");
+    fs::write(&file, &modified).unwrap();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    let entry = store
+        .save(
+            "eof",
+            ParkSelection::Hunks {
+                file: "f".into(),
+                hunks: vec![1],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        text.replace("line 3\n", "changed 3\n")
+    );
+    assert!(matches!(
+        store.restore(&entry.id, true),
+        RestoreOutcome::Clean
+    ));
+    assert_eq!(fs::read_to_string(&file).unwrap(), modified);
+    assert!(store.list().unwrap().is_empty());
+}
