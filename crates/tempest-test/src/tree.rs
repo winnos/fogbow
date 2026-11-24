@@ -1,0 +1,343 @@
+use std::path::{Path, PathBuf};
+
+use crate::{Report, TestReport};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Status {
+    Unknown,
+    Running,
+    Passed,
+    Failed,
+    Skipped,
+    Todo,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NodeKind {
+    Suite,
+    Test,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Location {
+    pub file: PathBuf,
+    pub line: u32,
+    pub column: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    pub message: String,
+    pub location: Option<Location>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TestNode {
+    pub kind: NodeKind,
+    pub name: Option<String>,
+    pub dynamic: bool,
+    pub modifier: Option<Modifier>,
+    pub line: u32,
+    pub children: Vec<TestNode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Modifier {
+    Only,
+    Skip,
+    Todo,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeNode {
+    pub kind: NodeKind,
+    pub name: String,
+    pub dynamic: bool,
+    pub status: Status,
+    pub line: Option<u32>,
+    pub failures: Vec<Failure>,
+    pub children: Vec<TreeNode>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileNode {
+    pub path: PathBuf,
+    pub status: Status,
+    pub failed: bool,
+    pub message: Option<String>,
+    pub children: Vec<TreeNode>,
+}
+
+/// A result tree keyed by canonical file paths and test name chains.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TestTree {
+    pub files: Vec<FileNode>,
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TestEvent {
+    Started {
+        file: PathBuf,
+        names: Vec<String>,
+    },
+    Finished {
+        file: PathBuf,
+        test: TestReport,
+    },
+    FileFinished {
+        file: PathBuf,
+        failed: bool,
+        message: Option<String>,
+    },
+    Output {
+        stderr: bool,
+        bytes: Vec<u8>,
+    },
+    Completed {
+        report: Option<Report>,
+        code: Option<i32>,
+        signal: Option<i32>,
+    },
+}
+
+impl TestTree {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replace one canonical file's listing while reconciling existing results.
+    pub fn set_listed(&mut self, file: &Path, nodes: &[TestNode]) {
+        let file = self.file_mut(file);
+        file.children = relist(nodes, std::mem::take(&mut file.children));
+        file.derive_status();
+    }
+
+    pub fn apply(&mut self, event: &TestEvent) {
+        match event {
+            TestEvent::Started { file, names } => {
+                let file = self.file_mut(file);
+                if let Some(node) = ensure_chain(&mut file.children, names) {
+                    node.status = Status::Running;
+                }
+                file.derive_status();
+            }
+            TestEvent::Finished { file, test } => {
+                let file = self.file_mut(file);
+                apply_test(&mut file.children, test);
+                file.derive_status();
+            }
+            TestEvent::FileFinished {
+                file,
+                failed,
+                message,
+            } => {
+                let file = self.file_mut(file);
+                file.failed = *failed;
+                file.message.clone_from(message);
+                file.derive_status();
+            }
+            TestEvent::Output { .. } => {}
+            TestEvent::Completed { report, .. } => {
+                self.complete = report.is_some();
+                if let Some(report) = report {
+                    for entry in &report.files {
+                        let file = self.file_mut(&entry.path);
+                        file.failed = entry.failed;
+                        file.message.clone_from(&entry.message);
+                        if report.partial {
+                            for test in &entry.tests {
+                                apply_test(&mut file.children, test);
+                            }
+                        } else {
+                            let mut children = Vec::new();
+                            for test in &entry.tests {
+                                apply_test(&mut children, test);
+                            }
+                            restore_listing(&mut children, &file.children);
+                            file.children = children;
+                        }
+                        file.derive_status();
+                    }
+                } else {
+                    for file in &mut self.files {
+                        clear_running(&mut file.children);
+                        file.derive_status();
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn failed(&self) -> Vec<(PathBuf, Vec<String>)> {
+        let mut failed = Vec::new();
+        for file in &self.files {
+            let has_tests =
+                collect_failed(&file.children, &file.path, &mut Vec::new(), &mut failed);
+            if file.failed && !has_tests {
+                failed.push((file.path.clone(), Vec::new()));
+            }
+        }
+        failed
+    }
+
+    pub fn file(&self, path: &Path) -> Option<&FileNode> {
+        self.files.iter().find(|file| file.path == path)
+    }
+
+    fn file_mut(&mut self, path: &Path) -> &mut FileNode {
+        if let Some(index) = self.files.iter().position(|file| file.path == path) {
+            return &mut self.files[index];
+        }
+        self.files.push(FileNode {
+            path: path.to_owned(),
+            failed: false,
+            status: Status::Unknown,
+            message: None,
+            children: Vec::new(),
+        });
+        self.files.last_mut().expect("file was just inserted")
+    }
+}
+
+impl FileNode {
+    fn derive_status(&mut self) {
+        let status = derive_status(&mut self.children);
+        self.status = if self.failed { Status::Failed } else { status };
+    }
+}
+
+impl TreeNode {
+    fn new(kind: NodeKind, name: String) -> Self {
+        Self {
+            kind,
+            name,
+            dynamic: false,
+            status: Status::Unknown,
+            line: None,
+            failures: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+}
+
+fn derive_status(children: &mut [TreeNode]) -> Status {
+    for child in children
+        .iter_mut()
+        .filter(|node| node.kind == NodeKind::Suite)
+    {
+        child.status = derive_status(&mut child.children);
+    }
+    for status in [Status::Failed, Status::Running, Status::Passed] {
+        if children.iter().any(|node| node.status == status) {
+            return status;
+        }
+    }
+    if !children.is_empty()
+        && children
+            .iter()
+            .all(|node| matches!(node.status, Status::Skipped | Status::Todo))
+    {
+        Status::Skipped
+    } else {
+        Status::Unknown
+    }
+}
+
+fn relist(listed: &[TestNode], old: Vec<TreeNode>) -> Vec<TreeNode> {
+    let mut previous: Vec<_> = old.into_iter().map(Some).collect();
+    let mut nodes = Vec::with_capacity(listed.len());
+    for entry in listed {
+        let name = entry.name.as_deref().unwrap_or("<dynamic>");
+        let existing = previous.iter_mut().find(|node| {
+            node.as_ref()
+                .is_some_and(|node| node.name == name && node.kind == entry.kind)
+        });
+        let mut node = existing
+            .and_then(Option::take)
+            .unwrap_or_else(|| TreeNode::new(entry.kind, name.to_owned()));
+        node.line = Some(entry.line);
+        node.dynamic = entry.dynamic || entry.name.is_none();
+        node.children = relist(&entry.children, node.children);
+        nodes.push(node);
+    }
+    if nodes.iter().any(|node| node.dynamic) {
+        nodes.extend(previous.into_iter().flatten());
+    }
+    nodes
+}
+
+fn ensure_chain<'a>(siblings: &'a mut Vec<TreeNode>, names: &[String]) -> Option<&'a mut TreeNode> {
+    let (name, rest) = names.split_first()?;
+    let kind = if rest.is_empty() {
+        NodeKind::Test
+    } else {
+        NodeKind::Suite
+    };
+    let index = siblings
+        .iter()
+        .position(|node| node.kind == kind && node.name == *name)
+        .unwrap_or_else(|| {
+            siblings.push(TreeNode::new(kind, name.clone()));
+            siblings.len() - 1
+        });
+    let node = &mut siblings[index];
+    if rest.is_empty() {
+        Some(node)
+    } else {
+        ensure_chain(&mut node.children, rest)
+    }
+}
+
+fn apply_test(children: &mut Vec<TreeNode>, test: &TestReport) {
+    if let Some(node) = ensure_chain(children, &test.names) {
+        node.status = test.status;
+        node.failures.clone_from(&test.failures);
+        node.line = node.line.or(test.line);
+    }
+}
+
+fn restore_listing(nodes: &mut [TreeNode], old: &[TreeNode]) {
+    for node in nodes {
+        if let Some(previous) = old
+            .iter()
+            .find(|previous| previous.kind == node.kind && previous.name == node.name)
+        {
+            node.line = node.line.or(previous.line);
+            node.dynamic = previous.dynamic;
+            restore_listing(&mut node.children, &previous.children);
+        }
+    }
+}
+
+fn clear_running(nodes: &mut [TreeNode]) {
+    for node in nodes {
+        if node.status == Status::Running {
+            node.status = Status::Unknown;
+        }
+        clear_running(&mut node.children);
+    }
+}
+
+fn collect_failed(
+    nodes: &[TreeNode],
+    file: &Path,
+    names: &mut Vec<String>,
+    failed: &mut Vec<(PathBuf, Vec<String>)>,
+) -> bool {
+    let mut has_tests = false;
+    for node in nodes {
+        names.push(node.name.clone());
+        match node.kind {
+            NodeKind::Suite => has_tests |= collect_failed(&node.children, file, names, failed),
+            NodeKind::Test => {
+                has_tests = true;
+                if node.status == Status::Failed {
+                    failed.push((file.to_owned(), names.clone()));
+                }
+            }
+        }
+        names.pop();
+    }
+    has_tests
+}
