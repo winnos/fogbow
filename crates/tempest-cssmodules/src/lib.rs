@@ -1,6 +1,9 @@
 //! CSS Modules class extraction and source queries.
 
 mod extract;
+mod import;
+
+pub use import::{CssModuleImport, MemberQuery, member_at};
 
 use std::ops::Range;
 use std::path::Path;
