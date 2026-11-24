@@ -1,22 +1,22 @@
+use std::time::Duration;
+
 use hyper::{Method, Response, StatusCode};
 use tempest_docker::{Docker, DockerError, RemoveOptions};
 use tempest_project::TrustStore;
 
 use crate::support::{
-    engine::{Engine, body},
+    engine::{Engine, body, delayed_body},
     env,
 };
 
 fn fixture(status: StatusCode, payload: &'static str) -> (Engine, Docker) {
-    let engine = Engine::unix(move |request| {
-        if request.uri().path() == "/_ping" {
-            Response::new(body("OK"))
-        } else {
-            Response::builder()
-                .status(status)
-                .body(body(payload))
-                .unwrap()
-        }
+    let engine = Engine::unix(move |request| match request.uri().path() {
+        "/_ping" => Response::new(body("OK")),
+        path if path.ends_with("/json") => Response::new(body(r#"{"Config":{}}"#)),
+        _ => Response::builder()
+            .status(status)
+            .body(body(payload))
+            .unwrap(),
     });
     let project = tempfile::tempdir().unwrap();
     let trust = TrustStore::load(project.path());
@@ -49,6 +49,7 @@ fn starts_stops_restarts_and_removes_a_container() {
         [
             (&Method::POST, "/v1.47/containers/web.a-1/start"),
             (&Method::POST, "/v1.47/containers/web.a-1/stop?t=20"),
+            (&Method::GET, "/v1.47/containers/web.a-1/json"),
             (&Method::POST, "/v1.47/containers/web.a-1/restart"),
             (
                 &Method::DELETE,
@@ -100,4 +101,21 @@ fn refuses_a_container_reference_with_a_slash_or_leading_dash() {
     }
     assert_eq!(engine.requests().len(), 1);
     assert_eq!(engine.requests()[0].path, "/_ping");
+}
+
+#[test]
+fn stop_uses_the_inspected_timeout_without_sending_a_grace_override() {
+    let engine = Engine::unix(|request| match request.uri().path() {
+        "/_ping" => Response::new(body("OK")),
+        "/v1.47/containers/web/json" => Response::new(body(r#"{"Config":{"StopTimeout":30}}"#)),
+        "/v1.47/containers/web/stop" if request.uri().query().is_none() => {
+            Response::new(delayed_body(Duration::from_secs(11)))
+        }
+        path => panic!("unexpected Engine request: {path}"),
+    });
+    let project = tempfile::tempdir().unwrap();
+    let trust = TrustStore::load(project.path());
+    let docker = Docker::connect(&engine.endpoint(), &env(project.path(), &trust)).unwrap();
+
+    docker.stop("web", None).unwrap();
 }

@@ -60,7 +60,7 @@ Paths in the table follow the negotiated `/vMAJOR.MINOR` prefix.
 | `push` | `POST /images/{name}/push?tag=…` pushes an image tag. The default tag is `latest`. Requests carry `X-Registry-Auth`. |
 | `exec` | Runs `docker <connection flags> exec -it [-e TERM=<term>] <container> <argv…>` in a [Tempest PTY](process-and-pty.md). |
 
-Lifecycle calls map HTTP 304, 404 and 409 to `DockerError::AlreadyInState`, `DockerError::NotFound` and `DockerError::Conflict`. Stop and restart add the supplied grace period to the request deadline.
+Lifecycle calls map HTTP 304, 404 and 409 to `DockerError::AlreadyInState`, `DockerError::NotFound` and `DockerError::Conflict`. Stop and restart add the grace period to the request deadline. Without an explicit grace period, they use the inspected container shutdown timeout for the deadline and leave the daemon in charge of shutdown timing. A missing or indefinite timeout adds ten seconds to the deadline. Restart adds another ten seconds for the start.
 
 Read `Logs::events` or `Progress::events` regularly. Each bounded `Receiver` holds 64 data events and reserves a slot for a terminal event. `LogEvent` separates stdout and stderr for non-TTY containers and returns raw terminal bytes for TTY containers. Pull and push use `ProgressEvent` to report status and optional byte counts and end with a finish or failure event. Dropping a stream handle closes its connection. Dropping `Docker` closes every open stream with a client-closed failure and joins its worker. Buffered HTTP responses have a 16 MiB limit. Each multiplexed log frame and JSON progress line has a 1 MiB limit.
 

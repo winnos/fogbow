@@ -46,6 +46,15 @@ pub fn body(bytes: impl Into<Bytes>) -> TestBody {
     Full::new(bytes.into()).boxed_unsync()
 }
 
+pub fn delayed_body(delay: Duration) -> TestBody {
+    chunks([], false)
+        .with_trailers(async move {
+            tokio::time::sleep(delay).await;
+            None
+        })
+        .boxed_unsync()
+}
+
 pub fn chunks(data: impl IntoIterator<Item = Bytes>, keep_open: bool) -> TestBody {
     Chunks {
         data: data.into_iter().collect(),

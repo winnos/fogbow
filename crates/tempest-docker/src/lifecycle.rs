@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use hyper::Method;
+use serde::Deserialize;
 
 use crate::api::{DEADLINE, api_error};
 use crate::{Docker, DockerError};
@@ -35,13 +36,39 @@ impl Docker {
         action: &str,
         grace_seconds: Option<u32>,
     ) -> Result<(), DockerError> {
-        let mut suffix = format!("/{action}");
-        let mut deadline = DEADLINE;
-        if let Some(seconds) = grace_seconds {
-            suffix.push_str(&format!("?t={seconds}"));
-            deadline += Duration::from_secs(seconds.into());
+        let (suffix, seconds) = match grace_seconds {
+            Some(seconds) => (format!("/{action}?t={seconds}"), seconds),
+            None => (format!("/{action}"), self.stop_timeout(container)?),
+        };
+        let mut deadline = DEADLINE + Duration::from_secs(seconds.into());
+        if action == "restart" {
+            deadline += DEADLINE;
         }
         self.container_action(Method::POST, container, &suffix, deadline)
+    }
+
+    fn stop_timeout(&self, container: &str) -> Result<u32, DockerError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Inspect {
+            config: Config,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        struct Config {
+            stop_timeout: Option<i32>,
+        }
+
+        validate_container(container)?;
+        let inspect: Inspect = self
+            .get_json(&format!("/containers/{container}/json"))
+            .map_err(container_error)?;
+        Ok(inspect
+            .config
+            .stop_timeout
+            .and_then(|seconds| u32::try_from(seconds).ok())
+            .unwrap_or(10))
     }
 
     fn container_action(
