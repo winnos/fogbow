@@ -8,6 +8,7 @@ pub enum DockerError {
     Cli { code: Option<i32>, stderr: String },
     Connect(io::Error),
     Timeout,
+    UnsupportedApiVersion { major: u16, minor: u16 },
     Api { status: u16, message: String },
     AlreadyInState,
     NotFound(String),
@@ -26,6 +27,10 @@ impl fmt::Display for DockerError {
             Self::Cli { code, stderr } => write!(f, "Docker CLI exited ({code:?}): {stderr}"),
             Self::Connect(error) => write!(f, "Docker connection failed: {error}"),
             Self::Timeout => f.write_str("Docker request timed out"),
+            Self::UnsupportedApiVersion { major, minor } => write!(
+                f,
+                "Docker API version {major}.{minor} is below the supported minimum of 1.41"
+            ),
             Self::Api { status, message } => write!(f, "Docker API returned {status}: {message}"),
             Self::AlreadyInState => f.write_str("The container is already in the requested state"),
             Self::NotFound(message) => write!(f, "Docker resource not found: {message}"),
