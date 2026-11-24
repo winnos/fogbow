@@ -1,3 +1,5 @@
+#[path = "test/command.rs"]
+mod command;
 #[path = "test/detect.rs"]
 mod detect;
 #[path = "test/discover.rs"]

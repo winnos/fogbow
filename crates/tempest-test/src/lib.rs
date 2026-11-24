@@ -1,10 +1,12 @@
 //! Jest and Vitest discovery, execution and result tree for Tempest.
 
+mod command;
 mod detect;
 mod discover;
 mod report;
 mod tree;
 
+pub use command::{Scope, arguments, name_filter};
 pub use detect::{DetectError, Runner, RunnerKind, detect};
 pub use discover::list_tests;
 pub use report::{FileReport, Report, TestReport, parse_report};
