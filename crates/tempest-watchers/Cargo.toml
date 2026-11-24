@@ -10,6 +10,7 @@ tempest-process = { path = "../tempest-process" }
 tempest-project = { path = "../tempest-project" }
 globset = "=0.4.21"
 regex.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

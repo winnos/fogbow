@@ -6548,6 +6548,7 @@ version = "0.1.0"
 dependencies = [
  "globset",
  "regex",
+ "sha2 0.10.9",
  "tempest-process",
  "tempest-project",
  "tempfile",
