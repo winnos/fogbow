@@ -337,3 +337,17 @@ fn timeout_kills_the_package_manager_and_its_descendant() {
         Err(AuditError::Process(ProcessError::TimedOut))
     ));
 }
+
+#[test]
+fn a_missing_package_manifest_fails_before_any_manager_runs() {
+    let sandbox = Sandbox::new();
+    sandbox.approve();
+    sandbox.stub("npm", &reply(NPM_FINDINGS, 1));
+    let result = audit(sandbox.request());
+    assert!(
+        matches!(&result, Err(AuditError::Manifest(crate::ManifestError::Io(error))) if error.kind() == std::io::ErrorKind::NotFound),
+        "{result:?}"
+    );
+    assert!(sandbox.calls().is_empty());
+    assert!(sandbox.children.pids().is_empty());
+}
