@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use crate::{Class, Dialect, Location};
+use crate::{Class, ClassMode, Dialect, Location};
 
 pub(crate) fn classes(text: &str, _dialect: Dialect) -> Vec<Class> {
     let lines: Vec<_> = std::iter::once(0)
         .chain(text.match_indices('\n').map(|(index, _)| index + 1))
         .collect();
     let mut classes: Vec<Class> = Vec::new();
-    let mut by_name: HashMap<String, usize> = HashMap::new();
+    let mut by_name: HashMap<(String, ClassMode), usize> = HashMap::new();
     let mut blocks = Vec::new();
     let mut prelude = Vec::new();
     let mut parentheses = 0usize;
@@ -26,17 +26,18 @@ pub(crate) fn classes(text: &str, _dialect: Dialect) -> Vec<Class> {
                         "media" | "supports" | "container" | "layer" | "document"
                     )
                 } else {
-                    for (name, range) in selector_classes(&prelude) {
+                    for (name, mode, range) in selector_classes(&prelude) {
                         let line = lines.partition_point(|&start| start <= range.start) - 1;
                         let location = Location {
                             column: range.start - lines[line],
                             range,
                             line,
                         };
-                        let index = *by_name.entry(name.to_owned()).or_insert_with(|| {
+                        let index = *by_name.entry((name.to_owned(), mode)).or_insert_with(|| {
                             let index = classes.len();
                             classes.push(Class {
                                 name: name.to_owned(),
+                                mode,
                                 locations: Vec::new(),
                             });
                             index
@@ -75,38 +76,77 @@ fn at_rule(tokens: &[Token]) -> Option<&str> {
     }
 }
 
-fn selector_classes(tokens: &[Token]) -> Vec<(&str, Range<usize>)> {
+fn selector_classes(tokens: &[Token]) -> Vec<(&str, ClassMode, Range<usize>)> {
     let mut classes = Vec::new();
-    let mut selectors = vec![true];
+    let mut scopes = vec![Some((ClassMode::Local, ClassMode::Local))];
     for (index, token) in tokens.iter().enumerate() {
         match token.kind {
             Kind::Punct('(') => {
-                let selector = index.checked_sub(2).is_some_and(|colon| {
-                    tokens[colon].kind == Kind::Punct(':')
-                        && tokens[colon].range.end == tokens[colon + 1].range.start
-                        && tokens[colon + 1].range.end == token.range.start
-                        && matches!(
-                            tokens[colon + 1].ident(),
-                            Some("not" | "is" | "where" | "has")
-                        )
+                let scope = scopes.last().copied().flatten().and_then(|(_, mode)| {
+                    let colon = index.checked_sub(2)?;
+                    let name = pseudo_name(tokens, colon)?;
+                    if tokens[index - 1].range.end != token.range.start {
+                        return None;
+                    }
+                    let mode = match name {
+                        "not" | "is" | "where" | "has" => mode,
+                        name => scope_mode(name)?,
+                    };
+                    Some((mode, mode))
                 });
-                selectors.push(selector && selectors.last() == Some(&true));
+                scopes.push(scope);
             }
-            Kind::Punct(')') if selectors.len() > 1 => {
-                selectors.pop();
+            Kind::Punct(')') if scopes.len() > 1 => {
+                scopes.pop();
             }
-            Kind::Punct('.') if selectors.last() == Some(&true) => {
-                if let Some(name) = tokens.get(index + 1)
-                    && token.range.end == name.range.start
-                    && let Some(decoded) = name.ident()
-                {
-                    classes.push((decoded, token.range.start..name.range.end));
+            _ => {
+                let Some(Some((initial, mode))) = scopes.last_mut() else {
+                    continue;
+                };
+                match token.kind {
+                    Kind::Punct(',') => *mode = *initial,
+                    Kind::Punct(':') => {
+                        if let Some(new_mode) = pseudo_name(tokens, index).and_then(scope_mode)
+                            && !tokens.get(index + 2).is_some_and(|next| {
+                                next.kind == Kind::Punct('(')
+                                    && tokens[index + 1].range.end == next.range.start
+                            })
+                        {
+                            *mode = new_mode;
+                        }
+                    }
+                    Kind::Punct('.') => {
+                        if let Some(name) = tokens.get(index + 1)
+                            && token.range.end == name.range.start
+                            && let Some(decoded) = name.ident()
+                        {
+                            classes.push((decoded, *mode, token.range.start..name.range.end));
+                        }
+                    }
+                    _ => {}
                 }
             }
-            _ => {}
         }
     }
     classes
+}
+
+fn pseudo_name(tokens: &[Token], colon: usize) -> Option<&str> {
+    let [prefix, name] = tokens.get(colon..colon + 2)? else {
+        return None;
+    };
+    if prefix.kind != Kind::Punct(':') || prefix.range.end != name.range.start {
+        return None;
+    }
+    name.ident()
+}
+
+fn scope_mode(name: &str) -> Option<ClassMode> {
+    match name {
+        "global" => Some(ClassMode::Global),
+        "local" => Some(ClassMode::Local),
+        _ => None,
+    }
 }
 
 #[derive(PartialEq)]
@@ -259,10 +299,11 @@ impl<'a> Lexer<'a> {
         if digits == 0 {
             return self.bump().unwrap_or('\u{fffd}');
         }
-        if self.rest().starts_with(css_space) {
-            if self.bump() == Some('\r') && self.rest().starts_with('\n') {
-                self.bump();
-            }
+        if self.rest().starts_with(css_space)
+            && self.bump() == Some('\r')
+            && self.rest().starts_with('\n')
+        {
+            self.bump();
         }
         char::from_u32(value)
             .filter(|&ch| ch != '\0')

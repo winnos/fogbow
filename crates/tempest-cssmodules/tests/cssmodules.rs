@@ -2,3 +2,5 @@
 mod css;
 #[path = "cssmodules/member.rs"]
 mod member;
+#[path = "cssmodules/scope.rs"]
+mod scope;

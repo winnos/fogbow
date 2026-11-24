@@ -38,10 +38,18 @@ pub struct Location {
     pub column: usize,
 }
 
-/// A decoded class name and its occurrences in source order.
+/// The CSS Modules scope of a class occurrence.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ClassMode {
+    Local,
+    Global,
+}
+
+/// A decoded class name and its occurrences in one mode, in source order.
 #[derive(Debug, Eq, PartialEq)]
 pub struct Class {
     pub name: String,
+    pub mode: ClassMode,
     pub locations: Vec<Location>,
 }
 
@@ -59,7 +67,8 @@ impl CssModule {
         }
     }
 
-    /// Returns classes in the order of their first occurrence.
+    /// Returns classes in first-occurrence order, including global classes for inspection.
+    /// Only local classes are CSS Module exports.
     pub fn classes(&self) -> &[Class] {
         &self.classes
     }
