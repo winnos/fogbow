@@ -6558,6 +6558,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-docker"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "url",
+]
+
+[[package]]
 name = "tempest-emmet"
 version = "0.1.0"
 
@@ -6681,6 +6704,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tempest-preview"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "percent-encoding",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "tempest-process"
 version = "0.1.0"
 dependencies = [
@@ -6718,6 +6761,22 @@ dependencies = [
  "libc",
  "tempest-process",
  "tempest-project",
+ "tempfile",
+]
+
+[[package]]
+name = "tempest-runany"
+version = "0.1.0"
+dependencies = [
+ "fuzzy-matcher",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "shlex",
+ "tempest-process",
+ "tempest-project",
+ "tempest-run",
  "tempfile",
 ]
 

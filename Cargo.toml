@@ -26,6 +26,9 @@ members = [
     "crates/tempest-scaffold",
     "crates/tempest-cssmodules",
     "crates/tempest-langlevel",
+    "crates/tempest-docker",
+    "crates/tempest-preview",
+    "crates/tempest-runany",
 ]
 resolver = "3"
 
@@ -61,11 +64,13 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 rustls-native-certs = { version = "=0.8.5", default-features = false }
 rustls-pki-types = { version = "=1.16.0", default-features = false }
 http-body-util = { version = "=0.1.5", default-features = false }
+futures-util = { version = "=0.3.34", default-features = false }
 bytes = { version = "=1.12.2", default-features = false }
 aho-corasick = { version = "=1.1.5", default-features = false, features = ["std"] }
 base64 = { version = "=0.23.1", default-features = false, features = ["alloc"] }
 encoding_rs = { version = "=0.8.44", default-features = false, features = ["alloc"] }
 url = { version = "=2.5.8", default-features = false, features = ["std"] }
+percent-encoding = { version = "=2.3.2", default-features = false, features = ["alloc"] }
 tower-service = { version = "=0.3.3", default-features = false }
 shlex = { version = "=2.0.1", default-features = false }
 rquickjs = { version = "=0.14.0", default-features = false }

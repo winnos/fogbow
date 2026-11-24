@@ -1,0 +1,13 @@
+{
+  "Volumes": [
+    {
+      "Name": "example-data",
+      "Driver": "local",
+      "Mountpoint": "/var/lib/docker/volumes/example-data/_data",
+      "CreatedAt": "2024-11-17T05:20:00Z",
+      "Scope": "local",
+      "Labels": null
+    }
+  ],
+  "Warnings": null
+}

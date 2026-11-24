@@ -1,0 +1,26 @@
+[
+  {
+    "Id": "1111",
+    "Names": ["/example-web"],
+    "Image": "example/web:latest",
+    "ImageID": "sha256:1111",
+    "Command": "serve",
+    "Created": 1731782400,
+    "State": "running",
+    "Status": "Up 5 minutes",
+    "Ports": [{"IP": "127.0.0.1", "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp"}],
+    "Labels": {"com.example.role": "web"}
+  },
+  {
+    "Id": "2222",
+    "Names": ["/example-job"],
+    "Image": "example/job:latest",
+    "ImageID": "sha256:2222",
+    "Command": "run-once",
+    "Created": 1731782200,
+    "State": "exited",
+    "Status": "Exited (0) 10 minutes ago",
+    "Ports": [],
+    "Labels": null
+  }
+]
