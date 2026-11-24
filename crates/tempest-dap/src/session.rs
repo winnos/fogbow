@@ -1,12 +1,14 @@
 use crate::connection::{Connection, Incoming};
-use crate::protocol::{Breakpoint, SourceBreakpoint};
-use crate::{EndReason, OutputCategory, RequestError, SessionEvent, SessionId};
+use crate::protocol::{EvaluateResult, Scope, SourceBreakpoint, StackFrame, Thread, Variable};
+use crate::{EndReason, OutputCategory, Pending, RequestError, SessionEvent, SessionId};
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -90,6 +92,7 @@ struct Shared {
     connections: Mutex<BTreeMap<SessionId, Arc<Connection>>>,
     breakpoints: Mutex<Breakpoints>,
     emitter: Emitter,
+    disconnecting: AtomicBool,
 }
 
 impl Shared {
@@ -100,6 +103,8 @@ impl Shared {
 
 pub struct Session {
     incoming: mpsc::Sender<Incoming>,
+    shared: Arc<Shared>,
+    launched: bool,
 }
 
 impl Session {
@@ -132,6 +137,7 @@ impl Session {
             emitter: Emitter {
                 sender: Mutex::new(Some(sender)),
             },
+            disconnecting: AtomicBool::new(false),
         });
         let supervisor = Supervisor {
             shared: Arc::clone(&shared),
@@ -168,7 +174,137 @@ impl Session {
             let _ = supervisor.join();
             return Err(SessionError::Request(error));
         }
-        Ok((Self { incoming }, events))
+        Ok((
+            Self {
+                incoming,
+                shared,
+                launched: start.request == "launch",
+            },
+            events,
+        ))
+    }
+
+    pub fn set_breakpoints(
+        &self,
+        source: &Path,
+        breakpoints: Vec<SourceBreakpoint>,
+    ) -> Result<(), RequestError> {
+        let mut stored = self.shared.breakpoints.lock().unwrap();
+        if breakpoints.is_empty() {
+            stored.remove(source);
+        } else {
+            stored.insert(source.to_owned(), breakpoints.clone());
+        }
+
+        let connections = self.shared.connections.lock().unwrap().clone();
+        let mut result = Ok(());
+        for (id, connection) in connections {
+            let sent =
+                send_breakpoints(&connection, id, source, &breakpoints, &self.shared.emitter);
+            result = result.and(sent);
+        }
+        result
+    }
+
+    pub fn continue_(&self, session: SessionId, thread_id: i64) -> Pending<()> {
+        self.thread_request(session, thread_id, "continue")
+    }
+
+    pub fn next(&self, session: SessionId, thread_id: i64) -> Pending<()> {
+        self.thread_request(session, thread_id, "next")
+    }
+
+    pub fn step_in(&self, session: SessionId, thread_id: i64) -> Pending<()> {
+        self.thread_request(session, thread_id, "stepIn")
+    }
+
+    pub fn step_out(&self, session: SessionId, thread_id: i64) -> Pending<()> {
+        self.thread_request(session, thread_id, "stepOut")
+    }
+
+    pub fn pause(&self, session: SessionId, thread_id: i64) -> Pending<()> {
+        self.thread_request(session, thread_id, "pause")
+    }
+
+    fn thread_request(&self, session: SessionId, thread_id: i64, command: &str) -> Pending<()> {
+        self.request(session, command, json!({"threadId": thread_id}), |_| Ok(()))
+    }
+
+    pub fn threads(&self, session: SessionId) -> Pending<Vec<Thread>> {
+        self.request(session, "threads", Value::Null, |body| {
+            decode_field(body, "threads")
+        })
+    }
+
+    pub fn stack_trace(&self, session: SessionId, thread_id: i64) -> Pending<Vec<StackFrame>> {
+        self.request(
+            session,
+            "stackTrace",
+            json!({"threadId": thread_id, "startFrame": 0, "levels": 50}),
+            |body| decode_field(body, "stackFrames"),
+        )
+    }
+
+    pub fn scopes(&self, session: SessionId, frame_id: i64) -> Pending<Vec<Scope>> {
+        self.request(session, "scopes", json!({"frameId": frame_id}), |body| {
+            decode_field(body, "scopes")
+        })
+    }
+
+    pub fn variables(&self, session: SessionId, reference: i64) -> Pending<Vec<Variable>> {
+        self.request(
+            session,
+            "variables",
+            json!({"variablesReference": reference}),
+            |body| decode_field(body, "variables"),
+        )
+    }
+
+    pub fn evaluate(
+        &self,
+        session: SessionId,
+        frame_id: Option<i64>,
+        expression: &str,
+    ) -> Pending<EvaluateResult> {
+        let mut arguments = json!({"expression": expression, "context": "repl"});
+        if let Some(frame_id) = frame_id {
+            arguments["frameId"] = json!(frame_id);
+        }
+        self.request(session, "evaluate", arguments, decode_value)
+    }
+
+    pub fn terminate(&self) -> Pending<()> {
+        self.request(SessionId::ROOT, "terminate", json!({}), |_| Ok(()))
+    }
+
+    pub fn disconnect(self) -> Result<(), RequestError> {
+        self.shared.disconnecting.store(true, Ordering::Release);
+        let result = self
+            .request(
+                SessionId::ROOT,
+                "disconnect",
+                json!({"terminateDebuggee": self.launched}),
+                |_| Ok(()),
+            )
+            .wait(Duration::from_secs(2));
+        let _ = self.incoming.send(Incoming::End(EndReason::Disconnected));
+        match result {
+            Err(RequestError::Timeout) => Ok(()),
+            result => result,
+        }
+    }
+
+    fn request<T>(
+        &self,
+        id: SessionId,
+        command: &str,
+        arguments: Value,
+        decode: fn(Value) -> Result<T, String>,
+    ) -> Pending<T> {
+        match self.shared.connection(id) {
+            Some(connection) => connection.request(command, arguments, decode),
+            None => Pending::failed(RequestError::UnknownSession, decode),
+        }
     }
 }
 
@@ -224,7 +360,7 @@ impl Supervisor {
                 }
                 if event == "terminated" {
                     if session == SessionId::ROOT {
-                        return Some(EndReason::Terminated);
+                        return Some(self.disconnect_reason(EndReason::Terminated));
                     }
                     self.end_child(session);
                 } else if let Some(event) = session_event(session, &event, &body) {
@@ -256,7 +392,7 @@ impl Supervisor {
             Incoming::Reply { .. } => {}
             Incoming::Closed { session } => {
                 if session == SessionId::ROOT {
-                    return Some(EndReason::ConnectionClosed);
+                    return Some(self.disconnect_reason(EndReason::ConnectionClosed));
                 }
                 self.end_child(session);
             }
@@ -267,10 +403,18 @@ impl Supervisor {
                     ExitStatus::Code(code) => (Some(code), None),
                     ExitStatus::Signal(signal) => (None, Some(signal)),
                 };
-                return Some(EndReason::AdapterExited { code, signal });
+                return Some(self.disconnect_reason(EndReason::AdapterExited { code, signal }));
             }
         }
         None
+    }
+
+    fn disconnect_reason(&self, reason: EndReason) -> EndReason {
+        if self.shared.disconnecting.load(Ordering::Acquire) {
+            EndReason::Disconnected
+        } else {
+            reason
+        }
     }
 
     fn start_child(
@@ -396,7 +540,9 @@ fn send_breakpoints(
     let source_path = source.to_string_lossy();
     let arguments = json!({"source": {"path": source_path}, "breakpoints": breakpoints});
     let breakpoints = connection
-        .request("setBreakpoints", arguments, decode_breakpoints)
+        .request("setBreakpoints", arguments, |body| {
+            decode_field(body, "breakpoints")
+        })
         .wait(REQUEST_TIMEOUT)?;
     emitter.emit(SessionEvent::Breakpoints {
         session,
@@ -406,8 +552,16 @@ fn send_breakpoints(
     Ok(())
 }
 
-fn decode_breakpoints(mut body: Value) -> Result<Vec<Breakpoint>, String> {
-    serde_json::from_value(body["breakpoints"].take()).map_err(|error| error.to_string())
+fn decode_field<T: DeserializeOwned>(mut body: Value, field: &str) -> Result<T, String> {
+    let value = body
+        .as_object_mut()
+        .and_then(|object| object.remove(field))
+        .ok_or_else(|| format!("missing {field}"))?;
+    decode_value(value)
+}
+
+fn decode_value<T: DeserializeOwned>(value: Value) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|error| error.to_string())
 }
 
 fn session_event(session: SessionId, event: &str, body: &Value) -> Option<SessionEvent> {
@@ -877,5 +1031,341 @@ mod tests {
             }
         );
         assert_events_closed(&events);
+    }
+
+    #[test]
+    fn set_breakpoints_reaches_the_root_and_every_child() {
+        let (_project, fake, session, events) = launch();
+        let root = fake.connection(0);
+        start_child(&root);
+        assert!(matches!(
+            event(&events),
+            SessionEvent::ChildStarted { session: CHILD, .. }
+        ));
+        let child = fake.connection(1);
+        child.wait_for("launch");
+        start_child(&child);
+        assert!(matches!(
+            event(&events),
+            SessionEvent::ChildStarted {
+                session: SessionId(2),
+                ..
+            }
+        ));
+        let grandchild = fake.connection(2);
+        session
+            .set_breakpoints(Path::new(SOURCE), vec![line_breakpoint(3)])
+            .unwrap();
+        let expected = json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 3}]});
+        for connection in [&root, &child, &grandchild] {
+            assert_eq!(connection.received("setBreakpoints"), [expected.clone()]);
+        }
+    }
+
+    #[test]
+    fn line_conditional_and_logpoint_breakpoints_serialise_their_fields() {
+        let (_project, fake, session, _events) = launch();
+        session
+            .set_breakpoints(
+                Path::new(SOURCE),
+                vec![
+                    line_breakpoint(2),
+                    SourceBreakpoint {
+                        condition: Some("x > 2".into()),
+                        ..line_breakpoint(3)
+                    },
+                    SourceBreakpoint {
+                        log_message: Some("x = {x}".into()),
+                        ..line_breakpoint(4)
+                    },
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            fake.connection(0).received("setBreakpoints"),
+            [json!({
+                "source": {"path": SOURCE},
+                "breakpoints": [{"line": 2}, {"line": 3, "condition": "x > 2"}, {"line": 4, "logMessage": "x = {x}"}]
+            })]
+        );
+    }
+
+    #[test]
+    fn breakpoints_set_before_a_child_starts_are_replayed_to_it() {
+        let (_project, fake, session, _events) = launch();
+        session
+            .set_breakpoints(Path::new(SOURCE), vec![line_breakpoint(2)])
+            .unwrap();
+        start_child(&fake.connection(0));
+        let child = fake.connection(1);
+        child.wait_for("launch");
+        assert_eq!(
+            child.received("setBreakpoints"),
+            [json!({
+                "source": {"path": SOURCE}, "breakpoints": [{"line": 2}]
+            })]
+        );
+        assert_eq!(
+            child.commands(),
+            [
+                "initialize",
+                "setBreakpoints",
+                "setExceptionBreakpoints",
+                "configurationDone",
+                "launch"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_edit_during_child_start_reaches_the_child() {
+        let (_project, fake, session, _events) = launch();
+        let hold = fake.hold(1, "initialize");
+        session
+            .set_breakpoints(Path::new(SOURCE), vec![line_breakpoint(2)])
+            .unwrap();
+        start_child(&fake.connection(0));
+        hold.wait_for_request();
+        assert!(matches!(
+            session.shared.breakpoints.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        thread::scope(|scope| {
+            let (editing, started) = mpsc::sync_channel(0);
+            let (finished, result) = mpsc::channel();
+            let session = &session;
+            scope.spawn(move || {
+                editing.send(()).unwrap();
+                let result = session.set_breakpoints(Path::new(SOURCE), vec![line_breakpoint(7)]);
+                let _ = finished.send(result);
+            });
+            started.recv_timeout(WAIT).unwrap();
+            let early = result.recv_timeout(Duration::from_millis(50));
+            hold.release();
+            assert_eq!(early, Err(mpsc::RecvTimeoutError::Timeout));
+            result.recv_timeout(WAIT).unwrap().unwrap();
+        });
+        assert_eq!(
+            fake.connection(1).received("setBreakpoints"),
+            [
+                json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 2}]}),
+                json!({"source": {"path": SOURCE}, "breakpoints": [{"line": 7}]}),
+            ]
+        );
+    }
+
+    #[test]
+    fn clearing_a_source_sends_an_empty_list() {
+        let (_project, fake, session, _events) = launch();
+        session
+            .set_breakpoints(Path::new(SOURCE), vec![line_breakpoint(2)])
+            .unwrap();
+        session
+            .set_breakpoints(Path::new(SOURCE), Vec::new())
+            .unwrap();
+        let root = fake.connection(0);
+        assert_eq!(
+            root.received("setBreakpoints").last(),
+            Some(&json!({"source": {"path": SOURCE}, "breakpoints": []}))
+        );
+        start_child(&root);
+        let child = fake.connection(1);
+        child.wait_for("launch");
+        assert!(child.received("setBreakpoints").is_empty());
+    }
+
+    #[test]
+    fn each_connection_reports_its_own_breakpoints_event() {
+        let (_project, fake, session, events) = launch();
+        start_child(&fake.connection(0));
+        assert!(matches!(
+            event(&events),
+            SessionEvent::ChildStarted { session: CHILD, .. }
+        ));
+        session
+            .set_breakpoints(Path::new(SOURCE), vec![line_breakpoint(4)])
+            .unwrap();
+        for id in [ROOT, CHILD] {
+            assert!(
+                matches!(event(&events), SessionEvent::Breakpoints { session, source, breakpoints }
+                if session == id && source == Path::new(SOURCE) && breakpoints.len() == 1 &&
+                    breakpoints[0].id == Some(1) && !breakpoints[0].verified && breakpoints[0].line == Some(4))
+            );
+        }
+    }
+
+    #[test]
+    fn threads_stack_scopes_and_variables_decode() {
+        let (_project, fake, session, _events) = launch();
+        assert_eq!(
+            session.threads(ROOT).wait(WAIT).unwrap(),
+            [Thread {
+                id: 0,
+                name: "app.js [1]".into()
+            }]
+        );
+        let frames = session.stack_trace(ROOT, 0).wait(WAIT).unwrap();
+        assert_eq!(
+            frames,
+            [StackFrame {
+                id: 0,
+                name: "global.add".into(),
+                line: 2,
+                column: 15,
+                source: Some(crate::protocol::Source {
+                    name: Some("app.js".into()),
+                    path: Some(SOURCE.into())
+                }),
+            }]
+        );
+        let scopes = session.scopes(ROOT, frames[0].id).wait(WAIT).unwrap();
+        assert_eq!(
+            scopes,
+            [Scope {
+                name: "Local: add".into(),
+                variables_reference: 1,
+                expensive: false
+            }]
+        );
+        let variables = session
+            .variables(ROOT, scopes[0].variables_reference)
+            .wait(WAIT)
+            .unwrap();
+        assert_eq!(
+            variables,
+            [
+                Variable {
+                    name: "a".into(),
+                    value: "0".into(),
+                    type_name: Some("number".into()),
+                    variables_reference: 0
+                },
+                Variable {
+                    name: "b".into(),
+                    value: "1".into(),
+                    type_name: Some("number".into()),
+                    variables_reference: 0
+                },
+            ]
+        );
+        let root = fake.connection(0);
+        assert_eq!(
+            root.received("stackTrace"),
+            [json!({"threadId": 0, "startFrame": 0, "levels": 50})]
+        );
+        assert_eq!(root.received("scopes"), [json!({"frameId": 0})]);
+        assert_eq!(
+            root.received("variables"),
+            [json!({"variablesReference": 1})]
+        );
+    }
+
+    #[test]
+    fn evaluate_decodes_a_result() {
+        let (_project, fake, session, _events) = launch();
+        let result = session.evaluate(ROOT, Some(0), "a + b").wait(WAIT).unwrap();
+        assert_eq!(
+            result,
+            EvaluateResult {
+                result: "1".into(),
+                type_name: Some("number".into()),
+                variables_reference: 0
+            }
+        );
+        session.evaluate(ROOT, None, "1").wait(WAIT).unwrap();
+        assert_eq!(
+            fake.connection(0).received("evaluate"),
+            [
+                json!({"expression": "a + b", "frameId": 0, "context": "repl"}),
+                json!({"expression": "1", "context": "repl"}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_evaluate_returns_the_body_error_format() {
+        let (_project, _fake, session, _events) = launch();
+        assert_eq!(
+            session.evaluate(ROOT, None, "boom").wait(WAIT),
+            Err(RequestError::Failed {
+                command: "evaluate".into(),
+                message: "Uncaught ReferenceError".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn step_requests_send_the_thread_id() {
+        let (_project, fake, session, _events) = launch();
+        for request in [
+            session.continue_(ROOT, 1),
+            session.next(ROOT, 2),
+            session.step_in(ROOT, 3),
+            session.step_out(ROOT, 4),
+            session.pause(ROOT, 5),
+        ] {
+            request.wait(WAIT).unwrap();
+        }
+        let root = fake.connection(0);
+        for (id, command) in (1..=5).zip(["continue", "next", "stepIn", "stepOut", "pause"]) {
+            assert_eq!(root.received(command), [json!({"threadId": id})]);
+        }
+    }
+
+    #[test]
+    fn a_request_for_an_unknown_session_fails_without_writing() {
+        let (_project, fake, session, _events) = launch();
+        let root = fake.connection(0);
+        root.wait_for("launch");
+        assert_eq!(
+            session.threads(SessionId(99)).wait(Duration::ZERO),
+            Err(RequestError::UnknownSession)
+        );
+        session.terminate().wait(WAIT).unwrap();
+        assert_eq!(root.received("terminate"), [json!({})]);
+        assert!(root.received("threads").is_empty());
+    }
+
+    #[test]
+    fn disconnect_terminates_a_launched_debuggee() {
+        let (_project, fake, session, _events) = launch();
+        session.disconnect().unwrap();
+        assert_eq!(
+            fake.connection(0).received("disconnect"),
+            [json!({"terminateDebuggee": true})]
+        );
+    }
+
+    #[test]
+    fn disconnect_leaves_an_attached_debuggee_running() {
+        let project = Project::trusted();
+        let (fake, connect) = FakeAdapter::new();
+        let (session, _events) = project.start(connect, "attach", Vec::new(), None);
+        session.disconnect().unwrap();
+        assert_eq!(
+            fake.connection(0).received("disconnect"),
+            [json!({"terminateDebuggee": false})]
+        );
+    }
+
+    #[test]
+    fn disconnect_ends_the_session_with_disconnected() {
+        let (_project, _fake, session, events) = launch();
+        session.disconnect().unwrap();
+        assert_eq!(end_reason(&events), EndReason::Disconnected);
+        assert_events_closed(&events);
+    }
+
+    #[test]
+    fn terminated_during_disconnect_still_ends_disconnected() {
+        let (_project, fake, session, events) = launch();
+        let hold = fake.hold(0, "disconnect");
+        let disconnect = thread::spawn(move || session.disconnect());
+        hold.wait_for_request();
+        fake.connection(0).send_event("terminated", json!({}));
+        assert_eq!(end_reason(&events), EndReason::Disconnected);
+        assert_events_closed(&events);
+        hold.release();
+        assert_eq!(disconnect.join().unwrap(), Err(RequestError::Closed));
     }
 }

@@ -49,6 +49,16 @@ pub struct Pending<T> {
 }
 
 impl<T> Pending<T> {
+    pub(crate) fn failed(error: RequestError, decode: fn(Value) -> Result<T, String>) -> Self {
+        let (sender, result) = mpsc::channel();
+        let _ = sender.send(Err(error));
+        Self {
+            result,
+            registration: None,
+            decode,
+        }
+    }
+
     pub fn wait(self, timeout: Duration) -> Result<T, RequestError> {
         let value = self
             .result
