@@ -7,7 +7,7 @@ use std::{
     os::unix::{fs::PermissionsExt, process::CommandExt},
     panic::catch_unwind,
     path::{Path, PathBuf},
-    process::{Child, Command, Output, Stdio},
+    process::{Child, Command, ExitStatus, Output, Stdio},
     sync::OnceLock,
     thread,
     time::{Duration, Instant},
@@ -22,6 +22,7 @@ pub(super) struct Fixture {
     pub(super) support: PathBuf,
     home: PathBuf,
     config: PathBuf,
+    children: PathBuf,
     git: PathBuf,
     path: OsString,
 }
@@ -41,6 +42,7 @@ impl Fixture {
             support: base.join("app-support"),
             home: base.join("home"),
             config: base.join("gitconfig"),
+            children: base.join("git-children"),
             git: find_executable(OsStr::new("git"), &real_path).unwrap(),
             path: env::join_paths(std::iter::once(bin.clone()).chain(env::split_paths(&real_path)))
                 .unwrap(),
@@ -52,7 +54,8 @@ impl Fixture {
         fs::write(
             bin.join("git.body"),
             format!(
-                "export HOME={} GIT_CONFIG_GLOBAL={} GIT_CONFIG_NOSYSTEM=1\nexec {} \"$@\"\n",
+                "printf '%s\\n' \"$$\" >> {} || exit 1\nexport HOME={} GIT_CONFIG_GLOBAL={} GIT_CONFIG_NOSYSTEM=1\nexec {} \"$@\"\n",
+                shell_quote(&fixture.children),
                 shell_quote(&fixture.home),
                 shell_quote(&fixture.config),
                 shell_quote(&fixture.git),
@@ -113,7 +116,53 @@ impl Fixture {
     }
 
     pub(super) fn head(&self) -> Head {
-        self.open().status().unwrap().head
+        fs::write(&self.children, []).unwrap();
+        let children = RepositoryChildren(&self.children);
+        let status = self.open().status();
+        drop(children);
+        status.unwrap().head
+    }
+}
+
+struct RepositoryChildren<'a>(&'a Path);
+
+impl RepositoryChildren<'_> {
+    fn verify(&self) -> io::Result<()> {
+        let records = fs::read_to_string(self.0)?;
+        let mut survivors = Vec::new();
+        for record in records.lines() {
+            let pid = record
+                .parse::<libc::pid_t>()
+                .ok()
+                .filter(|&pid| pid > 1)
+                .ok_or_else(|| io::Error::other("invalid PID in Git fixture launcher log"))?;
+            if !wait_for_exit(|| process_and_group_gone(pid)) {
+                // SAFETY: the launcher ran as leader of this fixture-owned process group.
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+                let exited = wait_for_exit(|| process_and_group_gone(pid));
+                survivors.push((pid, exited));
+            }
+        }
+        if records.is_empty() && !thread::panicking() {
+            return Err(io::Error::other(
+                "Git fixture launcher recorded no children",
+            ));
+        }
+        if survivors.is_empty() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "repository Git children survived teardown (PID, ESRCH after SIGKILL): {survivors:?}"
+            )))
+        }
+    }
+}
+
+impl Drop for RepositoryChildren<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.verify() {
+            report_teardown_failure(&error.to_string());
+        }
     }
 }
 
@@ -156,7 +205,7 @@ fn fixture_output(command: &mut Command) -> Output {
             .stdout(stdout.reopen().unwrap())
             .stderr(stderr.reopen().unwrap()),
     );
-    let status = group.0.wait().unwrap();
+    let status = group.wait(Duration::from_secs(15)).unwrap();
     drop(group);
     Output {
         status,
@@ -178,6 +227,22 @@ impl ProcessGroup {
         )
     }
 
+    fn wait(&mut self, timeout: Duration) -> io::Result<ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Some(status) = self.0.try_wait()? {
+                return Ok(status);
+            }
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "git fixture command exceeded its deadline",
+                ));
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn pid(&self) -> libc::pid_t {
         self.0.id() as libc::pid_t
     }
@@ -185,35 +250,46 @@ impl ProcessGroup {
 
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
-        let target = -self.pid();
-        if self.0.try_wait().is_ok_and(|status| status.is_some()) && process_gone(target) {
+        let pid = self.pid();
+        if self.0.try_wait().is_ok_and(|status| status.is_some()) && process_and_group_gone(pid) {
             return;
         }
         // SAFETY: This process group was created for the fixture child.
-        if unsafe { libc::kill(target, libc::SIGKILL) } == -1 {
-            // Reap the leader even if its group exited between probe and signal.
+        if unsafe { libc::kill(-pid, libc::SIGKILL) } == -1 {
             let _ = self.0.kill();
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let reaped = loop {
-            if self.0.try_wait().is_ok_and(|status| status.is_some()) && process_gone(target) {
-                break true;
-            }
-            if Instant::now() >= deadline {
-                break false;
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        let message = format!(
-            "Git fixture process group {} survived teardown (reaped after SIGKILL: {reaped})",
-            -target
-        );
-        if thread::panicking() {
-            let _ = writeln!(io::stderr().lock(), "{message}");
-        } else {
-            panic!("{message}");
-        }
+        let reaped = wait_for_exit(|| {
+            self.0.try_wait().is_ok_and(|status| status.is_some()) && process_and_group_gone(pid)
+        });
+        report_teardown_failure(&format!(
+            "Git fixture process group {pid} survived teardown (reaped after SIGKILL: {reaped})"
+        ));
     }
+}
+
+fn report_teardown_failure(message: &str) {
+    if thread::panicking() {
+        let _ = writeln!(io::stderr().lock(), "{message}");
+    } else {
+        panic!("{message}");
+    }
+}
+
+fn wait_for_exit(mut gone: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if gone() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn process_and_group_gone(pid: libc::pid_t) -> bool {
+    process_gone(pid) && process_gone(-pid)
 }
 
 fn process_gone(target: libc::pid_t) -> bool {
@@ -260,8 +336,12 @@ fn assert_reaped(pid: libc::pid_t) {
         // SAFETY: This test owns the process group and its leader.
         unsafe {
             libc::kill(-pid, libc::SIGKILL);
-            libc::waitpid(pid, std::ptr::null_mut(), 0);
         }
+        let _ = wait_for_exit(|| {
+            // SAFETY: If it is our own child, reap it without blocking.
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+            process_and_group_gone(pid)
+        });
     }
     assert!(child_gone, "child PID must return ESRCH after teardown");
     assert!(group_gone, "process group must return ESRCH after teardown");
@@ -287,4 +367,31 @@ fn dropping_a_live_child_reports_and_reaps_it_even_during_unwind() {
         panic_text(result.unwrap_err().as_ref()),
         "intentional unwind"
     );
+}
+
+#[test]
+fn head_records_and_reaps_every_repository_git_child() {
+    let fixture = Fixture::new();
+    fixture.head();
+    let records = fs::read_to_string(fixture._directory.path().join("git-children"))
+        .expect("fixture launcher must record repository Git children");
+    let pids: Vec<_> = records.lines().map(|line| line.parse().unwrap()).collect();
+    for &pid in &pids {
+        assert_reaped(pid);
+    }
+    assert_eq!(pids.len(), 2, "rev-parse and status must both be recorded");
+}
+
+#[test]
+fn fixture_wait_deadline_reaps_the_group_during_unwind() {
+    let group = ProcessGroup::spawn(Command::new("/bin/sleep").arg("60"));
+    let pid = group.pid();
+    let result = catch_unwind(move || {
+        let mut group = group;
+        group
+            .wait(Duration::from_millis(20))
+            .expect("fixture deadline");
+    });
+    assert_reaped(pid);
+    assert!(panic_text(result.unwrap_err().as_ref()).contains("exceeded its deadline"));
 }
