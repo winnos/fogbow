@@ -1,0 +1,555 @@
+use std::{
+    collections::BTreeSet,
+    env,
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+use tempest_process::find_executable_in;
+use tempest_project::TrustStore;
+use tempest_test::{
+    Modifier, NodeKind, Report, RunnerKind, Scope, Status, TestEvent, TestNode, TestRequest,
+    TestRun, TestTree, TreeNode, detect, list_tests, run,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(120);
+const EXTRA_TEST: &str = "top level (parens) passes";
+const PASS: &[&str] = &["math", "add", "adds two numbers"];
+const FAIL: &[&str] = &["math", "add", "fails on purpose"];
+
+static JEST_LOCK: Mutex<()> = Mutex::new(());
+static VITEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Copy)]
+struct Sample {
+    name: &'static str,
+    kind: RunnerKind,
+    line_offset: u32,
+    lock: &'static Mutex<()>,
+}
+
+const JEST: Sample = Sample {
+    name: "jest-sample",
+    kind: RunnerKind::Jest,
+    line_offset: 0,
+    lock: &JEST_LOCK,
+};
+const VITEST: Sample = Sample {
+    name: "vitest-sample",
+    kind: RunnerKind::Vitest,
+    line_offset: 1,
+    lock: &VITEST_LOCK,
+};
+
+struct Prepared {
+    root: PathBuf,
+    path: OsString,
+    trust: TrustStore,
+    _support: tempfile::TempDir,
+}
+
+impl Prepared {
+    fn math(&self) -> PathBuf {
+        self.root.join("src/math.test.js")
+    }
+
+    fn clean(&self) -> PathBuf {
+        self.root.join("src/clean.test.js")
+    }
+
+    fn run(&self, scope: Scope, tree: &mut TestTree) -> Vec<TestEvent> {
+        let run = run(
+            &TestRequest {
+                project_root: &self.root,
+                package_dir: &self.root,
+                scope,
+                path_env: &self.path,
+            },
+            &self.trust,
+        )
+        .unwrap();
+        drain(&run, tree, TIMEOUT)
+    }
+}
+
+fn prepared(test: &str, fixture: &Path, runner: &str, mut output: impl Write) -> Option<Prepared> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(fixture)
+        .canonicalize()
+        .unwrap();
+    let path = env::var_os("PATH").unwrap_or_default();
+    if find_executable_in(OsStr::new("node"), &path, &root).is_none() {
+        writeln!(output, "skipped: {test}: node is not on PATH").unwrap();
+        return None;
+    }
+    if !root.join("node_modules/.bin").join(runner).is_file() {
+        writeln!(
+            output,
+            "skipped: {test}: {runner} is not installed; run fixtures/{}/prepare.sh",
+            fixture.display()
+        )
+        .unwrap();
+        return None;
+    }
+    let support = tempfile::tempdir().unwrap();
+    let mut trust = TrustStore::load(support.path());
+    trust.trust(&root).unwrap();
+    Some(Prepared {
+        root,
+        path,
+        trust,
+        _support: support,
+    })
+}
+
+fn with_fixture(sample: Sample, test: &str, check: fn(&Prepared, Sample)) {
+    let _guard = sample
+        .lock
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if let Some(fixture) = prepared(
+        test,
+        Path::new(sample.name),
+        sample.kind.name(),
+        io::stderr().lock(),
+    ) {
+        check(&fixture, sample);
+    }
+}
+
+fn drain(run: &TestRun, tree: &mut TestTree, timeout: Duration) -> Vec<TestEvent> {
+    let mut events = Vec::new();
+    let mut output = Vec::new();
+    let deadline = Instant::now() + timeout;
+    loop {
+        let event = run
+            .events()
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|error| {
+                panic!(
+                    "No Completed event: {error}\n{}",
+                    String::from_utf8_lossy(&output)
+                )
+            });
+        if let TestEvent::Output { bytes, .. } = &event {
+            output.extend(bytes);
+        }
+        let completed = matches!(event, TestEvent::Completed { .. });
+        tree.apply(&event);
+        events.push(event);
+        if completed {
+            return events;
+        }
+    }
+}
+
+fn report(events: &[TestEvent], expected_code: i32) -> &Report {
+    let Some(TestEvent::Completed {
+        report: Some(report),
+        code: Some(code),
+        signal: None,
+    }) = events.last()
+    else {
+        panic!("Expected Completed with a report. Events: {events:?}");
+    };
+    assert_eq!(
+        *code, expected_code,
+        "Unexpected runner exit code. Events: {events:?}"
+    );
+    report
+}
+
+fn names(chain: &[&str]) -> Vec<String> {
+    chain.iter().map(|part| (*part).to_owned()).collect()
+}
+
+fn node<'a>(tree: &'a TestTree, file: &Path, chain: &[&str]) -> &'a TreeNode {
+    let mut siblings = &tree
+        .file(file)
+        .unwrap_or_else(|| panic!("Missing tree file {file:?}"))
+        .children;
+    let mut found = None;
+    for name in chain {
+        let node = siblings
+            .iter()
+            .find(|node| node.name == *name)
+            .unwrap_or_else(|| panic!("Missing node {chain:?} in {file:?}"));
+        found = Some(node);
+        siblings = &node.children;
+    }
+    found.expect("nonempty test name chain")
+}
+
+fn listed(fixture: &Prepared) -> Vec<TestNode> {
+    let math = fixture.math();
+    list_tests(&math, &fs::read_to_string(&math).unwrap())
+}
+
+fn check_detection_and_listing(fixture: &Prepared, sample: Sample) {
+    let runner = detect(&fixture.root, &fixture.root).unwrap().unwrap();
+    assert_eq!(runner.kind, sample.kind);
+    assert_eq!(
+        runner.bin,
+        Some(
+            fixture
+                .root
+                .join("node_modules/.bin")
+                .join(sample.kind.name())
+        )
+    );
+    let nodes = listed(fixture);
+    let check = |node: &TestNode, name, line, kind, modifier, dynamic| {
+        assert_eq!(node.name.as_deref(), Some(name));
+        assert_eq!(node.line, line + sample.line_offset);
+        assert_eq!(node.kind, kind);
+        assert_eq!(node.modifier, modifier);
+        assert_eq!(node.dynamic, dynamic);
+    };
+    assert_eq!(nodes.len(), 2);
+    let math = &nodes[0];
+    check(math, "math", 1, NodeKind::Suite, None, false);
+    assert_eq!(math.children.len(), 4);
+    let add = &math.children[0];
+    check(add, "add", 2, NodeKind::Suite, None, false);
+    assert_eq!(add.children.len(), 2);
+    check(
+        &add.children[0],
+        "adds two numbers",
+        3,
+        NodeKind::Test,
+        None,
+        false,
+    );
+    check(
+        &add.children[1],
+        "fails on purpose",
+        6,
+        NodeKind::Test,
+        None,
+        false,
+    );
+    check(
+        &math.children[1],
+        "is skipped",
+        10,
+        NodeKind::Test,
+        Some(Modifier::Skip),
+        false,
+    );
+    check(
+        &math.children[2],
+        "is planned",
+        11,
+        NodeKind::Test,
+        Some(Modifier::Todo),
+        false,
+    );
+    check(
+        &math.children[3],
+        "echoes %i",
+        12,
+        NodeKind::Test,
+        None,
+        true,
+    );
+    check(&nodes[1], EXTRA_TEST, 16, NodeKind::Test, None, false);
+}
+
+fn check_run_all(fixture: &Prepared, sample: Sample) {
+    let mut tree = TestTree::new();
+    let math = fixture.math();
+    tree.set_listed(&math, &listed(fixture));
+    let events = fixture.run(Scope::All, &mut tree);
+    assert!(!report(&events, 1).partial);
+    assert!(
+        events[..events.len() - 1]
+            .iter()
+            .any(|event| matches!(event, TestEvent::Finished { .. }))
+    );
+    assert!(tree.complete);
+    assert_eq!(tree.files.len(), 2);
+    assert_eq!(tree.file(&fixture.clean()).unwrap().status, Status::Passed);
+    assert_eq!(tree.file(&math).unwrap().status, Status::Failed);
+    assert_eq!(node(&tree, &math, &["math"]).status, Status::Failed);
+    let passed = node(&tree, &math, PASS);
+    assert_eq!(passed.status, Status::Passed);
+    assert_eq!(passed.line, Some(3 + sample.line_offset));
+    let failure = node(&tree, &math, FAIL);
+    assert_eq!(failure.status, Status::Failed);
+    assert_eq!(failure.failures.len(), 1);
+    assert!(failure.failures[0].message.contains('3'), "{failure:?}");
+    let location = failure.failures[0]
+        .location
+        .as_ref()
+        .expect("failure location");
+    assert_eq!(location.file, math);
+    assert_eq!(location.line, 7 + sample.line_offset);
+    assert!(location.column.is_some(), "{location:?}");
+    for (chain, status) in [
+        (&["math", "is skipped"][..], Status::Skipped),
+        (&["math", "is planned"][..], Status::Todo),
+        (&["math", "echoes 1"][..], Status::Passed),
+        (&["math", "echoes 2"][..], Status::Passed),
+        (&[EXTRA_TEST][..], Status::Passed),
+    ] {
+        assert_eq!(node(&tree, &math, chain).status, status, "{chain:?}");
+    }
+    if sample.kind == RunnerKind::Jest {
+        let stderr: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                TestEvent::Output {
+                    stderr: true,
+                    bytes,
+                } => Some(bytes.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        assert!(String::from_utf8_lossy(&stderr).contains("hello from test"));
+    }
+}
+
+fn check_run_file(fixture: &Prepared, _: Sample) {
+    let mut tree = TestTree::new();
+    let clean = fixture.clean();
+    let events = fixture.run(Scope::File(clean.clone()), &mut tree);
+    let result = report(&events, 0);
+    assert!(!result.partial);
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(result.files[0].path, clean);
+    assert!(!result.files[0].failed);
+    assert_eq!(tree.files.len(), 1);
+    assert_eq!(tree.file(&clean).unwrap().status, Status::Passed);
+}
+
+fn finished(events: &[TestEvent]) -> Vec<(&Path, &[String], Status)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TestEvent::Finished { file, test } => {
+                Some((file.as_path(), test.names.as_slice(), test.status))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn check_run_test(fixture: &Prepared, _: Sample) {
+    let mut tree = TestTree::new();
+    report(&fixture.run(Scope::All, &mut tree), 1);
+    let math = fixture.math();
+    for chain in [&[EXTRA_TEST][..], PASS] {
+        let selected = names(chain);
+        let events = fixture.run(
+            Scope::Test {
+                file: math.clone(),
+                names: selected.clone(),
+            },
+            &mut tree,
+        );
+        assert!(report(&events, 0).partial);
+        assert_eq!(
+            finished(&events),
+            [(math.as_path(), selected.as_slice(), Status::Passed)]
+        );
+        assert_eq!(node(&tree, &math, FAIL).status, Status::Failed);
+        assert_eq!(node(&tree, &math, PASS).status, Status::Passed);
+    }
+}
+
+fn leaf_states(nodes: &[TreeNode]) -> Vec<(&str, Status)> {
+    let mut states = Vec::new();
+    for node in nodes {
+        match node.kind {
+            NodeKind::Suite => states.extend(leaf_states(&node.children)),
+            NodeKind::Test => states.push((node.name.as_str(), node.status)),
+        }
+    }
+    states
+}
+
+fn check_rerun_failed(fixture: &Prepared, _: Sample) {
+    let mut tree = TestTree::new();
+    report(&fixture.run(Scope::All, &mut tree), 1);
+    let math = fixture.math();
+    let clean = fixture.clean();
+    let previous = tree.clone();
+    let failed = tree.failed();
+    let chain = names(FAIL);
+    assert_eq!(failed, [(math.clone(), chain.clone())]);
+    let events = fixture.run(Scope::Failed(failed), &mut tree);
+    let result = report(&events, 1);
+    assert!(result.partial);
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(result.files[0].path, math);
+    assert_eq!(
+        finished(&events),
+        [(math.as_path(), chain.as_slice(), Status::Failed)]
+    );
+    assert!(!events.iter().any(|event| match event {
+        TestEvent::Started { file, .. }
+        | TestEvent::Finished { file, .. }
+        | TestEvent::FileFinished { file, .. } => *file == clean,
+        _ => false,
+    }));
+    assert_eq!(tree.failed(), [(math.clone(), chain)]);
+    assert_eq!(tree.file(&clean), previous.file(&clean));
+    assert_eq!(
+        leaf_states(&tree.file(&math).unwrap().children),
+        leaf_states(&previous.file(&math).unwrap().children)
+    );
+}
+
+fn paths_under(root: &Path) -> BTreeSet<PathBuf> {
+    let mut result = BTreeSet::new();
+    let mut directories = vec![PathBuf::new()];
+    while let Some(directory) = directories.pop() {
+        for entry in fs::read_dir(root.join(&directory)).unwrap() {
+            let entry = entry.unwrap();
+            let relative = directory.join(entry.file_name());
+            if relative == Path::new("node_modules") {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                directories.push(relative.clone());
+            }
+            result.insert(relative);
+        }
+    }
+    result
+}
+
+fn check_project_tree(fixture: &Prepared, _: Sample) {
+    let before = paths_under(&fixture.root);
+    let mut tree = TestTree::new();
+    report(&fixture.run(Scope::All, &mut tree), 1);
+    assert_eq!(paths_under(&fixture.root), before);
+}
+
+#[test]
+fn a_missing_runner_is_reported_as_a_skip_reason() {
+    let fixture = tempfile::tempdir().unwrap();
+    let mut message = Vec::new();
+    assert!(prepared("missing_runner_probe", fixture.path(), "jest", &mut message).is_none());
+    let message = String::from_utf8(message).unwrap();
+    assert!(message.starts_with("skipped: missing_runner_probe: "));
+    let path = env::var_os("PATH").unwrap_or_default();
+    if find_executable_in(OsStr::new("node"), &path, fixture.path()).is_some() {
+        assert!(
+            message.contains("jest is not installed; run fixtures/"),
+            "{message}"
+        );
+    } else {
+        assert_eq!(
+            message,
+            "skipped: missing_runner_probe: node is not on PATH\n"
+        );
+    }
+}
+
+#[test]
+fn jest_detects_the_runner_and_lists_the_fixture_tests() {
+    with_fixture(
+        JEST,
+        "jest_detects_the_runner_and_lists_the_fixture_tests",
+        check_detection_and_listing,
+    );
+}
+
+#[test]
+fn vitest_detects_the_runner_and_lists_the_fixture_tests() {
+    with_fixture(
+        VITEST,
+        "vitest_detects_the_runner_and_lists_the_fixture_tests",
+        check_detection_and_listing,
+    );
+}
+
+#[test]
+fn jest_run_all_fills_the_tree() {
+    with_fixture(JEST, "jest_run_all_fills_the_tree", check_run_all);
+}
+
+#[test]
+fn vitest_run_all_fills_the_tree() {
+    with_fixture(VITEST, "vitest_run_all_fills_the_tree", check_run_all);
+}
+
+#[test]
+fn jest_run_one_file_reports_only_that_file() {
+    with_fixture(
+        JEST,
+        "jest_run_one_file_reports_only_that_file",
+        check_run_file,
+    );
+}
+
+#[test]
+fn vitest_run_one_file_reports_only_that_file() {
+    with_fixture(
+        VITEST,
+        "vitest_run_one_file_reports_only_that_file",
+        check_run_file,
+    );
+}
+
+#[test]
+fn jest_run_one_test_selects_by_name_chain() {
+    with_fixture(
+        JEST,
+        "jest_run_one_test_selects_by_name_chain",
+        check_run_test,
+    );
+}
+
+#[test]
+fn vitest_run_one_test_selects_by_name_chain() {
+    with_fixture(
+        VITEST,
+        "vitest_run_one_test_selects_by_name_chain",
+        check_run_test,
+    );
+}
+
+#[test]
+fn jest_rerun_failed_runs_only_the_failed_tests() {
+    with_fixture(
+        JEST,
+        "jest_rerun_failed_runs_only_the_failed_tests",
+        check_rerun_failed,
+    );
+}
+
+#[test]
+fn vitest_rerun_failed_runs_only_the_failed_tests() {
+    with_fixture(
+        VITEST,
+        "vitest_rerun_failed_runs_only_the_failed_tests",
+        check_rerun_failed,
+    );
+}
+
+#[test]
+fn jest_project_tree_is_not_modified_by_a_run() {
+    with_fixture(
+        JEST,
+        "jest_project_tree_is_not_modified_by_a_run",
+        check_project_tree,
+    );
+}
+
+#[test]
+fn vitest_project_tree_is_not_modified_by_a_run() {
+    with_fixture(
+        VITEST,
+        "vitest_project_tree_is_not_modified_by_a_run",
+        check_project_tree,
+    );
+}
