@@ -366,9 +366,7 @@ fn killer_ignores_a_pid_file_that_is_a_symlink() {
     wait_until(WAIT, || gone(pids[0]) && gone(-pids[0]));
 }
 
-#[test]
-fn immediate_cancel_never_leaves_a_survivor() {
-    const DETACH: &str = "import subprocess,sys; sys.exit(subprocess.Popen(sys.argv[1:], start_new_session=True).wait())";
+fn gated_group_publication() -> String {
     const PUBLISH: &str = "    const group = 'G ' + child.pid;";
     let source = LAUNCHER.replace(
         PUBLISH,
@@ -384,6 +382,42 @@ fn immediate_cancel_never_leaves_a_survivor() {
         ),
     );
     assert_ne!(source, LAUNCHER);
+    source
+}
+
+#[test]
+fn killer_waits_for_group_publication_before_returning_success() {
+    let node = Node::new();
+    let source = gated_group_publication();
+    let body = format!("trap '' TERM; {HOLD}");
+    let running = spawn(&node.script(&source, &["/bin/sh", "-c", &body, &node.token])).unwrap();
+    let pids = node.ready();
+    wait_until(WAIT, || node.path("publish.ready").exists());
+    assert_eq!(
+        fs::read_to_string(node.protocol("pid")).unwrap(),
+        format!("L {}", pids[1])
+    );
+    let killer = spawn(&node.script(KILLER, &[])).unwrap();
+    wait_until(WAIT, || node.protocol("cancel").exists());
+    let before_publication = killer.events().recv_timeout(Duration::from_millis(200));
+    fs::write(node.path("publish"), []).unwrap();
+    assert_eq!(finished(&running, WAIT).2, ExitStatus::Code(137));
+    wait_until(WAIT, || gone(pids[0]) && gone(-pids[0]));
+    assert!(
+        matches!(
+            before_publication,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ),
+        "killer finished before group publication: {before_publication:?}"
+    );
+    assert_eq!(finished(&killer, WAIT).2, ExitStatus::Code(0));
+    node.assert_clean();
+}
+
+#[test]
+fn immediate_cancel_never_leaves_a_survivor() {
+    const DETACH: &str = "import subprocess,sys; sys.exit(subprocess.Popen(sys.argv[1:], start_new_session=True).wait())";
+    let source = gated_group_publication();
     for round in 0..10 {
         let node = Node::new();
         let mut spec = node.script(
@@ -406,9 +440,10 @@ fn immediate_cancel_never_leaves_a_survivor() {
                 .unwrap()
                 .starts_with("L ")
         );
-        node.kill();
-        assert!(node.protocol("cancel").exists());
+        let killer = spawn(&node.script(KILLER, &[])).unwrap();
+        wait_until(WAIT, || node.protocol("cancel").exists());
         fs::write(node.path("publish"), []).unwrap();
+        assert_eq!(finished(&killer, WAIT).2, ExitStatus::Code(0));
         let status = finished(&running, WAIT).2;
         assert!(
             matches!(status, ExitStatus::Code(143 | 0)),

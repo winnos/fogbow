@@ -8,6 +8,7 @@ if (!/^[a-f0-9]{32}$/.test(token ?? '')) process.exit(125);
 const base = path.join(os.tmpdir(), 'tempest-' + token);
 const pidFile = base + '.pid';
 const cancelFile = base + '.cancel';
+const LAUNCHING = Symbol();
 
 try {
   fs.closeSync(fs.openSync(cancelFile, 'wx', 0o600));
@@ -29,18 +30,19 @@ function readGroup() {
     if (!stat.isFile() || stat.uid !== process.getuid()) return null;
     const data = Buffer.alloc(16);
     const length = fs.readSync(fd, data);
-    const match = /^G ([1-9][0-9]{0,9})$/.exec(data.toString('utf8', 0, length));
-    const group = match ? Number(match[1]) : 0;
-    return group > 1 && group <= 2147483647 ? group : null;
+    // The launcher can be between opening or truncating the file and writing it.
+    if (length === 0) return LAUNCHING;
+    const match = /^([LG]) ([1-9][0-9]{0,9})$/.exec(data.toString('utf8', 0, length));
+    if (!match) return null;
+    const pid = Number(match[2]);
+    if (pid <= 1 || pid > 2147483647) return null;
+    return match[1] === 'L' ? LAUNCHING : pid;
   } finally {
     fs.closeSync(fd);
   }
 }
 
-const group = readGroup();
-if (group === null) process.exit(0);
-
-function signalGroup(signal) {
+function signalGroup(group, signal) {
   try {
     process.kill(-group, signal);
     return true;
@@ -63,17 +65,31 @@ function cleanup() {
   }
 }
 
-const deadline = process.hrtime.bigint() + 2_000_000_000n;
-function poll() {
-  if (!signalGroup(0)) {
+function poll(group, deadline) {
+  if (!signalGroup(group, 0)) {
     cleanup();
   } else if (process.hrtime.bigint() >= deadline) {
-    signalGroup('SIGKILL');
+    signalGroup(group, 'SIGKILL');
     cleanup();
   } else {
-    setTimeout(poll, 25);
+    setTimeout(poll, 25, group, deadline);
   }
 }
 
-signalGroup('SIGTERM');
-poll();
+function waitForGroup(deadline) {
+  const group = readGroup();
+  if (group === null) return;
+  if (group === LAUNCHING) {
+    if (process.hrtime.bigint() >= deadline) {
+      process.exitCode = 1;
+    } else {
+      setTimeout(waitForGroup, 50, deadline);
+    }
+    return;
+  }
+  const killDeadline = process.hrtime.bigint() + 2_000_000_000n;
+  signalGroup(group, 'SIGTERM');
+  poll(group, killDeadline);
+}
+
+waitForGroup(process.hrtime.bigint() + 3_000_000_000n);
