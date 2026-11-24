@@ -7,5 +7,5 @@ mod track;
 
 pub use store::{
     AnchorState, Bookmark, BookmarkError, BookmarkId, BookmarkStore, List, ListId, Mnemonic,
-    NewBookmark, Target,
+    NewBookmark, Switch, Target,
 };

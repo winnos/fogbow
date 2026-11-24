@@ -4,6 +4,8 @@ use tempfile::TempDir;
 
 #[path = "bookmarks/anchor.rs"]
 mod anchor;
+#[path = "bookmarks/branch.rs"]
+mod branch;
 #[path = "bookmarks/lifecycle.rs"]
 mod lifecycle;
 #[path = "bookmarks/lists.rs"]

@@ -12,6 +12,7 @@ use std::{
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+use tempest_git::Head;
 use tempest_project::atomic;
 use tempest_text::AppliedEdit;
 
@@ -31,6 +32,16 @@ pub struct List {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct BookmarkId(u64);
+
+impl BookmarkId {
+    fn allocate(next_id: &mut u64) -> io::Result<Self> {
+        let id = Self(*next_id);
+        *next_id = next_id
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("Bookmark IDs exhausted"))?;
+        Ok(id)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize)]
 pub struct Mnemonic(char);
@@ -136,6 +147,14 @@ impl From<io::Error> for BookmarkError {
     }
 }
 
+/// What happened when the store followed a reported git HEAD.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Switch {
+    Unchanged,
+    Restored,
+    Forked,
+}
+
 /// Per-user bookmarks for one project. Persistent mutations use the latest snapshot.
 pub struct BookmarkStore {
     root: PathBuf,
@@ -144,6 +163,7 @@ pub struct BookmarkStore {
     live_end_columns: HashMap<PathBuf, Vec<usize>>,
 }
 
+#[derive(Clone)]
 struct StoreData {
     next_id: u64,
     next_list_id: u64,
@@ -152,6 +172,7 @@ struct StoreData {
     sets: Vec<BookmarkSet>,
 }
 
+#[derive(Clone)]
 struct BookmarkSet {
     branch: Option<String>,
     lists: Vec<List>,
@@ -262,12 +283,7 @@ impl BookmarkStore {
                 }
                 id
             } else {
-                let id = BookmarkId(data.next_id);
-                data.next_id = data
-                    .next_id
-                    .checked_add(1)
-                    .ok_or_else(|| io::Error::other("Bookmark IDs exhausted"))?;
-                id
+                BookmarkId::allocate(&mut data.next_id)?
             };
             let data = data.active_mut();
             data.release_mnemonic(id, bookmark.mnemonic, bookmark.replace)?;
@@ -336,6 +352,49 @@ impl BookmarkStore {
 
     pub fn bookmarks(&self) -> &[Bookmark] {
         &self.data.active().bookmarks
+    }
+
+    /// Whether the active set follows the repository's named branch.
+    pub fn follow_branches(&self) -> bool {
+        self.data.follow_branches
+    }
+
+    /// Enable branch following or freeze the currently active set.
+    pub fn set_follow_branches(&mut self, follow: bool) -> Result<(), BookmarkError> {
+        self.transaction(|data| {
+            let changed = data.follow_branches != follow;
+            data.follow_branches = follow;
+            Ok(((), changed))
+        })
+    }
+
+    /// The active set's branch, or None while using the base set.
+    pub fn active_branch(&self) -> Option<&str> {
+        self.data.active().branch.as_deref()
+    }
+
+    /// Apply a freshly read git HEAD and report whether the UI should reconcile open files.
+    pub fn follow_head(&mut self, head: &Head) -> Result<Switch, BookmarkError> {
+        self.transaction(|data| {
+            let Some(branch) = head.branch.as_deref() else {
+                return Ok((Switch::Unchanged, false));
+            };
+            if !data.follow_branches || data.active().branch.as_deref() == Some(branch) {
+                return Ok((Switch::Unchanged, false));
+            }
+            if let Some(index) = data
+                .sets
+                .iter()
+                .position(|set| set.branch.as_deref() == Some(branch))
+            {
+                data.active = index;
+                return Ok((Switch::Restored, true));
+            }
+            let fork = data.sets[data.active].fork(branch, &mut data.next_id)?;
+            data.active = data.sets.len();
+            data.sets.push(fork);
+            Ok((Switch::Forked, true))
+        })
     }
 
     /// Lists in display order for the active set.
@@ -552,12 +611,20 @@ impl BookmarkStore {
     ) -> Result<T, BookmarkError> {
         let _lock = lock(&self.file)?;
         let mut data = StoreData::load_or_migrate(&self.file, &self.root)?;
-        data.active_mut().restore_live_lines(self.data.active());
+        if data.active().branch == self.data.active().branch {
+            data.active_mut().restore_live_lines(self.data.active());
+        } else {
+            // Adopt the saved set even if the request used an ID from the old branch.
+            self.data = data.clone();
+            self.live_end_columns.clear();
+        }
         let (result, changed) = change(&mut data)?;
         if changed {
             data.persist(&self.file, &self.root)?;
         }
-        if !self.live_end_columns.is_empty() {
+        if data.active().branch != self.data.active().branch {
+            self.live_end_columns.clear();
+        } else if !self.live_end_columns.is_empty() {
             let anchored_paths: HashSet<_> = data
                 .active()
                 .bookmarks
@@ -694,6 +761,23 @@ impl StoreData {
 }
 
 impl BookmarkSet {
+    fn fork(&self, branch: &str, next_id: &mut u64) -> io::Result<Self> {
+        let mut fork = self.clone();
+        fork.branch = Some(branch.to_owned());
+        fork.lines.clear();
+        for bookmark in &mut fork.bookmarks {
+            let saved = self.lines.get(&bookmark.id);
+            bookmark.id = BookmarkId::allocate(next_id)?;
+            if let Some(line) = saved {
+                // Fork from the saved anchor; the old set may have unsaved display positions.
+                bookmark.target = Target::Line(line.row);
+                bookmark.state = line.state;
+                fork.lines.insert(bookmark.id, *line);
+            }
+        }
+        Ok(fork)
+    }
+
     fn snapshot(&self) -> SnapshotSet {
         SnapshotSet {
             branch: self.branch.clone(),

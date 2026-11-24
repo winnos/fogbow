@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+tempest-git = { path = "../tempest-git" }
 tempest-text = { path = "../tempest-text" }
 tempest-project = { path = "../tempest-project" }
 serde.workspace = true
