@@ -30,7 +30,8 @@ pub fn path_key(canonical: &Path) -> String {
     )
 }
 
-/// Key linked worktrees by their common Git directory and other projects by their canonical root.
+/// Key a project by its nearest Git ancestor's canonical common directory for ordinary
+/// checkouts and linked worktrees, or by the project's canonical root if there is no Git ancestor.
 pub fn project_key(canonical_root: &Path) -> Result<String, ProjectKeyError> {
     let common = git_common_dir(canonical_root)?;
     Ok(path_key(common.as_deref().unwrap_or(canonical_root)))
