@@ -6,6 +6,10 @@ function write(record) {
 }
 
 module.exports = class TempestReporter {
+  constructor(globalConfig) {
+    this.verbose = !!(globalConfig && globalConfig.verbose);
+  }
+
   onTestCaseStart(test, info) {
     write({
       event: 'start',
@@ -26,6 +30,11 @@ module.exports = class TempestReporter {
   }
 
   onTestFileResult(test, result) {
+    if (!this.verbose) {
+      for (const entry of result.console || []) {
+        process.stderr.write(entry.message + '\n');
+      }
+    }
     write({
       event: 'file',
       file: test.path,
