@@ -3,6 +3,7 @@
 mod client;
 mod env;
 mod parse;
+mod redirect;
 mod resolve;
 mod timeout;
 mod tls;

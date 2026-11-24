@@ -13,7 +13,7 @@ use std::{
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::{HeaderMap, Request, StatusCode, Version};
+use hyper::{HeaderMap, Request, Response, StatusCode, Version, body::Incoming};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
     client::legacy::{Client, connect::HttpConnector},
@@ -25,7 +25,7 @@ use tokio::{
 };
 
 use crate::{
-    ResolvedRequest,
+    ResolvedRequest, redirect,
     timeout::{PhaseConnector, idle_before, is_connect_timeout, response_head},
     tls::NativeRoots,
 };
@@ -40,6 +40,9 @@ pub enum HttpError {
     InvalidRequest,
     ConnectTimedOut,
     IdleTimedOut,
+    RedirectDowngrade,
+    InvalidRedirectLocation,
+    RedirectLimit { max: usize },
     TlsFile { path: PathBuf, message: String },
     TlsConfiguration(String),
     Transport(String),
@@ -53,6 +56,9 @@ impl fmt::Display for HttpError {
             Self::InvalidRequest => f.write_str("invalid HTTP request"),
             Self::ConnectTimedOut => f.write_str("connection timed out"),
             Self::IdleTimedOut => f.write_str("response idle timeout reached"),
+            Self::RedirectDowngrade => f.write_str("refused a redirect from HTTPS to HTTP"),
+            Self::InvalidRedirectLocation => f.write_str("redirect location is missing or invalid"),
+            Self::RedirectLimit { max } => write!(f, "redirect limit reached ({max})"),
             Self::TlsFile { path, message } => write!(f, "TLS file {}: {message}", path.display()),
             Self::TlsConfiguration(error) => write!(f, "TLS configuration: {error}"),
             Self::Transport(error) => f.write_str(error),
@@ -79,9 +85,16 @@ pub struct Timings {
 #[derive(Debug)]
 pub enum Event {
     Warning(String),
+    Redirected {
+        status: StatusCode,
+        location: url::Url,
+    },
     Head(Head),
     Body(Bytes),
-    Finished { timings: Timings, bytes: u64 },
+    Finished {
+        timings: Timings,
+        bytes: u64,
+    },
     Failed(HttpError),
 }
 
@@ -308,23 +321,19 @@ impl Transport {
         if let Some(warning) = &self.roots.warning {
             emit(Event::Warning(warning.clone())).await?;
         }
-        let client = self.client(request.version, &request.tls)?;
-        let mut outgoing = Request::builder()
-            .method(request.method.clone())
-            .uri(request.url.as_str())
-            .version(request.version.unwrap_or(Version::HTTP_11))
-            .body(Full::new(request.body.clone()))
-            .map_err(|_| HttpError::InvalidRequest)?;
-        for (name, value) in &request.headers {
-            outgoing.headers_mut().append(name.clone(), value.clone());
-        }
-        let response = response_head(
-            request.options.connect_timeout,
-            request.options.idle_timeout,
-            client.request(outgoing),
-            |error| transport_error(&error),
-        )
-        .await?;
+        let mut request = request.clone();
+        let mut hops = 0;
+        let response = loop {
+            let response = self.send_one(&request).await?;
+            let status = response.status();
+            let Some(location) = redirect::follow(&mut request, status, response.headers(), hops)?
+            else {
+                break response;
+            };
+            drop(response);
+            hops += 1;
+            emit(Event::Redirected { status, location }).await?;
+        };
         let head_at = started.elapsed();
         let (parts, mut incoming) = response.into_parts();
         let head = Head {
@@ -355,6 +364,26 @@ impl Transport {
             },
             bytes,
         })
+    }
+
+    async fn send_one(&self, request: &ResolvedRequest) -> Result<Response<Incoming>, HttpError> {
+        let client = self.client(request.version, &request.tls)?;
+        let mut outgoing = Request::builder()
+            .method(request.method.clone())
+            .uri(request.url.as_str())
+            .version(request.version.unwrap_or(Version::HTTP_11))
+            .body(Full::new(request.body.clone()))
+            .map_err(|_| HttpError::InvalidRequest)?;
+        for (name, value) in &request.headers {
+            outgoing.headers_mut().append(name.clone(), value.clone());
+        }
+        response_head(
+            request.options.connect_timeout,
+            request.options.idle_timeout,
+            client.request(outgoing),
+            |error| transport_error(&error),
+        )
+        .await
     }
 }
 
