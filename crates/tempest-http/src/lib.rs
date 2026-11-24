@@ -5,8 +5,13 @@ mod env;
 mod parse;
 mod redirect;
 mod resolve;
+mod script;
 mod timeout;
 mod tls;
+
+pub use script::{
+    HandlerOutcome, ScriptError, ScriptErrorKind, TestResult, run_pre_request, run_response_handler,
+};
 
 pub use client::{
     Canceller, CollectedResponse, EVENT_CAPACITY, Event, Exchange, Head, HttpClient, HttpError,
