@@ -14,9 +14,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tempest_process::{
-    Event, ExitStatus, Killer, ProcessError, Running, Spec, find_executable_in, spawn,
-};
+use tempest_interpreter::{Remote, RemoteKiller, RemoteRunning};
+use tempest_process::{Event, ExitStatus, ProcessError, Spec, find_executable_in, spawn};
 use tempest_project::TrustStore;
 
 use crate::{
@@ -102,7 +101,7 @@ impl From<io::Error> for TestError {
 }
 
 enum RunState {
-    Running(Killer),
+    Running(RemoteKiller),
     Cancelled,
     Finished,
 }
@@ -149,6 +148,14 @@ impl Drop for TestRun {
 
 /// Start the currently detected runner for a trusted package.
 pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, TestError> {
+    run_inner(request, trust, None)
+}
+
+fn run_inner(
+    request: &TestRequest<'_>,
+    trust: &TrustStore,
+    _remote: Option<&Remote>,
+) -> Result<TestRun, TestError> {
     let root = request
         .project_root
         .canonicalize()
@@ -656,9 +663,9 @@ fn set_report_path(spec: &mut Spec, output: &Path) {
     }
 }
 
-fn spawn_checked(spec: &Spec, trust_directory: &Path, root: &Path) -> Result<Running, TestError> {
+fn spawn_checked(spec: &Spec, trust_directory: &Path, root: &Path) -> Result<RemoteRunning, TestError> {
     require_trust(trust_directory, root)?;
-    spawn(spec).map_err(TestError::Process)
+    spawn(spec).map(RemoteRunning::from).map_err(TestError::Process)
 }
 
 fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
@@ -769,7 +776,7 @@ struct Pumped {
 }
 
 fn pump(
-    running: &Running,
+    running: &RemoteRunning,
     sender: &Sender<TestEvent>,
     marker: &str,
     invocation: Option<&Invocation>,

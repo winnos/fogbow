@@ -6842,6 +6842,7 @@ dependencies = [
  "globset",
  "serde",
  "serde_json",
+ "tempest-interpreter",
  "tempest-process",
  "tempest-project",
  "tempest-syntax",
