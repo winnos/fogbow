@@ -1,0 +1,35 @@
+# TODO index
+
+`tempest-todo` finds markers in source comments and groups them by file or
+pattern. The built-in regexes match `TODO` and `FIXME` as whole words,
+case-insensitively. Callers can add named regexes with their own case flag.
+The first match on a comment line wins, with pattern order breaking ties.
+Consecutive, more-indented comment lines without a marker extend the item
+until a blank comment line, a gap or a line with insufficient indentation.
+The editor UI is a later milestone. [Public exports](../crates/tempest-todo/src/lib.rs)
+
+## Comment rules
+
+| File types | Comment syntax |
+|---|---|
+| `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts` | `//`, `/* … */`. Quoted strings and template text are skipped. Code inside template interpolations is scanned. |
+| `.css` | `/* … */` |
+| `.scss`, `.less` | `//`, `/* … */` |
+| `.jsonc`, `tsconfig*.json`, `jsconfig*.json` | `//`, `/* … */` |
+| `.yml`, `.yaml`, `.toml`, `.sh`, `.bash`, `.zsh`, `.env` files, `Dockerfile`, `Makefile` | `#`. Filenames starting with `.env` also use this rule. |
+| `.md`, `.mdx` | `<!-- … -->` |
+| `.html`, `.vue`, `.svelte`, `.astro` | `<!-- … -->` in markup. `<script>` regions use the JavaScript rules, and `<style>` regions use CSS rules or SCSS/Less rules when `lang` says `scss` or `less`. |
+
+Plain JSON and unlisted types are skipped. The lexer can miss comments or
+report false positives around JavaScript regex literals and shell heredocs.
+[File types](../crates/tempest-todo/src/language.rs) · [Comment lexer](../crates/tempest-todo/src/lexer.rs)
+
+## Project scans and updates
+
+The initial scan follows project `.gitignore` rules and skips `.git`,
+`node_modules`, symlinks, files over 1 MiB, files containing NUL bytes and
+invalid UTF-8. A watcher `Changes` batch rescans `Changed` paths and drops
+`Removed` paths. A `Rescan` rebuilds the index. `scan_text` also accepts
+caller-provided text, with zero-based line and byte-column positions.
+The index stays in memory. Scanning requires no folder trust and makes no
+network requests. [Project index](../crates/tempest-todo/src/index.rs)
