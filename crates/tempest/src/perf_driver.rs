@@ -763,6 +763,32 @@ mod tests {
 
     #[test]
     fn only_server_readiness_labels_a_completion_timeout_not_run() {
+        // The native scenario exits the process on timeout. Check which
+        // descriptions it passes to the waits as well as their wording.
+        let (_, scenario) = include_str!("perf_driver.rs")
+            .split_once("async fn run_completion(")
+            .unwrap();
+        let (scenario, _) = scenario.split_once("#[cfg(test)]").unwrap();
+        let mut wait_descriptions = scenario.split("language_wait(").skip(1).map(|call| {
+            call.split_once(".await;")
+                .unwrap()
+                .0
+                .trim_end()
+                .trim_end_matches(')')
+                .trim_end()
+                .lines()
+                .last()
+                .unwrap()
+                .trim()
+        });
+        assert_eq!(
+            wait_descriptions.next(),
+            Some("CompletionWait::ServerReadiness.description(),")
+        );
+        assert_eq!(
+            wait_descriptions.next(),
+            Some("CompletionWait::List.description(),")
+        );
         assert!(
             CompletionWait::ServerReadiness
                 .description()
