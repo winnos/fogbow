@@ -86,7 +86,15 @@ pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Start
             (running, Some(canonical_dir))
         }
         Target::Command { line, cwd } => (
-            run_command(project_root, request.path_env, trust, line, cwd)?,
+            run_command(
+                project_root,
+                request.path_env,
+                trust,
+                line,
+                cwd,
+                #[cfg(test)]
+                || {},
+            )?,
             None,
         ),
     };
@@ -118,6 +126,7 @@ fn run_command(
     trust: &TrustStore,
     line: &str,
     cwd: &Path,
+    #[cfg(test)] before_spawn: impl FnOnce(),
 ) -> Result<Running, ExecuteError> {
     let root = project_root
         .canonicalize()
@@ -136,8 +145,76 @@ fn run_command(
         env: vec![("PATH".into(), path_env.to_owned())],
         env_remove: Vec::new(),
     };
+    #[cfg(test)]
+    before_spawn();
     require_trust(trust, &root)?;
     spawn(&spec).map_err(ExecuteError::Process)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs, thread,
+        time::{Duration, Instant},
+    };
+
+    use tempest_process::{Event, ExitStatus};
+
+    use super::*;
+
+    #[test]
+    fn refuses_shell_spawn_when_trust_is_revoked_after_preparation() {
+        let root = tempfile::tempdir().unwrap();
+        let support = root.path().join("support");
+        let mut trust = TrustStore::load(&support);
+        trust.trust(root.path()).unwrap();
+        let mut revoked = false;
+        let result = run_command(
+            root.path(),
+            OsStr::new(""),
+            &trust,
+            "printf '%s' \"$$\"",
+            root.path(),
+            || {
+                fs::write(support.join("trust.json"), "[]").unwrap();
+                revoked = true;
+            },
+        );
+        assert!(
+            revoked,
+            "shell preparation never reached the second trust check"
+        );
+        if let Ok(running) = result {
+            // Reap the unexpected shell before reporting a failed trust check.
+            let deadline = Instant::now() + Duration::from_secs(8);
+            let mut stdout = Vec::new();
+            loop {
+                match running
+                    .events()
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap()
+                {
+                    Event::Stdout(bytes) => stdout.extend(bytes),
+                    Event::Exited(status) => {
+                        assert_eq!(status, ExitStatus::Code(0));
+                        break;
+                    }
+                    Event::Stderr(bytes) => panic!("unexpected shell stderr: {bytes:?}"),
+                }
+            }
+            let pid: libc::pid_t = std::str::from_utf8(&stdout).unwrap().parse().unwrap();
+            for pid in [pid, -pid] {
+                while !((unsafe { libc::kill(pid, 0) } == -1)
+                    && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH))
+                {
+                    assert!(Instant::now() < deadline, "unexpected shell {pid} survived");
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            panic!("shell spawned after trust was revoked");
+        }
+        assert!(matches!(result, Err(ExecuteError::Untrusted)));
+    }
 }
 
 fn require_trust(trust: &TrustStore, root: &Path) -> Result<(), ExecuteError> {
