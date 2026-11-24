@@ -10,6 +10,20 @@ twice, reports the second run, and preserves both raw logs under
 A missed limit exits nonzero. Targets are approved data in
 `scripts/perf-targets.txt`; do not adjust them to make a run pass.
 
+Both native runners default to `target/release/tempest`. Set
+`TEMPEST_PERF_BINARY` for performance runs or `TEMPEST_SHOTS_BINARY` for window
+captures to select a frozen executable. Other files under `target/release/`
+are refused. The runner verifies the executable's SHA-256 before and after the
+set and records its resolved path and digest in the comparator header or the
+`.capture.json` file. Use a fresh label for each set. Performance failures
+retain the raw attempt streams and a `<label>.failed.txt` with the reason a
+table could not be emitted.
+
+The runners record inherited variable names and the values they supply to the
+child. Clear inherited `TEMPEST_PERF_*` variables other than the binary
+selector, `TEMPEST_PROFILE`, `Malloc*`, `DYLD_*`, `MIMALLOC_*`,
+`MALLOC_CONF`, and `_RJEM_*` before using either runner.
+
 `TEMPEST_MEASURE=1` enables blocks 1–8 on stderr at normal application quit.
 Unset means no measurement collection, journal polling, or diagnostic logger.
 Coarse shell/startup spans include wall and thread CPU time. For detailed tree

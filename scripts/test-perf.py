@@ -537,5 +537,133 @@ class ComparatorTests(unittest.TestCase):
         self.assertEqual(sum('NOT RUN | Pointer geometry unavailable' in row for row in rows), 3)
 
 
+class FrozenBinaryTests(unittest.TestCase):
+    def setUp(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        self.patch = patch
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(perf, 'ROOT', self.root))
+        self.env = self.enterContext(patch.dict(os.environ, {}, clear=True))
+
+    def test_default_binary_is_the_release_build(self):
+        release = self.root / 'target/release/tempest'
+        release.parent.mkdir(parents=True)
+        release.write_bytes(b'release executable fixture')
+        release.chmod(0o700)
+        with perf.frozen_binary('TEMPEST_PERF_BINARY') as identity:
+            self.assertEqual(identity['binary'], str(release.resolve()))
+        other = release.with_name('other')
+        other.symlink_to(release)
+        self.env['TEMPEST_PERF_BINARY'] = str(other)
+        with self.assertRaisesRegex(RuntimeError, 'only tempest'), perf.frozen_binary('TEMPEST_PERF_BINARY'):
+            pass
+
+    def test_selected_binary_is_launched_and_hashed(self):
+        import hashlib
+
+        self.env['TEMPEST_PERF_BINARY'] = '/bin/sh'
+        script = self.root / 'scenario.sh'
+        script.write_text("""printf 'launched\n'
+printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10}' >&2
+""")
+        log = self.root / 'scenario.log'
+        with self.patch.object(perf, 'command', return_value='snapshot'), \
+                self.patch.object(perf, 'machine_snapshot', return_value={}), \
+                perf.frozen_binary('TEMPEST_PERF_BINARY') as identity:
+            perf.run('perf-tree', script, log, identity, refresh_ms=10)
+        self.assertEqual(log.with_suffix('.stdout').read_text(), 'launched\n')
+        self.assertEqual(identity['sha256'], hashlib.sha256(Path('/bin/sh').read_bytes()).hexdigest())
+
+    def test_table_header_names_the_binary_hash(self):
+        header = perf.table_header('Display', 100, {'binary': '/frozen/tempest', 'sha256': 'abc123'})
+        self.assertIn('binary=/frozen/tempest; sha256=abc123', header)
+
+    def test_a_missing_selected_binary_is_an_error(self):
+        self.env['TEMPEST_PERF_BINARY'] = str(self.root / 'absent')
+        with self.assertRaisesRegex(RuntimeError, 'executable is unavailable'), perf.frozen_binary('TEMPEST_PERF_BINARY'):
+            pass
+
+    def test_a_changed_binary_during_a_set_is_an_error(self):
+        selected = self.root / 'selected'
+        selected.write_bytes(b'initial')
+        selected.chmod(0o700)
+        self.env['TEMPEST_PERF_BINARY'] = str(selected)
+        with self.assertRaisesRegex(RuntimeError, 'binary changed'), perf.frozen_binary('TEMPEST_PERF_BINARY'):
+            selected.write_bytes(b'changed')
+
+    def test_a_perturbing_environment_variable_refuses_the_run(self):
+        import sys
+
+        with self.patch.object(sys, 'argv', ['perf.py', 'perturbed']), self.patch.object(perf, 'run_set') as run:
+            self.env['MallocNanoZone'] = '0'
+            with self.assertRaisesRegex(RuntimeError, 'perturbing environment: MallocNanoZone'):
+                perf.main()
+            run.assert_not_called()
+
+    def test_a_failed_attempt_keeps_its_output_and_reason(self):
+        import sys
+
+        self.env['TEMPEST_PERF_BINARY'] = '/bin/sh'
+        script = self.root / 'fail.sh'
+        script.write_text("printf 'stdout\n'; printf 'stderr\n' >&2; exit 3\n")
+        with self.patch.object(sys, 'argv', ['perf.py', 'failed']), \
+                self.patch.object(perf, 'command', return_value='snapshot'), \
+                self.patch.object(perf, 'machine_snapshot', return_value={}), \
+                self.patch.object(perf, 'run_set', side_effect=lambda destination, scenarios, identity:
+                                  perf.run('perf-tree', script, destination / 'attempt.log', identity)):
+            with self.assertRaisesRegex(RuntimeError, 'exit=3'):
+                perf.main()
+        destination = self.root / 'target/perf/failed'
+        self.assertEqual((destination / 'attempt.stdout').read_text(), 'stdout\n')
+        self.assertEqual((destination / 'attempt.stderr').read_text(), 'stderr\n')
+        self.assertIn('no table: perf-tree: exit=3', destination.with_suffix('.failed.txt').read_text())
+        self.assertFalse(destination.with_suffix('.txt').exists())
+
+    def test_shots_selects_and_records_the_binary(self):
+        import json
+        import sys
+        from unittest.mock import MagicMock
+
+        with self.patch.dict(sys.modules, {'perf': perf}):
+            import shots
+        self.env['TEMPEST_SHOTS_BINARY'] = '/bin/sh'
+        fixture = self.root / 'fixtures/ts-sample'
+        fixture.mkdir(parents=True)
+        process = MagicMock(pid=42)
+        process.poll.return_value = None
+
+        def start(args, **options):
+            self.assertEqual(args[0], str(Path('/bin/sh').resolve()))
+            options['stderr'].write(b'tempest-scene-ready pid=42 window=7 scale=2\n')
+            options['stderr'].flush()
+            return process
+
+        def command(args, **options):
+            if args[1] == '--list-scenes':
+                self.assertEqual(args[0], str(Path('/bin/sh').resolve()))
+                return 'shell\n'
+            return json.dumps({'window': 7, 'pid': 42, 'bounds': {'Width': 1440, 'Height': 900}})
+
+        def capture(args, **options):
+            Path(args[-1]).touch()
+            return MagicMock(returncode=0)
+
+        with self.patch.object(sys, 'argv', ['shots.py', 'selected', 'shell']), \
+                self.patch.object(shots, 'ROOT', self.root), \
+                self.patch.object(shots.subprocess, 'check_output', side_effect=command), \
+                self.patch.object(shots.subprocess, 'Popen', side_effect=start), \
+                self.patch.object(shots.subprocess, 'run', side_effect=capture), \
+                self.patch.object(shots, 'check_size', return_value=(2880, 1800)):
+            shots.main()
+        path = self.root / 'target/shots/selected/shell-dark.capture.json'
+        metadata = json.loads(path.read_text())
+        self.assertEqual(metadata['binary'], str(Path('/bin/sh').resolve()))
+        self.assertEqual(metadata['sha256'], perf.binary_digest(Path('/bin/sh')))
+        self.assertEqual(metadata['pixels'], [2880, 1800])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -9,9 +9,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from perf import frozen_binary, inherited_names
 
 ROOT = Path(__file__).resolve().parent.parent
-BINARY = ROOT / 'target/release/tempest'
 READY = re.compile(r'^tempest-scene-ready pid=(\d+) window=(\d+) scale=([0-9.]+)$', re.M)
 
 
@@ -32,14 +32,10 @@ def check_size(path, scale, bounds):
     return dimensions
 
 
-def capture(label, scene, appearance):
-    destination = ROOT / 'target/shots' / label
-    destination.mkdir(parents=True, exist_ok=True)
+def capture(destination, scene, appearance, identity, inherited):
     log_path = destination / f'{scene}-{appearance}.log'
     shot_path = destination / f'{scene}-{appearance}.png'
     bounds_path = shot_path.with_suffix('.capture.json')
-    shot_path.unlink(missing_ok=True)
-    bounds_path.unlink(missing_ok=True)
     base = Path('/tmp/tempest-check')
     base.mkdir(parents=True, exist_ok=True)
     # Apple's Swift driver traps when TMPDIR itself contains Vietnamese letters.
@@ -49,19 +45,21 @@ def capture(label, scene, appearance):
         work = Path(directory)
         fixture = work / 'ts-sample'
         shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
-        env = {**os.environ, 'TEMPEST_SCENE': scene, 'TEMPEST_APPEARANCE': appearance, 'TMPDIR': runtime_directory}
+        settings = {'TEMPEST_SCENE': scene, 'TEMPEST_APPEARANCE': appearance, 'TMPDIR': runtime_directory}
         if scene.startswith('completion-') or scene == 'snippet-session':
             protocol_path = destination / f'{scene}-{appearance}.lsp.jsonl'
-            protocol_path.unlink(missing_ok=True)
-            env['TEMPEST_LSP_LOG'] = str(protocol_path)
+            settings['TEMPEST_LSP_LOG'] = str(protocol_path)
         if scene == 'status-not-found':
-            env['PATH'] = '/usr/bin:/bin'
-        with log_path.open('w') as log:
-            process = subprocess.Popen([str(BINARY), str(fixture)], env=env, stdout=log, stderr=subprocess.STDOUT)
+            settings['PATH'] = '/usr/bin:/bin'
+        provenance = {**identity, 'inherited_names': inherited, 'settings': settings}
+        log_path.with_suffix('.environment.json').write_text(json.dumps(provenance, indent=2) + '\n')
+        with log_path.with_suffix('.stdout').open('xb') as out, log_path.with_suffix('.stderr').open('xb') as err:
+            process = subprocess.Popen([identity['binary'], str(fixture)],
+                                       env={**os.environ, **settings}, stdout=out, stderr=err)
             try:
                 deadline = time.monotonic() + 35
                 while True:
-                    text = log_path.read_text()
+                    text = log_path.with_suffix('.stdout').read_text(errors='replace') + log_path.with_suffix('.stderr').read_text(errors='replace')
                     match = READY.search(text)
                     if match:
                         break
@@ -75,7 +73,7 @@ def capture(label, scene, appearance):
                 owned = json.loads(subprocess.check_output(['/usr/bin/swift', str(ROOT / 'scripts/window-id.swift'), '--bounds', str(pid)], text=True))
                 if str(owned['window']) != window or owned['pid'] != pid:
                     raise RuntimeError(f'wrong capture window: ready={window}, owned={owned}')
-                metadata = {**owned, 'scale': scale, 'scene': scene, 'appearance': appearance}
+                metadata = {**owned, **provenance, 'scale': scale, 'scene': scene, 'appearance': appearance}
                 bounds_path.write_text(json.dumps(metadata, indent=2) + '\n')
                 result = subprocess.run(['/usr/sbin/screencapture', '-x', '-o', '-l', window, str(shot_path)], capture_output=True, text=True)
                 if result.returncode or not shot_path.is_file():
@@ -84,7 +82,7 @@ def capture(label, scene, appearance):
                 bounds_path.write_text(json.dumps(metadata, indent=2) + '\n')
                 if process.poll() is not None:
                     raise RuntimeError(f'app exited during capture: {log_path}')
-                if 'panicked at' in log_path.read_text():
+                if 'panicked at' in log_path.with_suffix('.stderr').read_text(errors='replace'):
                     raise RuntimeError(f'app panic: {log_path}')
             finally:
                 if process.poll() is None:
@@ -94,20 +92,24 @@ def capture(label, scene, appearance):
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait()
+                log_path.write_bytes(log_path.with_suffix('.stdout').read_bytes() +
+                                     log_path.with_suffix('.stderr').read_bytes())
 
 
 def main():
     if len(sys.argv) < 2 or not re.fullmatch(r'[A-Za-z0-9_-]+', sys.argv[1]):
         raise RuntimeError('usage: scripts/shots.sh <label> [scene…]')
-    if not BINARY.is_file():
-        raise RuntimeError('build first: cargo build --release -p tempest')
-    available = subprocess.check_output([str(BINARY), '--list-scenes'], env={k: v for k, v in os.environ.items() if k != 'TEMPEST_SCENE'}, text=True).splitlines()
-    scenes = sys.argv[2:] or [scene for scene in available if not scene.startswith('perf-')]
-    for scene in scenes:
-        if scene not in available:
-            raise RuntimeError(f'unknown scene {scene!r}; available scenes: {", ".join(available)}')
-        for appearance in ['dark', 'light']:
-            capture(sys.argv[1], scene, appearance)
+    destination = ROOT / 'target/shots' / sys.argv[1]
+    destination.mkdir(parents=True)
+    inherited = inherited_names()
+    with frozen_binary('TEMPEST_SHOTS_BINARY') as identity:
+        available = subprocess.check_output([identity['binary'], '--list-scenes'], env={k: v for k, v in os.environ.items() if k != 'TEMPEST_SCENE'}, text=True).splitlines()
+        scenes = sys.argv[2:] or [scene for scene in available if not scene.startswith('perf-')]
+        for scene in scenes:
+            if scene not in available:
+                raise RuntimeError(f'unknown scene {scene!r}; available scenes: {", ".join(available)}')
+            for appearance in ['dark', 'light']:
+                capture(destination, scene, appearance, identity, inherited)
 
 
 if __name__ == '__main__':

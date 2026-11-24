@@ -10,10 +10,51 @@ import time
 import threading
 import re
 import math
+import hashlib
+from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parent.parent
 PIN = 'c63de15a992d37f0d6cec03ac7631872838602cb'
 LARGE = ROOT / 'fixtures/large/TypeScript'
+
+
+def binary_digest(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as executable:
+        for chunk in iter(lambda: executable.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+@contextmanager
+def frozen_binary(variable):
+    release = ROOT / 'target/release'
+    default = release / 'tempest'
+    selected = Path(os.environ.get(variable, str(default))).expanduser()
+    binary = selected.resolve()
+    if ((Path(os.path.abspath(selected)).is_relative_to(release)
+         and Path(os.path.abspath(selected)) != default)
+            or (binary.is_relative_to(release.resolve()) and binary != release.resolve() / 'tempest')):
+        raise RuntimeError(f'only tempest may be selected inside {release}')
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise RuntimeError(f'{variable}: executable is unavailable: {binary}')
+    identity = {'binary': str(binary), 'sha256': binary_digest(binary)}
+    try:
+        yield identity
+    finally:
+        if not binary.is_file() or binary_digest(binary) != identity['sha256']:
+            raise RuntimeError(f'binary changed during the set: {binary}')
+
+
+def inherited_names():
+    selectors = {'TEMPEST_PERF_BINARY', 'TEMPEST_SHOTS_BINARY'}
+    prefixes = ('TEMPEST_PERF_', 'Malloc', 'DYLD_', 'MIMALLOC_', '_RJEM_')
+    names = sorted(os.environ)
+    forbidden = [name for name in names if name not in selectors
+                 and (name in {'TEMPEST_PROFILE', 'MALLOC_CONF'} or name.startswith(prefixes))]
+    if forbidden:
+        raise RuntimeError('perturbing environment: ' + ', '.join(forbidden))
+    return names
 
 
 def command(*args):
@@ -41,18 +82,20 @@ def machine_snapshot(pid=None):
     return result
 
 
-def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
+def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=None):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
         Path(runtime, 'trust.json').write_text('[]\n')
-        env = {**os.environ, 'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
+        settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
                'TEMPEST_APPEARANCE': 'dark', 'TMPDIR': runtime,
                'PATH': str(ROOT/'fixtures/ts-sample/node_modules/.bin') + os.pathsep + os.environ.get('PATH',''),
                'TEMPEST_LSP_LOG': str(log.with_suffix('.lsp.jsonl'))}
         if file:
-            env['TEMPEST_PERF_FILE'] = file
+            settings['TEMPEST_PERF_FILE'] = file
         if memory:
-            env['TEMPEST_PERF_MEMORY_KIND'] = memory
-        context = {'thermal_before': command('/usr/bin/pmset', '-g', 'therm'),
+            settings['TEMPEST_PERF_MEMORY_KIND'] = memory
+        context = {**identity, 'attempt': log.stem,
+                   'inherited_names': inherited_names(), 'settings': settings,
+                   'thermal_before': command('/usr/bin/pmset', '-g', 'therm'),
                    'top_before': command('/usr/bin/top', '-l', '1', '-n', '15', '-o', 'cpu',
                                          '-stats', 'pid,cpu,time,threads,state'),
                    'samples': [machine_snapshot()]}
@@ -64,32 +107,33 @@ def run(scenario, fixture, log, file=None, memory=None, refresh_ms=None):
                     finished.wait(2)
             except (OSError, subprocess.SubprocessError) as error:
                 context['monitor_error'] = str(error)
-        env['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
-        context['process_start_ns'] = int(env['TEMPEST_PROCESS_START_NS'])
-        process = subprocess.Popen([str(ROOT / 'target/release/tempest'), str(fixture)],
-                                   env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        context['pid'] = process.pid
-        observer = threading.Thread(target=monitor)
-        observer.start()
-        try:
-            stdout, stderr = process.communicate(timeout=180 if scenario == 'perf-completion' else 45)
-            result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
-        finally:
-            if process.poll() is None:
-                process.kill()
-                stdout, stderr = process.communicate()
-                log.write_text(stdout + stderr)
-            finished.set()
-            observer.join()
-            context['samples'].append(machine_snapshot(context.get('pid')))
-            context['thermal_after'] = command('/usr/bin/pmset', '-g', 'therm')
-            log.with_suffix('.machine.json').write_text(json.dumps(context, indent=2) + '\n')
+        settings['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
+        context['process_start_ns'] = int(settings['TEMPEST_PROCESS_START_NS'])
+        out_path, err_path = log.with_suffix('.stdout'), log.with_suffix('.stderr')
+        with out_path.open('xb') as out, err_path.open('xb') as err:
+            process = subprocess.Popen([identity['binary'], str(fixture)],
+                                       env={**os.environ, **settings}, stdout=out, stderr=err)
+            context['pid'] = process.pid
+            observer = threading.Thread(target=monitor)
+            observer.start()
+            try:
+                process.wait(timeout=180 if scenario == 'perf-completion' else 45)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                finished.set()
+                observer.join()
+                stderr = err_path.read_text(errors='replace')
+                log.write_text(out_path.read_text(errors='replace') + stderr)
+                context['samples'].append(machine_snapshot(context.get('pid')))
+                context['thermal_after'] = command('/usr/bin/pmset', '-g', 'therm')
+                log.with_suffix('.machine.json').write_text(json.dumps(context, indent=2) + '\n')
         if 'monitor_error' in context:
             raise RuntimeError(f'machine load monitoring failed: {context["monitor_error"]}')
-        log.write_text(result.stdout + result.stderr)
-        if result.returncode or 'panicked at' in result.stderr or 'tempest-perf-failed' in result.stderr:
-            raise RuntimeError(f'{scenario}: exit={result.returncode}\n{result.stderr}')
-        lines = [line.removeprefix('tempest-measure-json ') for line in result.stderr.splitlines()
+        if process.returncode or 'panicked at' in stderr or 'tempest-perf-failed' in stderr:
+            raise RuntimeError(f'{scenario}: exit={process.returncode}\n{stderr}')
+        lines = [line.removeprefix('tempest-measure-json ') for line in stderr.splitlines()
                  if line.startswith('tempest-measure-json ')]
         if len(lines) != 1:
             raise RuntimeError(f'{scenario}: expected exactly one measurement record; see {log}')
@@ -391,7 +435,21 @@ def main():
     if Path(label).name != label or label in ['.', '..'] or not set(scenarios) <= {'perf-open', 'perf-tree', 'perf-file', 'perf-memory', 'perf-busy', 'perf-palette', 'perf-carets', 'perf-find', 'perf-lsp', 'perf-completion'}:
         raise SystemExit('invalid label or scenario')
     destination = ROOT / 'target/perf' / label
-    destination.mkdir(parents=True, exist_ok=True)
+    destination.mkdir(parents=True)
+    table_path = destination.parent / f'{label}.txt'
+    try:
+        inherited_names()
+        with frozen_binary('TEMPEST_PERF_BINARY') as identity:
+            table, missed = run_set(destination, scenarios, identity)
+        table_path.write_text(table)
+    except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
+        (destination.parent / f'{label}.failed.txt').write_text(f'no table: {error}\n')
+        raise
+    print(table, end='')
+    return int(missed)
+
+
+def run_set(destination, scenarios, identity):
     display = command('/usr/sbin/system_profiler', 'SPDisplaysDataType')
     (destination / 'displays.txt').write_text(display + '\n')
     display_name, hz = main_display(display)
@@ -399,9 +457,9 @@ def main():
     if not (ROOT/'target/perf-window-state').exists() or (ROOT/'target/perf-window-state').stat().st_mtime < (ROOT/'scripts/perf-window-state.swift').stat().st_mtime:
         subprocess.run(['/usr/bin/swiftc',str(ROOT/'scripts/perf-window-state.swift'),'-o',str(ROOT/'target/perf-window-state')],check=True)
     if command('git', '-C', str(LARGE), 'rev-parse', 'HEAD') != PIN:
-        raise SystemExit('large fixture commit mismatch')
+        raise RuntimeError('large fixture commit mismatch')
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
-        raise SystemExit('large fixture is modified')
+        raise RuntimeError('large fixture is modified')
     limits = {name: (float(value), unit) for name, value, unit in
               (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
     large = sample = tree = busy = palette = carets = find = lsp = completion = None
@@ -417,12 +475,12 @@ def main():
                                          ('minified', fixture, 'perf/min.js'),
                                          ('huge', fixture, 'perf/huge.js')]:
                     for attempt in [1, 2]:
-                        result = run(scenario, path, destination / f'{scenario}-{name}-{attempt}.log', file, refresh_ms=refresh_ms)
+                        result = run(scenario, path, destination / f'{scenario}-{name}-{attempt}.log', identity, file, refresh_ms=refresh_ms)
                     files.append((name, result))
                 continue
             for kind, path in [('large', LARGE), *([('sample', fixture)] if scenario in ['perf-open', 'perf-memory'] else [])]:
                 for attempt in [1, 2]:
-                    result = run(scenario, path, destination / f'{scenario}-{kind}-{attempt}.log',
+                    result = run(scenario, path, destination / f'{scenario}-{kind}-{attempt}.log', identity,
                                  memory=kind if scenario == 'perf-memory' else None, refresh_ms=refresh_ms)
                 if scenario == 'perf-open':
                     if kind == 'large': large = result
@@ -436,12 +494,15 @@ def main():
                 elif scenario == 'perf-completion': completion = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
-        raise SystemExit('large fixture changed during scenario')
+        raise RuntimeError('large fixture changed during scenario')
     rows, missed = compare(limits, readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (), busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion))
-    table = f'{display_name} main {hz:g} Hz; release; warm second run\nname | limit | measured | verdict\n' + '\n'.join(rows) + '\n'
-    (ROOT / 'target/perf' / f'{label}.txt').write_text(table)
-    print(table, end='')
-    return int(missed)
+    return table_header(display_name, hz, identity) + '\n'.join(rows) + '\n', missed
+
+
+def table_header(display, hz, identity):
+    return (f'{display} main {hz:g} Hz; warm second run; '
+            f'binary={identity["binary"]}; sha256={identity["sha256"]}\n'
+            'name | limit | measured | verdict\n')
 
 
 if __name__ == '__main__':
