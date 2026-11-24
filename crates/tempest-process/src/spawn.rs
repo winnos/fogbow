@@ -325,6 +325,16 @@ mod apple {
         } else if spec.program.as_os_str().as_bytes().contains(&b'/') {
             spawn_program(&path::absolute(spec.cwd.join(&spec.program))?)?
         } else {
+            if !spec.cwd.metadata()?.is_dir() {
+                return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+            }
+            // Check search permission as the child would, with effective IDs.
+            if unsafe {
+                libc::faccessat(libc::AT_FDCWD, cwd.as_ptr(), libc::X_OK, libc::AT_EACCESS)
+            } == -1
+            {
+                return Err(io::Error::last_os_error());
+            }
             let path = env
                 .get(OsStr::new("PATH"))
                 .map_or(OsStr::new("/usr/bin:/bin"), AsRef::as_ref);

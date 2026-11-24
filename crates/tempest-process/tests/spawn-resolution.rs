@@ -89,6 +89,24 @@ fn skips_an_overlong_path_entry() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn reports_not_a_directory_for_a_file_as_working_directory() {
+    let spec = Spec {
+        program: "true".into(),
+        args: vec![],
+        cwd: "/dev/null".into(),
+        env: vec![("PATH".into(), "/usr/bin".into())],
+        env_remove: vec![],
+    };
+    let error = match spawn(&spec) {
+        Err(ProcessError::Spawn(error)) => error,
+        Err(error) => panic!("expected a spawn error, got {error:?}"),
+        Ok(_) => panic!("launched from a file as the working directory"),
+    };
+    assert_eq!(error.raw_os_error(), Some(libc::ENOTDIR), "{error:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn reports_not_found_behind_an_unsearchable_path_directory() {
     let dir = tempfile::tempdir().unwrap();
     let blocked = dir.path().join("blocked");
