@@ -12,6 +12,7 @@ mod invoke;
 mod log;
 mod operation;
 mod repo;
+mod sequence;
 mod stage;
 mod stash;
 mod status;
@@ -47,6 +48,7 @@ pub use operation::{
     OperationRequest, Selection, available, execute, operations,
 };
 pub use repo::Repository;
+pub use sequence::{Sequence, StopReason, TodoLine};
 pub use stash::{ApplyOutcome, PopOutcome, Stash, StashDropError};
 pub use status::{Change, ConflictKind, Entry, Head, Status};
 use tempest_process::ProcessError;

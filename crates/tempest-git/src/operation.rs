@@ -2,7 +2,7 @@ use std::{path::Path, path::PathBuf};
 
 use crate::{
     ApplyOutcome, Blame, BlameOptions, Branch, Change, Entry, GitError, LogPage, LogQuery,
-    PathHistoryEntry, PopOutcome, RangeHistory, Repository, Stash, Status,
+    PathHistoryEntry, PopOutcome, RangeHistory, Repository, Sequence, Stash, Status,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -108,7 +108,7 @@ pub struct OperationContext {
     pub status: Status,
     pub branches: Vec<Branch>,
     pub stashes: Vec<Stash>,
-    pub merge_in_progress: bool,
+    pub sequence: Sequence,
     pub selection: Option<Selection>,
 }
 
@@ -121,7 +121,7 @@ impl Repository {
             status: self.status_for(None)?,
             branches: self.branches()?,
             stashes: self.stash_list()?,
-            merge_in_progress: self.resolve_commit("MERGE_HEAD")?.is_some(),
+            sequence: self.sequence()?,
             selection,
         })
     }
@@ -173,7 +173,7 @@ pub fn available(id: OperationId, context: &OperationContext) -> Availability {
             Availability::Unavailable("Resolve merge conflicts before committing")
         }
         OperationId::Commit => check(
-            index_changed() || context.merge_in_progress,
+            index_changed() || matches!(context.sequence, Sequence::Merge { .. }),
             "No staged changes",
         ),
         OperationId::Unstage => check(index_changed(), "No staged changes"),

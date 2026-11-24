@@ -20,6 +20,8 @@ mod log;
 mod open;
 #[path = "git/operation.rs"]
 mod operation;
+#[path = "git/sequence.rs"]
+mod sequence;
 #[path = "git/stage_file.rs"]
 mod stage_file;
 #[path = "git/stage_hunk.rs"]
