@@ -17,7 +17,7 @@ use tempest_process::ProcessError;
 use tempest_project::atomic;
 
 use crate::{
-    DiffTarget, Entry, GitError, Repository, invoke::Mode, path_from_bytes,
+    Change, DiffTarget, Entry, GitError, Repository, invoke::Mode, path_from_bytes,
     sequence::conflict_paths,
 };
 
@@ -130,8 +130,21 @@ impl<'a> ParkStore<'a> {
             .ok_or_else(|| GitError::Park("repository has no commit at HEAD".into()))?;
         let capture = match selection {
             ParkSelection::Paths(paths) => self.capture_paths(&base, &status.entries, &paths)?,
-            ParkSelection::Hunks { file, hunks } => self.capture_hunks(&file, &hunks)?,
+            ParkSelection::Hunks { file, hunks } => {
+                for entry in &status.entries {
+                    if let Entry::Tracked {
+                        path, orig_path, ..
+                    } = entry
+                        && (path == &file || orig_path.as_ref() == Some(&file))
+                    {
+                        require_captured_index(entry)?;
+                    }
+                }
+                self.capture_hunks(&file, &hunks)?
+            }
         };
+        let reverse = capture.reverse_patch.as_deref().unwrap_or(&capture.patch);
+        self.apply(&["--reverse", "--check"], reverse, Mode::Read)?;
         let entry = self.publish(
             name,
             Some(base),
@@ -141,8 +154,6 @@ impl<'a> ParkStore<'a> {
         )?;
 
         // The published entry is the recovery copy if either mutation fails.
-        let reverse = capture.reverse_patch.as_deref().unwrap_or(&capture.patch);
-        self.apply(&["--reverse", "--check"], reverse, Mode::Read)?;
         self.apply_worktree(&["--reverse"], reverse, &capture.worktree_paths)?;
         self.repository.unstage(
             &capture
@@ -258,6 +269,7 @@ impl<'a> ParkStore<'a> {
                 Entry::Tracked {
                     path, orig_path, ..
                 } if selected(path) || orig_path.as_deref().is_some_and(selected) => {
+                    require_captured_index(entry)?;
                     tracked.push(path.clone());
                     tracked.extend(orig_path.iter().cloned());
                 }
@@ -517,6 +529,24 @@ impl<'a> ParkStore<'a> {
         let args = apply_args(flags).collect::<Vec<_>>();
         self.repository.git.invoke(&args, patch, mode, None)
     }
+}
+
+fn require_captured_index(entry: &Entry) -> Result<(), GitError> {
+    if let Entry::Tracked {
+        path,
+        index,
+        worktree,
+        ..
+    } = entry
+        && *index != Change::Unmodified
+        && *worktree != Change::Unmodified
+    {
+        return Err(GitError::Park(format!(
+            "staged changes for {} differ from the worktree",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn apply_args<'a>(flags: &'a [&'a str]) -> impl Iterator<Item = OsString> + 'a {

@@ -5,7 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use tempest_git::{Entry, ParkFileStatus, ParkSelection, ParkStore, RestoreOutcome, ThreeWay};
+use tempest_git::{
+    Entry, GitError, ParkFileStatus, ParkSelection, ParkStore, RestoreOutcome, ThreeWay,
+};
 
 use crate::support::Fixture;
 
@@ -33,11 +35,53 @@ fn paths(names: &[&str]) -> ParkSelection {
 }
 
 #[test]
+fn park_preserves_staged_bytes_missing_from_the_worktree() {
+    let fixture = fixture();
+    let file = fixture.root.join("f");
+    fs::write(&file, "staged\n").unwrap();
+    fixture.git(&["add", "f"]);
+    fs::write(&file, "base\n").unwrap();
+    fs::write(fixture.root.join("other"), "other change\n").unwrap();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    let result = store.save("changes", paths(&["other", "f"]));
+    assert_eq!(fixture.git(&["show", ":f"]), b"staged\n");
+    assert!(matches!(result, Err(GitError::Park(_))), "{result:?}");
+    assert_eq!(fs::read(&file).unwrap(), b"base\n");
+    assert_eq!(
+        fs::read(fixture.root.join("other")).unwrap(),
+        b"other change\n"
+    );
+    assert!(store.list().unwrap().is_empty());
+}
+
+#[test]
+fn failed_reverse_check_does_not_publish_a_park_entry() {
+    let fixture = fixture();
+    let file = fixture.root.join("f");
+    fs::write(&file, "captured\n").unwrap();
+    let launcher = std::env::split_paths(&fixture.path_env)
+        .next()
+        .unwrap()
+        .join("git.body");
+    let original = fs::read_to_string(&launcher).unwrap();
+    fs::write(
+        &launcher,
+        format!("for arg in \"$@\"; do\n  if [ \"$arg\" = --check ]; then printf 'new edit\\n' > f; fi\ndone\n{original}"),
+    ).unwrap();
+    let repo = fixture.open(&fixture.root);
+    let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
+    let result = store.save("changes", paths(&["f"]));
+    assert!(matches!(result, Err(GitError::Failed { .. })), "{result:?}");
+    assert_eq!(fs::read(&file).unwrap(), b"new edit\n");
+    assert!(store.list().unwrap().is_empty());
+}
+
+#[test]
 fn parks_modified_and_untracked_files_and_cleans_the_worktree() {
     let fixture = fixture();
-    fs::write(fixture.root.join("f"), "staged\n").unwrap();
-    fixture.git(&["add", "f"]);
     fs::write(fixture.root.join("f"), "park this\n").unwrap();
+    fixture.git(&["add", "f"]);
     fs::write(fixture.root.join("new name"), "new\n").unwrap();
     let repo = fixture.open(&fixture.root);
     let store = ParkStore::open(&app_support(&fixture), &repo).unwrap();
