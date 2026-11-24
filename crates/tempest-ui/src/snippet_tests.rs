@@ -421,6 +421,55 @@ fn accept_local_snippet(owner: &Entity<Foundation>, v: &mut VisualTestContext, t
 }
 
 #[gpui::test]
+fn a_skipped_caret_with_repeated_inner_placeholders_keeps_outer_tab_navigation(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"");
+    accept_local_snippet(&owner, &mut v, "f(${1:a}, ${2:b}); g($1)$0");
+    assert_eq!(ranges(&owner, &v)[0], [2..3, 11..12]);
+
+    accept_local_snippet(&owner, &mut v, "now(${1:value}, $1)$0");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.completion.accept_logs, 1);
+        assert_eq!(
+            doc.selections.selections,
+            [
+                Selection::caret(19),
+                Selection {
+                    anchor: 27,
+                    head: 28,
+                },
+            ]
+        );
+        assert!(doc.snippet.is_some());
+    });
+
+    v.simulate_keystrokes("tab");
+    let (text, selection) = state(&owner, &v);
+    assert_eq!(selection.range(), 21..22);
+    assert_eq!(text, "f(now(value, value), b); g(a)");
+}
+
+#[gpui::test]
+fn repeated_final_stops_keep_outer_tab_navigation(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"");
+    accept_local_snippet(&owner, &mut v, "f(${1:a}, ${2:b})$0");
+
+    accept_local_snippet(&owner, &mut v, "g($0, $0)");
+    owner.read_with(&v, |view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.selections.selections, [Selection::caret(4)]);
+        assert!(doc.snippet.is_some());
+    });
+
+    v.simulate_keystrokes("tab");
+    let (text, selection) = state(&owner, &v);
+    assert_eq!(selection.range(), 9..10);
+    assert_eq!(text, "f(g(, ), b)");
+}
+
+#[gpui::test]
 fn a_snippet_accept_replaces_the_outer_session(cx: &mut TestAppContext) {
     let (_temp, owner, mut v) = setup(cx, b"");
     accept(&owner, &mut v, "f(${1:a}, ${2:b})$0");

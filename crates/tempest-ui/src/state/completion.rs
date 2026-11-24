@@ -696,14 +696,13 @@ impl super::documents::Document {
         if unresolved {
             pending.item.ranges.additional = Additional::Valid(Vec::new());
         }
-        let mut plan =
-            match completion_accept::plan(self, &pending.item, resolved, pending.pairs_on) {
-                Ok(plan) => plan,
-                Err(_) => {
-                    self.log_accept_failure("completion accept plan refused");
-                    return None;
-                }
-            };
+        let plan = match completion_accept::plan(self, &pending.item, resolved, pending.pairs_on) {
+            Ok(plan) => plan,
+            Err(_) => {
+                self.log_accept_failure("completion accept plan refused");
+                return None;
+            }
+        };
         let records = match self.apply(&plan.transaction, tempest_text::EditKind::Isolated, now) {
             Ok(records) => records,
             Err(_) => {
@@ -714,12 +713,6 @@ impl super::documents::Document {
         self.pairs.inserted(&self.selections, plan.pair_positions);
         for &warning in &plan.warnings {
             self.log_accept_failure(warning.message());
-        }
-        if plan
-            .warnings
-            .contains(&completion_accept::Warning::SkippedCaret)
-        {
-            plan.stops = None;
         }
         Some(Accepted {
             id: pending.id,

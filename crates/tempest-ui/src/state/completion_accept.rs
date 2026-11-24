@@ -298,60 +298,76 @@ pub fn plan(
     let mut stops = parsed
         .as_ref()
         .filter(|parsed| !parsed.stops.is_empty())
-        .map(|parsed| {
-            parsed
+        .and_then(|parsed| {
+            if participants.len() < selections.selections.len() {
+                warnings.push(Warning::SkippedCaret);
+                return None;
+            }
+            if parsed
                 .stops
                 .iter()
-                .map(|stop| {
-                    participants
-                        .iter()
-                        .flat_map(|(index, _)| {
-                            let start = starts[*index].unwrap();
-                            stop.ranges
-                                .iter()
-                                .map(move |range| start + range.start..start + range.end)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .collect::<Vec<_>>()
+                .any(|stop| stop.ranges.len() * participants.len() > SelectionSet::MAX)
+            {
+                warnings.push(Warning::MirrorLimit);
+                return None;
+            }
+            (parsed.stops.len() > 1).then(|| {
+                parsed
+                    .stops
+                    .iter()
+                    .map(|stop| {
+                        participants
+                            .iter()
+                            .flat_map(|(index, _)| {
+                                let start = starts[*index].unwrap();
+                                stop.ranges
+                                    .iter()
+                                    .map(move |range| start + range.start..start + range.end)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            })
         });
-    let skipped = selections.selections.len() - participants.len();
-    if skipped != 0 && stops.is_some() {
-        warnings.push(Warning::SkippedCaret);
-    }
-    if stops.as_ref().is_some_and(|stops| {
-        stops
-            .iter()
-            .any(|ranges| ranges.len() + skipped > SelectionSet::MAX)
-    }) {
-        if skipped == 0 {
-            warnings.push(Warning::MirrorLimit);
+    let final_caret = parsed
+        .as_ref()
+        .and_then(|parsed| parsed.stops.last()?.ranges.first())
+        .map_or(text.len(), |range| range.start);
+    let mut selections_after = SelectionSet {
+        selections: Vec::new(),
+    };
+    if let Some(first) = stops.as_ref().and_then(|stops| stops.first()) {
+        selections_after
+            .selections
+            .extend(first.iter().map(|range| Selection {
+                anchor: range.start,
+                head: range.end,
+            }));
+        selections_after.normalize();
+        // Merged selections cannot start a mirror-complete session.
+        if selections_after.selections.len() != first.len() {
+            stops = None;
         }
-        stops = None;
     }
-    let mut after = Vec::new();
-    if let Some(stops) = &stops {
-        after.extend(stops[0].iter().map(|range| Selection {
-            anchor: range.start,
-            head: range.end,
-        }));
-    } else {
-        after.extend(
+    if stops.is_none() {
+        selections_after.selections.clear();
+        selections_after.selections.extend(
             participants
                 .iter()
-                .map(|(index, _)| Selection::caret(starts[*index].unwrap() + text.len())),
+                .map(|(index, _)| Selection::caret(starts[*index].unwrap() + final_caret)),
         );
+        for (_, &selection) in selections
+            .selections
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| starts[*index].is_none())
+        {
+            selections_after
+                .selections
+                .push(map_selection(selection, &changes).ok_or(Refusal::InvalidRange)?);
+        }
+        selections_after.normalize();
     }
-    for (_, &selection) in selections
-        .selections
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| starts[*index].is_none())
-    {
-        after.push(map_selection(selection, &changes).ok_or(Refusal::InvalidRange)?);
-    }
-    let mut selections_after = SelectionSet { selections: after };
-    selections_after.normalize();
     let transaction = Transaction::new(changes, selections.clone(), selections_after.clone());
     let mut staged = buffer.snapshot();
     transaction
@@ -371,12 +387,15 @@ pub fn plan(
         return Err(Refusal::InvalidRange);
     }
     let mut pair_positions = Vec::new();
-    if pairs_on
-        && stops.is_some()
-        && let Some(first) = parsed.as_ref().and_then(|parsed| parsed.stops.first())
-    {
+    if pairs_on && let Some(first) = parsed.as_ref().and_then(|parsed| parsed.stops.first()) {
+        let fallback = final_caret..final_caret;
+        let ranges = if stops.is_some() {
+            first.ranges.as_slice()
+        } else {
+            std::slice::from_ref(&fallback)
+        };
         for (index, _) in &participants {
-            for range in &first.ranges {
+            for range in ranges {
                 if range.is_empty()
                     && range.start > 0
                     && range.start < text.len()
@@ -687,7 +706,7 @@ mod tests {
             .unwrap();
         let accepted = doc.drain_pending_accept(Duration::ZERO).unwrap();
         assert_eq!(text(&doc), "format(value) bar");
-        assert_eq!(doc.selections.selections[0].range(), 7..12);
+        assert_eq!(doc.selections.selections[0], Selection::caret(13));
         assert_eq!(doc.selections.selections[1], Selection::caret(17));
         assert_eq!(doc.completion.accept_logs, 1);
         assert_eq!(accepted.warnings, [Warning::SkippedCaret]);
@@ -717,6 +736,38 @@ mod tests {
         assert!(doc.snippet.is_none());
         assert_eq!(doc.completion.accept_logs, 1);
         assert_eq!(accepted.warnings, [Warning::SkippedCaret]);
+    }
+    #[test]
+    fn a_refused_snippet_places_one_caret_per_participating_insertion() {
+        for (snippet, primary, secondary) in
+            [("g(${1:x}$0, $1$0)", 11, 3), ("g(${1:x}, $1)", 15, 7)]
+        {
+            let mut doc = document("fo fo bar");
+            doc.selections = SelectionSet {
+                selections: vec![
+                    Selection::caret(5),
+                    Selection::caret(2),
+                    Selection { anchor: 9, head: 6 },
+                ],
+            };
+            let item = accept_item(&mut doc, snippet, true);
+            let plan = accept(&mut doc, &item, None);
+            assert_eq!(text(&doc), "g(x, x) g(x, x) bar");
+            assert_eq!(
+                doc.selections.selections,
+                [
+                    Selection::caret(primary),
+                    Selection::caret(secondary),
+                    Selection {
+                        anchor: 19,
+                        head: 16,
+                    },
+                ],
+                "{snippet}"
+            );
+            assert!(plan.stops.is_none());
+            assert_eq!(plan.warnings, [Warning::SkippedCaret]);
+        }
     }
     #[test]
     fn the_primary_stays_index_zero() {
