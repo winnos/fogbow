@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tempest_process::find_executable_in;
+use tempest_process::{Limits, Spec, Termination, collect, find_executable_in};
 use tempest_project::TrustStore;
 use tempest_test::{
     Coverage, LineState, Modifier, NodeKind, Report, RunnerKind, Scope, Status, TestEvent,
@@ -29,6 +29,7 @@ static VITEST_LOCK: Mutex<()> = Mutex::new(());
 static KARMA_LOCK: Mutex<()> = Mutex::new(());
 static MOCHA_LOCK: Mutex<()> = Mutex::new(());
 static PLAYWRIGHT_LOCK: Mutex<()> = Mutex::new(());
+static CYPRESS_LOCK: Mutex<()> = Mutex::new(());
 static FIXTURE_RUNS: RwLock<()> = RwLock::new(());
 
 pub(super) fn other_runner_slot() -> RwLockReadGuard<'static, ()> {
@@ -75,7 +76,6 @@ const PLAYWRIGHT: Sample = Sample {
     line_offset: 0,
     lock: &PLAYWRIGHT_LOCK,
 };
-
 struct Prepared {
     root: PathBuf,
     path: OsString,
@@ -524,18 +524,20 @@ fn processes() -> io::Result<Vec<Process>> {
         .collect())
 }
 
-struct KarmaProcesses<'a> {
+struct FixtureProcesses<'a> {
     fixture: &'a Path,
+    kind: RunnerKind,
     before: BTreeSet<u32>,
     tracked: BTreeSet<u32>,
     run_temp: Option<String>,
     checked: bool,
 }
 
-impl<'a> KarmaProcesses<'a> {
-    fn snapshot(fixture: &'a Path) -> Self {
+impl<'a> FixtureProcesses<'a> {
+    fn snapshot(fixture: &'a Path, kind: RunnerKind) -> Self {
         Self {
             fixture,
+            kind,
             before: processes()
                 .unwrap()
                 .into_iter()
@@ -570,6 +572,9 @@ impl<'a> KarmaProcesses<'a> {
                         .is_some_and(|name| name.starts_with("karma-"))
                 })
             {
+                self.tracked.insert(process.pid);
+            }
+            if self.kind == RunnerKind::Cypress && process.command.contains("Cypress.app") {
                 self.tracked.insert(process.pid);
             }
         }
@@ -607,7 +612,8 @@ impl<'a> KarmaProcesses<'a> {
             }
             assert!(
                 Instant::now() < deadline,
-                "Karma left processes behind: {:?}",
+                "{} left processes behind: {:?}",
+                self.kind.name(),
                 remaining
                     .iter()
                     .map(|process| (process.pid, &process.command))
@@ -618,7 +624,7 @@ impl<'a> KarmaProcesses<'a> {
     }
 }
 
-impl Drop for KarmaProcesses<'_> {
+impl Drop for FixtureProcesses<'_> {
     fn drop(&mut self) {
         if !self.checked {
             for process in self.remaining().unwrap_or_default() {
@@ -640,7 +646,7 @@ enum KarmaRun {
 }
 
 fn karma_run(fixture: &Prepared, package: &Path, scope: Scope, mode: KarmaRun) -> Vec<TestEvent> {
-    let mut children = KarmaProcesses::snapshot(&fixture.root);
+    let mut children = FixtureProcesses::snapshot(&fixture.root, RunnerKind::Karma);
     let run = run(
         &TestRequest {
             project_root: &fixture.root,
@@ -702,6 +708,216 @@ fn listed_chain(nodes: &[TestNode], chain: &[String]) -> bool {
                 listed_chain(&node.children, rest)
             }
         })
+}
+
+fn with_cypress(test: &str, check: impl FnOnce(&Prepared)) {
+    let _guard = CYPRESS_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let Some(fixture) = prepared(
+        test,
+        Path::new("cypress-sample"),
+        "cypress",
+        io::stderr().lock(),
+    ) else {
+        return;
+    };
+    let children = FixtureProcesses::snapshot(&fixture.root, RunnerKind::Cypress);
+    let verified = collect(
+        &Spec {
+            program: fixture.root.join("node_modules/.bin/cypress"),
+            args: vec!["verify".into()],
+            cwd: fixture.root.clone(),
+            env: vec![("PATH".into(), fixture.path.clone())],
+            env_remove: Vec::new(),
+        },
+        b"",
+        TIMEOUT,
+        Limits {
+            stdout: 1024 * 1024,
+            stderr: 1024 * 1024,
+        },
+        Termination::Immediate,
+    );
+    children.assert_exited();
+    if !matches!(&verified, Ok(output) if output.code == Some(0)) {
+        eprintln!(
+            "skipped: {test}: Cypress verification failed; from fixtures/cypress-sample run env -u CYPRESS_INSTALL_BINARY -u CYPRESS_CACHE_FOLDER node_modules/.bin/cypress install"
+        );
+        match verified {
+            Ok(output) => eprintln!("{}", String::from_utf8_lossy(&output.stderr)),
+            Err(error) => eprintln!("{error}"),
+        }
+        return;
+    }
+    check(&fixture);
+}
+
+fn cypress_fixture_contents(root: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    paths_under(root)
+        .into_iter()
+        .map(|relative| {
+            let path = root.join(&relative);
+            let bytes = path.is_file().then(|| fs::read(path).unwrap());
+            (relative, bytes)
+        })
+        .collect()
+}
+
+fn copy_cypress_fixture(fixture: &Prepared) -> Prepared {
+    let support = tempfile::tempdir().unwrap();
+    let root = support.path().canonicalize().unwrap().join("project");
+    fs::create_dir(&root).unwrap();
+    for (path, bytes) in cypress_fixture_contents(&fixture.root) {
+        if let Some(bytes) = bytes {
+            fs::write(root.join(path), bytes).unwrap();
+        } else {
+            fs::create_dir(root.join(path)).unwrap();
+        }
+    }
+    std::os::unix::fs::symlink(fixture.root.join("node_modules"), root.join("node_modules"))
+        .unwrap();
+    let mut trust = TrustStore::load(support.path().join("trust"));
+    trust.trust(&root).unwrap();
+    Prepared {
+        root,
+        path: fixture.path.clone(),
+        trust,
+        _support: support,
+    }
+}
+
+fn cypress_run(fixture: &Prepared, scope: Scope, tree: &mut TestTree) -> Vec<TestEvent> {
+    let before = cypress_fixture_contents(&fixture.root);
+    let mut children = FixtureProcesses::snapshot(&fixture.root, RunnerKind::Cypress);
+    let running = run(
+        &TestRequest {
+            project_root: &fixture.root,
+            package_dir: &fixture.root,
+            scope,
+            runner: Some(RunnerKind::Cypress),
+            coverage: false,
+            path_env: &fixture.path,
+        },
+        &fixture.trust,
+    )
+    .unwrap();
+    children.remaining().unwrap();
+    let events = drain(&running, tree, TIMEOUT);
+    drop(running);
+    children.assert_exited();
+    assert_eq!(cypress_fixture_contents(&fixture.root), before);
+    events
+}
+
+#[test]
+#[ignore = "requires the pinned Cypress binary"]
+fn cypress_e2e_streams_results_and_appends_each_specs_report() {
+    with_cypress(
+        "cypress_e2e_streams_results_and_appends_each_specs_report",
+        |fixture| {
+            let before = cypress_fixture_contents(&fixture.root);
+            let copied = copy_cypress_fixture(fixture);
+            let extra = copied.root.join("cypress/e2e/second.cy.js");
+            fs::write(
+                &extra,
+                "it('passes in a second spec', () => expect(true).to.equal(true));",
+            )
+            .unwrap();
+            let page = copied.root.join("cypress/e2e/page.cy.js");
+            let pass = &["sample page", "shows the heading"];
+            let fail = &["sample page", "has a deliberately wrong title"];
+            let mut tree = TestTree::new();
+            let events = cypress_run(&copied, Scope::All, &mut tree);
+            let final_report = report(&events, 1);
+            assert!(final_report.all_files && !final_report.partial);
+            assert_eq!(final_report.files.len(), 2);
+            assert!(
+                final_report
+                    .files
+                    .iter()
+                    .any(|file| file.path == extra && !file.failed && file.tests.len() == 1)
+            );
+            let result = final_report
+                .files
+                .iter()
+                .find(|file| file.path == page)
+                .unwrap();
+            assert!(result.failed);
+            assert_eq!(result.tests.len(), 2);
+            assert!(
+                result
+                    .tests
+                    .iter()
+                    .any(|test| test.names == names(pass) && test.status == Status::Passed)
+            );
+            assert!(result.tests.iter().any(|test| {
+                test.names == names(fail)
+                    && test.status == Status::Failed
+                    && test
+                        .failures
+                        .iter()
+                        .any(|failure| failure.message.contains("Wrong title"))
+            }));
+            assert!(events[..events.len() - 1].iter().any(|event| matches!(
+            event, TestEvent::Finished { file, test } if file == &page && test.names == names(pass)
+        )), "Cypress did not emit a marked result before completion");
+            for file in &final_report.files {
+                let listed = list_tests_for(
+                    RunnerKind::Cypress,
+                    &file.path,
+                    &fs::read_to_string(&file.path).unwrap(),
+                );
+                for test in &file.tests {
+                    assert!(listed_chain(&listed, &test.names), "{test:?}");
+                }
+            }
+            assert_eq!(node(&tree, &page, pass).status, Status::Passed);
+            assert_eq!(node(&tree, &page, fail).status, Status::Failed);
+            assert_eq!(cypress_fixture_contents(&fixture.root), before);
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Cypress binary"]
+fn cypress_e2e_runs_file_and_exact_test_scopes() {
+    with_cypress("cypress_e2e_runs_file_and_exact_test_scopes", |fixture| {
+        let page = fixture.root.join("cypress/e2e/page.cy.js");
+        let mut tree = TestTree::new();
+        let events = cypress_run(fixture, Scope::File(page.clone()), &mut tree);
+        let file = report(&events, 1);
+        assert!(!file.all_files && !file.partial);
+        assert_eq!(file.files.len(), 1);
+        assert_eq!(file.files[0].path, page);
+        assert_eq!(file.files[0].tests.len(), 2);
+
+        let pass = names(&["sample page", "shows the heading"]);
+        let mut tree = TestTree::new();
+        let events = cypress_run(
+            fixture,
+            Scope::Test {
+                file: page.clone(),
+                names: pass.clone(),
+            },
+            &mut tree,
+        );
+        let exact = report(&events, 1);
+        assert!(exact.partial && !exact.all_files);
+        assert_eq!(exact.files.len(), 1);
+        assert_eq!(exact.files[0].path, page);
+        assert_eq!(exact.files[0].tests.len(), 1);
+        assert_eq!(exact.files[0].tests[0].names, pass);
+        assert_eq!(exact.files[0].tests[0].status, Status::Passed);
+        let finished: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                TestEvent::Finished { file, test } => Some((file, &test.names)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(finished, [(&page, &pass)]);
+    });
 }
 
 #[test]
@@ -1300,6 +1516,7 @@ fn check_streams_before_exit(fixture: &Prepared, sample: Sample) {
             "import fs from 'node:fs';\nimport { test } from '@playwright/test';\n"
         }
         RunnerKind::Karma => unreachable!("Karma has a browser cancellation test"),
+        RunnerKind::Cypress => unreachable!("Cypress has its own browser tests"),
     };
     let file = root.join("src/gate.test.js");
     fs::write(

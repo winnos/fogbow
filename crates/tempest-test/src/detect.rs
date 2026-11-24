@@ -15,6 +15,7 @@ const PRECEDENCE: &[RunnerKind] = &[
     RunnerKind::Karma,
     RunnerKind::Mocha,
     RunnerKind::Playwright,
+    RunnerKind::Cypress,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -24,6 +25,7 @@ pub enum RunnerKind {
     Karma,
     Mocha,
     Playwright,
+    Cypress,
 }
 
 impl RunnerKind {
@@ -34,6 +36,7 @@ impl RunnerKind {
             Self::Karma => "karma",
             Self::Mocha => "mocha",
             Self::Playwright => "playwright",
+            Self::Cypress => "cypress",
         }
     }
 

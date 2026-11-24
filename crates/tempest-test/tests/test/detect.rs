@@ -117,6 +117,34 @@ fn playwright_uses_the_scoped_package_name_and_follows_vitest() {
 }
 
 #[test]
+fn cypress_is_detected_and_follows_playwright_in_the_same_manifest() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    manifest(root, r#"{"devDependencies":{"cypress":"14"}}"#);
+    let cypress = detect(root, root).unwrap().unwrap();
+    assert_eq!(cypress.kind, RunnerKind::Cypress);
+    assert_eq!(cypress.kind.name(), "cypress");
+    assert_eq!(cypress.kind.package(), "cypress");
+
+    manifest(
+        root,
+        r#"{"devDependencies":{"cypress":"14","@playwright/test":"1"}}"#,
+    );
+    assert_eq!(
+        detect(root, root).unwrap().unwrap().kind,
+        RunnerKind::Playwright
+    );
+    assert_eq!(
+        detect_all(root, root)
+            .unwrap()
+            .iter()
+            .map(|runner| runner.kind)
+            .collect::<Vec<_>>(),
+        [RunnerKind::Playwright, RunnerKind::Cypress]
+    );
+}
+
+#[test]
 fn prefers_vitest_when_one_manifest_declares_both() {
     let project = tempfile::tempdir().unwrap();
     manifest(

@@ -33,6 +33,10 @@ pub fn reporter_source(kind: RunnerKind) -> (&'static str, &'static str) {
             "playwright-reporter.mjs",
             include_str!("reporter/playwright-reporter.mjs"),
         ),
+        RunnerKind::Cypress => (
+            "cypress-reporter.cjs",
+            include_str!("reporter/cypress-reporter.cjs"),
+        ),
     }
 }
 

@@ -45,6 +45,7 @@ pub struct TestRequest<'a> {
 pub enum TestError {
     Untrusted,
     OutsideProject,
+    UnselectablePath(PathBuf),
     EmptyFailedSelection,
     NoRunner,
     RunnerNotInstalled(RunnerKind),
@@ -60,6 +61,13 @@ impl fmt::Display for TestError {
         match self {
             Self::Untrusted => f.write_str("Project is not trusted"),
             Self::OutsideProject => f.write_str("Test scope or package is outside the project"),
+            Self::UnselectablePath(path) => {
+                write!(
+                    f,
+                    "Cypress cannot select this spec path: {}",
+                    path.display()
+                )
+            }
             Self::EmptyFailedSelection => f.write_str("No failed tests selected"),
             Self::NoRunner => f.write_str("No test runner found"),
             Self::RunnerNotInstalled(kind) => write!(f, "{} is not installed", kind.name()),
@@ -171,7 +179,7 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
                 false,
             ),
             RunnerKind::Karma if karma::has_coverage(&root, &runner.package_dir) => (None, false),
-            RunnerKind::Karma | RunnerKind::Playwright => {
+            RunnerKind::Karma | RunnerKind::Playwright | RunnerKind::Cypress => {
                 return Err(TestError::CoverageUnavailable(runner.kind));
             }
         }
@@ -188,7 +196,12 @@ pub fn run(request: &TestRequest<'_>, trust: &TrustStore) -> Result<TestRun, Tes
     if find_executable_in(OsStr::new("node"), request.path_env, &runner.package_dir).is_none() {
         return Err(TestError::NodeNotFound);
     }
-    let scope = scoped_paths(request.scope.clone(), &runner.package_dir, &root)?;
+    let scope = scoped_paths(
+        request.scope.clone(),
+        &runner.package_dir,
+        &root,
+        runner.kind,
+    )?;
     let temp_root = env::temp_dir().canonicalize()?;
     if temp_root.starts_with(&root) {
         return Err(io::Error::new(
@@ -492,7 +505,10 @@ fn prepare_invocation(
     if let (Some((wrapper, program)), Some(directory)) = (mocha, &job.coverage) {
         spec.args = wrapper.wrap(program, directory, std::mem::take(&mut spec.args));
     }
-    if matches!(kind, RunnerKind::Mocha | RunnerKind::Playwright) {
+    if matches!(
+        kind,
+        RunnerKind::Mocha | RunnerKind::Playwright | RunnerKind::Cypress
+    ) {
         set_report_path(spec, &job.output);
     }
     Ok(())
@@ -552,11 +568,30 @@ fn require_trust(directory: &Path, root: &Path) -> Result<(), TestError> {
     }
 }
 
-fn scoped_paths(mut scope: Scope, package: &Path, root: &Path) -> Result<Scope, TestError> {
+fn scoped_paths(
+    mut scope: Scope,
+    package: &Path,
+    root: &Path,
+    kind: RunnerKind,
+) -> Result<Scope, TestError> {
     let resolve = |path: &mut PathBuf| -> Result<(), TestError> {
+        let cypress_glob = |path: &Path| {
+            kind == RunnerKind::Cypress
+                && path
+                    .as_os_str()
+                    .as_encoded_bytes()
+                    .iter()
+                    .any(|byte| b"*?[]{}!(),\\".contains(byte))
+        };
+        if cypress_glob(path) {
+            return Err(TestError::UnselectablePath(path.clone()));
+        }
         let resolved = resolve_path(&package.join(&*path), 40)?;
         if !resolved.starts_with(root) {
             return Err(TestError::OutsideProject);
+        }
+        if cypress_glob(&resolved) {
+            return Err(TestError::UnselectablePath(resolved));
         }
         *path = resolved;
         Ok(())

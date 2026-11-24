@@ -1,6 +1,6 @@
 # Test-runner core
 
-`tempest-test` is a GPUI-free backend for Jest, Vitest, Karma, Mocha and Playwright.
+`tempest-test` is a GPUI-free backend for Jest, Vitest, Karma, Mocha, Playwright and Cypress.
 [Public exports](../crates/tempest-test/src/lib.rs)
 
 ## Detection
@@ -8,7 +8,7 @@
 `detect` walks from the canonical package directory up to and including the
 canonical project root. The nearest `package.json` with a string entry
 under `dependencies` or `devDependencies` determines the runner. The
-precedence within a manifest is Vitest, Jest, Karma, Mocha, then Playwright.
+precedence within a manifest is Vitest, Jest, Karma, Mocha, Playwright, then Cypress.
 Playwright's declaration is `@playwright/test` and its binary is `playwright`.
 
 Detection searches the same directories for the selected runner's executable
@@ -30,6 +30,7 @@ when it uses `.each` or its name must be computed at runtime. Lines are
 
 `list_tests_for` applies the selected runner's syntax. Mocha adds the BDD
 `context` and `specify` aliases and supports TDD `suite` and `test`.
+Cypress also recognizes `context` and `specify` and their `.only` and `.skip` variants.
 Mocha's `exports` interface is outside static listing. Playwright lists
 `test.describe` and its suite modifiers, plus `test`, `test.only` and
 named `test.skip` and `test.fixme` declarations. Hooks, steps and
@@ -54,6 +55,7 @@ vitest run --reporter=<reporter.mjs> --reporter=json --outputFile.json=<file> --
 karma start <karma.conf.cjs> --single-run --no-auto-watch
 mocha --reporter <reporter.cjs> [<file>] [--grep <pattern>]
 playwright test --reporter=<reporter.mjs> [--test-list=<file>]
+cypress run --e2e --reporter <reporter.cjs> [--spec <file>]
 ```
 
 Scoped Jest, Vitest and Mocha runs pass the selected path. Jest also
@@ -84,16 +86,24 @@ directory. If the preflight fails or the path cannot be expressed in a
 list under the reported root, Tempest uses a whole-file selection and
 filters the results by exact path and title. Playwright's `--grep` is
 unused.
+
+Cypress runs headlessly with Tempest's embedded reporter in place of the
+feature spec's `--reporter json`. Each selected file gets a separate `--spec`
+invocation. Because Cypress interprets that argument as a comma-separated list
+of globs, paths containing `*`, `?`, `[`, `]`, `{`, `}`, `!`, `(`, `)`, `,` or
+`\` return `UnselectablePath` before any invocation. Tempest applies exact name
+chains to events and reports after Cypress runs the selected file. The project's
+video and screenshot settings apply.
 [Command construction](../crates/tempest-test/src/command.rs)
 
 ## Streaming and the final report
 
 Tempest writes its reporter and sets the JSON report path in a private
-temporary directory outside the project. Mocha and Playwright read that
+temporary directory outside the project. Mocha, Playwright and Cypress read that
 path from `TEMPEST_TEST_REPORT`. The reporter emits one JSON record
 per stdout line, prefixed by the per-run `TEMPEST_TEST_MARKER`. A test can
 read the marker and forge a record, which can only affect the displayed
-tree. Jest, Vitest, Mocha and Playwright use the runner's JSON report at
+tree. Jest, Vitest, Mocha, Playwright and Cypress use the runner's JSON report at
 exit. When there is no usable report, the tree keeps the streamed results
 and `complete` is false.
 Ordinary stdout and stderr are delivered as output events.
@@ -119,6 +129,10 @@ spec. Tempest matches those chains to declarations in the served project
 files outside `node_modules`. Unmatched or ambiguous chains and browser
 errors are attributed to the user config file. Tempest builds its report
 from the attributed results and emits one `FileFinished` per file at exit.
+
+Cypress starts a separate Mocha run for each spec. The embedded reporter
+resolves the root suite's spec path and appends its results to the invocation's
+JSON report while streaming test and file events.
 
 ## Result tree
 
@@ -165,6 +179,7 @@ provides it.
 | Karma | The wrapper adds the `karma-coverage` reporter. `TEMPEST_KARMA_COVERAGE` names the private directory for `coverage-final.json`. Install `karma-coverage` within the package ancestry and configure instrumentation in the user's `preprocessors`. |
 | Mocha | Tempest starts `c8` with `--reporter=json --report-dir=<dir> --temp-directory=<dir>/raw` and the normal Mocha command. It falls back to `nyc` with `--temp-dir=<dir>/raw`. The executables must be in the ancestry from the package through the project root. |
 | Playwright | A coverage request returns `CoverageUnavailable` before any runner process starts. |
+| Cypress | A coverage request returns `CoverageUnavailable` before any runner process starts. |
 
 The worker reads `coverage-final.json` from each invocation's temporary
 directory. The run emits one `TestEvent::Coverage` immediately before
@@ -204,12 +219,16 @@ result incomplete while valid records are retained. [Coverage implementation](..
   `karma.conf.ts` are outside this path. Bundled setups attribute results
   to the config file when Karma serves only the bundle. Karma has no
   running state per test.
+- Cypress needs an additional plugin such as `@cypress/grep` for filtering by
+  test name. Tempest runs the whole file for a single-test selection. A failed
+  rerun launches Cypress once per file. Linux requires Xvfb. Launchpad and
+  `cypress open` are outside the backend.
 - The backend runs on Unix.
 
 ## Fixtures and tests
 
-The fixtures pin Jest 30.5.2, Vitest 5.1.0, Karma 6.4.4, Mocha 12.0.3 and
-Playwright 1.65.0. Vitest also pins Vite 8.3.7 and its V8 coverage provider 5.1.0.
+The fixtures pin Jest 30.5.2, Vitest 5.1.0, Karma 6.4.4, Mocha 12.0.3,
+Playwright 1.65.0 and Cypress 14.5.4. Vitest also pins Vite 8.3.7 and its V8 coverage provider 5.1.0.
 The Mocha fixture includes c8 12.0.0. Each `prepare.sh` installs from its
 lockfile. The Mocha and Playwright scripts create and remove their own
 temporary npm caches. Playwright preparation unsets
@@ -217,12 +236,15 @@ temporary npm caches. Playwright preparation unsets
 The Playwright fixture uses Node and HTTP requests, so it requires no
 browser. The Karma fixture uses jsdom by default. Its ignored ChromeHeadless
 test uses a local Chrome or Chromium, with `CHROME_BIN` as an override.
+Cypress preparation skips the binary download. Its ignored tests need the pinned
+binary installed in the user cache using the fixture's local CLI.
 The Vitest script uses `--legacy-peer-deps` for npm 10.9.9.
 [Jest fixture](../fixtures/jest-sample/README.md)
 [Vitest fixture](../fixtures/vitest-sample/README.md)
 [Karma fixture](../fixtures/karma-sample/README.md)
 [Mocha fixture](../fixtures/mocha-sample/README.md)
 [Playwright fixture](../fixtures/playwright-sample/README.md)
+[Cypress fixture](../fixtures/cypress-sample/README.md)
 
 ```sh
 (
@@ -234,8 +256,10 @@ The Vitest script uses `--legacy-peer-deps` for npm 10.9.9.
 fixtures/karma-sample/prepare.sh
 fixtures/mocha-sample/prepare.sh
 fixtures/playwright-sample/prepare.sh
+fixtures/cypress-sample/prepare.sh
 cargo test -p tempest-test
 cargo test -p tempest-test karma_runs_in_chrome_headless -- --ignored --nocapture
+cargo test -p tempest-test cypress -- --ignored --nocapture
 ```
 
 Detection, listing, command, reporter, report and tree tests run without
@@ -248,6 +272,6 @@ case prints a `skipped:` line if a prerequisite is missing.
 
 ## Out of scope
 
-Watch mode, snapshot updates, Cypress, saved coverage suites,
+Watch mode, snapshot updates, saved coverage suites,
 cross-run coverage merging and navigation from a test to its subject
 are outside the scope of this backend.

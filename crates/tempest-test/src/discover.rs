@@ -78,8 +78,8 @@ fn test_call(call: Node<'_>, source: &str, runner: RunnerKind) -> Option<TestNod
             modifier = Some(karma_modifier(callee));
             NodeKind::Test
         }
-        "context" if runner == RunnerKind::Mocha => NodeKind::Suite,
-        "specify" if runner == RunnerKind::Mocha => NodeKind::Test,
+        "context" if matches!(runner, RunnerKind::Mocha | RunnerKind::Cypress) => NodeKind::Suite,
+        "specify" if matches!(runner, RunnerKind::Mocha | RunnerKind::Cypress) => NodeKind::Test,
         _ => return None,
     };
     build_node(call, source, runner, kind, modifier, dynamic, false)

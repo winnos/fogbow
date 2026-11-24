@@ -27,6 +27,21 @@ fn js(source: &str) -> Vec<TestNode> {
 }
 
 #[test]
+fn cypress_lists_mocha_bdd_aliases_and_modifiers() {
+    let source = "context.only('page', () => { specify.skip('renders', () => {}); });";
+    let listed = list_tests_for(RunnerKind::Cypress, Path::new("page.cy.js"), source);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name.as_deref(), Some("page"));
+    assert_eq!(listed[0].kind, NodeKind::Suite);
+    assert_eq!(listed[0].modifier, Some(Modifier::Only));
+    assert_eq!(listed[0].children.len(), 1);
+    let test = &listed[0].children[0];
+    assert_eq!(test.name.as_deref(), Some("renders"));
+    assert_eq!(test.kind, NodeKind::Test);
+    assert_eq!(test.modifier, Some(Modifier::Skip));
+}
+
+#[test]
 fn karma_lists_focused_and_skipped_jasmine_aliases() {
     let source = "fdescribe('focused', () => {\n  fit('runs', () => {});\n});\nxdescribe('skipped', () => {\n  xit('skips', () => {});\n});";
     let path = Path::new("sample.test.js");

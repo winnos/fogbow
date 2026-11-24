@@ -1,4 +1,4 @@
-//! Jest, Vitest, Karma, Mocha and Playwright test runners for Tempest.
+//! Jest, Vitest, Karma, Mocha, Playwright and Cypress test runners for Tempest.
 
 mod command;
 mod coverage;

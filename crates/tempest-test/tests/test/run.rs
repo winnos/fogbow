@@ -81,6 +81,32 @@ if [ -f "$scratch/body" ]; then
 fi
 "#;
 
+const CYPRESS_RUNNER: &str = r#"set -eu
+scratch=$(cd "$(dirname "$0")/../../../.." && pwd -P)
+test "$1" = run && test "$3" = --reporter && test -f "$4"
+test "${4##*/}" = cypress-reporter.cjs
+case "$#" in
+    4) ;;
+    6) test "$5" = --spec ;;
+    *) exit 1 ;;
+esac
+printf '%s\n' "$2" "${6:-}" >> "$scratch/cypress.args"
+echo "$$" >> "$scratch/cypress.pids"
+if [ -f "$scratch/records" ]; then
+    while IFS= read -r record; do
+        printf '%s%s\n' "$TEMPEST_TEST_MARKER" "$record"
+    done < "$scratch/records"
+fi
+if [ -f "$scratch/body" ]; then
+    . "$scratch/body"
+fi
+if [ -f "$scratch/report" ]; then
+    cat "$scratch/report" > "$TEMPEST_TEST_REPORT"
+else
+    printf '{"testResults":[]}' > "$TEMPEST_TEST_REPORT"
+fi
+"#;
+
 pub(super) struct Fixture {
     _temporary: tempfile::TempDir,
     pub(super) scratch: PathBuf,
@@ -93,6 +119,20 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    pub(super) fn cypress() -> Self {
+        let mut fixture = Self::new();
+        fixture.approve();
+        fs::write(
+            fixture.package.join("package.json"),
+            r#"{"devDependencies":{"cypress":"14.5.4"}}"#,
+        )
+        .unwrap();
+        let shims = fixture.bin.parent().unwrap();
+        fs::write(shims.join("tool.sh"), CYPRESS_RUNNER).unwrap();
+        symlink(tool_wrapper(), shims.join("cypress")).unwrap();
+        fixture
+    }
+
     pub(super) fn karma() -> Self {
         let mut fixture = Self::new();
         fixture.approve();
@@ -164,7 +204,7 @@ impl Fixture {
         fs::write(self.scratch.join(name), text).unwrap();
     }
 
-    fn read(&self, name: &str) -> String {
+    pub(super) fn read(&self, name: &str) -> String {
         fs::read_to_string(self.scratch.join(name)).unwrap()
     }
 
@@ -184,6 +224,15 @@ impl Fixture {
     pub(super) fn assert_karma_exited(&self) {
         let pid = self.read("karma.pid").trim().parse().unwrap();
         assert!(!pid_exists(pid), "Karma process {pid} survived");
+    }
+
+    pub(super) fn assert_cypress_exited(&self) {
+        for pid in self.read("cypress.pids").lines() {
+            assert!(
+                !pid_exists(pid.parse().unwrap()),
+                "Cypress process {pid} survived"
+            );
+        }
     }
 }
 
@@ -1031,6 +1080,238 @@ fn pid_exists(pid: u32) -> bool {
         .status()
         .unwrap()
         .success()
+}
+
+#[test]
+fn cypress_runs_e2e_scopes_and_filters_streamed_and_final_results() {
+    let fixture = Fixture::cypress();
+    let first = fixture.package.join("first.cy.js");
+    let second = fixture.package.join("second.cy.js");
+    fixture.records(&[
+        result_record(&first, "wanted"),
+        result_record(&first, "extra"),
+        result_record(&second, "other"),
+    ]);
+    fixture.report(&[
+        report_file(
+            &first,
+            "passed",
+            &[("wanted", "passed"), ("extra", "passed")],
+        ),
+        report_file(&second, "passed", &[("other", "passed")]),
+    ]);
+    for (scope, paths, expected) in [
+        (
+            Scope::All,
+            vec![""],
+            vec![(&first, "wanted"), (&first, "extra"), (&second, "other")],
+        ),
+        (
+            Scope::File(first.clone()),
+            vec![first.to_str().unwrap()],
+            vec![(&first, "wanted"), (&first, "extra")],
+        ),
+        (
+            Scope::Test {
+                file: first.clone(),
+                names: vec!["wanted".into()],
+            },
+            vec![first.to_str().unwrap()],
+            vec![(&first, "wanted")],
+        ),
+        (
+            Scope::Failed(vec![
+                (second.clone(), vec!["other".into()]),
+                (first.clone(), vec!["wanted".into()]),
+            ]),
+            vec![second.to_str().unwrap(), first.to_str().unwrap()],
+            vec![(&second, "other"), (&first, "wanted")],
+        ),
+    ] {
+        let partial = matches!(scope, Scope::Test { .. } | Scope::Failed(_));
+        let all = matches!(scope, Scope::All);
+        let running = fixture.start(scope);
+        let events = until_completed(&running);
+        let argv = fixture.read("cypress.args");
+        assert_eq!(
+            argv.lines().collect::<Vec<_>>(),
+            paths
+                .into_iter()
+                .flat_map(|path| ["--e2e", path])
+                .collect::<Vec<_>>()
+        );
+        let seen: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                TestEvent::Finished { file, test } => Some((file, test.names[0].as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seen, expected);
+        let Some(TestEvent::Completed {
+            report: Some(report),
+            code: Some(0),
+            signal: None,
+        }) = events.last()
+        else {
+            panic!("Cypress did not produce a completed report: {events:?}");
+        };
+        assert_eq!(report.partial, partial);
+        assert_eq!(report.all_files, all);
+        assert_eq!(
+            report
+                .files
+                .iter()
+                .flat_map(|file| file
+                    .tests
+                    .iter()
+                    .map(|test| (&file.path, test.names[0].as_str())))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        fixture.assert_cypress_exited();
+        fs::remove_file(fixture.scratch.join("cypress.args")).unwrap();
+        fs::remove_file(fixture.scratch.join("cypress.pids")).unwrap();
+    }
+}
+
+#[test]
+fn cypress_rejects_coverage_and_ambiguous_spec_paths_before_spawning() {
+    let fixture = Fixture::cypress();
+    let request = TestRequest {
+        coverage: true,
+        ..fixture.request(Scope::All)
+    };
+    assert!(matches!(
+        run(&request, &fixture.trust),
+        Err(TestError::CoverageUnavailable(RunnerKind::Cypress))
+    ));
+    for name in ["page*.cy.js", "one,two.cy.js", "page\\.cy.js"] {
+        let file = fixture.package.join(name);
+        for scope in [
+            Scope::File(file.clone()),
+            Scope::Test {
+                file: file.clone(),
+                names: vec!["selected".into()],
+            },
+            Scope::Failed(vec![
+                (fixture.file.clone(), vec!["selected".into()]),
+                (file.clone(), Vec::new()),
+            ]),
+        ] {
+            assert!(matches!(
+                run(&fixture.request(scope), &fixture.trust),
+                Err(TestError::UnselectablePath(path)) if path == file
+            ));
+        }
+    }
+    assert!(!fixture.scratch.join("cypress.args").exists());
+}
+
+pub(super) struct CypressSleeper(PathBuf);
+
+impl CypressSleeper {
+    pub(super) fn new(fixture: &Fixture) -> Self {
+        fixture.write(
+            "body",
+            "/bin/sleep 30 &\necho $! > \"$scratch/cypress-child.pid\"\nwait\n",
+        );
+        Self(fixture.scratch.join("cypress-child.pid"))
+    }
+
+    fn pid(&self) -> Option<u32> {
+        fs::read_to_string(&self.0)
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+            .filter(|&pid| pid > 0)
+    }
+
+    pub(super) fn wait_for_pid(&self) -> u32 {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            if let Some(pid) = self.pid() {
+                assert!(pid_exists(pid), "Cypress child {pid} did not start");
+                return pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Cypress did not publish its child's PID"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    pub(super) fn assert_gone(self, pid: u32) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while pid_exists(pid) {
+            assert!(Instant::now() < deadline, "Cypress child {pid} survived");
+            thread::sleep(Duration::from_millis(20));
+        }
+        fs::remove_file(&self.0).unwrap();
+    }
+}
+
+impl Drop for CypressSleeper {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid() {
+            let _ = Command::new("/bin/kill")
+                .args(["-KILL", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[test]
+fn cypress_cancellation_and_drop_kill_descendants_and_stop_later_files() {
+    for explicit in [true, false] {
+        let fixture = Fixture::cypress();
+        let first = fixture.package.join("first.cy.js");
+        let second = fixture.package.join("second.cy.js");
+        let sleeper = CypressSleeper::new(&fixture);
+        let running = fixture.start(Scope::Failed(vec![
+            (first.clone(), Vec::new()),
+            (second, Vec::new()),
+        ]));
+        let pid = sleeper.wait_for_pid();
+        if explicit {
+            assert!(running.killer().kill());
+            let events = until_completed(&running);
+            assert!(
+                matches!(
+                    events.last(),
+                    Some(TestEvent::Completed {
+                        code: None,
+                        signal: Some(_),
+                        ..
+                    })
+                ),
+                "{events:?}"
+            );
+        }
+        drop(running);
+        sleeper.assert_gone(pid);
+        assert_eq!(
+            fixture.read("cypress.args"),
+            format!("--e2e\n{}\n", first.display())
+        );
+        if explicit {
+            fixture.assert_cypress_exited();
+        } else {
+            let leader = fixture.read("cypress.pids").trim().parse().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while pid_exists(leader) {
+                assert!(
+                    Instant::now() < deadline,
+                    "Cypress process {leader} survived"
+                );
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
 }
 
 #[test]

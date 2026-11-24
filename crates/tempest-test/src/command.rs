@@ -17,7 +17,7 @@ pub enum Scope {
 /// Build the runner's anchored name pattern for the supplied chains.
 pub fn name_filter(kind: RunnerKind, chains: &[Vec<String>]) -> String {
     let joiner = match kind {
-        RunnerKind::Jest | RunnerKind::Karma | RunnerKind::Mocha => " ",
+        RunnerKind::Jest | RunnerKind::Karma | RunnerKind::Mocha | RunnerKind::Cypress => " ",
         RunnerKind::Vitest => " > ",
         RunnerKind::Playwright => " › ",
     };
@@ -156,6 +156,7 @@ impl Invocation {
             RunnerKind::Mocha => vec!["--reporter".into(), reporter.as_os_str().to_owned()],
             RunnerKind::Karma => return karma_arguments(reporter),
             RunnerKind::Playwright => unreachable!("Playwright uses test lists"),
+            RunnerKind::Cypress => return self.cypress_arguments(reporter),
         };
         if let Some(file) = &self.file {
             if kind == RunnerKind::Jest {
@@ -184,8 +185,24 @@ impl Invocation {
                     path_option("--coverage.reportsDirectory=", directory),
                     "--coverage.reportOnFailure=true".into(),
                 ]),
-                RunnerKind::Karma | RunnerKind::Mocha | RunnerKind::Playwright => {}
+                RunnerKind::Karma
+                | RunnerKind::Mocha
+                | RunnerKind::Playwright
+                | RunnerKind::Cypress => {}
             }
+        }
+        args
+    }
+
+    fn cypress_arguments(&self, reporter: &Path) -> Vec<OsString> {
+        let mut args = vec![
+            "run".into(),
+            "--e2e".into(),
+            "--reporter".into(),
+            reporter.as_os_str().to_owned(),
+        ];
+        if let Some(file) = &self.file {
+            args.extend(["--spec".into(), file.as_os_str().to_owned()]);
         }
         args
     }
