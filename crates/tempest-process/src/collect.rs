@@ -772,6 +772,41 @@ wait"#,
         assert_timeout_kills_the_whole_process_group(3);
     }
 
+    struct DetachedHolderCleanup(String);
+
+    impl Drop for DetachedHolderCleanup {
+        fn drop(&mut self) {
+            let started = Instant::now();
+            loop {
+                let output = std::process::Command::new("/bin/ps")
+                    .args(["-axww", "-o", "pid=", "-o", "command="])
+                    .output()
+                    .expect("list detached holder processes");
+                assert!(output.status.success(), "ps failed: {:?}", output.status);
+                let commands = String::from_utf8_lossy(&output.stdout);
+                let pids: Vec<libc::pid_t> = commands
+                    .lines()
+                    .filter_map(|line| {
+                        let (pid, command) = line.trim_start().split_once(char::is_whitespace)?;
+                        (command.split_ascii_whitespace().last() == Some(self.0.as_str()))
+                            .then(|| pid.parse().expect("process PID"))
+                    })
+                    .collect();
+                if pids.is_empty() {
+                    return;
+                }
+                for &pid in &pids {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+                assert!(
+                    started.elapsed() < SUCCESS_TIMEOUT,
+                    "detached holder processes survived: {pids:?}"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
     /// Runs a tool that starts a sleeper in its own session, outside the
     /// process group that `collect` kills, with `streams` naming the standard
     /// streams the sleeper inherits from the tool.
@@ -781,10 +816,16 @@ wait"#,
         script: &str,
     ) -> (Result<Collected, ProcessError>, Duration) {
         let dir = tempfile::tempdir().unwrap();
+        // Both processes carry this token even before the launcher publishes child.pid.
+        let token = format!(
+            "tempest-collect-holder-{}",
+            dir.path().file_name().unwrap().to_str().unwrap()
+        );
+        let cleanup = DetachedHolderCleanup(token.clone());
         let tool = stub(
             dir.path(),
             &format!(
-                r#"python3 -c 'import pathlib, subprocess; child = subprocess.Popen(["/bin/sleep", "{BACKGROUND_LIFETIME_SECS}"], start_new_session=True, {streams}); pathlib.Path("child.pid").write_text("%d\n" % child.pid)'
+                r#"python3 -c 'import pathlib, subprocess, sys; child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep({BACKGROUND_LIFETIME_SECS})", sys.argv[1]], start_new_session=True, {streams}); pathlib.Path("child.pid").write_text("%d\n" % child.pid)' '{token}'
 {script}"#
             ),
         );
@@ -797,12 +838,10 @@ wait"#,
             Termination::Immediate,
         );
         let elapsed = started.elapsed();
-        let mut holder = child_pid(dir.path())
+        let pid = read_pid(dir.path(), "child.pid")
             .unwrap_or_else(|| panic!("test tool did not publish the detached PID: {result:?}"));
-        let pid = holder.0.unwrap();
         let held = unsafe { libc::kill(pid, 0) } == 0;
-        unsafe { libc::kill(pid, libc::SIGKILL) };
-        assert!(holder.gone(), "detached holder survived");
+        drop(cleanup);
         assert_group_gone(dir.path());
         assert!(held, "detached holder exited before collect returned");
         (result, elapsed)
