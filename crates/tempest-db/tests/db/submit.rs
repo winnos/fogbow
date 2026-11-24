@@ -3,6 +3,7 @@ use std::{
     ffi::{c_char, c_int},
     fs,
     panic::UnwindSafe,
+    path::Path,
     sync::mpsc,
     time::Duration,
 };
@@ -12,7 +13,8 @@ use rusqlite::{
     trace::{TraceEvent, TraceEventCodes},
 };
 use tempest_db::{
-    Dialect, EditFailure, Error, Gate, Grid, QueryError, SafeMode, Service, SubmitError, Value,
+    Dialect, EditFailure, Error, Gate, Grid, QueryError, SafeMode, Service, Sources, SubmitError,
+    Value,
 };
 use tempest_project::TrustStore;
 
@@ -46,7 +48,11 @@ fn with_entry_grid(test: impl FnOnce(&Project, &Service, Grid, Vec<Vec<Value>>) 
 }
 
 fn entries(project: &Project) -> Vec<(i64, String)> {
-    let connection = Connection::open(project.sqlite_path()).unwrap();
+    entries_at(&project.sqlite_path())
+}
+
+fn entries_at(path: &Path) -> Vec<(i64, String)> {
+    let connection = Connection::open(path).unwrap();
     let mut statement = connection
         .prepare("SELECT id, label FROM entries ORDER BY id, label")
         .unwrap();
@@ -55,6 +61,45 @@ fn entries(project: &Project) -> Vec<(i64, String)> {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
+}
+
+#[test]
+fn grid_submission_refuses_a_different_source_id() {
+    assert_grid_submit_cannot_retarget("other", false);
+}
+
+#[test]
+fn grid_submission_refuses_a_changed_endpoint_for_the_same_id() {
+    assert_grid_submit_cannot_retarget("sample", true);
+}
+
+fn assert_grid_submit_cannot_retarget(submit_id: &str, change_endpoint: bool) {
+    with_entry_grid(|project, _, mut grid, rows| {
+        let mut config = project.source();
+        let other = if change_endpoint {
+            let other = project.root.path().join("other.sqlite");
+            fs::copy(project.sqlite_path(), &other).unwrap();
+            config.path = Some("other.sqlite".into());
+            other
+        } else {
+            project.sqlite_path()
+        };
+        Sources::new(project.root.path())
+            .save(submit_id, &config)
+            .unwrap();
+        let before = entries_at(&other);
+        grid.update(&rows[0], 1, text("Changed")).unwrap();
+        let preview = grid.preview(Dialect::Sqlite).unwrap();
+        let gate = Gate::new(project.app_support.path(), SafeMode::default());
+        let result = grid.submit(&gate, project.root.path(), submit_id, &preview);
+        assert_eq!(
+            entries_at(&other),
+            before,
+            "a grid must not edit the replacement endpoint"
+        );
+        assert!(matches!(result, Err(SubmitError::SourceChanged)));
+        assert_eq!(grid.pending().len(), 1);
+    });
 }
 
 fn submit(project: &Project, grid: &mut Grid) -> Result<(), SubmitError> {

@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use tokio_postgres::{Client, Column as ResultColumn, IsolationLevel, Row, Transaction};
 
 use crate::{
-    Admission, Column, Dialect, EditableGrid, Error, ForeignKey, ForeignKeyTarget, GridColumn,
-    Index, QueryError, ReadOnlyReason, Schema, Table, TableKind, service::RuntimeThread,
+    Admission, Column, Dialect, Error, ForeignKey, ForeignKeyTarget, GridColumn, Index, QueryError,
+    ReadOnlyReason, Schema, Table, TableKind, grid::GridMetadata, service::RuntimeThread,
     split::top_level_tokens,
 };
 
@@ -164,7 +164,7 @@ pub(in crate::engine::postgres) async fn editability(
     client: &Client,
     sql: &str,
     result_columns: &[ResultColumn],
-) -> Result<EditableGrid, ReadOnlyReason> {
+) -> Result<GridMetadata, ReadOnlyReason> {
     use ReadOnlyReason::*;
     let first = result_columns.first().ok_or(MetadataUnavailable)?;
     let oid = first.table_oid().ok_or(ExpressionColumn)?;
@@ -232,7 +232,7 @@ pub(in crate::engine::postgres) async fn editability(
             })
         })
         .collect::<Result<_, _>>()?;
-    Ok(EditableGrid {
+    Ok(GridMetadata {
         schema: Some(schema),
         table: metadata.try_get(1).map_err(|_| MetadataUnavailable)?,
         columns,

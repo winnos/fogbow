@@ -1,8 +1,12 @@
-use std::{fmt, path::Path};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use crate::{
-    Dialect, EngineKind, Error, Gate, Preview, QueryError, Value,
+    Admission, Dialect, EngineKind, Error, Gate, Preview, QueryError, Value,
     engine::{mysql::Mysql, postgres::Postgres, sqlite::Sqlite},
+    sources::EndpointFingerprint,
     sqlgen,
 };
 
@@ -22,6 +26,32 @@ pub enum ReadOnlyReason {
 /// Result aliases are display labels and do not appear in these names.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EditableGrid {
+    source: GridSource,
+    metadata: GridMetadata,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GridSource {
+    root: PathBuf,
+    id: String,
+    endpoint: EndpointFingerprint,
+}
+
+impl GridSource {
+    pub(crate) fn new(admission: &Admission, id: &str) -> Self {
+        let root = admission.project_root().to_owned();
+        let source = admission.source();
+        let endpoint = source.endpoint(&root, admission.credentials().user_for(source));
+        Self {
+            root,
+            id: id.to_owned(),
+            endpoint,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GridMetadata {
     pub(crate) schema: Option<String>,
     pub(crate) table: String,
     pub(crate) columns: Vec<GridColumn>,
@@ -35,20 +65,24 @@ pub struct GridColumn {
 }
 
 impl EditableGrid {
+    pub(crate) fn new(source: GridSource, metadata: GridMetadata) -> Self {
+        Self { source, metadata }
+    }
+
     pub fn schema(&self) -> Option<&str> {
-        self.schema.as_deref()
+        self.metadata.schema.as_deref()
     }
 
     pub fn table(&self) -> &str {
-        &self.table
+        &self.metadata.table
     }
 
     pub fn columns(&self) -> &[GridColumn] {
-        &self.columns
+        &self.metadata.columns
     }
 
     pub fn key_columns(&self) -> &[usize] {
-        &self.key_columns
+        &self.metadata.key_columns
     }
 }
 /// Pending edits to one editable result.
@@ -102,6 +136,7 @@ impl std::error::Error for GridError {}
 #[derive(Debug)]
 pub enum SubmitError {
     Connection(Error),
+    SourceChanged,
     StalePreview,
     Transaction(QueryError),
     /// The index is zero-based in both the pending edits and the preview.
@@ -121,6 +156,7 @@ impl fmt::Display for SubmitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Connection(error) => error.fmt(f),
+            Self::SourceChanged => f.write_str("The grid belongs to a different database source"),
             Self::StalePreview => f.write_str("The preview no longer matches the pending edits"),
             Self::Transaction(error) => write!(f, "Grid transaction failed: {error}"),
             Self::Edit {
@@ -217,6 +253,9 @@ impl Grid {
         let admission = gate
             .admit(project_root, source_id)
             .map_err(SubmitError::Connection)?;
+        if self.target.source != GridSource::new(&admission, source_id) {
+            return Err(SubmitError::SourceChanged);
+        }
         let dialect = match admission.source().engine {
             EngineKind::Sqlite => Dialect::Sqlite,
             EngineKind::Postgres => Dialect::Postgres,
@@ -235,11 +274,11 @@ impl Grid {
     }
 
     fn original_key(&self, row: &[Value]) -> Result<Vec<Value>, GridError> {
-        if row.len() != self.target.columns.len() {
+        if row.len() != self.target.columns().len() {
             return Err(GridError::InvalidOriginalKey);
         }
         self.target
-            .key_columns
+            .key_columns()
             .iter()
             .map(|&index| match &row[index] {
                 Value::Null => Err(GridError::InvalidOriginalKey),
@@ -251,12 +290,12 @@ impl Grid {
     fn column_index(&self, index: usize) -> Result<usize, GridError> {
         let column = self
             .target
-            .columns
+            .columns()
             .get(index)
             .ok_or(GridError::UnknownColumn(index))?;
         // Two result aliases can identify the same writable column.
         self.target
-            .columns
+            .columns()
             .iter()
             .position(|candidate| candidate.name == column.name)
             .ok_or(GridError::UnknownColumn(index))

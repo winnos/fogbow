@@ -11,6 +11,7 @@ use crate::{
     cancel::{CancelControl, StopReason},
     console::Command,
     engine::{Engine, mysql, postgres, sqlite::Sqlite},
+    grid::GridSource,
     service::{RuntimeThread, ThreadGuard},
 };
 
@@ -27,7 +28,12 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
-    pub(crate) fn open_sqlite(admission: Admission, safe_mode: SafeMode) -> Result<Self, Error> {
+    pub(crate) fn open_sqlite(
+        admission: Admission,
+        safe_mode: SafeMode,
+        source_id: &str,
+    ) -> Result<Self, Error> {
+        let grid_source = GridSource::new(&admission, source_id);
         let (commands, mut receiver) = async_mpsc::unbounded_channel();
         let (ready, started) = mpsc::sync_channel(1);
         let join = thread::Builder::new()
@@ -69,6 +75,7 @@ impl Session {
             Join::Thread(join),
             control,
             Dialect::Sqlite,
+            grid_source,
         ))
     }
 
@@ -78,6 +85,7 @@ impl Session {
         admission: Admission,
         source_id: String,
     ) -> Result<(Self, mpsc::Receiver<Result<(), Error>>), Error> {
+        let grid_source = GridSource::new(&admission, &source_id);
         let dialect = match admission.source().engine {
             EngineKind::Postgres => Dialect::Postgres,
             EngineKind::Mysql => Dialect::Mysql,
@@ -102,7 +110,10 @@ impl Session {
             let _ = finished.send(());
         })?;
         let join = Join::Task(handle, done);
-        Ok((Self::new(commands, join, control, dialect), started))
+        Ok((
+            Self::new(commands, join, control, dialect, grid_source),
+            started,
+        ))
     }
 
     fn new(
@@ -110,11 +121,13 @@ impl Session {
         join: Join,
         control: Arc<CancelControl>,
         dialect: Dialect,
+        grid_source: GridSource,
     ) -> Self {
         Self {
             worker: Arc::new(Worker {
                 thread: Mutex::new(Some(WorkerThread { commands, join })),
                 control,
+                grid_source,
             }),
             dialect,
         }
@@ -172,6 +185,7 @@ impl Join {
 pub(crate) struct Worker {
     thread: Mutex<Option<WorkerThread>>,
     pub(crate) control: Arc<CancelControl>,
+    pub(crate) grid_source: GridSource,
 }
 
 impl Worker {

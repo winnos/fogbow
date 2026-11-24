@@ -14,11 +14,12 @@ use rusqlite::{
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
-    Admission, Column, CsvReader, EditFailure, EditableGrid, Error, ForeignKey, ForeignKeyTarget,
-    GridColumn, Index, Page, PageError, Preview, QueryError, ReadOnlyReason, Schema, SubmitError,
-    Table, TableKind, TransferError, TransferFormat, Value,
+    Admission, Column, CsvReader, EditFailure, Error, ForeignKey, ForeignKeyTarget, GridColumn,
+    Index, Page, PageError, Preview, QueryError, ReadOnlyReason, Schema, SubmitError, Table,
+    TableKind, TransferError, TransferFormat, Value,
     cancel::{CancelControl, RunSignal, StopReason},
     console::{Command, Execution, RunCommand, TransactionState},
+    grid::GridMetadata,
     read_json,
     service::Operation,
     split::sqlite_top_level_tokens,
@@ -602,7 +603,7 @@ fn sqlite_editability(
     connection: &Connection,
     statement: &Statement<'_>,
     sql: &str,
-) -> Result<EditableGrid, ReadOnlyReason> {
+) -> Result<GridMetadata, ReadOnlyReason> {
     use ReadOnlyReason::*;
 
     // SQLite can report underlying base-table origins even for views or self-joins.
@@ -689,7 +690,7 @@ fn sqlite_editability(
             })
         })
         .collect::<Result<_, _>>()?;
-    Ok(EditableGrid {
+    Ok(GridMetadata {
         schema: Some(schema),
         table,
         columns,

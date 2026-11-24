@@ -5,8 +5,8 @@ use mysql_async::{
 };
 
 use crate::{
-    Admission, Column, Dialect, EditableGrid, Error, ForeignKey, ForeignKeyTarget, GridColumn,
-    Index, ReadOnlyReason, Schema, Table, TableKind, service::RuntimeThread,
+    Admission, Column, Dialect, Error, ForeignKey, ForeignKeyTarget, GridColumn, Index,
+    ReadOnlyReason, Schema, Table, TableKind, grid::GridMetadata, service::RuntimeThread,
     split::top_level_tokens,
 };
 
@@ -279,7 +279,7 @@ async fn load_edit_metadata(
 pub(in crate::engine::mysql) fn editability(
     metadata: EditTarget,
     result: &[ResultColumn],
-) -> Result<EditableGrid, ReadOnlyReason> {
+) -> Result<GridMetadata, ReadOnlyReason> {
     use ReadOnlyReason::*;
     let first = result.first().ok_or(MetadataUnavailable)?;
     for column in result {
@@ -326,7 +326,7 @@ pub(in crate::engine::mysql) fn editability(
             })
         })
         .collect::<Result<_, _>>()?;
-    Ok(EditableGrid {
+    Ok(GridMetadata {
         schema: Some(metadata.schema),
         table: metadata.table,
         columns,
@@ -430,8 +430,8 @@ mod tests {
         let tenant = column(b"tenant", b"tenant_id", ColumnFlags::PRI_KEY_FLAG);
         let result = [label, id, tenant];
         let grid = editability(metadata(), &result).unwrap();
-        assert_eq!(grid.key_columns(), [2, 1]);
-        assert_eq!(grid.columns()[1].name, "id");
+        assert_eq!(grid.key_columns, [2, 1]);
+        assert_eq!(grid.columns[1].name, "id");
         assert_eq!(
             editability(metadata(), &result[..2]),
             Err(ReadOnlyReason::MissingPrimaryKey)

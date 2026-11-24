@@ -18,10 +18,11 @@ use tokio_postgres::{
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
-    Admission, DataSource, Dialect, EditableGrid, Error, Gate, Page, PageError, QueryError,
-    ReadOnlyReason, Tls, Value,
+    Admission, DataSource, Dialect, Error, Gate, Page, PageError, QueryError, ReadOnlyReason, Tls,
+    Value,
     cancel::{CancelControl, RunSignal, StopReason},
     console::{Command, Execution, TransactionState},
+    grid::GridMetadata,
     split::top_level_tokens,
     tls,
 };
@@ -457,7 +458,7 @@ enum Start {
 struct ResultStart {
     columns: Vec<String>,
     types: Vec<Type>,
-    editability: Result<EditableGrid, ReadOnlyReason>,
+    editability: Result<GridMetadata, ReadOnlyReason>,
     first: Option<Vec<Value>>,
 }
 

@@ -177,7 +177,7 @@ impl Service {
             EngineKind::Sqlite => {
                 workers.start_runtime()?;
                 (
-                    Session::open_sqlite(admission, self.safe_mode.clone())?,
+                    Session::open_sqlite(admission, self.safe_mode.clone(), source_id)?,
                     None,
                 )
             }

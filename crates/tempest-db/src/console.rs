@@ -8,6 +8,7 @@ use std::{
 use crate::{
     Canceller, EditableGrid, Error, QueryError, ReadOnlyReason, Statement, Value,
     cancel::{RunSignal, StopReason},
+    grid::GridMetadata,
     session::Worker,
     split,
 };
@@ -192,7 +193,9 @@ impl Run<'_, '_> {
                 } => StatementStatus::Rows(ResultSet {
                     id,
                     columns,
-                    editability,
+                    editability: editability.map(|metadata| {
+                        EditableGrid::new(self.worker.grid_source.clone(), metadata)
+                    }),
                     worker: Arc::clone(self.worker),
                 }),
             };
@@ -261,7 +264,7 @@ pub(crate) enum Execution {
     Rows {
         id: u64,
         columns: Vec<String>,
-        editability: Result<EditableGrid, ReadOnlyReason>,
+        editability: Result<GridMetadata, ReadOnlyReason>,
     },
     Failed(QueryError),
     Stopped(StopReason),

@@ -47,8 +47,8 @@ pub(crate) fn preview(
     edits: &[PendingEdit],
     dialect: Dialect,
 ) -> Result<Preview, GridError> {
-    let table = quote_identifier(&target.table, dialect)?;
-    let table = match &target.schema {
+    let table = quote_identifier(target.table(), dialect)?;
+    let table = match target.schema() {
         Some(schema) => format!("{}.{table}", quote_identifier(schema, dialect)?),
         None => table,
     };
@@ -92,7 +92,7 @@ fn statement(
             let set = cells
                 .iter()
                 .map(|(index, value)| {
-                    let (name, placeholder) = bind(&target.columns[*index], value)?;
+                    let (name, placeholder) = bind(&target.columns()[*index], value)?;
                     Ok(format!("{name} = {placeholder}"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -106,7 +106,7 @@ fn statement(
         PendingEdit::Insert { cells } => {
             let (names, placeholders): (Vec<_>, Vec<_>) = cells
                 .iter()
-                .map(|(index, value)| bind(&target.columns[*index], value))
+                .map(|(index, value)| bind(&target.columns()[*index], value))
                 .collect::<Result<Vec<_>, _>>()?
                 .into_iter()
                 .unzip();
@@ -130,11 +130,11 @@ fn key_filter(
     bind: &mut impl FnMut(&GridColumn, &Value) -> Result<(String, String), GridError>,
 ) -> Result<String, GridError> {
     let conditions = target
-        .key_columns
+        .key_columns()
         .iter()
         .zip(original_key)
         .map(|(index, value)| {
-            let (name, placeholder) = bind(&target.columns[*index], value)?;
+            let (name, placeholder) = bind(&target.columns()[*index], value)?;
             Ok(format!("{name} = {placeholder}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
