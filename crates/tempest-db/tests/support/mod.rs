@@ -1,12 +1,17 @@
 use std::{
     panic::{self, UnwindSafe},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
-use tempest_db::{Credentials, DataSource, EngineKind, Secret, live_threads};
+use tempest_db::{
+    Credentials, DataSource, EngineKind, Secret, Service, Session, Sources, live_threads,
+};
+use tempest_project::TrustStore;
+
+const SAMPLE_FILE: &str = "sample.sqlite";
 
 pub struct Project {
     pub root: tempfile::TempDir,
@@ -33,6 +38,28 @@ impl Project {
             password: Some(Secret::new(self.marker())),
             user: Some("private-reader".into()),
         }
+    }
+
+    pub fn sqlite() -> Self {
+        let project = Self::new();
+        seed_sqlite(&project.sqlite_path());
+        let mut config = source(EngineKind::Sqlite);
+        config.path = Some(SAMPLE_FILE.into());
+        Sources::new(project.root.path())
+            .save("sample", &config)
+            .unwrap();
+        TrustStore::load(project.app_support.path())
+            .trust(project.root.path())
+            .unwrap();
+        project
+    }
+
+    pub fn sqlite_path(&self) -> PathBuf {
+        self.root.path().join(SAMPLE_FILE)
+    }
+
+    pub fn open_sqlite(&self, service: &Service) -> Session {
+        service.open(self.root.path(), "sample").unwrap()
     }
 }
 

@@ -1,3 +1,6 @@
+#[path = "db/execute.rs"]
+mod execute;
+
 #[path = "db/gate.rs"]
 mod gate;
 

@@ -75,7 +75,16 @@ fn debug_and_display_never_show_the_password() {
         sources.save("one", &config).unwrap();
         let service = Service::new(project.app_support.path(), safe_mode).unwrap();
         let session = service.open(project.root.path(), "one").unwrap();
-        assert!(!format!("{service:?} {session:?}").contains(&marker));
+        let console = session.console();
+        let sql = format!("SELECT 1; SELECT * FROM \"{marker}\";");
+        let run = console.start(&sql);
+        assert!(!format!("{service:?} {session:?} {console:?} {run:?}").contains(&marker));
+        let outcome = run.finish().unwrap();
+        assert!(matches!(
+            outcome.statements[1].status,
+            tempest_db::StatementStatus::Failed(_)
+        ));
+        assert!(!format!("{outcome:?}").contains(&marker));
     });
 
     for error in [

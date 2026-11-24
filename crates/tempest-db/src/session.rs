@@ -7,7 +7,8 @@ use std::{
 use rusqlite::InterruptHandle;
 
 use crate::{
-    Admission, Error,
+    Admission, Console, Dialect, Error,
+    console::Command,
     engine::{Engine, sqlite::Sqlite},
     service::ThreadGuard,
 };
@@ -40,7 +41,7 @@ impl Session {
                 };
                 drop(admission);
                 if ready.send(Ok(engine.interrupt_handle())).is_ok() {
-                    let _ = receiver.recv();
+                    engine.serve(&receiver);
                 }
                 engine.close()
             })?;
@@ -71,16 +72,20 @@ impl Session {
     pub fn close(&self) -> Result<(), Error> {
         self.worker.close()
     }
+
+    pub fn console(&self) -> Console<'_> {
+        Console::new(self)
+    }
+
+    pub(crate) fn dialect(&self) -> Dialect {
+        Dialect::Sqlite
+    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.close();
     }
-}
-
-enum Command {
-    Close,
 }
 
 struct WorkerThread {
@@ -92,6 +97,22 @@ struct WorkerThread {
 pub(crate) struct Worker(Mutex<Option<WorkerThread>>);
 
 impl Worker {
+    pub(crate) fn request<T>(
+        &self,
+        command: impl FnOnce(mpsc::Sender<T>) -> Command,
+    ) -> Result<T, Error> {
+        let (reply, receiver) = mpsc::channel();
+        self.0
+            .lock()
+            .expect("session lock poisoned")
+            .as_ref()
+            .ok_or(Error::SessionClosed)?
+            .commands
+            .send(command(reply))
+            .map_err(|_| Error::SessionClosed)?;
+        receiver.recv().map_err(|_| Error::SessionClosed)
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         self.0
             .lock()

@@ -2,9 +2,11 @@
 
 #![deny(missing_debug_implementations)]
 
+mod console;
 mod engine;
 mod error;
 mod gate;
+mod model;
 mod private;
 mod secret;
 mod service;
@@ -12,8 +14,10 @@ mod session;
 mod sources;
 mod split;
 
+pub use console::{Console, ResultSet, Run, RunOutcome, StatementOutcome, StatementStatus};
 pub use error::Error;
 pub use gate::{Admission, Gate};
+pub use model::{QueryError, Value};
 pub use private::{Credentials, PrivateStore};
 pub use secret::Secret;
 pub use service::{SafeMode, Service, live_threads};
