@@ -24,6 +24,8 @@ mod merge;
 mod open;
 #[path = "git/operation.rs"]
 mod operation;
+#[path = "git/rebase.rs"]
+mod rebase;
 #[path = "git/sequence.rs"]
 mod sequence;
 #[path = "git/stage_file.rs"]

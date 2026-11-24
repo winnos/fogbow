@@ -13,6 +13,7 @@ mod invoke;
 mod log;
 mod merge;
 mod operation;
+mod rebase;
 mod repo;
 mod sequence;
 mod stage;
