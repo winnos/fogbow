@@ -1,3 +1,5 @@
+#[path = "plugins/archive.rs"]
+mod archive;
 #[path = "plugins/discovery.rs"]
 mod discovery;
 #[path = "plugins/grants.rs"]

@@ -4,7 +4,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{Capability, Manifest, ManifestError, PluginId, Source, Version, state};
+use crate::{
+    ArchiveLimits, Capability, InstallError, Manifest, ManifestError, PluginId, Source, Version,
+    archive, state,
+};
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -155,6 +158,53 @@ impl Store {
 
     pub fn revoke(&self, id: &PluginId, capabilities: &[Capability]) -> Result<(), StoreError> {
         self.update_grants(id, capabilities, false)
+    }
+
+    /// Installs a local gzip-compressed tar archive without enabling the plugin.
+    pub fn install_archive(
+        &self,
+        archive: &Path,
+        limits: &ArchiveLimits,
+    ) -> Result<PluginId, InstallError> {
+        let _lock = state::lock(&self.directory)?;
+        let staging = self.directory.join(".staging");
+        fs::create_dir_all(&staging)?;
+        if !staging.symlink_metadata()?.is_dir() {
+            return Err(io::Error::other("Plugin staging must be a directory").into());
+        }
+        let staged = tempfile::Builder::new().tempdir_in(&staging)?;
+        archive::extract(archive, staged.path(), limits)?;
+        let id = Manifest::load(staged.path(), Source::User, &self.engine)
+            .map_err(InstallError::Manifest)?
+            .id;
+
+        if let Some(bundled) = &self.bundled
+            && entry_exists(&bundled.join(id.as_str()))?
+        {
+            return Err(InstallError::BundledId(id));
+        }
+        let installed = self.directory.join("installed");
+        let destination = installed.join(id.as_str());
+        if entry_exists(&destination)? {
+            return Err(InstallError::AlreadyInstalled(id));
+        }
+
+        let mut state = state::State::load(&self.directory);
+        state.plugins.remove(id.as_str());
+        // Publish before the rename so discovery cannot see the new plugin with old grants.
+        state.write(&self.directory)?;
+        fs::create_dir_all(&installed)?;
+        if !installed.symlink_metadata()?.is_dir() {
+            return Err(io::Error::other("Installed plugins must be in a directory").into());
+        }
+        let installed = fs::File::open(installed)?;
+        let staged = staged.keep();
+        if let Err(error) = fs::rename(&staged, &destination) {
+            fs::remove_dir_all(&staged)?;
+            return Err(error.into());
+        }
+        installed.sync_all()?;
+        Ok(id)
     }
 
     /// The caller must stop a running plugin before uninstalling it.
@@ -317,5 +367,13 @@ impl Store {
                 let _ = fs::remove_file(entry.path());
             }
         }
+    }
+}
+
+fn entry_exists(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
