@@ -23,6 +23,10 @@ serde_json.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSError", "NSString"] }
+
 [dev-dependencies]
 tempest-text = { path = "../tempest-text", features = ["test-support"] }
 tempest-syntax = { path = "../tempest-syntax", features = ["test-support"] }

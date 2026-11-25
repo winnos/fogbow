@@ -33,6 +33,8 @@ pub fn start(
         let mut completion_document_opened = false;
         let mut completion_arranged = false;
         let mut completion_ready_frame = None;
+        let workbench_step = workbench_step(scene);
+        let mut workbench_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -78,6 +80,9 @@ pub fn start(
             }
             if !steps_arranged && foreground {
                 steps_arranged = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if workbench_step.is_some_and(workbench_trusted) && view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                    }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
                         view.answer_folder_trust(features_main(scene), cx);
                     }
@@ -151,7 +156,22 @@ pub fn start(
                 }
             }
             let language_ready = language_step(scene).is_none_or(|step| language_arranged && cx.update(|_, cx| language_scene_ready(step, view.read(cx))).unwrap_or(false));
-            let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false);
+            let workbench_ready = workbench_step.is_none_or(|step| {
+                let ready = foreground && steps_arranged && cx.update(|window, cx| view.update(cx, |view, cx| {
+                    (!scene.tree_required || view.tree_scene_ready(cx)) && view.arrange_workbench_scene(step, window, cx)
+                })).unwrap_or(false);
+                if !ready {
+                    workbench_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *workbench_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
+            let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 if completion_scene {
@@ -215,6 +235,19 @@ fn arrange(
             | Step::GoToLine
             | Step::Switcher => view.arrange_picker(*step, window, cx),
             Step::NotFoundDocument => view.open_document(root.join("a.ts"), cx),
+            Step::TreeNewFile
+            | Step::TreeRename
+            | Step::TreeRenameTelex
+            | Step::TreeRenameError
+            | Step::TrashPrompt
+            | Step::RevealFile
+            | Step::StatusFile
+            | Step::StatusFileReadOnly
+            | Step::TypeScriptPicker
+            | Step::TypeScriptPickerUntrusted
+            | Step::OpenRecentMenu => {
+                view.start_workbench_scene(*step, crate::menus::refresh, window, cx)
+            }
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
             Step::LargeFile => view.open_document(root.join("perf/huge.js"), cx),
             Step::ProjectMenu => view.arrange_project_menu(cx),
@@ -240,6 +273,36 @@ fn arrange(
             Step::ShowSpecimen => view.show_specimen(cx),
         }
     }
+}
+
+fn workbench_step(
+    scene: &tempest_ui::state::scenes::Scene,
+) -> Option<tempest_ui::state::scenes::Step> {
+    use tempest_ui::state::scenes::Step;
+    scene.steps.iter().copied().find(|step| {
+        matches!(
+            step,
+            Step::TreeNewFile
+                | Step::TreeRename
+                | Step::TreeRenameTelex
+                | Step::TreeRenameError
+                | Step::TrashPrompt
+                | Step::RevealFile
+                | Step::StatusFile
+                | Step::StatusFileReadOnly
+                | Step::TypeScriptPicker
+                | Step::TypeScriptPickerUntrusted
+                | Step::OpenRecentMenu
+        )
+    })
+}
+
+fn workbench_trusted(step: tempest_ui::state::scenes::Step) -> bool {
+    use tempest_ui::state::scenes::Step;
+    matches!(
+        step,
+        Step::StatusFile | Step::StatusFileReadOnly | Step::TypeScriptPicker
+    )
 }
 
 fn language_step(

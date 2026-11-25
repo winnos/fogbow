@@ -161,7 +161,11 @@ impl Drop for Server {
 
 fn initialize_params(options: &Options, found: &Found) -> Value {
     let mut init = json!({"maxTsServerMemory": options.memory_limit_mb.max(1)});
-    if let Some(path) = &found.forced_tsserver_path {
+    if let Some(path) = found
+        .forced_tsserver_path
+        .as_ref()
+        .or(found.tsserver_path.as_ref())
+    {
         init["tsserver"] = json!({"path":path});
     }
     json!({
@@ -426,20 +430,15 @@ async fn supervise(
         let protocol = async {
             let (encoding, capabilities) = handshake(&router, &options, &found).await?;
             if let Some(forced) = &found.forced_tsserver_path {
-                let expected = std::fs::read(
-                    forced
-                        .parent()
-                        .unwrap()
-                        .parent()
-                        .unwrap()
-                        .join("package.json"),
-                )
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .and_then(|value| value["version"].as_str().map(str::to_owned))
-                .ok_or_else(|| {
-                    rpc::Error::Protocol("Cannot verify forced TypeScript version".into())
-                })?;
+                let expected = forced
+                    .ancestors()
+                    .nth(2)
+                    .and_then(|package| std::fs::read(package.join("package.json")).ok())
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                    .and_then(|value| value["version"].as_str().map(str::to_owned))
+                    .ok_or_else(|| {
+                        rpc::Error::Protocol("Cannot verify forced TypeScript version".into())
+                    })?;
                 tokio::time::timeout(Duration::from_secs(3), async {
                     loop {
                         match incoming.recv().await {

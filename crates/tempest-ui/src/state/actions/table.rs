@@ -5,9 +5,9 @@ macro_rules! action_table {
             About, "About", "About Tempest", None, None, 1, Some(always), true;
             Settings, "Settings", "Settings…", None, key(",", CMD), 2, Some(always), true;
             Quit, "Quit", "Quit Tempest", None, key("q", CMD), 1, Some(always), true;
-            NewFile, "NewFile", "New File", Some("File…"), key("n", CMD), 2, None, true;
-            OpenFolder, "OpenFolder", "Open Folder…", None, key("o", CMD), 2, None, true;
-            OpenRecent, "OpenRecent", "Open Recent", None, None, 2, None, true;
+            NewFile, "NewFile", "New File", Some("File…"), key("n", CMD), 2, Some(always), true;
+            OpenFolder, "OpenFolder", "Open Folder…", None, key("o", CMD), 2, Some(always), true;
+            OpenRecent, "OpenRecent", "Open Recent", None, None, 2, Some(always), false;
             Save, "Save", "Save", None, key("s", CMD), 1, Some(save), true;
             SaveAll, "SaveAll", "Save All", None, key("s", ALT | CMD), 1, Some(dirty), true;
             CloseTab, "CloseTab", "Close Tab", Some("Close"), key("w", CMD), 1, Some(active), true;
@@ -119,13 +119,15 @@ macro_rules! action_table {
             Open, "Open", "Open", None, None, 1, Some(always), false;
             Expand, "Expand", "Expand", None, None, 1, Some(always), false;
             Collapse, "Collapse", "Collapse", None, None, 1, Some(always), false;
-            New, "New", "New", None, None, 2, None, false;
-            NewFolder, "NewFolder", "New Folder", Some("Folder…"), None, 2, None, false;
+            New, "New", "New", None, None, 2, Some(always), false;
+            NewFolder, "NewFolder", "New Folder", Some("Folder…"), None, 2, Some(always), false;
             CopyPath, "CopyPath", "Copy Path", None, None, 1, Some(always), false;
             CopyRelativePath, "CopyRelativePath", "Copy Relative Path", None, None, 1, Some(always), false;
             RevealInFinder, "RevealInFinder", "Reveal in Finder", None, None, 1, Some(always), false;
-            Rename, "Rename", "Rename…", None, None, 2, None, false;
-            MoveToTrash, "MoveToTrash", "Move to Trash", None, None, 2, None, false;
+            Rename, "Rename", "Rename…", None, None, 2, Some(always), false;
+            MoveToTrash, "MoveToTrash", "Move to Trash", None, None, 2, Some(always), false;
+            SelectTypeScriptVersion, "SelectTypeScriptVersion", "Select TypeScript Version…", None, None, 2, Some(always), true;
+            RevealInProjectTree, "RevealInProjectTree", "Reveal in Project Tree", None, key("f1", ALT), 2, Some(reveal), true;
             CloseOthers, "CloseOthers", "Close Others", None, None, 1, Some(others), true;
             CloseAll, "CloseAll", "Close All", None, None, 1, Some(tabs), true;
         }

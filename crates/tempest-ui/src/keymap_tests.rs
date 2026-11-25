@@ -255,6 +255,8 @@ fn menu_tooltip_and_palette_show_the_effective_shortcut(cx: &mut TestAppContext)
     v.executor().advance_clock(Duration::from_secs(1));
     v.simulate_keystrokes("cmd-shift-p");
     v.run_until_parked();
+    v.simulate_input(ActionId::Copy.spec().title);
+    v.run_until_parked();
     assert!(v.debug_bounds("picker-shortcut-⌘J").is_some());
     assert!(v.debug_bounds("picker-shortcut-⌘C").is_none());
 }

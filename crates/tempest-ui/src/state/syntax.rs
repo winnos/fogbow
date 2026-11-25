@@ -1,7 +1,14 @@
 //! Background syntax jobs and versioned viewport caches, independent of the toolkit.
 use super::actions::ActionId;
 use super::folds::Fold;
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use tempest_syntax::{
     FoldCandidate, Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot, shift_spans,
 };
@@ -80,13 +87,14 @@ pub struct DocumentSyntax {
     language: Option<&'static str>,
     language_revision: u64,
     worker: Option<Worker>,
-    busy: bool,
+    job: Option<u64>,
     pending: Vec<AppliedTransaction>,
     desired: Vec<Range<usize>>,
     header_windows: Vec<Range<usize>>,
     completed: Option<(u64, Vec<Range<usize>>)>,
     candidates_completed: Option<(u64, Vec<Range<usize>>)>,
     pub(crate) candidates: Arc<Vec<FoldCandidate>>,
+    validation: Option<Vec<Fold>>,
     published: Option<(u64, TreeSnapshot)>,
     pub pending_command: Option<PendingCommand>,
     pub(crate) command_context: CommandContext,
@@ -96,9 +104,11 @@ pub struct DocumentSyntax {
     pub error: Option<String>,
 }
 
+static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
+
 pub struct SyntaxJob {
+    id: u64,
     language: &'static LanguageConfig,
-    language_revision: u64,
     buffer: Buffer,
     version: u64,
     ranges: Vec<Range<usize>>,
@@ -108,8 +118,12 @@ pub struct SyntaxJob {
     worker: Option<Worker>,
 }
 pub struct SyntaxResult {
+    id: u64,
+    result: Result<CompletedSyntax, String>,
+}
+
+struct CompletedSyntax {
     worker: Worker,
-    language_revision: u64,
     version: u64,
     ranges: Vec<Range<usize>>,
     spans: Vec<Span>,
@@ -128,7 +142,7 @@ impl DocumentSyntax {
         self.language_revision += 1;
         if changed {
             self.worker = None;
-            self.busy = false;
+            self.job = None;
             self.pending.clear();
             self.completed = None;
             self.candidates_completed = None;
@@ -208,16 +222,17 @@ impl DocumentSyntax {
             .candidates_completed
             .as_ref()
             .is_some_and(|(v, windows)| *v == version && *windows == self.header_windows);
-        if self.busy
+        if self.job.is_some()
             || self.error.is_some()
             || (self.ready(version, &self.desired) && candidates_ready)
         {
             return None;
         }
-        self.busy = true;
+        let id = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
+        self.job = Some(id);
         Some(SyntaxJob {
+            id,
             language,
-            language_revision: self.language_revision,
             buffer,
             version,
             ranges: self.desired.clone(),
@@ -230,22 +245,13 @@ impl DocumentSyntax {
 
     /// A stale result still returns its parser for the next incremental job,
     /// but must never overwrite shifted spans for newer text or another viewport.
-    #[cfg(test)]
-    pub fn finish(&mut self, result: Result<SyntaxResult, String>, version: u64) {
-        self.finish_job(self.language_revision, result, version);
-    }
-
-    pub(crate) fn finish_job(
-        &mut self,
-        language_revision: u64,
-        result: Result<SyntaxResult, String>,
-        version: u64,
-    ) -> Option<Vec<Fold>> {
-        if language_revision != self.language_revision {
-            return None;
+    pub fn finish(&mut self, result: SyntaxResult, version: u64) -> bool {
+        if self.job != Some(result.id) {
+            return false;
         }
-        self.busy = false;
-        match result {
+        self.job = None;
+        self.validation = None;
+        match result.result {
             Ok(result) => {
                 self.published = Some((result.version, result.worker.state.snapshot()));
                 self.worker = Some(result.worker);
@@ -265,14 +271,18 @@ impl DocumentSyntax {
                 if highlights_ready || candidates_changed {
                     self.generation += 1;
                 }
-                return (result.version == version
-                    && result.language_revision == language_revision)
-                    .then_some(result.validation)
-                    .flatten();
+                if result.version == version {
+                    self.validation = result.validation;
+                }
             }
             Err(error) => self.error = Some(error),
         }
-        None
+        true
+    }
+
+    /// Fold validation from the job that `finish` just accepted, for the current version only.
+    pub(crate) fn take_validation(&mut self) -> Option<Vec<Fold>> {
+        self.validation.take()
     }
 }
 
@@ -282,12 +292,15 @@ impl SyntaxJob {
         self
     }
 
-    pub(crate) fn language_revision(&self) -> u64 {
-        self.language_revision
+    /// This is the only parse/query path; callers move the job to an executor.
+    pub fn run(self) -> SyntaxResult {
+        SyntaxResult {
+            id: self.id,
+            result: self.parse(),
+        }
     }
 
-    /// This is the only parse/query path; callers move the job to an executor.
-    pub fn run(self) -> Result<SyntaxResult, String> {
+    fn parse(self) -> Result<CompletedSyntax, String> {
         let mut worker = match self.worker {
             Some(mut worker) => {
                 if !self.edits.is_empty() {
@@ -337,9 +350,8 @@ impl SyntaxJob {
             folds.sort_by_key(|fold| (fold.start, fold.end));
             folds
         });
-        Ok(SyntaxResult {
+        Ok(CompletedSyntax {
             worker,
-            language_revision: self.language_revision,
             version: self.version,
             ranges: self.ranges,
             spans,

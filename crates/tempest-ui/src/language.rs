@@ -75,8 +75,9 @@ impl Foundation {
             doc.lsp_edits = None;
         }
         self.lsp_restart_running = true;
+        let shutdown = crate::project_switch::track_shutdown(old, cx);
         cx.spawn(async move |this, cx| {
-            old.shutdown().await;
+            shutdown.await;
             let _ = this.update(cx, |this, cx| {
                 this.lsp_restart_running = false;
                 cx.notify();

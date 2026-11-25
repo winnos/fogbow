@@ -1,7 +1,9 @@
 #!/usr/bin/python3
 import json, os, sys
+import time as launch_clock
 log = LOG_PATH
 silent = SILENT_MODE
+with open(f'{log}.pids/{launch_clock.monotonic_ns():020d}-{os.getpid()}.pid', 'x'): pass
 
 def take_exit_request(message):
     if 'method' not in message or 'id' not in message:
@@ -45,6 +47,9 @@ while True:
         print('fake stderr', file=sys.stderr, flush=True)
         send(dict(id=message['id'], result=dict(capabilities={})))
     if method == 'initialized':
+        if os.path.exists(log + '.version'):
+            with open(log + '.version') as source:
+                send(dict(method='$/typescriptVersion', params=json.load(source)))
         send(dict(id='progress', method='window/workDoneProgress/create', params=dict(token='load')))
         send(dict(method='$/progress', params=dict(token='load', value=dict(kind='begin', title='Loading project', percentage=23))))
     if method in ('textDocument/didOpen', 'textDocument/didChange'):

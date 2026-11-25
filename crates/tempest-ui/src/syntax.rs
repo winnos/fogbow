@@ -37,16 +37,12 @@ impl Foundation {
             return;
         };
         let job = job.with_fold_validation(&doc.folds);
-        let language_revision = job.language_revision();
         let task = cx.background_executor().spawn(async move {
             let _profile = crate::measurement::WorkSpan::new("syntax.job");
             job.run()
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            if let Err(error) = &result {
-                eprintln!("tempest-syntax-failed: {error}");
-            }
             let _ = this.update(cx, |this, cx| {
                 let Some(doc) = this.documents.get_mut(id) else {
                     return;
@@ -60,10 +56,13 @@ impl Foundation {
                 }
                 let generation = doc.syntax.generation;
                 let fold_generation = doc.folds.generation;
-                if let Some(validation) =
-                    doc.syntax
-                        .finish_job(language_revision, result, doc.version)
-                {
+                if !doc.syntax.finish(result, doc.version) {
+                    return;
+                }
+                if let Some(error) = &doc.syntax.error {
+                    eprintln!("tempest-syntax-failed: {error}");
+                }
+                if let Some(validation) = doc.syntax.take_validation() {
                     doc.folds.validate(&validation);
                 }
                 let changed =

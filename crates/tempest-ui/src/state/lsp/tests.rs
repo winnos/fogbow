@@ -2,6 +2,12 @@ use super::*;
 use std::time::Duration;
 use tempest_lsp::progress::Token;
 
+#[path = "../../../tests/support/process_groups.rs"]
+mod process_groups;
+pub(crate) use process_groups::{
+    assert_process_groups_stopped, process_group_alive, recorded_pids,
+};
+
 pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -85,6 +91,7 @@ impl Fixture {
         let bin = root.join("node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
         let log = temp.path().join("messages.jsonl");
+        std::fs::create_dir(log.with_extension("jsonl.pids")).unwrap();
         let script = include_str!("fake-server.py")
             .replace("LOG_PATH", &serde_json::to_string(&log).unwrap())
             .replace("SILENT_MODE", if silent { "True" } else { "False" });
@@ -115,6 +122,16 @@ impl Fixture {
             .map(|s| serde_json::from_str(s).unwrap())
             .collect()
     }
+    pub(crate) fn report_typescript_version(&self) {
+        std::fs::write(
+            self.log.with_extension("jsonl.version"),
+            r#"{"version":"5.9.3","source":"user-setting"}"#,
+        )
+        .unwrap();
+    }
+    pub(crate) fn pids(&self) -> Vec<libc::pid_t> {
+        recorded_pids(&self.log.with_extension("jsonl.pids"))
+    }
 }
 async fn next(rx: &mut mpsc::UnboundedReceiver<Event>) -> Event {
     tokio::time::timeout(Duration::from_secs(8), rx.recv())
@@ -129,6 +146,43 @@ fn state_event(state: State) -> Event {
         connection: None,
     }
 }
+#[test]
+fn the_version_event_reaches_the_status_and_a_restart_clears_it() {
+    let fixture = Fixture::new(false);
+    fixture.report_typescript_version();
+    let (reported, status) = runtime().block_on(async {
+        let (session, mut rx) =
+            Session::start(fixture.root.clone(), true, fixture.environment.clone());
+        let mut status = Status::default();
+        let reported = tokio::time::timeout(Duration::from_secs(8), async {
+            while let Some(event) = rx.recv().await {
+                status.update(&event);
+                if let Event::TypeScriptVersion { server, .. } = event {
+                    let reported = status.typescript.clone();
+                    status.update(&Event::State {
+                        server,
+                        state: State::Starting,
+                        connection: None,
+                    });
+                    return reported;
+                }
+            }
+            None
+        })
+        .await;
+        session.shutdown().await;
+        (reported, status)
+    });
+    let pids = fixture.pids();
+    assert_eq!(pids.len(), 1);
+    assert!(pids.iter().all(|&pid| !process_group_alive(pid)));
+    assert_eq!(
+        reported.unwrap(),
+        Some(("5.9.3".into(), "user-setting".into()))
+    );
+    assert!(status.typescript.is_none());
+}
+
 #[test]
 fn fake_servers_share_one_privately_staged_and_warmed_launcher() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};

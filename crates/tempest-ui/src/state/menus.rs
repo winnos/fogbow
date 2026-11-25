@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(NewFile.spec().shortcut.unwrap().text(), "⌘N");
         assert_eq!(Terminal.spec().shortcut.unwrap().text(), "⌥F12");
         assert!(!Heading::Action(Find).enabled(&ActionContext::default()));
-        assert!(!Heading::Action(OpenRecent).enabled(&ActionContext::default()));
+        assert!(Heading::Action(OpenRecent).enabled(&ActionContext::default()));
     }
     #[test]
     fn menu_enabled_state_follows_the_action_context() {

@@ -106,6 +106,7 @@ pub struct ActionContext {
     pub dirty_count: usize,
     pub tab_count: usize,
     pub project_visible: bool,
+    pub can_reveal: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -311,4 +312,8 @@ fn comment(c: &ActionContext) -> bool {
 
 fn last_edit(c: &ActionContext) -> bool {
     c.can_go_to_edit
+}
+
+fn reveal(c: &ActionContext) -> bool {
+    c.can_reveal
 }

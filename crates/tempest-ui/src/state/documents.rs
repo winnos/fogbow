@@ -589,6 +589,26 @@ impl Documents {
         }
     }
 }
+
+impl Documents {
+    pub fn retarget(&mut self, id: DocumentId, disk: FileState) -> Option<DocumentKey> {
+        if self
+            .tabs
+            .iter()
+            .any(|doc| doc.id != id && doc.key() == Some(disk.key()))
+        {
+            return None;
+        }
+        let doc = self.get_mut(id)?;
+        doc.buffer.as_ref()?;
+        doc.file.as_ref()?;
+        let key = disk.key().clone();
+        doc.path = key.path().to_owned();
+        doc.file = Some(disk);
+        doc.canonical.replace(key)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

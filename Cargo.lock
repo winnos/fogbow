@@ -3475,6 +3475,9 @@ name = "jsonc-parser"
 version = "0.34.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0ecded084f9b9a718d39668a42657c32253663d1f6afb3fbb9134f0305f73f48"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "keyed_priority_queue"
@@ -6955,6 +6958,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempest-diff",
+ "tempest-history",
  "tempest-process",
  "tempest-project",
  "tempfile",
@@ -7021,6 +7025,19 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "tempest-json"
+version = "0.1.0"
+dependencies = [
+ "globset",
+ "jsonc-parser",
+ "libc",
+ "regex",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
@@ -7249,6 +7266,8 @@ dependencies = [
  "libc",
  "log",
  "markdown",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "serde",
  "serde_json",
  "sha2 0.10.9",
