@@ -281,6 +281,11 @@ impl Foundation {
         if doc.read_only_reason.is_some() || doc.file.is_none() {
             return false;
         }
+        if !force && self.rename_conflicts.contains(&id) {
+            self.show_save_conflict(id, close);
+            cx.notify();
+            return true;
+        }
         let records = if let Some(cleanup) = save_cleanup(doc) {
             match doc.apply(&cleanup, tempest_text::EditKind::Isolated, now) {
                 Ok(records) => records,
@@ -324,6 +329,7 @@ impl Foundation {
             let _ = this.update(cx, |this, cx| {
                 match this.documents.complete_save(id, version, result) {
                     Ok(clean) => {
+                        this.rename_conflicts.remove(&id);
                         this.language_server_saved(id, cx);
                         if close && clean {
                             this.documents.close(id);
@@ -346,22 +352,7 @@ impl Foundation {
                         }
                     }
                     Err(tempest_project::SaveError::Conflict) => {
-                        this.cancel_close_prompt_for_save_error();
-                        if !this.save_batch.as_ref().is_some_and(|batch| {
-                            matches!(batch.purpose, crate::state::documents::SavePurpose::Quit)
-                        }) {
-                            this.save_batch = None;
-                        }
-                        if let Some(doc) = this.documents.get(id) {
-                            this.dialog = Some(Dialog::conflict(
-                                id,
-                                &doc.name(),
-                                this.document_path(id),
-                                close,
-                            ));
-                            this.tooltips.hide_on_input();
-                            this.diagnostic_hover.hide();
-                        }
+                        this.show_save_conflict(id, close);
                     }
                     Err(error) => {
                         this.cancel_close_prompt_for_save_error();
@@ -378,6 +369,24 @@ impl Foundation {
         })
         .detach();
         true
+    }
+    pub(crate) fn show_save_conflict(&mut self, id: DocumentId, close: bool) {
+        self.cancel_close_prompt_for_save_error();
+        if !self.save_batch.as_ref().is_some_and(|batch| {
+            matches!(batch.purpose, crate::state::documents::SavePurpose::Quit)
+        }) {
+            self.save_batch = None;
+        }
+        if let Some(doc) = self.documents.get(id) {
+            self.dialog = Some(Dialog::conflict(
+                id,
+                &doc.name(),
+                self.document_path(id),
+                close,
+            ));
+            self.tooltips.hide_on_input();
+            self.diagnostic_hover.hide();
+        }
     }
     fn cancel_close_prompt_for_save_error(&mut self) {
         if self.dialog.as_ref().is_some_and(Dialog::is_unsaved)
@@ -425,6 +434,9 @@ impl Foundation {
                     this.flush_document_syntax(id, cx);
                     this.documents.complete_reload(id, version, opened)
                 });
+                if result.is_ok() {
+                    this.rename_conflicts.remove(&id);
+                }
                 this.dialog = result
                     .err()
                     .map(|e| Dialog::notice("Could not reload file".into(), e));

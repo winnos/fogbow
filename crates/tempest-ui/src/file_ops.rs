@@ -37,7 +37,7 @@ pub(crate) struct PendingTrash {
 }
 
 const TRASH_BUTTON: &str = "Move to Trash and discard";
-type ReopenedFile = Result<(FileState, EditorConfig), String>;
+type ReopenedFile = Result<(FileState, EditorConfig, bool), String>;
 
 fn edit_padding(depth: usize, a: &ThemeAdapter) -> Pixels {
     let s = &a.scales;
@@ -416,21 +416,41 @@ impl Foundation {
             .cloned()
             .collect();
         let root = self.project_root.clone();
+        #[cfg(test)]
+        let after_rename = self.test_after_rename.take();
         let task = cx.background_executor().spawn(async move {
-            let result = locked
+            let baseline = locked
                 .iter()
-                .try_for_each(|(_, disk)| {
+                .map(|(id, disk)| {
                     let path = disk.key().path();
-                    match fs::metadata(path).and_then(|metadata| metadata.modified()) {
-                        Ok(mtime) if mtime == disk.known_mtime() => Ok(()),
-                        _ => Err(format!(
+                    let changed = || {
+                        format!(
                             "{} changed on disk. Reload or save it first.",
                             path.display()
-                        )),
+                        )
+                    };
+                    let limit = crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes;
+                    let before = tempest_project::open_file_with_limit(path, limit)
+                        .map_err(|_| changed())?;
+                    if before.disk.known_mtime() != disk.known_mtime()
+                        || fs::metadata(path).and_then(|m| m.modified()).ok()
+                            != Some(disk.known_mtime())
+                    {
+                        return Err(changed());
                     }
+                    Ok((*id, before))
                 })
-                .and_then(|()| file_ops::exclusive_rename(&old, &new).map_err(|e| e.to_string()))
-                .map(|()| {
+                .collect::<Result<HashMap<_, _>, _>>();
+            let result = baseline
+                .and_then(|baseline| {
+                    file_ops::exclusive_rename(&old, &new).map_err(|e| e.to_string())?;
+                    Ok(baseline)
+                })
+                .map(|mut baseline| {
+                    #[cfg(test)]
+                    if let Some(after_rename) = after_rename {
+                        after_rename(&new);
+                    }
                     let aliases: HashMap<_, _> = keys
                         .into_iter()
                         .filter_map(|key| {
@@ -443,7 +463,15 @@ impl Foundation {
                         .map(|(id, path)| {
                             let result =
                                 crate::document_view::read_document(path.clone(), root.clone())
-                                    .map(|(opened, config)| (opened.disk, config))
+                                    .map(|(opened, config)| {
+                                        let before = baseline.remove(&id).expect("rename baseline");
+                                        let changed = before.disk.known_mtime()
+                                            != opened.disk.known_mtime()
+                                            || before.size_bytes != opened.size_bytes
+                                            || before.buffer.serialize()
+                                                != opened.buffer.serialize();
+                                        (opened.disk, config, changed)
+                                    })
                                     .map_err(|error| format!("{}: {error}", path.display()));
                             (id, result)
                         })
@@ -478,8 +506,11 @@ impl Foundation {
         self.sync_navigation_history();
         self.navigation.invalidate();
         let mut errors = Vec::new();
+        let mut conflict = None;
+        self.rename_conflicts
+            .retain(|id| self.documents.get(*id).is_some());
         for (id, result) in reopened {
-            let (disk, config) = match result {
+            let (disk, config, changed_on_disk) = match result {
                 Ok(files) => files,
                 Err(error) => {
                     errors.push(error);
@@ -490,6 +521,10 @@ impl Foundation {
             let Some(old) = self.documents.retarget(id, disk) else {
                 continue;
             };
+            if changed_on_disk {
+                self.rename_conflicts.insert(id);
+                conflict.get_or_insert(id);
+            }
             let language_changed = match (
                 tempest_syntax::language_for_path(old.path()),
                 tempest_syntax::language_for_path(new.path()),
@@ -510,6 +545,12 @@ impl Foundation {
         self.documents.recent.rekey(|key| aliases.get(key).cloned());
         self.history.rekey(|key| aliases.get(key).cloned());
         self.sync_language_server(cx);
+        if self.dialog.is_none()
+            && self.save_batch.is_none()
+            && let Some(id) = conflict
+        {
+            self.show_save_conflict(id, false);
+        }
         if !errors.is_empty() {
             self.file_operation_notice(
                 "Renamed on disk but could not retarget open files",

@@ -80,10 +80,13 @@ pub struct Foundation {
     pub(crate) pending_trash: Option<crate::file_ops::PendingTrash>,
     pub(crate) file_operation: bool,
     pub(crate) trash_documents: Vec<crate::state::documents::DocumentId>,
+    pub(crate) rename_conflicts: std::collections::HashSet<crate::state::documents::DocumentId>,
     #[cfg(test)]
     pub(crate) test_trash_directory: Option<PathBuf>,
     #[cfg(test)]
     pub(crate) test_trash_gate: Option<futures::channel::oneshot::Receiver<()>>,
+    #[cfg(test)]
+    pub(crate) test_after_rename: Option<fn(&std::path::Path)>,
     pub(crate) find: Option<crate::state::find::FindBar>,
     #[cfg(test)]
     pub(crate) find_gate: Option<crate::find::FindGate>,
@@ -206,10 +209,13 @@ impl Foundation {
             pending_trash: None,
             file_operation: false,
             trash_documents: Vec::new(),
+            rename_conflicts: Default::default(),
             #[cfg(test)]
             test_trash_directory: None,
             #[cfg(test)]
             test_trash_gate: None,
+            #[cfg(test)]
+            test_after_rename: None,
             find: None,
             #[cfg(test)]
             find_gate: None,

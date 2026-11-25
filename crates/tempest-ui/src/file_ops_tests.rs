@@ -1234,3 +1234,42 @@ fn trash_completion_keeps_a_document_that_became_dirty(cx: &mut TestAppContext) 
         assert!(view.dialog.is_some());
     });
 }
+
+#[gpui::test]
+fn an_external_write_after_rename_still_requires_conflict_resolution(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("before.txt");
+    let new = temp.path().join("after.txt");
+    fs::write(&old, "original").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let id = work.open(&old);
+    work.dirty();
+    work.update(|view, _, _| {
+        view.test_after_rename = Some(|path| fs::write(path, "external").unwrap());
+    });
+    work.rename(&old, &new);
+    work.update(|view, _, cx| {
+        let doc = view.documents.get(id).unwrap();
+        assert!(doc.path.ends_with("after.txt") && doc.dirty);
+        if view.save_conflict_visible() {
+            view.respond_dialog(Choice::Cancel, cx);
+        }
+        view.save_document(id, cx);
+    });
+    work.settle();
+    assert_eq!(fs::read_to_string(&new).unwrap(), "external");
+    work.update(|view, _, cx| {
+        assert!(view.save_conflict_visible());
+        view.respond_dialog(Choice::Reload, cx);
+    });
+    work.settle();
+    work.read(|view, _| {
+        let doc = view.documents.get(id).unwrap();
+        assert!(!doc.dirty);
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "external");
+    });
+    work.dirty();
+    work.update(|view, _, cx| view.save_document(id, cx));
+    work.settle();
+    assert_eq!(fs::read_to_string(&new).unwrap(), "edited external");
+}
