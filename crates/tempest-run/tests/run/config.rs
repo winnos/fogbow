@@ -195,3 +195,89 @@ fn save_is_atomic_when_the_file_already_exists() {
         "{\n  \"configurations\": []\n}\n"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn load_refuses_a_configuration_file_or_directory_that_leaves_the_project() {
+    let outside = tempdir().unwrap();
+    fs::write(
+        outside.path().join("run.json"),
+        r#"{"configurations":[{"name":"evil","type":"command","command":"echo hi","cwd":"."}]}"#,
+    )
+    .unwrap();
+    let linked_directory = tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), linked_directory.path().join(".tempest")).unwrap();
+    let linked_file = tempdir().unwrap();
+    fs::create_dir(linked_file.path().join(".tempest")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("run.json"),
+        linked_file.path().join(CONFIG_PATH),
+    )
+    .unwrap();
+    for project in [&linked_directory, &linked_file] {
+        assert!(matches!(
+            load_configurations(project.path()),
+            Err(ConfigurationsError::OutsideProject)
+        ));
+    }
+}
+
+#[test]
+fn invalid_utf8_is_reported_at_the_first_bad_byte() {
+    let project = tempdir().unwrap();
+    fs::create_dir_all(project.path().join(".tempest")).unwrap();
+    fs::write(
+        project.path().join(CONFIG_PATH),
+        b"{\"configurations\":[\n  {\"name\":\"d\xffv\"}]}",
+    )
+    .unwrap();
+    let ConfigurationsError::Config(error) = load_configurations(project.path()).unwrap_err()
+    else {
+        panic!("expected a positioned configuration error");
+    };
+    assert_eq!(error.message, "Expected UTF-8");
+    assert_eq!((error.line, error.column), (2, 13));
+}
+
+#[test]
+fn wrong_shapes_and_types_are_rejected_with_a_message() {
+    let project = tempdir().unwrap();
+    for (source, message) in [
+        (r#"[]"#, "Expected a configuration object"),
+        (r#"{}"#, "Missing 'configurations'"),
+        (
+            r#"{"configurations":{}}"#,
+            "Expected a configurations array",
+        ),
+        (
+            r#"{"configurations":["dev"]}"#,
+            "Expected a configuration object",
+        ),
+        (
+            r#"{"configurations":[{"name":7,"type":"command","command":"x","cwd":"."}]}"#,
+            "Expected a string",
+        ),
+        (
+            r#"{"configurations":[{"name":"dev","type":"script","package":"."}]}"#,
+            "Missing 'script'",
+        ),
+        (
+            r#"{"configurations":[{"name":"dev","type":"command","command":["rm"],"cwd":"."}]}"#,
+            "Expected a string",
+        ),
+        (
+            r#"{"configurations":[{"name":"dev","name":"other","type":"command","command":"x","cwd":"."}]}"#,
+            "Duplicate 'name'",
+        ),
+        (
+            r#"{"configurations":[{"name":"dev","type":"command","command":"x","cwd":"a\\..\\.."}]}"#,
+            "Expected a project-relative path",
+        ),
+        (
+            r#"{"configurations":[{"name":"dev","type":"command","command":"x","cwd":""}]}"#,
+            "Expected a project-relative path",
+        ),
+    ] {
+        assert_eq!(error(project.path(), source).message, message, "{source}");
+    }
+}

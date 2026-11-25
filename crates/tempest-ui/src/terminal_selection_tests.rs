@@ -232,3 +232,43 @@ fn the_wheel_scrolls_scrollback_and_sends_arrows_on_the_alternate_screen(cx: &mu
     });
     assert_eq!(f.bytes(), b"\x1bOA\x1bOA");
 }
+
+#[gpui::test]
+fn editor_edit_shortcuts_never_reach_the_hidden_editor_while_the_terminal_is_focused(
+    cx: &mut TestAppContext,
+) {
+    let f = TextFixture::new(cx);
+    open_editor(&f.workbench, cx);
+    let mut visual = VisualTestContext::from_window(f.workbench.window.into(), cx);
+    visual.simulate_keystrokes("cmd-down");
+    visual.simulate_input(" one");
+    visual.simulate_input(" two");
+    visual.simulate_keystrokes("cmd-z cmd-a");
+    let editor = |cx: &mut TestAppContext| {
+        f.workbench.view(cx).read_with(cx, |view, _| {
+            let doc = view.documents.active().unwrap();
+            (
+                doc.buffer.as_ref().unwrap().serialize(),
+                doc.selections.selections[0],
+                doc.history.version(),
+                doc.history.can_undo(),
+                doc.history.can_redo(),
+            )
+        })
+    };
+    let before = editor(cx);
+    assert!(before.0.starts_with("editor sentinel one"));
+    assert!(before.1.anchor != before.1.head && before.3 && before.4);
+    write_clipboard("pasted", cx);
+    f.workbench.open(cx);
+    f.workbench
+        .view(cx)
+        .read_with(cx, |view, _| assert!(view.terminal_focused()));
+    assert!(f.bytes().is_empty());
+    for key in ["cmd-z", "cmd-shift-z", "cmd-x", "cmd-v", "cmd-a"] {
+        assert!(!f.propagates(key, cx), "{key} reached AppKit");
+        assert_eq!(editor(cx), before, "{key} edited the hidden editor");
+    }
+    assert_eq!(f.bytes(), b"pasted");
+    assert_eq!(clipboard(cx).as_deref(), Some("pasted"));
+}

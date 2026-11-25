@@ -279,4 +279,30 @@ mod tests {
         assert_eq!(scanner.feed(b"http://localhost"), None);
         assert_eq!(scanner.finish().as_deref(), Some("http://localhost"));
     }
+
+    #[test]
+    fn userinfo_after_every_loopback_host_and_port_is_rejected() {
+        for url in [
+            "http://localhost:5173@evil.example/",
+            "https://127.0.0.1:443@evil.example/",
+            "http://[::1]@evil.example/",
+            "http://[::1]:8080@evil.example/",
+            "http://0.0.0.0@evil.example/",
+            "http://0.0.0.0:5173@evil.example/",
+            "http://[::1]%40evil.example/",
+            "http://LOCALHOST@evil.example/",
+            "HTTP://localhost@evil.example/",
+            "http://evil.example/http://localhost/",
+            "http://evil.example?u=http://localhost/",
+            "javascript://localhost/%0aalert(1)",
+            "file://localhost/etc/passwd",
+        ] {
+            assert_eq!(
+                Scanner::default().feed(format!("{url}\n").as_bytes()),
+                None,
+                "{url:?}"
+            );
+            assert_eq!(browser_url(url), None, "{url:?}");
+        }
+    }
 }

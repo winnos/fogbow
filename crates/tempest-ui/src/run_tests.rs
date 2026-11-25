@@ -945,3 +945,228 @@ mod selector {
         }
     }
 }
+
+mod lifetime_and_trust {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+    use tempest_run::{RunConfiguration, save_configurations};
+
+    fn revoke_trust_on_disk(f: &Fixture) {
+        let support = f.project.parent().unwrap().join("support");
+        fs::write(support.join("trust.json"), "[]\n").unwrap();
+        assert!(!tempest_project::TrustStore::load(&support).is_trusted(&f.project));
+    }
+
+    #[gpui::test]
+    fn stopping_a_run_that_ignores_sigterm_escalates_and_leaves_no_child(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        f.manager(IGNORE_TERM);
+        let id = f.start("build", cx).unwrap();
+        let job = f.wait_for_job("build", 0, cx);
+        let start = Instant::now();
+        f.view(cx).update(cx, |view, cx| view.stop_run(id, cx));
+        assert_eq!(f.state(id, cx), State::Stopping);
+        wait(cx, |cx| matches!(f.state(id, cx), State::Exited(_)));
+        job.assert_stopped();
+        assert!(start.elapsed() >= Duration::from_millis(1500));
+    }
+
+    #[gpui::test]
+    fn quitting_while_a_stop_is_still_escalating_leaves_no_child(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        f.manager(IGNORE_TERM);
+        let id = f.start("build", cx).unwrap();
+        let job = f.wait_for_job("build", 0, cx);
+        f.view(cx).update(cx, |view, cx| view.stop_run(id, cx));
+        assert_eq!(f.state(id, cx), State::Stopping);
+        cx.quit();
+        job.assert_stopped();
+    }
+
+    #[gpui::test]
+    fn closing_a_tab_whose_run_ignores_sigterm_leaves_no_child(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        f.manager(IGNORE_TERM);
+        let id = f.start("build", cx).unwrap();
+        let job = f.wait_for_job("build", 0, cx);
+        f.view(cx).update(cx, |view, cx| view.close_run(id, cx));
+        f.view(cx).read_with(cx, |view, _| {
+            assert!(view.runs.model.entries().is_empty());
+            assert!(view.runs.consoles.is_empty());
+        });
+        wait(cx, |_| job.stopped());
+        job.assert_stopped();
+    }
+
+    #[gpui::test]
+    fn rerun_of_a_run_that_ignores_sigterm_starts_only_after_the_old_group_is_gone(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new(cx, true);
+        f.manager(&format!(
+            r#"
+            read -r first < build.leader
+            if [ "$first" != "$$" ] && kill -0 "$first" 2>/dev/null; then
+                printf overlap > overlap
+            fi
+            {IGNORE_TERM}
+        "#
+        ));
+        let id = f.start("build", cx).unwrap();
+        let old = f.wait_for_job("build", 0, cx);
+        f.view(cx).update(cx, |view, cx| view.rerun(id, cx));
+        let new = f.wait_for_job("build", 1, cx);
+        old.assert_stopped();
+        assert!(
+            !f.project.join("overlap").exists(),
+            "the new run overlapped the old group"
+        );
+        f.view(cx)
+            .read_with(cx, |view, _| assert_eq!(view.runs.model.entries().len(), 1));
+        cx.quit();
+        new.assert_stopped();
+    }
+
+    #[gpui::test]
+    fn a_run_is_refused_when_trust_was_revoked_on_disk_after_the_window_trusted_it(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new(cx, true);
+        f.manager("exit 0");
+        let id = f.start("build", cx).unwrap();
+        wait(cx, |cx| {
+            f.state(id, cx) == State::Exited(ExitStatus::Code(0))
+        });
+        assert_eq!(f.leaders("build").len(), 1);
+        revoke_trust_on_disk(&f);
+        f.view(cx).update(cx, |view, cx| view.rerun(id, cx));
+        wait(cx, |cx| matches!(f.state(id, cx), State::Failed(_)));
+        assert_eq!(
+            f.leaders("build").len(),
+            1,
+            "a script ran in an untrusted folder"
+        );
+        let command = f.project.join("command.marker");
+        let target = Target::Command {
+            line: format!("printf ran > '{}'", command.display()),
+            cwd: f.project.clone(),
+        };
+        let view = f.view(cx);
+        let id = f
+            .window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.start_run(Identity::from(&target), "command", target, window, cx)
+                })
+            })
+            .unwrap()
+            .unwrap();
+        wait(cx, |cx| matches!(f.state(id, cx), State::Failed(_)));
+        assert!(!command.exists(), "a command ran in an untrusted folder");
+    }
+
+    #[gpui::test]
+    fn a_configured_command_whose_cwd_symlink_leaves_the_project_spawns_nothing(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new(cx, true);
+        let outside = f.project.parent().unwrap().join("outside");
+        fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, f.project.join("escape")).unwrap();
+        save_configurations(
+            &f.project,
+            &[RunConfiguration {
+                name: "Escape".into(),
+                target: Target::Command {
+                    line: "printf ran > ran.marker".into(),
+                    cwd: f.project.join("escape"),
+                },
+            }],
+        )
+        .unwrap();
+        f.view(cx).update(cx, |view, cx| {
+            view.load_run_configurations(f.project.clone(), cx);
+        });
+        wait(cx, |cx| {
+            f.view(cx)
+                .read_with(cx, |view, _| view.run_config_load.is_none())
+        });
+        cx.simulate_keystrokes(f.window.into(), "shift-f10");
+        cx.run_until_parked();
+        thread::sleep(Duration::from_millis(200));
+        cx.run_until_parked();
+        f.view(cx).read_with(cx, |view, _| {
+            assert_eq!(
+                view.run_config_error,
+                Some(crate::state::run_configs::Invalid::WorkingDirectory)
+            );
+            assert!(!view.action_context().can_run_selected);
+            assert!(view.runs.model.entries().is_empty());
+        });
+        assert!(
+            !outside.join("ran.marker").exists(),
+            "the command ran outside the project"
+        );
+        assert!(!f.project.join("escape/ran.marker").exists());
+    }
+
+    #[gpui::test]
+    fn open_in_browser_opens_a_zero_address_as_localhost(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        f.manager(&format!(
+            "printf '  Local:   http://0.0.0.0:5173/\\n'\n{JOB}"
+        ));
+        let id = f.start("build", cx).unwrap();
+        let job = f.wait_for_job("build", 0, cx);
+        wait(cx, |cx| {
+            f.url(id, cx).as_deref() == Some("http://0.0.0.0:5173/")
+        });
+        assert_eq!(cx.opened_url(), None);
+        cx.dispatch_action(f.window.into(), actions::OpenInBrowser);
+        assert_eq!(cx.opened_url().as_deref(), Some("http://localhost:5173/"));
+        cx.quit();
+        job.assert_stopped();
+    }
+
+    #[gpui::test]
+    fn a_large_run_stream_completes_with_capped_scrollback_and_coalesced_redraws(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new(cx, true);
+        f.manager("/usr/bin/yes | /usr/bin/head -c 4194304");
+        let view = f.view(cx);
+        let notifies = Rc::new(Cell::new(0usize));
+        let _subscription = cx.update(|cx| {
+            let count = notifies.clone();
+            cx.observe(&view, move |_, _| count.set(count.get() + 1))
+        });
+        let id = f.start("test", cx).unwrap();
+        // Let the whole stream drain without driving the foreground, so no frame
+        // is painted and every wake after the first must be coalesced.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut leader = None;
+        while leader.is_none_or(alive) {
+            assert!(Instant::now() < deadline, "the 4 MiB run did not finish");
+            leader = leader.or_else(|| f.leaders("test").first().copied());
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(500));
+        let before = notifies.get();
+        wait(cx, |cx| {
+            f.state(id, cx) == State::Exited(ExitStatus::Code(0))
+        });
+        let during = notifies.get() - before;
+        let grid = f.grid(id, cx);
+        assert_eq!(
+            grid.emulator.lock().history_len(),
+            crate::state::terminal::SCROLLBACK_LINES
+        );
+        assert!(text(&grid).contains('y'));
+        // 4 MiB arrive in at least 64 batches of 64 KiB. With no paint in between,
+        // the drain requests one wake, so the view sees a handful of updates.
+        assert!(
+            during <= 8,
+            "{during} view updates for one unpainted stream"
+        );
+    }
+}
