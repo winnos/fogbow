@@ -699,3 +699,414 @@ fn telex_at_a_header_end_with_a_secondary_caret_below_the_fold(cx: &mut TestAppC
     );
     assert!(rows(&owner, &visual).is_empty());
 }
+
+mod overlays {
+    use super::*;
+    use crate::state::{
+        actions::ActionId,
+        completion::{
+            Additional, CompletionAnswer, ItemPayload, ItemRanges, List, MainEdit, Requesting,
+        },
+        hover::WordKey,
+        lsp::ItemAnswer,
+        signature::{Showing, label_layout},
+    };
+    use gpui::{Modifiers, Pixels, point};
+    use tempest_lsp::{
+        capabilities::{ServerCapabilities, SignatureOptions},
+        lifecycle::{Connection, Encoding},
+        rpc::Router,
+        signature::{Help, Signature},
+    };
+
+    fn attach_overlays(
+        owner: &Entity<Foundation>,
+        visual: &mut VisualTestContext,
+    ) -> tokio::runtime::Runtime {
+        let runtime = crate::state::lsp::tests::runtime();
+        let router = {
+            let _entered = runtime.enter();
+            Router::start(tokio::io::empty(), tokio::io::sink(), None).0
+        };
+        visual.update(|window, app| {
+            window.activate_window();
+            owner.update(app, |view, cx| {
+                view.lsp_status.connection = Some(Connection {
+                    router,
+                    encoding: Encoding::Utf8,
+                    capabilities: Arc::new(ServerCapabilities {
+                        signature_help: Some(SignatureOptions::default()),
+                        hover: true,
+                        ..Default::default()
+                    }),
+                    generation: 1,
+                    process_id: std::process::id(),
+                });
+                cx.notify();
+            })
+        });
+        visual.run_until_parked();
+        draw(visual);
+        runtime
+    }
+
+    pub(super) fn completion(view: &mut Foundation, start: usize) {
+        let current = view.signature_current().unwrap();
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        let head = doc.selections.selections[0].head;
+        let request = Requesting {
+            ticket: doc.completion.slots.completion.begin(&current),
+            word_start: start,
+            request_caret: head,
+            origin_caret: head,
+            displaced: false,
+            manual: true,
+        };
+        let mut list = List::prepare(
+            1,
+            &request,
+            CompletionAnswer {
+                version: doc.version,
+                incomplete: false,
+                truncated: false,
+                items: vec![ItemAnswer {
+                    payload: ItemPayload {
+                        label: "target".into(),
+                        label_detail: None,
+                        label_description: None,
+                        kind: 6,
+                        detail: None,
+                        documentation: None,
+                        deprecated: false,
+                        preselect: false,
+                        sort_text: None,
+                        filter_text: "target".into(),
+                        insert: "target".into(),
+                        snippet: false,
+                        edit_text: None,
+                        raw: Arc::new(serde_json::Value::Null),
+                    },
+                    ranges: ItemRanges {
+                        version: doc.version,
+                        main: MainEdit::Default { invalid: false },
+                        additional: Additional::Valid(Vec::new()),
+                    },
+                }],
+            },
+        );
+        list.apply_ranked(list.rank(|| false).unwrap());
+        doc.completion.showing = Some(list);
+    }
+
+    fn signature(view: &mut Foundation) {
+        let current = view.signature_current().unwrap();
+        let ticket = view.signature.slot.begin(&current);
+        let help = Arc::new(Help {
+            signatures: vec![Signature {
+                label: "target(value: string)".into(),
+                documentation: None,
+                parameters: vec![],
+                active_parameter: None,
+            }],
+            active_signature: 0,
+            active_parameter: None,
+            raw: serde_json::Value::Null,
+        });
+        view.signature.seen = Some(current);
+        view.signature.showing = Some(Showing {
+            ticket,
+            label: label_layout(&help),
+            help,
+            parameter: Default::default(),
+            documentation: Default::default(),
+        });
+    }
+
+    fn paint_caret(visual: &mut VisualTestContext) -> Bounds<Pixels> {
+        visual.update(|window, cx| {
+            let a = cx.global::<ThemeAdapter>();
+            let ink = color(a.theme.color.editor_caret);
+            let scale = window.scale_factor();
+            let q = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    quad.background == ink.into()
+                        && quad.bounds.size.width == (a.scales.border.indicator * scale).into()
+                        && quad.bounds.size.height
+                            == (a.scales.typography.code_md.line * scale).into()
+                })
+                .expect("painted primary caret");
+            Bounds::new(
+                point(
+                    (q.bounds.origin.x.as_f32() / scale).into(),
+                    (q.bounds.origin.y.as_f32() / scale).into(),
+                ),
+                gpui::size(
+                    (q.bounds.size.width.as_f32() / scale).into(),
+                    (q.bounds.size.height.as_f32() / scale).into(),
+                ),
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn completion_popup_tracks_the_caret_in_the_frame_a_block_above_collapses(
+        cx: &mut TestAppContext,
+    ) {
+        let text = format!(
+            "function f() {{\n{}}}\n\n\n\ntarget\n{}",
+            "  body();\n".repeat(100),
+            "// tail\n".repeat(9)
+        );
+        let (_tmp, owner, mut visual) = setup(cx, text.as_bytes());
+        let _connection = attach_overlays(&owner, &mut visual);
+        let target = text.find("target").unwrap();
+        owner.update(&mut visual, |view, cx| {
+            view.select_at(target, false, false, cx);
+        });
+        draw(&mut visual);
+        owner.update(&mut visual, |view, cx| {
+            completion(view, target);
+            cx.notify();
+        });
+        draw(&mut visual);
+        assert!(visual.debug_bounds("completion-popup").is_some());
+        let before_scroll = inspect(&owner, &visual, |doc| doc.viewport.borrow().y);
+        assert!(before_scroll > 0.);
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                let doc = view
+                    .documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap();
+                doc.selections.selections.push(Selection::caret(0));
+                view.editor_command(ActionId::Fold, window, cx);
+            });
+            window.refresh();
+            window.draw(app).clear(app);
+        });
+        assert_eq!(rows(&owner, &visual), [(0, 101)]);
+        let caret = paint_caret(&mut visual);
+        let popup = visual
+            .debug_bounds("completion-popup")
+            .expect("first folded frame popup");
+        let gap = f32::from(popup.origin.y - caret.bottom());
+        let expected =
+            visual.update(|_, app| app.global::<ThemeAdapter>().scales.metric.anchored_gap);
+        assert!(
+            (gap - expected).abs() <= 1.,
+            "popup gap {gap}, expected {expected}"
+        );
+    }
+
+    #[gpui::test]
+    fn signature_panel_after_a_jump_into_a_fold_uses_the_revealed_scroll(cx: &mut TestAppContext) {
+        let text = format!(
+            "function f() {{\n{}  target();\n}}\n",
+            "  body();\n".repeat(100)
+        );
+        let (_tmp, owner, mut visual) = setup(cx, text.as_bytes());
+        let _connection = attach_overlays(&owner, &mut visual);
+        visual.simulate_keystrokes(FOLD);
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(0, 102)]);
+        owner.update(&mut visual, |view, cx| {
+            view.select_at(text.find("target").unwrap(), false, false, cx);
+            signature(view);
+        });
+        draw(&mut visual);
+        let panel = visual
+            .debug_bounds("signature-help")
+            .expect("first revealed frame signature");
+        let caret = paint_caret(&mut visual);
+        assert!(panel.bottom() <= caret.origin.y);
+        assert!(inspect(&owner, &visual, |doc| doc.viewport.borrow().y) > 0.);
+        assert!(rows(&owner, &visual).is_empty());
+    }
+
+    #[gpui::test]
+    fn popup_with_a_hidden_anchor_is_suppressed(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        let _connection = attach_overlays(&owner, &mut visual);
+        let body = SOURCE.find("body").unwrap();
+        mark(&owner, &mut visual, " ");
+        owner.update(&mut visual, |view, cx| {
+            completion(view, body);
+            cx.notify();
+        });
+        draw(&mut visual);
+        assert!(visual.debug_bounds("completion-popup").is_some());
+        owner.update(&mut visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            add_fold(doc.buffer.as_ref().unwrap(), &mut doc.folds, 0, 2);
+            cx.notify();
+        });
+        draw(&mut visual);
+        assert!(inspect(&owner, &visual, |doc| doc
+            .completion
+            .showing
+            .is_some()));
+        assert!(visual.debug_bounds("completion-popup").is_none());
+    }
+
+    #[gpui::test]
+    fn lingering_hover_over_a_folded_word_is_dropped(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        let _connection = attach_overlays(&owner, &mut visual);
+        let start = SOURCE.find("body").unwrap();
+        owner.update(&mut visual, |view, cx| {
+            let doc = view.documents.active().unwrap();
+            let key = WordKey {
+                document: doc.id,
+                version: doc.version,
+                range: start..start + 4,
+                selections: doc.selections.clone(),
+            };
+            assert!(
+                view.diagnostic_hover
+                    .point_at(None, Some(key.clone()), false, 0)
+            );
+            view.diagnostic_hover.tick(1, 0, 0);
+            view.hover_documentation.requested = Some(key);
+            cx.notify();
+        });
+        draw(&mut visual);
+        assert!(owner.read_with(&visual, |view, _| view.diagnostic_hover.shown()));
+        owner.update(&mut visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            add_fold(doc.buffer.as_ref().unwrap(), &mut doc.folds, 0, 2);
+            cx.notify();
+        });
+        draw(&mut visual);
+        owner.read_with(&visual, |view, _| {
+            assert!(view.diagnostic_hover.word().is_none());
+            assert!(!view.diagnostic_hover.shown());
+            assert!(view.hover_documentation.requested.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn hover_over_a_placeholder_requests_no_language_hover(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = setup(cx, b"headerWord\nbody\nnext\n");
+        let _connection = attach_overlays(&owner, &mut visual);
+        owner.update(&mut visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            add_fold(doc.buffer.as_ref().unwrap(), &mut doc.folds, 0, 1);
+            cx.notify();
+        });
+        draw(&mut visual);
+        let capsule = placeholder(&mut visual).unwrap();
+        let scale = visual.update(|window, _| window.scale_factor());
+        let point = point(
+            Pixels::from((capsule.origin.x.as_f32() + capsule.right().as_f32()) / (2. * scale)),
+            Pixels::from((capsule.origin.y.as_f32() + capsule.bottom().as_f32()) / (2. * scale)),
+        );
+        visual.simulate_event(gpui::MouseMoveEvent {
+            position: point,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        });
+        draw(&mut visual);
+        owner.read_with(&visual, |view, _| {
+            assert!(view.diagnostic_hover.word().is_none());
+            assert!(view.hover_request.is_none());
+        });
+    }
+
+    fn marks_position(visual: &mut VisualTestContext) -> f32 {
+        visual.update(|window, cx| {
+            let a = cx.global::<ThemeAdapter>();
+            let s = window.scale_factor();
+            let ink = color(a.theme.color.diag_error);
+            window
+                .painted_quads()
+                .iter()
+                .find(|q| {
+                    q.background == ink.into()
+                        && q.bounds.size.width == (a.scales.metric.scrollbar_mark_width * s).into()
+                        && q.bounds.size.height
+                            == (a.scales.metric.scrollbar_mark_height * s).into()
+                })
+                .expect("painted scrollbar mark")
+                .bounds
+                .origin
+                .y
+                .as_f32()
+                / s
+        })
+    }
+
+    #[gpui::test]
+    fn preview_newline_above_a_diagnostic_marks_the_preview_row(cx: &mut TestAppContext) {
+        let text = "head\nbody\nnext\nproblem\nlast\n";
+        let (_tmp, owner, mut visual) = setup(cx, text.as_bytes());
+        owner.update(&mut visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            add_fold(doc.buffer.as_ref().unwrap(), &mut doc.folds, 0, 1);
+            let start = text.find("problem").unwrap();
+            set_diagnostic(doc, start..start + 1);
+            cx.notify();
+        });
+        draw(&mut visual);
+        let before = marks_position(&mut visual);
+        mark(&owner, &mut visual, "\n");
+        draw(&mut visual);
+        let after = marks_position(&mut visual);
+        assert!(
+            after > before,
+            "preview moved mark from {before} to {after}"
+        );
+        assert_eq!(state(&owner, &visual).0, text);
+    }
+
+    #[gpui::test]
+    fn folding_above_a_diagnostic_moves_its_mark_at_the_same_display_count(
+        cx: &mut TestAppContext,
+    ) {
+        let text = "head\nbody\nnext\nproblem\nhead2\nbody2\nlast\n";
+        let (_tmp, owner, mut visual) = setup(cx, text.as_bytes());
+        owner.update(&mut visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            add_fold(doc.buffer.as_ref().unwrap(), &mut doc.folds, 4, 5);
+            let start = text.find("problem").unwrap();
+            set_diagnostic(doc, start..start + 1);
+            cx.notify();
+        });
+        draw(&mut visual);
+        let before = marks_position(&mut visual);
+        owner.update(&mut visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            assert!(doc.folds.remove(4));
+            add_fold(doc.buffer.as_ref().unwrap(), &mut doc.folds, 0, 1);
+            cx.notify();
+        });
+        draw(&mut visual);
+        let after = marks_position(&mut visual);
+        assert!(
+            after < before,
+            "mark remained at {after}, originally {before}"
+        );
+    }
+}

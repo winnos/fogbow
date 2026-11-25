@@ -7,6 +7,7 @@ use crate::state::editor::{
 use crate::{
     foundation::Foundation,
     state::{
+        diagnostics::Diagnostics,
         documents::DocumentId,
         editor::{Viewport, gutter_width, visible_lines},
         folds::{DisplayMap, Fold, Folds},
@@ -32,7 +33,7 @@ pub(crate) struct EditorElement {
     tab_width: usize,
     marked: Option<std::ops::Range<usize>>,
     syntax: Arc<Vec<tempest_syntax::Span>>,
-    diagnostics: Arc<Vec<crate::state::diagnostics::Diagnostic>>,
+    diagnostics: Diagnostics,
     find: Option<FindPaint>,
     usages: UsagePaint,
 }
@@ -251,6 +252,7 @@ struct PaintRun {
 pub(crate) struct Layout {
     rows: Vec<DisplayRow>,
     runs: Vec<PaintRun>,
+    marks: Vec<crate::state::problems::Mark>,
     caret_display: usize,
     hitbox: Hitbox,
     gutter: f32,
@@ -463,15 +465,13 @@ impl Foundation {
         let doc = self.documents.active()?;
         let (buffer, selections, preview) = self.editor_snapshot()?;
         let mut syntax = doc.syntax.spans.clone();
-        let mut diagnostics = doc.diagnostics.entries.clone();
+        let mut diagnostics = Diagnostics {
+            entries: doc.diagnostics.entries.clone(),
+            revision: doc.diagnostics.revision,
+        };
         if let Some(record) = &preview {
             tempest_syntax::shift_spans(Arc::make_mut(&mut syntax), record);
-            let mut mapped = crate::state::diagnostics::Diagnostics {
-                entries: diagnostics,
-                ..Default::default()
-            };
-            mapped.edited(std::slice::from_ref(record));
-            diagnostics = mapped.entries;
+            diagnostics.edited(std::slice::from_ref(record));
         }
         Some(EditorElement {
             owner: cx.entity(),
@@ -972,6 +972,37 @@ fn settle_viewport(
 }
 
 impl Foundation {
+    fn settle_input_viewport(
+        &self,
+        buffer: &Buffer,
+        selections: &SelectionSet,
+        preview: Option<&AppliedTransaction>,
+        map: &DisplayMap,
+        viewport: &mut Viewport,
+        cell: f32,
+        a: &ThemeAdapter,
+        window: &Window,
+    ) {
+        if viewport.height <= 0. {
+            return;
+        }
+        let find = self
+            .take_find_reveal()
+            .then(|| self.find_current(self.documents.active()?, preview))
+            .flatten()
+            .map(|range| range.start);
+        settle_viewport(
+            viewport,
+            buffer,
+            map,
+            selections.selections[0].head,
+            find,
+            cell,
+            a,
+            window,
+        );
+    }
+
     pub(crate) fn input_range_bounds(
         &self,
         range: std::ops::Range<usize>,
@@ -1004,6 +1035,19 @@ impl Foundation {
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
+        self.settle_input_viewport(
+            &buffer,
+            &selections,
+            preview.as_ref(),
+            &map,
+            &mut v,
+            cell,
+            a,
+            window,
+        );
+        if range.is_empty() && row != buffer_row {
+            return None;
+        }
         let (left, right) = if row != buffer_row {
             let fold = map.folds().header(row).expect("hidden row has a header");
             let text_right = position_x(&buffer, fold.start, cell, &mut v, a, window);
@@ -1038,6 +1082,16 @@ impl Foundation {
         window: &Window,
         cx: &App,
     ) -> Option<usize> {
+        self.editor_hit_at(point, window, cx)
+            .map(|(index, _)| index)
+    }
+
+    pub(crate) fn editor_hit_at(
+        &self,
+        point: Point<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(usize, bool)> {
         let doc = self.documents.active()?;
         let (document, bounds) = self.input.bounds?;
         if document != doc.id {
@@ -1058,16 +1112,32 @@ impl Foundation {
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
+        self.settle_input_viewport(
+            &buffer,
+            &selections,
+            preview.as_ref(),
+            &map,
+            &mut v,
+            cell,
+            a,
+            window,
+        );
         let x = f32::from(point.x - bounds.origin.x) - gutter + v.x;
         let row = ((f32::from(point.y - bounds.origin.y) - s.space.step_1 + v.y).max(0.)
             / s.typography.code_md.line)
             .floor() as usize;
-        let row = map.to_buffer(row.min(map.display_rows(buffer.line_count()) - 1));
+        let display = row.min(map.display_rows(buffer.line_count()) - 1);
+        let row = map.to_buffer(display);
         if let Some(fold) = map.folds().header(row) {
             let text_right = position_x(&buffer, fold.start, cell, &mut v, a, window);
             let header = folded_header_layout(&buffer, fold, text_right, a, window);
             if x >= header.text_right {
-                return Some(buffer.byte_to_utf16_offset(fold.start));
+                let y = f32::from(point.y - bounds.origin.y) - s.space.step_1 + v.y
+                    - display as f32 * s.typography.code_md.line;
+                let on_placeholder = header
+                    .placeholder
+                    .contains(&gpui::point(length(x), length(y)));
+                return Some((buffer.byte_to_utf16_offset(fold.start), on_placeholder));
             }
         }
         let start = buffer.line_to_byte(row);
@@ -1091,7 +1161,7 @@ impl Foundation {
                 }
                 .hit_test(x)
         };
-        Some(buffer.byte_to_utf16_offset(byte))
+        Some((buffer.byte_to_utf16_offset(byte), false))
     }
 }
 fn shape_part(
@@ -1220,7 +1290,7 @@ impl Element for EditorElement {
         v.visible = visible_lines(v.y, v.height, line_height, display_rows);
         let buffer_runs = display_map.runs(v.visible.clone()).collect::<Vec<_>>();
         let row_diagnostics = crate::state::diagnostics::visible_diagnostics_in_runs(
-            &self.diagnostics,
+            &self.diagnostics.entries,
             &self.buffer,
             &buffer_runs,
         );
@@ -1329,6 +1399,34 @@ impl Element for EditorElement {
                 ranges.push(range);
             }
         }
+        let mark_height = s.metric.scrollbar_mark_height;
+        let lane_height = (v.height - s.metric.scrollbar_inset * 2.).max(0.);
+        let marks = if let Some(map) = &map {
+            let mut cache = owner.problems.borrow_mut();
+            let folds = map.folds();
+            if self.usages.preview.is_none() && folds.is_empty() {
+                cache.marks(
+                    self.document,
+                    &self.diagnostics,
+                    &self.buffer,
+                    lane_height,
+                    mark_height,
+                )
+            } else {
+                cache.display_marks(
+                    self.document,
+                    &self.diagnostics,
+                    &self.buffer,
+                    display_map,
+                    (self.version.0, self.version.1, folds.generation),
+                    lane_height,
+                    mark_height,
+                )
+            }
+            .to_vec()
+        } else {
+            Vec::new()
+        };
         let top = s.space.step_1;
         drop(v);
         let mut row_offset = 0;
@@ -1392,6 +1490,7 @@ impl Element for EditorElement {
         Layout {
             rows,
             runs,
+            marks,
             caret_display,
             hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
             gutter,
@@ -1731,18 +1830,8 @@ impl Element for EditorElement {
                         )
                         .expect("gutter paint");
                 }
-                if let Some(doc) = self.owner.read(cx).documents.get(self.document)
-                    && let Some(buffer) = &doc.buffer
                 {
-                    let owner = self.owner.read(cx);
-                    let mut cache = owner.problems.borrow_mut();
-                    let marks = cache.marks(
-                        doc.id,
-                        &doc.diagnostics,
-                        buffer,
-                        (v.height - s.metric.scrollbar_inset * 2.).max(0.),
-                        s.metric.scrollbar_mark_height,
-                    );
+                    let marks = &layout.marks;
                     // Higher severities paint last, so they keep the pixels that marks share.
                     use crate::state::diagnostics::Severity;
                     for mark in [
