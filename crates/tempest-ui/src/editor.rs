@@ -1020,13 +1020,12 @@ fn settle_viewport(
     v: &mut Viewport,
     buffer: &Buffer,
     map: &DisplayMap,
-    primary: Selection,
-    find_reveal: Option<Range<usize>>,
+    head: usize,
+    find_reveal: Option<usize>,
     cell: f32,
     a: &ThemeAdapter,
     window: &Window,
-) {
-    let head = primary.head;
+) -> Option<usize> {
     let line = a.scales.typography.code_md.line;
     v.content_height = map.display_rows(buffer.line_count()) as f32 * line;
     v.scroll_to(v.x, v.y);
@@ -1036,19 +1035,8 @@ fn settle_viewport(
     {
         v.reveal_caret = true;
     }
-    let find_reveal = find_reveal.map(|range| {
-        if primary.range() == range {
-            head
-        } else {
-            range.start
-        }
-    });
-    for byte in v
-        .reveal_caret
-        .then_some(head)
-        .into_iter()
-        .chain(find_reveal)
-    {
+    let revealed_head = v.reveal_caret.then_some(head);
+    for byte in revealed_head.into_iter().chain(find_reveal) {
         let x = position_x(buffer, byte, cell, v, a, window);
         v.content_width = v.content_width.max(x + line);
         v.reveal(
@@ -1056,6 +1044,15 @@ fn settle_viewport(
             map.to_display(buffer.byte_to_line(byte)) as f32 * line,
             line,
         );
+    }
+    revealed_head
+}
+
+fn find_reveal_byte(primary: Selection, range: Range<usize>) -> usize {
+    if primary.range() == range {
+        primary.head
+    } else {
+        range.start
     }
 }
 
@@ -1181,20 +1178,21 @@ impl Foundation {
         if viewport.height <= 0. {
             return;
         }
+        let primary = selections.selections[0];
         let find = self
             .find_reveal_pending()
             .then(|| self.find_current(self.documents.active()?, preview))
-            .flatten();
-        settle_viewport(
-            viewport,
-            buffer,
-            map,
-            selections.selections[0],
-            find,
-            cell,
-            a,
-            window,
-        );
+            .flatten()
+            .map(|range| find_reveal_byte(primary, range))
+            .filter(|&byte| Some(byte) != viewport.settled_input_find);
+        let revealed_head =
+            settle_viewport(viewport, buffer, map, primary.head, find, cell, a, window);
+        if revealed_head.is_some() {
+            viewport.settled_input_head = revealed_head;
+        }
+        if find.is_some() {
+            viewport.settled_input_find = find;
+        }
     }
 
     pub(crate) fn input_range_bounds(
@@ -1460,21 +1458,30 @@ impl Element for EditorElement {
         let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
+        let previous_size = (v.width, v.height);
         v.width = (f32::from(bounds.size.width) - gutter).max(0.);
         v.height = (f32::from(bounds.size.height) - s.space.step_1).max(0.);
-        let head = self.selections.selections[0].head;
+        let resized = previous_size != (v.width, v.height);
+        let primary = self.selections.selections[0];
+        let head = primary.head;
+        let input_head = v.settled_input_head.take();
+        let input_find = v.settled_input_find.take();
+        // An anchor query may have settled against the previous viewport's size.
+        v.reveal_caret |= resized && input_head == Some(head);
         let caret_row = self.buffer.byte_to_line(head);
         let caret_display = display_map.to_display(caret_row);
         let find_reveal = self
             .find
             .as_ref()
             .filter(|_| owner.find_reveal_pending())
-            .and_then(|find| find.current.clone());
+            .and_then(|find| find.current.clone())
+            .map(|range| find_reveal_byte(primary, range))
+            .filter(|&byte| resized || Some(byte) != input_find);
         settle_viewport(
             &mut v,
             &self.buffer,
             display_map,
-            self.selections.selections[0],
+            head,
             find_reveal,
             cell,
             a,

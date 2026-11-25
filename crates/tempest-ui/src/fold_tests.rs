@@ -998,6 +998,65 @@ mod overlays {
     }
 
     #[gpui::test]
+    fn shrinking_after_an_anchor_query_keeps_the_jumped_to_caret_visible(cx: &mut TestAppContext) {
+        use crate::theme_adapter::length;
+
+        let text = format!("{SOURCE}{}", "// line\n".repeat(180));
+        let (_tmp, owner, mut visual) = setup(cx, text.as_bytes());
+        visual.simulate_keystrokes(FOLD);
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        visual.simulate_resize(gpui::size(length(800.), length(800.)));
+        draw(&mut visual);
+        let row = 100;
+        let head = inspect(&owner, &visual, |doc| {
+            doc.buffer.as_ref().unwrap().line_to_byte(row)
+        });
+        let (old_y, old_height, display) = visual.update(|window, app| {
+            assert!(owner.read(app).caret_anchor_rect(0, window, app).is_some());
+            owner.update(app, |view, cx| view.select_at(head, false, false, cx));
+            assert!(
+                owner
+                    .read(app)
+                    .caret_anchor_rect(head, window, app)
+                    .is_some()
+            );
+            let before = {
+                let doc = owner.read(app).documents.active().unwrap();
+                let viewport = doc.viewport.borrow();
+                assert!(
+                    !viewport.reveal_caret,
+                    "the anchor query already settled the jump"
+                );
+                (viewport.y, viewport.height, doc.folds.map().to_display(row))
+            };
+            window.resize(gpui::size(length(800.), length(300.)));
+            window.bounds_changed(app);
+            window.draw(app).clear(app);
+            before
+        });
+        assert!(old_y > 0.);
+
+        let line =
+            visual.update(|_, app| app.global::<ThemeAdapter>().scales.typography.code_md.line);
+        let (y, height) = inspect(&owner, &visual, |doc| {
+            let viewport = doc.viewport.borrow();
+            (viewport.y, viewport.height)
+        });
+        let top = display as f32 * line;
+        assert!(height < old_height && top + line > old_y + height);
+        assert!(
+            top >= y && top + line <= y + height + 0.01,
+            "caret {top}..{} is clipped by the resized viewport {y}..{}",
+            top + line,
+            y + height
+        );
+        let caret = paint_caret(&mut visual);
+        let area = owner.read_with(&visual, |view, _| view.input.bounds.unwrap().1);
+        assert!(caret.origin.y >= area.origin.y && caret.bottom() <= area.bottom());
+    }
+
+    #[gpui::test]
     fn completion_popup_tracks_the_caret_in_the_frame_a_block_above_collapses(
         cx: &mut TestAppContext,
     ) {
