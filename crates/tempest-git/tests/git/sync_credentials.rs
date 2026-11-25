@@ -154,3 +154,39 @@ fn regression_push_options_debug_redacts_remote_userinfo() {
     let observed = format!("{options:?}");
     assert!(!observed.contains("FIXTURE-MARKER"), "{observed}");
 }
+
+#[test]
+fn regression_fetch_all_and_update_redact_remote_names() {
+    let (fixture, bare, _) = crate::sync_pull::seeded(crate::support::RemoteUrl::Path);
+    let name = "https://test:FIXTURE-MARKER@host.invalid/repo";
+    fixture.git(&[
+        "config",
+        "--local",
+        &format!("remote.{name}.url"),
+        bare.to_str().unwrap(),
+    ]);
+    let repo = fixture.open(&fixture.root);
+    assert!(repo.remotes().unwrap().iter().any(|remote| remote == name));
+
+    let fetched = repo.fetch_all(&mut |_| {}, &Cancel::new()).unwrap();
+    let failure = fetched
+        .iter()
+        .find(|entry| matches!(entry.error, Some(SyncError::UnknownRemote(_))))
+        .unwrap();
+    let update = repo
+        .update_project(Integrate::Merge, &mut |_| {}, &Cancel::new())
+        .unwrap();
+    let UpdateOutcome::FetchFailed {
+        remote,
+        error: SyncError::UnknownRemote(_),
+    } = &update
+    else {
+        panic!("expected an unknown remote failure: {update:?}");
+    };
+    let redacted = "https://***@host.invalid/repo";
+    assert_eq!(
+        (failure.remote.as_str(), remote.as_str()),
+        (redacted, redacted)
+    );
+    assert!(!format!("{fetched:?} {update:?}").contains("FIXTURE-MARKER"));
+}

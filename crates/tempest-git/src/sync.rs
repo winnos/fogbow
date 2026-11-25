@@ -427,7 +427,11 @@ impl Repository {
         progress: &mut dyn FnMut(Progress),
         cancel: &Cancel,
     ) -> Result<Vec<RemoteFetch>, SyncError> {
-        self.fetch_remotes(None, progress, cancel)
+        let mut fetched = self.fetch_remotes(None, progress, cancel)?;
+        for entry in &mut fetched {
+            entry.remote = redact(&entry.remote);
+        }
+        Ok(fetched)
     }
 
     fn fetch_remotes(
@@ -530,7 +534,10 @@ impl Repository {
         for RemoteFetch { remote, error } in fetched {
             if let Some(error) = error {
                 let is_upstream = remote == *upstream;
-                let outcome = UpdateOutcome::FetchFailed { remote, error };
+                let outcome = UpdateOutcome::FetchFailed {
+                    remote: redact(&remote),
+                    error,
+                };
                 if is_upstream {
                     return Ok(outcome);
                 }
