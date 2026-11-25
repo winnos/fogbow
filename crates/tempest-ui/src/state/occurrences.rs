@@ -2,6 +2,11 @@
 use std::ops::Range;
 use tempest_text::{Buffer, Selection, SelectionSet, word_range_at_offset};
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OCCURRENCE_SEARCH_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Clone)]
 pub struct Session {
     pub highlight: bool,
@@ -98,17 +103,24 @@ impl Session {
         bytes: Range<usize>,
         selections: &SelectionSet,
     ) -> Vec<Range<usize>> {
-        let mut start = bytes.start.saturating_sub(self.query.len());
+        let (lower, upper) = if self.query.contains('\n') {
+            (0, buffer.len_bytes())
+        } else {
+            // A single-line query needs no context beyond these rows.
+            let first = buffer.byte_to_line(bytes.start);
+            let last = buffer.byte_to_line(bytes.end.saturating_sub(1));
+            (buffer.line_to_byte(first), buffer.line_to_byte(last + 1))
+        };
+        let mut start = bytes.start.saturating_sub(self.query.len()).max(lower);
         while !buffer.is_char_boundary(start) {
             start -= 1;
         }
-        let mut end = bytes
-            .end
-            .saturating_add(self.query.len())
-            .min(buffer.len_bytes());
+        let mut end = bytes.end.saturating_add(self.query.len()).min(upper);
         while !buffer.is_char_boundary(end) {
             end += 1;
         }
+        #[cfg(test)]
+        OCCURRENCE_SEARCH_BYTES.with(|visits| visits.set(visits.get() + end - start));
         self.matches(buffer, start..end)
             .filter(|range| {
                 range.start < bytes.end && range.end > bytes.start && !overlaps(selections, range)

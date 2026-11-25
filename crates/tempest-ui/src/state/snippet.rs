@@ -12,7 +12,7 @@ const DEPTH_LIMIT: usize = 16;
 #[cfg(test)]
 thread_local! {
     static EXPANSION_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static RANGE_MAP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static RANGE_MAP_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PAINT_INDEX_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -243,11 +243,20 @@ impl SnippetSession {
         true
     }
 
+    #[cfg(test)]
     pub(crate) fn paint_ranges(
         &self,
         bytes: Range<usize>,
         preview: Option<&AppliedTransaction>,
     ) -> VisibleSnippet {
+        self.paint_ranges_in_runs([bytes], preview).pop().unwrap()
+    }
+
+    pub(crate) fn paint_ranges_in_runs(
+        &self,
+        runs: impl IntoIterator<Item = Range<usize>>,
+        preview: Option<&AppliedTransaction>,
+    ) -> Vec<VisibleSnippet> {
         // A composition preview has one provisional edit at the primary caret.
         let projection = preview.and_then(|record| {
             let [edit] = record.edits.as_slice() else {
@@ -264,9 +273,7 @@ impl SnippetSession {
             ))
         });
         let mut removed = HashSet::new();
-        let mut source = bytes.clone();
         if let Some((edit, _)) = &projection {
-            source = edit.inverse(bytes.start, false)..edit.inverse(bytes.end, true);
             self.paint_index.visit(&edit.old, |entry| {
                 if entry.stop != self.current
                     && MappedEdit::intersects(std::slice::from_ref(edit), &entry.range)
@@ -276,33 +283,48 @@ impl SnippetSession {
             });
         }
 
-        let mut visible = VisibleSnippet::default();
-        self.paint_index.visit(&source, |entry| {
-            if removed.contains(&entry.stop) {
-                return;
-            }
-            let active = entry.stop == self.current;
-            let range = if let Some((edit, owner)) = &projection {
-                let owned = (active && entry.ordinal == *owner).then_some(edit);
-                MappedEdit::map_range(std::slice::from_ref(edit), &entry.range, owned)
-            } else {
-                entry.range.clone()
-            };
-            if range.start < bytes.end
-                && (bytes.start < range.end || range.is_empty() && bytes.start == range.start)
-            {
-                if active {
-                    visible.active.push(range.clone());
+        runs.into_iter()
+            .map(|bytes| {
+                let source = projection.as_ref().map_or_else(
+                    || bytes.clone(),
+                    |(edit, _)| edit.inverse(bytes.start, false)..edit.inverse(bytes.end, true),
+                );
+                let intersects = |range: &Range<usize>| {
+                    range.start < bytes.end
+                        && (bytes.start < range.end
+                            || range.is_empty() && bytes.start == range.start)
+                };
+                let mut visible = VisibleSnippet::default();
+                self.paint_index.visit(&source, |entry| {
+                    if removed.contains(&entry.stop)
+                        || (projection.is_none() && !intersects(&entry.range))
+                    {
+                        return;
+                    }
+                    #[cfg(test)]
+                    RANGE_MAP_VISITS.with(|visits| visits.set(visits.get() + 1));
+                    let active = entry.stop == self.current;
+                    let range = if let Some((edit, owner)) = &projection {
+                        let owned = (active && entry.ordinal == *owner).then_some(edit);
+                        MappedEdit::map_range(std::slice::from_ref(edit), &entry.range, owned)
+                    } else {
+                        entry.range.clone()
+                    };
+                    if intersects(&range) {
+                        if active {
+                            visible.active.push(range.clone());
+                        }
+                        visible.fills.push(range);
+                    }
+                });
+                if projection.is_some() {
+                    // Opposite affinities can reorder ranges sharing an endpoint.
+                    visible.fills.sort_by_key(|range| (range.start, range.end));
+                    visible.active.sort_by_key(|range| (range.start, range.end));
                 }
-                visible.fills.push(range);
-            }
-        });
-        if projection.is_some() {
-            // Opposite affinities can reorder ranges sharing an endpoint.
-            visible.fills.sort_by_key(|range| (range.start, range.end));
-            visible.active.sort_by_key(|range| (range.start, range.end));
-        }
-        visible
+                visible
+            })
+            .collect()
     }
 }
 

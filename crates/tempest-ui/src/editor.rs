@@ -9,12 +9,13 @@ use crate::{
     state::{
         documents::DocumentId,
         editor::{Viewport, gutter_width, visible_lines},
+        folds::DisplayMap,
         snippet::VisibleSnippet,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
 use tempest_text::{Buffer, SelectionSet};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -88,13 +89,13 @@ impl UsagePaint {
 thread_local! { pub(crate) static USAGE_ROW_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 fn usage_row_ranges<'a>(
     ranges: &'a [(std::ops::Range<usize>, tempest_lsp::highlight::Kind)],
-    rows: &'a [Row],
+    rows: &'a [DisplayRow],
     buffer: &'a Buffer,
 ) -> impl Iterator<
     Item = (
         &'a std::ops::Range<usize>,
         tempest_lsp::highlight::Kind,
-        &'a Row,
+        &'a DisplayRow,
     ),
 > {
     let mut first = 0;
@@ -144,16 +145,21 @@ impl FindPaint {
                 source = inverse(source.start, false)..inverse(source.end, true);
             }
         }
-        let first = self
-            .ranges
-            .partition_point(|range| range.end < source.start);
-        let last = self
-            .ranges
-            .partition_point(|range| range.start < source.end);
+        let visible = |ranges: &[Range<usize>]| {
+            let first = ranges.partition_point(|range| {
+                range.end < source.start
+                    || (self.preview.is_none() && !range.is_empty() && range.end == source.start)
+            });
+            let last = ranges.partition_point(|range| range.start < source.end);
+            let visible = &ranges[first..last.max(first)];
+            #[cfg(test)]
+            FIND_RANGE_VISITS.with(|calls| calls.set(calls.get() + visible.len()));
+            visible.to_vec()
+        };
         let mut marks = crate::state::find::Marks {
-            ranges: Arc::new(self.ranges[first..last.max(first)].to_vec()),
+            ranges: Arc::new(visible(&self.ranges)),
             current: self.current.clone(),
-            scope: self.scope.clone(),
+            scope: visible(&self.scope),
             ..Default::default()
         };
         if let Some(record) = &self.preview {
@@ -223,9 +229,29 @@ impl Row {
         self.start + part.hit_test(x)
     }
 }
-pub(crate) struct Layout {
-    rows: Vec<Row>,
+#[derive(Clone)]
+struct DisplayRow {
+    display: usize,
+    row: Row,
+}
+impl std::ops::Deref for DisplayRow {
+    type Target = Row;
+
+    fn deref(&self) -> &Self::Target {
+        &self.row
+    }
+}
+
+struct PaintRun {
+    rows: Range<usize>,
+    bytes: Range<usize>,
     snippet: VisibleSnippet,
+}
+
+pub(crate) struct Layout {
+    rows: Vec<DisplayRow>,
+    runs: Vec<PaintRun>,
+    caret_display: usize,
     hitbox: Hitbox,
     gutter: f32,
     line_height: f32,
@@ -259,9 +285,9 @@ fn line_number_ink(row: usize, primary_row: usize, a: &ThemeAdapter) -> Hsla {
 
 fn find_row_ranges<'a>(
     ranges: &'a [std::ops::Range<usize>],
-    rows: &'a [Row],
+    rows: &'a [DisplayRow],
     buffer: &'a Buffer,
-) -> impl Iterator<Item = (&'a std::ops::Range<usize>, &'a Row)> {
+) -> impl Iterator<Item = (&'a std::ops::Range<usize>, &'a DisplayRow)> {
     let mut first = 0;
     rows.iter().flat_map(move |row| {
         while first < ranges.len()
@@ -283,7 +309,7 @@ fn find_row_ranges<'a>(
 
 fn find_bounds(
     range: &std::ops::Range<usize>,
-    row: &Row,
+    row: &DisplayRow,
     buffer: &Buffer,
     viewport: &Viewport,
     layout: &Layout,
@@ -310,7 +336,7 @@ fn find_bounds(
         point(
             text_left + length(left - viewport.x),
             bounds.origin.y
-                + length(layout.top + row.index as f32 * layout.line_height - viewport.y),
+                + length(layout.top + row.display as f32 * layout.line_height - viewport.y),
         ),
         size(
             length((right - left).max(layout.match_min_width)),
@@ -321,10 +347,15 @@ fn find_bounds(
 
 #[cfg(test)]
 thread_local! {
+    static FIND_RANGE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FIND_BOUNDS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Foundation {
+    pub(crate) fn visible_display_map(&self) -> Option<&DisplayMap> {
+        Some(self.documents.active()?.folds.map())
+    }
+
     pub(crate) fn editor(&self, focused: bool, cx: &Context<Self>) -> Option<EditorElement> {
         let doc = self.documents.active()?;
         let (buffer, selections) = self.visible_snapshot()?;
@@ -899,15 +930,23 @@ impl Element for EditorElement {
             s.metric.gutter_number_min_digits as usize,
             s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
         );
+        let identity = DisplayMap::default();
+        let display_map = self
+            .owner
+            .read(cx)
+            .visible_display_map()
+            .unwrap_or(&identity);
+        let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
         v.width = (f32::from(bounds.size.width) - gutter).max(0.);
         v.height = (f32::from(bounds.size.height) - s.space.step_1).max(0.);
-        v.content_height = self.buffer.line_count() as f32 * line_height;
+        v.content_height = display_rows as f32 * line_height;
         let (x, y) = (v.x, v.y);
         v.scroll_to(x, y);
         let selection = self.selections.selections[0];
         let caret_row = self.buffer.byte_to_line(selection.head);
+        let caret_display = display_map.to_display(caret_row);
         if v.last_head
             .replace(selection.head)
             .is_some_and(|previous| previous != selection.head)
@@ -918,7 +957,7 @@ impl Element for EditorElement {
         if v.reveal_caret {
             let x = position_x(&self.buffer, selection.head, cell, &mut v, a, window);
             v.content_width = v.content_width.max(x + line_height);
-            v.reveal(x, caret_row as f32 * line_height, line_height);
+            v.reveal(x, caret_display as f32 * line_height, line_height);
         }
         if let Some(find) = &self.find
             && find.reveal
@@ -928,21 +967,24 @@ impl Element for EditorElement {
             v.content_width = v.content_width.max(x + line_height);
             v.reveal(
                 x,
-                self.buffer.byte_to_line(current.start) as f32 * line_height,
+                display_map.to_display(self.buffer.byte_to_line(current.start)) as f32
+                    * line_height,
                 line_height,
             );
         }
-        v.visible = visible_lines(v.y, v.height, line_height, self.buffer.line_count());
-        let row_diagnostics = crate::state::diagnostics::visible_diagnostics(
+        v.visible = visible_lines(v.y, v.height, line_height, display_rows);
+        let buffer_runs = display_map.runs(v.visible.clone()).collect::<Vec<_>>();
+        let row_diagnostics = crate::state::diagnostics::visible_diagnostics_in_runs(
             &self.diagnostics,
             &self.buffer,
-            v.visible.clone(),
+            &buffer_runs,
         );
         let rows = v
             .visible
             .clone()
+            .zip(buffer_runs.iter().cloned().flatten())
             .zip(row_diagnostics)
-            .map(|(index, row_diagnostics)| {
+            .map(|((display, index), row_diagnostics)| {
                 let start = self.buffer.line_to_byte(index);
                 let (len, parts, width) = if let Some(segments) =
                     line_index(&self.buffer, index, cell, &mut v, a, window)
@@ -988,18 +1030,21 @@ impl Element for EditorElement {
                     )
                 };
                 v.content_width = v.content_width.max(width + s.space.step_4);
-                Row {
-                    diagnostics: row_diagnostics,
-                    index,
-                    start,
-                    len,
-                    parts,
-                    number: shape(
-                        (index + 1).to_string(),
-                        line_number_ink(index, caret_row, a),
-                        a,
-                        window,
-                    ),
+                DisplayRow {
+                    display,
+                    row: Row {
+                        diagnostics: row_diagnostics,
+                        index,
+                        start,
+                        len,
+                        parts,
+                        number: shape(
+                            (index + 1).to_string(),
+                            line_number_ink(index, caret_row, a),
+                            a,
+                            window,
+                        ),
+                    },
                 }
             })
             .collect::<Vec<_>>();
@@ -1024,16 +1069,40 @@ impl Element for EditorElement {
         }
         let top = s.space.step_1;
         drop(v);
-        let snippet = rows
-            .first()
-            .zip(rows.last())
-            .and_then(|(first, last)| {
-                let doc = self.owner.read(cx).documents.get(self.document)?;
-                let session = doc.snippet.as_ref()?;
-                let bytes = first.start..last.start + last.len + 1;
-                Some(session.paint_ranges(bytes, self.usages.preview.as_ref()))
+        let mut row_offset = 0;
+        let mut runs = buffer_runs
+            .into_iter()
+            .map(|run| {
+                let first = row_offset;
+                row_offset += run.len();
+                let end_byte = if run.end == self.buffer.line_count() {
+                    // Include zero-width marks at EOF in this half-open window.
+                    self.buffer.len_bytes() + 1
+                } else {
+                    self.buffer.line_to_byte(run.end)
+                };
+                PaintRun {
+                    rows: first..row_offset,
+                    bytes: self.buffer.line_to_byte(run.start)..end_byte,
+                    snippet: VisibleSnippet::default(),
+                }
             })
-            .unwrap_or_default();
+            .collect::<Vec<_>>();
+        if let Some(session) = self
+            .owner
+            .read(cx)
+            .documents
+            .get(self.document)
+            .and_then(|doc| doc.snippet.as_ref())
+        {
+            let snippets = session.paint_ranges_in_runs(
+                runs.iter().map(|run| run.bytes.clone()),
+                self.usages.preview.as_ref(),
+            );
+            for (run, snippet) in runs.iter_mut().zip(snippets) {
+                run.snippet = snippet;
+            }
+        }
         let coloured = self
             .owner
             .read(cx)
@@ -1045,9 +1114,12 @@ impl Element for EditorElement {
                 this.request_syntax(self.document, ranges, cx)
             });
         }
+        #[cfg(test)]
+        display_tests::observe_layout(&rows, gutter);
         Layout {
             rows,
-            snippet,
+            runs,
+            caret_display,
             hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
             gutter,
             line_height,
@@ -1079,11 +1151,8 @@ impl Element for EditorElement {
             let origin = bounds.origin;
             let text_left = origin.x + length(layout.gutter);
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                if !multi_line
-                    && v.visible
-                        .contains(&self.buffer.byte_to_line(selection.head))
-                {
-                    let row = self.buffer.byte_to_line(selection.head);
+                if !multi_line && v.visible.contains(&layout.caret_display) {
+                    let row = layout.caret_display;
                     window.paint_quad(fill(
                         Bounds::new(
                             point(
@@ -1110,214 +1179,184 @@ impl Element for EditorElement {
                         bounds: text_bounds,
                     }),
                     |window| {
-                        let bytes = layout.rows.first().map_or(0, |r| r.start)
-                            ..layout.rows.last().map_or(0, |r| r.start + r.len + 1);
-                        let visible = visible_selections(&self.selections, bytes.clone());
-                        let find = self.find.as_ref().map(|find| find.visible(bytes.clone()));
-                        if let Some(find) = &find {
+                        let bounds_for = |range: &Range<usize>, row: &DisplayRow| {
+                            find_bounds(range, row, &self.buffer, &v, layout, bounds, text_left)
+                        };
+                        let viewport_bytes = layout.runs.first().map_or(0, |run| run.bytes.start)
+                            ..layout.runs.last().map_or(0, |run| run.bytes.end);
+                        let visible = visible_selections(&self.selections, viewport_bytes);
+                        for run in &layout.runs {
+                            let rows = &layout.rows[run.rows.clone()];
+                            let bytes = run.bytes.clone();
+                            let find = self.find.as_ref().map(|find| find.visible(bytes.clone()));
+                            if let Some(find) = &find {
+                                for (range, row) in find_row_ranges(&find.scope, rows, &self.buffer)
+                                {
+                                    if let Some(rect) = bounds_for(range, row) {
+                                        window.paint_quad(fill(rect, color(c.editor_find_scope)));
+                                    }
+                                }
+                            }
+                            let usages = self.usages.visible(bytes.clone());
+                            for (range, kind, row) in usage_row_ranges(&usages, rows, &self.buffer)
+                            {
+                                if let Some(rect) = bounds_for(range, row) {
+                                    let ink = match kind {
+                                        tempest_lsp::highlight::Kind::Write => c.editor_usage_write,
+                                        _ => c.editor_usage_read,
+                                    };
+                                    window.paint_quad(quad(
+                                        rect,
+                                        length(s.radius.xs),
+                                        color(ink),
+                                        length(s.space.step_0),
+                                        color(ink),
+                                        BorderStyle::Solid,
+                                    ));
+                                }
+                            }
                             for (range, row) in
-                                find_row_ranges(&find.scope, &layout.rows, &self.buffer)
+                                find_row_ranges(&run.snippet.fills, rows, &self.buffer)
                             {
-                                if let Some(rect) = find_bounds(
-                                    range,
-                                    row,
-                                    &self.buffer,
-                                    &v,
-                                    layout,
-                                    bounds,
-                                    text_left,
-                                ) {
-                                    window.paint_quad(fill(rect, color(c.editor_find_scope)));
+                                if let Some(rect) = bounds_for(range, row) {
+                                    window.paint_quad(fill(
+                                        rect,
+                                        color(c.editor_snippet_placeholder),
+                                    ));
                                 }
                             }
-                        }
-                        let usages = self.usages.visible(bytes.clone());
-                        for (range, kind, row) in
-                            usage_row_ranges(&usages, &layout.rows, &self.buffer)
-                        {
-                            if let Some(rect) =
-                                find_bounds(range, row, &self.buffer, &v, layout, bounds, text_left)
-                            {
-                                let ink = match kind {
-                                    tempest_lsp::highlight::Kind::Write => c.editor_usage_write,
-                                    _ => c.editor_usage_read,
-                                };
-                                window.paint_quad(quad(
-                                    rect,
-                                    length(s.radius.xs),
-                                    color(ink),
-                                    length(s.space.step_0),
-                                    color(ink),
-                                    BorderStyle::Solid,
-                                ));
-                            }
-                        }
-                        for (range, row) in
-                            find_row_ranges(&layout.snippet.fills, &layout.rows, &self.buffer)
-                        {
-                            if let Some(rect) =
-                                find_bounds(range, row, &self.buffer, &v, layout, bounds, text_left)
-                            {
-                                window.paint_quad(fill(rect, color(c.editor_snippet_placeholder)));
-                            }
-                        }
-                        if let Some(find) = &find {
-                            for (range, row) in
-                                find_row_ranges(&find.ranges, &layout.rows, &self.buffer)
-                            {
-                                if find.current.as_ref() == Some(range) {
-                                    continue;
+                            if let Some(find) = &find {
+                                for (range, row) in
+                                    find_row_ranges(&find.ranges, rows, &self.buffer)
+                                {
+                                    if find.current.as_ref() == Some(range) {
+                                        continue;
+                                    }
+                                    if let Some(rect) = bounds_for(range, row) {
+                                        window.paint_quad(fill(rect, color(c.editor_find_match)));
+                                    }
                                 }
-                                if let Some(rect) = find_bounds(
-                                    range,
-                                    row,
-                                    &self.buffer,
-                                    &v,
-                                    layout,
-                                    bounds,
-                                    text_left,
-                                ) {
-                                    window.paint_quad(fill(rect, color(c.editor_find_match)));
-                                }
-                            }
-                            if let Some(current) = &find.current {
-                                for (_, row) in find_row_ranges(
-                                    std::slice::from_ref(current),
-                                    &layout.rows,
-                                    &self.buffer,
-                                ) {
-                                    if let Some(rect) = find_bounds(
-                                        current,
-                                        row,
+                                if let Some(current) = &find.current {
+                                    for (_, row) in find_row_ranges(
+                                        std::slice::from_ref(current),
+                                        rows,
                                         &self.buffer,
-                                        &v,
-                                        layout,
-                                        bounds,
-                                        text_left,
                                     ) {
-                                        window.paint_quad(fill(
-                                            rect,
-                                            color(c.editor_find_match_current),
+                                        if let Some(rect) = bounds_for(current, row) {
+                                            window.paint_quad(fill(
+                                                rect,
+                                                color(c.editor_find_match_current),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            let occurrences =
+                                self.occurrences.as_ref().map_or_else(Vec::new, |session| {
+                                    session.visible_matches(&self.buffer, bytes, &self.selections)
+                                });
+                            let boxes = occurrences.into_iter().map(|range| {
+                                (
+                                    range,
+                                    c.editor_occurrence,
+                                    s.border.hairline,
+                                    c.editor_occurrence_border,
+                                )
+                            });
+                            let selections = visible.iter().map(|&(primary, selected)| {
+                                (
+                                    selected.range(),
+                                    match (primary, self.focused) {
+                                        (true, true) => c.editor_selection,
+                                        (true, false) => c.editor_selection_inactive,
+                                        (false, true) => c.editor_selection_secondary,
+                                        (false, false) => c.editor_selection_secondary_inactive,
+                                    },
+                                    s.space.step_0,
+                                    c.editor_selection,
+                                )
+                            });
+                            for (range, background, border_width, border_color) in
+                                boxes.chain(selections)
+                            {
+                                for row in rows {
+                                    let y = origin.y
+                                        + length(
+                                            layout.top + row.display as f32 * layout.line_height
+                                                - scroll_y,
+                                        );
+                                    let x = text_left - length(scroll_x);
+                                    let end = self.buffer.line_to_byte(row.index + 1);
+                                    if range.start < end && range.end > row.start {
+                                        let left = length(row.x_for_byte(
+                                            range.start.saturating_sub(row.start).min(row.len),
+                                        ));
+                                        let right = if range.end >= end
+                                            && row.index + 1 < self.buffer.line_count()
+                                        {
+                                            length(v.width + scroll_x)
+                                        } else {
+                                            length(row.x_for_byte(
+                                                range.end.saturating_sub(row.start).min(row.len),
+                                            ))
+                                        };
+                                        window.paint_quad(quad(
+                                            Bounds::new(
+                                                point(x + left, y),
+                                                size(
+                                                    (right - left).max(length(s.border.indicator)),
+                                                    length(layout.line_height),
+                                                ),
+                                            ),
+                                            length(s.radius.xs),
+                                            color(background),
+                                            length(border_width),
+                                            color(border_color),
+                                            BorderStyle::Solid,
                                         ));
                                     }
                                 }
                             }
-                        }
-                        let occurrences =
-                            self.occurrences.as_ref().map_or_else(Vec::new, |session| {
-                                session.visible_matches(&self.buffer, bytes, &self.selections)
-                            });
-                        let boxes = occurrences.into_iter().map(|range| {
-                            (
-                                range,
-                                c.editor_occurrence,
-                                s.border.hairline,
-                                c.editor_occurrence_border,
-                            )
-                        });
-                        let selections = visible.iter().map(|&(primary, selected)| {
-                            (
-                                selected.range(),
-                                match (primary, self.focused) {
-                                    (true, true) => c.editor_selection,
-                                    (true, false) => c.editor_selection_inactive,
-                                    (false, true) => c.editor_selection_secondary,
-                                    (false, false) => c.editor_selection_secondary_inactive,
-                                },
-                                s.space.step_0,
-                                c.editor_selection,
-                            )
-                        });
-                        for (range, background, border_width, border_color) in
-                            boxes.chain(selections)
-                        {
-                            for row in &layout.rows {
-                                let y = origin.y
-                                    + length(
-                                        layout.top + row.index as f32 * layout.line_height
-                                            - scroll_y,
-                                    );
-                                let x = text_left - length(scroll_x);
-                                let end = self.buffer.line_to_byte(row.index + 1);
-                                if range.start < end && range.end > row.start {
-                                    let left = length(row.x_for_byte(
-                                        range.start.saturating_sub(row.start).min(row.len),
-                                    ));
-                                    let right = if range.end >= end
-                                        && row.index + 1 < self.buffer.line_count()
-                                    {
-                                        length(v.width + scroll_x)
-                                    } else {
-                                        length(row.x_for_byte(
-                                            range.end.saturating_sub(row.start).min(row.len),
-                                        ))
-                                    };
-                                    window.paint_quad(quad(
-                                        Bounds::new(
-                                            point(x + left, y),
-                                            size(
-                                                (right - left).max(length(s.border.indicator)),
-                                                length(layout.line_height),
-                                            ),
-                                        ),
-                                        length(s.radius.xs),
-                                        color(background),
-                                        length(border_width),
-                                        color(border_color),
-                                        BorderStyle::Solid,
-                                    ));
-                                }
-                            }
-                        }
-                        for (range, row) in
-                            find_row_ranges(&layout.snippet.active, &layout.rows, &self.buffer)
-                        {
-                            if let Some(rect) =
-                                find_bounds(range, row, &self.buffer, &v, layout, bounds, text_left)
+                            for (range, row) in
+                                find_row_ranges(&run.snippet.active, rows, &self.buffer)
                             {
-                                window.paint_quad(
-                                    outline(
-                                        rect,
-                                        color(c.editor_snippet_placeholder_active),
-                                        BorderStyle::Solid,
-                                    )
-                                    .border_widths(length(s.border.hairline)),
-                                );
-                            }
-                        }
-                        if let Some(find) = &find
-                            && let Some(current) = &find.current
-                        {
-                            for (_, row) in find_row_ranges(
-                                std::slice::from_ref(current),
-                                &layout.rows,
-                                &self.buffer,
-                            ) {
-                                if let Some(rect) = find_bounds(
-                                    current,
-                                    row,
-                                    &self.buffer,
-                                    &v,
-                                    layout,
-                                    bounds,
-                                    text_left,
-                                ) {
+                                if let Some(rect) = bounds_for(range, row) {
                                     window.paint_quad(
                                         outline(
                                             rect,
-                                            color(c.editor_find_match_current_border),
+                                            color(c.editor_snippet_placeholder_active),
                                             BorderStyle::Solid,
                                         )
-                                        .border_widths(length(s.border.hairline))
-                                        .corner_radii(length(s.radius.xs)),
+                                        .border_widths(length(s.border.hairline)),
                                     );
+                                }
+                            }
+                            if let Some(find) = &find
+                                && let Some(current) = &find.current
+                            {
+                                for (_, row) in find_row_ranges(
+                                    std::slice::from_ref(current),
+                                    rows,
+                                    &self.buffer,
+                                ) {
+                                    if let Some(rect) = bounds_for(current, row) {
+                                        window.paint_quad(
+                                            outline(
+                                                rect,
+                                                color(c.editor_find_match_current_border),
+                                                BorderStyle::Solid,
+                                            )
+                                            .border_widths(length(s.border.hairline))
+                                            .corner_radii(length(s.radius.xs)),
+                                        );
+                                    }
                                 }
                             }
                         }
                         for row in &layout.rows {
                             let y = origin.y
                                 + length(
-                                    layout.top + row.index as f32 * layout.line_height - scroll_y,
+                                    layout.top + row.display as f32 * layout.line_height - scroll_y,
                                 );
                             let x = text_left - length(scroll_x);
                             for part in &row.parts {
@@ -1375,7 +1414,8 @@ impl Element for EditorElement {
                                                 origin.y
                                                     + length(
                                                         layout.top
-                                                            + row.index as f32 * layout.line_height
+                                                            + row.display as f32
+                                                                * layout.line_height
                                                             - scroll_y,
                                                     ),
                                             ),
@@ -1397,7 +1437,7 @@ impl Element for EditorElement {
                 );
                 for row in &layout.rows {
                     let y = origin.y
-                        + length(layout.top + row.index as f32 * layout.line_height - scroll_y);
+                        + length(layout.top + row.display as f32 * layout.line_height - scroll_y);
                     if let Some(severity) = row.diagnostics.iter().map(|d| d.severity).min() {
                         diagnostics::paint_marker(severity, point(origin.x, y), a, window);
                     }
@@ -2584,5 +2624,465 @@ mod find_walk_tests {
                 }
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::{DisplayRow, FIND_BOUNDS_CALLS, FIND_RANGE_VISITS, SHAPED_TEXT, USAGE_ROW_LOOKUPS};
+    use crate::{
+        foundation::Foundation,
+        input::tests::setup,
+        state::{
+            diagnostics::{
+                DIAGNOSTIC_ENTRY_VISITS, DIAGNOSTIC_ROW_INTERSECTIONS, Diagnostic, Severity,
+            },
+            documents::Document,
+            find::Key,
+            folds::Fold,
+            occurrences::{OCCURRENCE_SEARCH_BYTES, Session},
+            snippet::{RANGE_MAP_VISITS, SnippetSession},
+            usages::MARK_VISITS,
+        },
+        theme_adapter::{ThemeAdapter, color},
+    };
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use std::{cell::RefCell, ops::Range, sync::Arc};
+    use tempest_lsp::{highlight::Kind, lifecycle::ServerId};
+    use tempest_text::{Selection, SelectionSet};
+
+    #[derive(Default)]
+    struct LaidOut {
+        rows: Vec<(usize, usize, String)>,
+        gutter: f32,
+    }
+
+    thread_local! {
+        static LAID_OUT: RefCell<Option<LaidOut>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn observe_layout(rows: &[DisplayRow], gutter: f32) {
+        LAID_OUT.with(|layout| {
+            if let Some(layout) = layout.borrow_mut().as_mut() {
+                layout.rows = rows
+                    .iter()
+                    .map(|row| (row.index, row.display, row.number.text.to_string()))
+                    .collect();
+                layout.gutter = gutter;
+            }
+        });
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct PaintWork {
+        laid_out: usize,
+        shaped: usize,
+        diagnostics: usize,
+        intersections: usize,
+        find_bounds: usize,
+        find_ranges: usize,
+        usage_rows: usize,
+        usage_marks: usize,
+        snippet_ranges: usize,
+        occurrence_bytes: usize,
+    }
+
+    fn draw(visual: &mut VisualTestContext) -> (LaidOut, PaintWork) {
+        let counters = [
+            &DIAGNOSTIC_ENTRY_VISITS,
+            &DIAGNOSTIC_ROW_INTERSECTIONS,
+            &FIND_BOUNDS_CALLS,
+            &FIND_RANGE_VISITS,
+            &USAGE_ROW_LOOKUPS,
+            &MARK_VISITS,
+            &RANGE_MAP_VISITS,
+            &OCCURRENCE_SEARCH_BYTES,
+        ];
+        for counter in counters {
+            counter.with(|count| count.set(0));
+        }
+        SHAPED_TEXT.with(|calls| calls.borrow_mut().clear());
+        LAID_OUT.with(|layout| layout.replace(Some(LaidOut::default())));
+        visual.update(|window, app| {
+            window.refresh();
+            window.draw(app).clear(app);
+        });
+        let layout = LAID_OUT.with(|layout| layout.take().unwrap());
+        let get = |counter: &'static std::thread::LocalKey<std::cell::Cell<usize>>| {
+            counter.with(|count| count.get())
+        };
+        let work = PaintWork {
+            laid_out: layout.rows.len(),
+            shaped: SHAPED_TEXT.with(|calls| calls.borrow().len()),
+            diagnostics: get(&DIAGNOSTIC_ENTRY_VISITS),
+            intersections: get(&DIAGNOSTIC_ROW_INTERSECTIONS),
+            find_bounds: get(&FIND_BOUNDS_CALLS),
+            find_ranges: get(&FIND_RANGE_VISITS),
+            usage_rows: get(&USAGE_ROW_LOOKUPS),
+            usage_marks: get(&MARK_VISITS),
+            snippet_ranges: get(&RANGE_MAP_VISITS),
+            occurrence_bytes: get(&OCCURRENCE_SEARCH_BYTES),
+        };
+        (layout, work)
+    }
+
+    pub(super) fn fold(doc: &mut Document, header: usize, last: usize) {
+        let buffer = doc.buffer.as_ref().unwrap();
+        assert!(last + 1 < buffer.line_count());
+        assert!(doc.folds.insert(
+            buffer,
+            Fold {
+                start: buffer.line_to_byte(header + 1) - 1,
+                end: buffer.line_to_byte(last + 1) - 1,
+                closer: None,
+            },
+        ));
+    }
+
+    fn block(owner: &Entity<Foundation>, visual: &mut VisualTestContext, hidden: usize) {
+        owner.update(visual, |view, cx| {
+            fold(view.documents.get_mut(1).unwrap(), 0, hidden);
+            cx.notify();
+        });
+    }
+
+    #[gpui::test]
+    fn folded_rows_are_not_laid_out_and_rows_below_move_up(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"header\nbody\nbody\nbelow\nlast");
+        block(&owner, &mut visual, 2);
+        let (layout, _) = draw(&mut visual);
+        assert_eq!(
+            layout
+                .rows
+                .iter()
+                .map(|row| (row.0, row.1))
+                .collect::<Vec<_>>(),
+            [(0, 0), (3, 1), (4, 2)]
+        );
+    }
+
+    #[gpui::test]
+    fn gutter_numbers_skip_hidden_rows(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"a\nb\nc\nd\ne\nf");
+        owner.update(&mut visual, |view, cx| {
+            let doc = view.documents.get_mut(1).unwrap();
+            fold(doc, 0, 1);
+            fold(doc, 2, 4);
+            cx.notify();
+        });
+        let (layout, _) = draw(&mut visual);
+        assert_eq!(
+            layout
+                .rows
+                .iter()
+                .map(|row| row.2.as_str())
+                .collect::<Vec<_>>(),
+            ["1", "3", "6"]
+        );
+    }
+
+    #[gpui::test]
+    fn gutter_width_counts_physical_rows(cx: &mut TestAppContext) {
+        let text = format!("header\n{}below", "body\n".repeat(1_000));
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        let (unfolded, _) = draw(&mut visual);
+        block(&owner, &mut visual, 1_000);
+        let (folded, _) = draw(&mut visual);
+        assert_eq!(folded.rows.len(), 2);
+        assert_eq!(folded.gutter, unfolded.gutter);
+    }
+
+    #[gpui::test]
+    fn content_height_counts_display_rows(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"head\none\ntwo\nthree\nbelow");
+        block(&owner, &mut visual, 3);
+        draw(&mut visual);
+        owner.read_with(&visual, |view, cx| {
+            let doc = view.documents.active().unwrap();
+            let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+            let viewport = doc.viewport.borrow();
+            assert_eq!(viewport.content_height, 2. * line);
+            assert_eq!(viewport.visible, 0..2);
+        });
+    }
+
+    #[gpui::test]
+    fn selection_across_a_fold_paints_only_visible_rows(cx: &mut TestAppContext) {
+        let text = "abc\nhidden\nhidden\nhidden\nbelow";
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        block(&owner, &mut visual, 3);
+        owner.update(&mut visual, |view, cx| {
+            view.documents.get_mut(1).unwrap().selections = SelectionSet {
+                selections: vec![Selection {
+                    anchor: 1,
+                    head: text.len(),
+                }],
+            };
+            cx.notify();
+        });
+        draw(&mut visual);
+        visual.update(|window, cx| {
+            let a = cx.global::<ThemeAdapter>();
+            let scale = window.scale_factor();
+            let (_, area) = owner.read(cx).input.bounds.unwrap();
+            let y = f32::from(area.origin.y) + a.scales.space.step_1;
+            let mut origins = window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background == color(a.theme.color.editor_selection).into())
+                .map(|quad| quad.bounds.origin.y.as_f32())
+                .collect::<Vec<_>>();
+            origins.sort_by(f32::total_cmp);
+            assert_eq!(
+                origins,
+                [y * scale, (y + a.scales.typography.code_md.line) * scale]
+            );
+        });
+    }
+
+    fn diagnostic(range: Range<usize>) -> Diagnostic {
+        Diagnostic {
+            server: ServerId(1),
+            range,
+            severity: Severity::Error,
+            deprecated: false,
+            unnecessary: false,
+            source: None,
+            code: None,
+            message: "example diagnostic".into(),
+        }
+    }
+
+    fn prime_find(view: &mut Foundation) {
+        let active = view.documents.active.unwrap();
+        let bar = view.find.get_or_insert_with(Default::default);
+        bar.active_document = Some(active);
+        let doc = view.documents.get_mut(active).unwrap();
+        doc.find.key = Some(Key {
+            document: active,
+            version: doc.version,
+            query: bar.query.text(),
+            options: bar.options,
+            scope: doc.find.scope.clone(),
+        });
+    }
+
+    fn set_marks(view: &mut Foundation, hidden: usize, indexed: bool) {
+        prime_find(view);
+        let doc = view.documents.get_mut(1).unwrap();
+        fold(doc, 0, hidden);
+        let buffer = doc.buffer.as_ref().unwrap();
+        let last = buffer.line_to_byte(hidden + 1);
+        let content_end = buffer.len_bytes();
+        let mut matches = vec![0..3];
+        if indexed {
+            matches.extend((1..=hidden).map(|row| {
+                let start = buffer.line_to_byte(row);
+                start..start + 3
+            }));
+        }
+        matches.push(last..last + 3);
+        doc.find.ranges = Arc::new(matches.clone());
+        doc.usages.replace(
+            matches
+                .iter()
+                .cloned()
+                .map(|range| (range, Kind::Read))
+                .collect(),
+        );
+        doc.usages.version = doc.version;
+        let mut session = Session::start(buffer, &mut doc.selections).unwrap();
+        session.highlight = true;
+        view.occurrences = Some((doc.id, doc.version, doc.selections.clone(), session));
+        doc.snippet = SnippetSession::start(
+            vec![
+                vec![0..3],
+                matches[1..].to_vec(),
+                vec![content_end..content_end],
+            ],
+            &doc.selections,
+        );
+        doc.diagnostics.entries = Arc::new(vec![
+            diagnostic(0..content_end),
+            diagnostic(buffer.line_to_byte(1)..buffer.line_to_byte(1) + 3),
+        ]);
+    }
+
+    struct EditorOnly(Entity<Foundation>);
+
+    impl gpui::Render for EditorOnly {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            self.0.update(cx, |view, cx| view.editor(true, cx).unwrap())
+        }
+    }
+
+    fn marked_frame(cx: &mut TestAppContext, hidden: usize, dense: bool) -> PaintWork {
+        let body = if dense { "hit\n" } else { "zzz\n" };
+        let text = format!("hit\n{}hit", body.repeat(hidden));
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        owner.update(&mut visual, |view, _| set_marks(view, hidden, dense));
+        // The shell clears language usages while the occurrence session is
+        // active. Feed the document's mark snapshots to the production editor.
+        visual.update(|window, app| window.replace_root(app, |_, _| EditorOnly(owner.clone())));
+        draw(&mut visual).1
+    }
+
+    #[gpui::test]
+    fn hidden_marks_cost_nothing_at_acquisition(cx: &mut TestAppContext) {
+        let sparse = marked_frame(cx, 10_000, false);
+        let dense = marked_frame(cx, 10_000, true);
+        assert_eq!(dense, sparse);
+        assert_eq!(dense.find_ranges, 2);
+        assert!(dense.find_bounds >= 2 && dense.usage_rows >= 2);
+        assert_eq!(dense.usage_marks, 2);
+        assert_eq!(dense.snippet_ranges, 2);
+        assert_eq!(dense.occurrence_bytes, 7);
+    }
+
+    #[gpui::test]
+    fn frame_work_is_independent_of_hidden_row_count(cx: &mut TestAppContext) {
+        let short = marked_frame(cx, 1_000, true);
+        let long = marked_frame(cx, 50_000, true);
+        assert_eq!(long, short);
+        assert_eq!(long.laid_out, 2);
+        assert!(long.shaped >= 4);
+        assert_eq!(long.diagnostics, 2);
+        assert_eq!(long.intersections, 2);
+    }
+
+    #[gpui::test]
+    fn occurrences_search_only_visible_runs(cx: &mut TestAppContext) {
+        let text = format!("hit\n{}hit", "hit\n".repeat(1_000));
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        owner.update(&mut visual, |view, cx| {
+            set_marks(view, 1_000, false);
+            cx.notify();
+        });
+        let (_, work) = draw(&mut visual);
+        assert_eq!(work.occurrence_bytes, "hit\nhit".len());
+        visual.update(|window, cx| {
+            let ink = color(cx.global::<ThemeAdapter>().theme.color.editor_occurrence);
+            assert_eq!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .filter(|q| q.background == ink.into())
+                    .count(),
+                1
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn snippet_paint_asks_only_visible_runs(cx: &mut TestAppContext) {
+        let text = format!("hit\n{}hit", "zzz\n".repeat(1_000));
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        owner.update(&mut visual, |view, cx| {
+            set_marks(view, 1_000, true);
+            let doc = view.documents.get_mut(1).unwrap();
+            let selections = &doc.selections;
+            let end = text.len();
+            let start = end - 3;
+            doc.snippet = SnippetSession::start(
+                vec![vec![0..3], vec![0..end, start..start], vec![end..end]],
+                selections,
+            );
+            cx.notify();
+        });
+        let (_, work) = draw(&mut visual);
+        assert_eq!(
+            work.snippet_ranges, 4,
+            "two visible rows of the spanning stop and a zero-width stop"
+        );
+        visual.update(|window, cx| {
+            let ink = color(
+                cx.global::<ThemeAdapter>()
+                    .theme
+                    .color
+                    .editor_snippet_placeholder,
+            );
+            assert_eq!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .filter(|q| q.background == ink.into())
+                    .count(),
+                4
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn diagnostics_visit_entries_once_and_intersect_visible_rows_only(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"a\nb\nc\nd\ne\nf");
+        owner.update(&mut visual, |view, cx| {
+            let doc = view.documents.get_mut(1).unwrap();
+            fold(doc, 0, 1);
+            fold(doc, 2, 4);
+            doc.diagnostics.entries = Arc::new(vec![
+                diagnostic(0..11),
+                diagnostic(2..3),
+                diagnostic(10..10),
+            ]);
+            cx.notify();
+        });
+        let (_, work) = draw(&mut visual);
+        assert_eq!((work.diagnostics, work.intersections), (3, 4));
+    }
+
+    #[gpui::test]
+    fn diagnostic_hit_targets_below_a_fold_use_the_display_row(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"a\nb\nc\nd\nerror");
+        block(&owner, &mut visual, 3);
+        owner.update(&mut visual, |view, cx| {
+            view.documents.get_mut(1).unwrap().diagnostics.entries =
+                Arc::new(vec![diagnostic(8..13)]);
+            cx.notify();
+        });
+        draw(&mut visual);
+        owner.read_with(&visual, |view, cx| {
+            let scales = &cx.global::<ThemeAdapter>().scales;
+            let (_, area) = view.input.bounds.unwrap();
+            assert_eq!(view.diagnostic_targets.len(), 1);
+            assert_eq!(
+                view.diagnostic_targets[0].bounds.y,
+                f32::from(area.origin.y) + scales.space.step_1 + scales.typography.code_md.line
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn squiggle_on_a_header_stops_at_the_row_end(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, b"abc\nlong hidden row\nbelow");
+        block(&owner, &mut visual, 1);
+        owner.update(&mut visual, |view, cx| {
+            view.documents.get_mut(1).unwrap().diagnostics.entries =
+                Arc::new(vec![diagnostic(0..19)]);
+            cx.notify();
+        });
+        draw(&mut visual);
+        visual.update(|window, cx| {
+            let view = owner.read(cx);
+            let (_, area) = view.input.bounds.unwrap();
+            let glyphs = view.input_range_bounds(0..3, area, window, cx).unwrap();
+            let target = &view.diagnostic_targets[0].bounds;
+            assert_eq!(view.diagnostic_targets.len(), 1);
+            assert_eq!(target.x + target.width, glyphs.right().as_f32());
+            let ink = color(cx.global::<ThemeAdapter>().theme.color.diag_error);
+            let squiggles = window
+                .painted_underlines()
+                .into_iter()
+                .filter(|u| u.color == ink && u.wavy == true.into())
+                .collect::<Vec<_>>();
+            assert_eq!(squiggles.len(), 1);
+            let expected = window
+                .pixel_snap_bounds(glyphs)
+                .scale(window.scale_factor());
+            assert_eq!(squiggles[0].bounds.right(), expected.right());
+        });
     }
 }

@@ -19,6 +19,7 @@ pub fn gutter_width(count: usize, cell: f32, min_digits: usize, padding: f32) ->
 
 #[derive(Debug, Default)]
 pub struct Viewport {
+    /// Visible rows in display coordinates, including overscan.
     pub visible: Range<usize>,
     pub x: f32,
     pub y: f32,
