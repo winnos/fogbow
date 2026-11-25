@@ -4,6 +4,7 @@ use std::{
     cmp::Reverse,
     ops::{Range, RangeInclusive},
     rc::Rc,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use tempest_syntax::FoldCandidate;
@@ -21,6 +22,12 @@ thread_local! {
 fn probe() {
     #[cfg(test)]
     DISPLAY_MAP_PROBES.with(|count| count.set(count.get() + 1));
+}
+
+fn next_fold_generation() -> u64 {
+    // Each effective map has its own revision, even when projections share a base.
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -498,7 +505,7 @@ impl Folds {
 
     fn rebuild(&mut self) {
         self.map = DisplayMap::build(&self.entries);
-        self.generation += 1;
+        self.generation = next_fold_generation();
     }
 
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
@@ -644,7 +651,7 @@ impl Folds {
         if rebuild {
             self.rebuild();
         } else if changed {
-            self.generation += 1;
+            self.generation = next_fold_generation();
         }
     }
 

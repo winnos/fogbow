@@ -1194,6 +1194,61 @@ mod overlays {
     }
 
     #[gpui::test]
+    fn equal_sized_composition_projections_move_the_scrollbar_mark(cx: &mut TestAppContext) {
+        let text = "headA\nbodyA\nproblem\nheadB\nbodyB\nlast\n";
+        let (_tmp, owner, mut visual) = setup(cx, text.as_bytes());
+        visual.simulate_keystrokes("cmd-f");
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.focus_editor(window, cx);
+                assert!(view.find_open());
+                let doc = view
+                    .documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap();
+                let buffer = doc.buffer.as_ref().unwrap();
+                add_fold(buffer, &mut doc.folds, 0, 1);
+                add_fold(buffer, &mut doc.folds, 3, 4);
+                let start = text.find("problem").unwrap();
+                set_diagnostic(doc, start..start + 1);
+                cx.notify();
+            });
+        });
+        mark(&owner, &mut visual, "x");
+        assert!(owner.read_with(&visual, |view, _| view.composition().is_some()));
+
+        let reveal = |word: &str, visual: &mut VisualTestContext| {
+            owner.update(visual, |view, cx| {
+                let doc = view
+                    .documents
+                    .get_mut(view.documents.active.unwrap())
+                    .unwrap();
+                let start = text.find(word).unwrap();
+                doc.find.current = Some(start..start + word.len());
+                view.find.as_ref().unwrap().reveal_current.set(true);
+                cx.notify();
+            });
+            draw(visual);
+            assert_eq!(rows(&owner, visual), [(0, 1), (3, 4)]);
+            owner.read_with(visual, |view, _| {
+                let (_, _, record) = view.editor_snapshot().unwrap();
+                view.visible_display_map(record.as_ref())
+                    .unwrap()
+                    .runs(0..5)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(reveal("bodyA", &mut visual), [0..4, 5..6]);
+        let first = marks_position(&mut visual);
+        assert_eq!(reveal("bodyB", &mut visual), [0..1, 2..6]);
+        let second = marks_position(&mut visual);
+        assert!(
+            second < first,
+            "closing the fold above the diagnostic must move its mark up: {first} -> {second}"
+        );
+    }
+
+    #[gpui::test]
     fn preview_newline_above_a_diagnostic_marks_the_preview_row(cx: &mut TestAppContext) {
         let text = "head\nbody\nnext\nproblem\nlast\n";
         let (_tmp, owner, mut visual) = setup(cx, text.as_bytes());
