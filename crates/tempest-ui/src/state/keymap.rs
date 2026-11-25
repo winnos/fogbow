@@ -101,9 +101,6 @@ pub const EXTRA_DEFAULTS: &[(ActionId, Shortcut<&str>)] = &[
 ];
 
 pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
-    contextual(ActionId::TerminalCopy, "c", "Dock"),
-    contextual(ActionId::TerminalPaste, "v", "Dock"),
-    contextual(ActionId::TerminalSelectAll, "a", "Dock"),
     contextual(ActionId::NextDockTab, "}", "Dock"),
     contextual(ActionId::PreviousDockTab, "{", "Dock"),
     contextual(ActionId::TerminalCopy, "c", "Terminal"),

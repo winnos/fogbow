@@ -47,13 +47,27 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
         );
         assert!(bindings.iter().any(|binding| {
             binding.action().partial_eq(&actions::Services)
-                && binding.keystrokes() == gpui::KeyBinding::new("cmd-8", actions::Services, None).keystrokes()
+                && binding.keystrokes()
+                    == gpui::KeyBinding::new("cmd-8", actions::Services, None).keystrokes()
         }));
-        for id in [ActionId::TerminalCopy, ActionId::TerminalPaste, ActionId::TerminalSelectAll] {
-            assert!(bindings.iter().any(|binding| {
-                binding.action().partial_eq(actions::action(id).as_ref())
-                    && matches!(binding.predicate().as_deref(), Some(KeyBindingContextPredicate::Identifier(name)) if name.as_ref() == "Dock")
-            }), "{id:?}");
+        for id in [
+            ActionId::TerminalCopy,
+            ActionId::TerminalPaste,
+            ActionId::TerminalSelectAll,
+        ] {
+            let action = actions::action(id);
+            let mut matching = bindings
+                .iter()
+                .filter(|binding| binding.action().partial_eq(action.as_ref()));
+            let binding = matching.next().expect("terminal clipboard shortcut");
+            assert!(
+                matches!(
+                    binding.predicate().as_deref(),
+                    Some(KeyBindingContextPredicate::Identifier(name)) if name.as_ref() == "Terminal"
+                ),
+                "{id:?} was bound outside Terminal"
+            );
+            assert!(matching.next().is_none(), "{id:?} has a duplicate binding");
         }
         app.bind_keys(bindings);
         let calls = calls.clone();

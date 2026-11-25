@@ -9,6 +9,117 @@ use gpui::{
 };
 use std::{cell::Cell, fs, rc::Rc};
 
+#[gpui::test]
+fn read_only_consoles_scroll_select_and_copy(cx: &mut TestAppContext) {
+    use crate::state::scenes::Step;
+
+    let f = TextFixture::new(cx);
+    for step in [Step::RunRunning, Step::Services] {
+        let owner = f.workbench.view(cx);
+        f.workbench
+            .window
+            .update(cx, |_, window, cx| {
+                owner.update(cx, |view, cx| {
+                    assert!(view.arrange_run_scene(step, window, cx));
+                });
+            })
+            .unwrap();
+        f.workbench.draw(cx);
+        let grid = owner.read_with(cx, |view, _| {
+            let run = if step == Step::Services {
+                view.selected_service().unwrap()
+            } else {
+                view.runs.model.current().unwrap()
+            };
+            view.runs.consoles[&run.id].grid.clone()
+        });
+        {
+            let mut emulator = grid.emulator.lock();
+            let (rows, _) = emulator.size();
+            emulator.reset();
+            emulator.advance(
+                Stream::Stdout,
+                format!("TOP{}", "\r\nnew".repeat(rows + 1)).as_bytes(),
+            );
+        }
+        let first = || grid.emulator.lock().snapshot().rows[0][0].text;
+        assert_eq!(first(), 'n');
+        let mut visual = VisualTestContext::from_window(f.workbench.window.into(), cx);
+        let bounds = visual.debug_bounds("terminal-grid").unwrap();
+        visual.simulate_event(ScrollEvent {
+            position: bounds.center(),
+            delta: ScrollDelta::Lines(point(0., 2.)),
+            ..Default::default()
+        });
+        assert_eq!(first(), 'T', "{step:?} wheel did not reach scrollback");
+        for (key, row) in [
+            ("end", 'n'),
+            ("pageup", 'T'),
+            ("pagedown", 'n'),
+            ("home", 'T'),
+        ] {
+            assert!(!f.propagates(key, cx), "{key}");
+            assert_eq!(first(), row, "{key}");
+        }
+        let inset = cx.read(|app| {
+            crate::theme_adapter::length(
+                app.global::<crate::theme_adapter::ThemeAdapter>()
+                    .scales
+                    .border
+                    .hairline,
+            )
+        });
+        let start = bounds.origin + point(inset, inset);
+        let end = point(bounds.right() - inset, start.y);
+        let modifiers = Modifiers::default();
+        visual.simulate_mouse_down(start, MouseButton::Left, modifiers);
+        visual.simulate_mouse_move(end, MouseButton::Left, modifiers);
+        visual.simulate_mouse_up(end, MouseButton::Left, modifiers);
+        write_clipboard("before", cx);
+        assert!(!f.propagates("cmd-c", cx));
+        assert_eq!(clipboard(cx).unwrap().trim(), "TOP", "{step:?}");
+    }
+}
+
+#[gpui::test]
+fn non_terminal_dock_clipboard_never_routes_to_terminal_or_editor(cx: &mut TestAppContext) {
+    use crate::state::{actions::ActionId, keymap::CONTEXT_DEFAULTS};
+
+    let f = TextFixture::new(cx);
+    open_editor(&f.workbench, cx);
+    f.workbench.keys("cmd-a cmd-4", cx);
+    write_clipboard("clipboard", cx);
+    assert!(!f.propagates("cmd-v", cx));
+    assert!(f.bytes().is_empty());
+    f.workbench.view(cx).read_with(cx, |view, _| {
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .to_string(),
+            "editor sentinel"
+        );
+    });
+    let wrong_context: Vec<_> = CONTEXT_DEFAULTS
+        .iter()
+        .filter(|&&(id, _, context)| {
+            context == "Dock"
+                && matches!(
+                    id,
+                    ActionId::TerminalCopy | ActionId::TerminalPaste | ActionId::TerminalSelectAll
+                )
+        })
+        .map(|row| row.0)
+        .collect();
+    assert!(
+        wrong_context.is_empty(),
+        "Dock binds terminal clipboard actions: {wrong_context:?}"
+    );
+}
+
 fn focus_editor(f: &Fixture, cx: &mut TestAppContext) {
     let workbench = f.view(cx);
     AnyWindowHandle::from(f.window)

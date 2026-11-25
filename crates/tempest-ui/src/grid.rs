@@ -69,7 +69,7 @@ impl Grid {
         let painted = grid.clone();
         let m = &a.scales.metric;
         let typography = Typography::new(a);
-        div()
+        let element = div()
             .id("terminal-grid")
             .debug_selector(|| "terminal-grid".into())
             .flex()
@@ -124,16 +124,14 @@ impl Grid {
                     },
                 )
                 .size_full(),
-            )
-            .when_some(panel, |el, panel| {
-                self.with_pointer_input(el, panel, geometry)
-            })
+            );
+        self.with_pointer_input(element, panel, geometry)
     }
 
     fn with_pointer_input(
         self: &Arc<Self>,
         el: Stateful<Div>,
-        panel: Entity<TerminalPanel>,
+        panel: Option<Entity<TerminalPanel>>,
         geometry: Rc<Cell<Option<GridLayout>>>,
     ) -> Stateful<Div> {
         let start = self.clone();
@@ -146,15 +144,19 @@ impl Grid {
         let start_layout = geometry.clone();
         let move_layout = geometry.clone();
         el.cursor(CursorStyle::IBeam)
-            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                 if let Some(layout) = start_layout.get() {
                     let (row, col, trailing) = layout.cell_at(event.position);
                     start.selecting.store(true, Ordering::Relaxed);
                     start.emulator.lock().start_selection(row, col, trailing);
-                    start_panel.update(cx, |_, cx| cx.notify());
+                    if let Some(panel) = &start_panel {
+                        panel.update(cx, |_, cx| cx.notify());
+                    } else {
+                        window.refresh();
+                    }
                 }
             })
-            .on_mouse_move(move |event, _, cx| {
+            .on_mouse_move(move |event, window, cx| {
                 if event.pressed_button == Some(MouseButton::Left)
                     && move_grid.selecting.load(Ordering::Relaxed)
                     && let Some(layout) = move_layout.get()
@@ -164,7 +166,11 @@ impl Grid {
                         .emulator
                         .lock()
                         .extend_selection(row, col, trailing);
-                    move_panel.update(cx, |_, cx| cx.notify());
+                    if let Some(panel) = &move_panel {
+                        panel.update(cx, |_, cx| cx.notify());
+                    } else {
+                        window.refresh();
+                    }
                 }
             })
             .on_mouse_up(MouseButton::Left, move |_, _, _| {
@@ -173,7 +179,7 @@ impl Grid {
             .on_mouse_up_out(MouseButton::Left, move |_, _, _| {
                 release.selecting.store(false, Ordering::Relaxed);
             })
-            .on_scroll(move |event, _, cx| {
+            .on_scroll(move |event, window, cx| {
                 if let Some(layout) = geometry.get() {
                     let count = {
                         let mut remaining = wheel.scroll_remainder.lock().unwrap();
@@ -188,7 +194,7 @@ impl Grid {
                     }
                     let arrows = {
                         let mut emulator = wheel.emulator.lock();
-                        if emulator.alternate_screen() {
+                        if panel.is_some() && emulator.alternate_screen() {
                             let key = if count > 0 { "up" } else { "down" };
                             encode(key, Mods::default(), emulator.app_cursor()).map(|bytes| {
                                 bytes.repeat((count.unsigned_abs() as usize).min(layout.rows))
@@ -198,15 +204,19 @@ impl Grid {
                             None
                         }
                     };
-                    panel.update(cx, |panel, cx| {
-                        if let Some(arrows) = arrows
-                            && let Some(session) = panel.sessions.get(panel.active)
-                            && Arc::ptr_eq(&wheel, &session.grid)
-                        {
-                            session.write(arrows);
-                        }
-                        cx.notify();
-                    });
+                    if let Some(panel) = &panel {
+                        panel.update(cx, |panel, cx| {
+                            if let Some(arrows) = arrows
+                                && let Some(session) = panel.sessions.get(panel.active)
+                                && Arc::ptr_eq(&wheel, &session.grid)
+                            {
+                                session.write(arrows);
+                            }
+                            cx.notify();
+                        });
+                    } else {
+                        window.refresh();
+                    }
                     cx.stop_propagation();
                 }
             })

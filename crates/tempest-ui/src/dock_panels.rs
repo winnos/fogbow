@@ -56,6 +56,49 @@ pub(crate) fn panel(
     }
 }
 
+pub(crate) fn console_key(
+    view: &Foundation,
+    key: &Keystroke,
+    cx: &mut Context<Foundation>,
+) -> bool {
+    let run = match view.dock.active {
+        ToolWindowId::Run => view.runs.model.current(),
+        ToolWindowId::Services => view.selected_service(),
+        ToolWindowId::Terminal | ToolWindowId::NpmScripts => None,
+    };
+    let Some(console) = run.and_then(|run| view.runs.consoles.get(&run.id)) else {
+        return false;
+    };
+    if key.key == "c"
+        && key.modifiers
+            == (Modifiers {
+                platform: true,
+                ..Modifiers::default()
+            })
+    {
+        if let Some(text) = console.grid.emulator.lock().selected_text() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        return true;
+    }
+    if key.modifiers != Modifiers::default() {
+        return false;
+    }
+    let mut emulator = console.grid.emulator.lock();
+    let page = emulator.size().0 as i32;
+    let history = emulator.history_len() as i32;
+    let delta = match key.key.as_str() {
+        "pageup" => page,
+        "pagedown" => -page,
+        "home" => history,
+        "end" => -history,
+        _ => return false,
+    };
+    emulator.scroll(delta);
+    cx.notify();
+    true
+}
+
 pub(crate) fn header_control(
     id: &'static str,
     title: &'static str,
