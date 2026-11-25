@@ -10,6 +10,8 @@ mod cherry_pick;
 mod commit;
 #[path = "git/conflict.rs"]
 mod conflict;
+#[path = "git/conflict_resolve.rs"]
+mod conflict_resolve;
 #[path = "git/conflict_stages.rs"]
 mod conflict_stages;
 #[path = "git/diff.rs"]

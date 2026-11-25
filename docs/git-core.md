@@ -212,3 +212,9 @@ receipt. Dropping the watcher stops delivery and requests thread shutdown.
 worktree or absolute within it. Git treats them literally. Missing paths,
 unborn HEAD and unmerged index entries without stage zero return `None`.
 An empty blob returns `Some(Vec::new())`.
+
+## Resolving conflicts
+
+`conflict_sides(entry)` reads the three optional stage blobs. `conflict_worktree_preview(entry)` returns a three-way model and the exact bytes it read. When those bytes differ from Git’s staged preview, complete markers and common text are taken from disk.
+
+`resolve_conflict(entry, history, expected, result)` requires the same stage IDs and working bytes. It records the pre-write bytes in Local History, atomically replaces the regular file and stages the path. If external Git changes the index or file before the final comparison, reopen the file. An external writer can still race the separate file replacement and Git staging commands. If staging fails after replacement, the old working bytes remain in Local History.

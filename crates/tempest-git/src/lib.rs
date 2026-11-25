@@ -51,7 +51,7 @@ use std::{fmt, path::PathBuf};
 pub use blame::{Blame, BlameCommit, BlameLine, BlameMoves, BlameOptions};
 pub use blob::Revision;
 pub use branch::Branch;
-pub use conflict::{Region, ThreeWay, parse_conflict_markers};
+pub use conflict::{ConflictSides, Region, ThreeWay, parse_conflict_markers};
 pub use diff::DiffTarget;
 pub use discover::{Discovered, discover};
 pub use graph::{Edge, EdgeKind};
@@ -104,6 +104,8 @@ pub enum GitError {
         stderr: String,
     },
     StalePatch,
+    ConflictHistory(tempest_history::HistoryError),
+    ConflictNotSnapshotted,
     StaleStash {
         restored: bool,
         dropped: Option<String>,
@@ -146,6 +148,10 @@ impl fmt::Display for GitError {
             Self::TimedOut => f.write_str("Git timed out"),
             Self::Failed { code, stderr } => write!(f, "Git failed ({code:?}): {stderr}"),
             Self::StalePatch => f.write_str("The index changed since the patch was created"),
+            Self::ConflictHistory(error) => write!(f, "Could not snapshot the conflict: {error}"),
+            Self::ConflictNotSnapshotted => {
+                f.write_str("Could not snapshot the conflict in Local History")
+            }
             Self::StaleStash { restored, dropped } => {
                 f.write_str("The stash stack changed before the entry could be dropped")?;
                 if let Some(oid) = dropped {
@@ -168,6 +174,7 @@ impl std::error::Error for GitError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Process(error) => Some(error),
+            Self::ConflictHistory(error) => Some(error),
             Self::InvalidRebasePlan(error) => Some(error.as_ref()),
             _ => None,
         }
