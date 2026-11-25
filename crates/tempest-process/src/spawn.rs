@@ -74,7 +74,7 @@ impl Drop for ChildPid {
     }
 }
 
-fn wait_pid(
+pub(crate) fn wait_pid(
     pid: libc::pid_t,
     status: &mut libc::c_int,
     flags: libc::c_int,
@@ -204,7 +204,7 @@ fn spawn_std(spec: &Spec, stdin: SpawnStdin) -> io::Result<PipedChild> {
 }
 
 #[cfg(target_os = "macos")]
-mod apple {
+pub(crate) mod apple {
     use std::{
         collections::BTreeMap,
         env,
@@ -374,11 +374,13 @@ mod apple {
         }))
     }
 
-    fn invalid_input(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
+    pub(crate) fn invalid_input(
+        error: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> io::Error {
         io::Error::new(io::ErrorKind::InvalidInput, error)
     }
 
-    fn validate(bytes: &[u8]) -> io::Result<()> {
+    pub(crate) fn validate(bytes: &[u8]) -> io::Result<()> {
         if bytes.contains(&0) {
             Err(invalid_input("NUL byte in environment"))
         } else {
@@ -386,11 +388,11 @@ mod apple {
         }
     }
 
-    fn c_string(value: &OsStr) -> io::Result<CString> {
+    pub(crate) fn c_string(value: &OsStr) -> io::Result<CString> {
         CString::new(value.as_bytes()).map_err(invalid_input)
     }
 
-    fn pointers(strings: &[CString]) -> Vec<*mut libc::c_char> {
+    pub(crate) fn pointers(strings: &[CString]) -> Vec<*mut libc::c_char> {
         strings
             .iter()
             .map(|value| value.as_ptr().cast_mut())
