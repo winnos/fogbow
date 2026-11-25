@@ -1,5 +1,6 @@
 //! Background syntax jobs and versioned viewport caches, independent of the toolkit.
 use super::actions::ActionId;
+use super::folds::Fold;
 use std::{ops::Range, sync::Arc, time::Duration};
 use tempest_syntax::{
     FoldCandidate, Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot, shift_spans,
@@ -76,6 +77,8 @@ struct Worker {
 
 #[derive(Default)]
 pub struct DocumentSyntax {
+    language: Option<&'static str>,
+    language_revision: u64,
     worker: Option<Worker>,
     busy: bool,
     pending: Vec<AppliedTransaction>,
@@ -95,23 +98,50 @@ pub struct DocumentSyntax {
 
 pub struct SyntaxJob {
     language: &'static LanguageConfig,
+    language_revision: u64,
     buffer: Buffer,
     version: u64,
     ranges: Vec<Range<usize>>,
     header_windows: Vec<Range<usize>>,
+    suspect_windows: Vec<Range<usize>>,
     edits: Vec<AppliedTransaction>,
     worker: Option<Worker>,
 }
 pub struct SyntaxResult {
     worker: Worker,
+    language_revision: u64,
     version: u64,
     ranges: Vec<Range<usize>>,
     spans: Vec<Span>,
     header_windows: Vec<Range<usize>>,
     candidates: Vec<FoldCandidate>,
+    validation: Option<Vec<Fold>>,
 }
 
 impl DocumentSyntax {
+    pub(crate) fn set_language(&mut self, language: Option<&'static str>) -> bool {
+        if self.language == language {
+            return false;
+        }
+        let changed = self.language_revision != 0;
+        self.language = language;
+        self.language_revision += 1;
+        if changed {
+            self.worker = None;
+            self.busy = false;
+            self.pending.clear();
+            self.completed = None;
+            self.candidates_completed = None;
+            self.candidates = Arc::default();
+            self.published = None;
+            self.expansion.clear();
+            self.spans = Arc::default();
+            self.error = None;
+            self.generation += 1;
+        }
+        changed
+    }
+
     pub fn tree(&self, version: u64) -> Option<&TreeSnapshot> {
         self.published
             .as_ref()
@@ -172,6 +202,7 @@ impl DocumentSyntax {
         version: u64,
         ranges: Vec<Range<usize>>,
     ) -> Option<SyntaxJob> {
+        self.set_language(Some(language.id));
         self.desired = ranges;
         let candidates_ready = self
             .candidates_completed
@@ -186,10 +217,12 @@ impl DocumentSyntax {
         self.busy = true;
         Some(SyntaxJob {
             language,
+            language_revision: self.language_revision,
             buffer,
             version,
             ranges: self.desired.clone(),
             header_windows: self.header_windows.clone(),
+            suspect_windows: Vec::new(),
             edits: std::mem::take(&mut self.pending),
             worker: self.worker.take(),
         })
@@ -197,7 +230,20 @@ impl DocumentSyntax {
 
     /// A stale result still returns its parser for the next incremental job,
     /// but must never overwrite shifted spans for newer text or another viewport.
+    #[cfg(test)]
     pub fn finish(&mut self, result: Result<SyntaxResult, String>, version: u64) {
+        self.finish_job(self.language_revision, result, version);
+    }
+
+    pub(crate) fn finish_job(
+        &mut self,
+        language_revision: u64,
+        result: Result<SyntaxResult, String>,
+        version: u64,
+    ) -> Option<Vec<Fold>> {
+        if language_revision != self.language_revision {
+            return None;
+        }
         self.busy = false;
         match result {
             Ok(result) => {
@@ -219,13 +265,27 @@ impl DocumentSyntax {
                 if highlights_ready || candidates_changed {
                     self.generation += 1;
                 }
+                return (result.version == version
+                    && result.language_revision == language_revision)
+                    .then_some(result.validation)
+                    .flatten();
             }
             Err(error) => self.error = Some(error),
         }
+        None
     }
 }
 
 impl SyntaxJob {
+    pub(crate) fn with_fold_validation(mut self, folds: &super::folds::Folds) -> Self {
+        self.suspect_windows = folds.suspect_windows(&self.buffer);
+        self
+    }
+
+    pub(crate) fn language_revision(&self) -> u64 {
+        self.language_revision
+    }
+
     /// This is the only parse/query path; callers move the job to an executor.
     pub fn run(self) -> Result<SyntaxResult, String> {
         let mut worker = match self.worker {
@@ -264,13 +324,28 @@ impl SyntaxJob {
                 &self.header_windows,
             )
         };
+        let validation = (!self.suspect_windows.is_empty()).then(|| {
+            let mut folds: Vec<_> = tempest_syntax::structure::fold_candidates_in_windows(
+                &worker.state.snapshot(),
+                &self.buffer,
+                self.language.id,
+                &self.suspect_windows,
+            )
+            .iter()
+            .filter_map(|candidate| Fold::from_candidate(&self.buffer, candidate))
+            .collect();
+            folds.sort_by_key(|fold| (fold.start, fold.end));
+            folds
+        });
         Ok(SyntaxResult {
             worker,
+            language_revision: self.language_revision,
             version: self.version,
             ranges: self.ranges,
             spans,
             header_windows: self.header_windows,
             candidates,
+            validation,
         })
     }
 }

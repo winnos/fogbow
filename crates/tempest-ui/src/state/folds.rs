@@ -9,7 +9,7 @@ use std::{
 };
 
 use tempest_syntax::FoldCandidate;
-use tempest_text::{AppliedTransaction, Buffer, Selection, SelectionSet};
+use tempest_text::{AppliedEdit, AppliedTransaction, Buffer, Selection, SelectionSet};
 
 #[cfg(test)]
 thread_local! {
@@ -510,6 +510,7 @@ pub struct Folds {
     active: BTreeSet<usize>,
     by_end: Vec<EndAnchor>,
     map: DisplayMap,
+    needs_validation: bool,
     pub generation: u64,
     pub intent: u64,
 }
@@ -523,6 +524,7 @@ impl Clone for Folds {
             active: self.active.clone(),
             by_end: self.by_end.clone(),
             map: self.map.clone(),
+            needs_validation: self.needs_validation,
             generation: self.generation,
             intent: self.intent,
         }
@@ -792,6 +794,7 @@ impl Folds {
             return;
         }
         self.entries = entries;
+        self.needs_validation = false;
         self.reindex();
         self.rebuild();
     }
@@ -801,6 +804,7 @@ impl Folds {
             self.entries.clear();
             self.active.clear();
             self.by_end.clear();
+            self.needs_validation = false;
             self.rebuild();
         }
     }
@@ -866,6 +870,71 @@ impl Folds {
         self.generation = next_fold_generation();
     }
 
+    pub(crate) fn mark_suspect(&mut self) {
+        self.compact();
+        for entry in &mut self.entries {
+            entry.suspect = true;
+        }
+        self.needs_validation = !self.entries.is_empty();
+    }
+
+    pub(crate) fn suspect_windows(&self, buffer: &Buffer) -> Vec<Range<usize>> {
+        if !self.needs_validation {
+            return Vec::new();
+        }
+        self.active
+            .iter()
+            .map(|&index| &self.entries[index])
+            .filter(|entry| entry.suspect)
+            .map(|entry| entry.header)
+            .fold(Vec::<Range<usize>>::new(), |mut windows, row| {
+                let window = buffer.line_to_byte(row)..buffer.line_to_byte(row + 1);
+                if let Some(previous) = windows.last_mut()
+                    && previous.end >= window.start
+                {
+                    previous.end = previous.end.max(window.end);
+                } else {
+                    windows.push(window);
+                }
+                windows
+            })
+    }
+
+    pub(crate) fn validate(&mut self, candidates: &[Fold]) {
+        if !self.needs_validation {
+            return;
+        }
+        self.compact();
+        self.needs_validation = false;
+        let mut closer_changed = false;
+        let len = self.entries.len();
+        self.entries.retain_mut(|entry| {
+            if !std::mem::take(&mut entry.suspect) {
+                return true;
+            }
+            let Ok(index) = candidates
+                .binary_search_by_key(&(entry.fold.start, entry.fold.end), |fold| {
+                    (fold.start, fold.end)
+                })
+            else {
+                return false;
+            };
+            let fresh = &candidates[index];
+            if entry.fold.closer != fresh.closer {
+                entry.fold.closer = fresh.closer.clone();
+                closer_changed = true;
+            }
+            true
+        });
+        if self.entries.len() != len {
+            self.reindex();
+            self.rebuild();
+        } else if closer_changed {
+            self.reindex();
+            self.generation = next_fold_generation();
+        }
+    }
+
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
         for record in records {
             self.edit(record, false);
@@ -901,6 +970,7 @@ impl Folds {
         let mut kept = vec![Some(0); self.entries.len()];
         let mut changed = false;
         let mut rebuild = false;
+        let mut previous_edit: Option<&AppliedEdit> = None;
         for (count, edit) in record
             .edits
             .iter()
@@ -938,6 +1008,15 @@ impl Folds {
                             let entry = &mut self.entries[index];
                             entry.fold.start = point.checked_add_signed(byte_delta).unwrap();
                             entry.header = entry.header.checked_add_signed(row_delta).unwrap();
+                            // The opener lives in the visible header, before its LF anchor.
+                            if previous_edit.is_some_and(|edit| {
+                                edit.new_end_position.row == entry.header
+                                    && (edit.start_position.row == entry.header
+                                        || edit.new_end_position.column != 0)
+                            }) {
+                                entry.suspect = true;
+                                self.needs_validation = true;
+                            }
                             kept[index] = Some(count);
                             changed |= byte_delta != 0 || row_delta != 0;
                         }
@@ -963,6 +1042,7 @@ impl Folds {
                                         || row_delta != 0
                                         || (before != count && !entry.suspect);
                                     entry.suspect |= before != count;
+                                    self.needs_validation |= entry.suspect;
                                 }
                             }
                             EndAnchor::Closer(_) => {
@@ -986,6 +1066,7 @@ impl Folds {
                 rebuild |= lines != 0 && range.unwrap().start <= largest_end;
                 byte_delta += edit.new_range.len() as isize - edit.old_range.len() as isize;
                 row_delta += lines;
+                previous_edit = Some(edit);
             }
         }
 

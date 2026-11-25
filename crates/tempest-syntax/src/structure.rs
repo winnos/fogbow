@@ -232,6 +232,20 @@ pub fn fold_candidates(
     language: &str,
     rows: &[Range<usize>],
 ) -> Vec<FoldCandidate> {
+    one_per_header(
+        buffer,
+        fold_candidates_in_windows(tree, buffer, language, rows),
+    )
+}
+
+/// Distinct candidates in the requested header windows, including nested
+/// candidates sharing a header. Validation matches their derived fold ranges.
+pub fn fold_candidates_in_windows(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    language: &str,
+    rows: &[Range<usize>],
+) -> Vec<FoldCandidate> {
     let mut windows: Vec<_> = rows
         .iter()
         .filter(|range| !range.is_empty())
@@ -257,7 +271,7 @@ pub fn fold_candidates_all(
     buffer: &Buffer,
     language: &str,
 ) -> Vec<FoldCandidate> {
-    candidates(tree, buffer, language, None)
+    one_per_header(buffer, candidates(tree, buffer, language, None))
 }
 
 fn candidates(
@@ -271,6 +285,10 @@ fn candidates(
     };
     let mut raw = Vec::new();
     walk_candidates(tree.0.root_node(), buffer, &kinds, windows, &mut raw);
+    raw
+}
+
+fn one_per_header(buffer: &Buffer, raw: Vec<FoldCandidate>) -> Vec<FoldCandidate> {
     let mut raw = raw.into_iter().peekable();
     let mut result = Vec::new();
     while let Some(first) = raw.next() {

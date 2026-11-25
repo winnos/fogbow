@@ -14,6 +14,7 @@ use std::{ops::Range, sync::Arc};
 use tempest_text::{Buffer, Selection, SelectionSet};
 
 const SOURCE: &str = "function f() {\n  body();\n}\nbelow();\n";
+const SPACED_OPENER: &str = "function f() {  \n  body();\n}\nbelow();\n";
 const SHARED_HEADER: &str = "const o = { a: {\n  b: 1\n},\n  c: 2\n}";
 const FOLD: &str = "alt-cmd-[";
 const UNFOLD: &str = "alt-cmd-]";
@@ -77,11 +78,233 @@ fn add_fold(buffer: &Buffer, folds: &mut Folds, header: usize, last: usize) {
 fn open_folded(
     cx: &mut TestAppContext,
 ) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
-    let (temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    open_folded_text(cx, SOURCE)
+}
+
+fn open_folded_text(
+    cx: &mut TestAppContext,
+    source: &str,
+) -> (tempfile::TempDir, Entity<Foundation>, VisualTestContext) {
+    let (temp, owner, mut visual) = setup(cx, source.as_bytes());
     visual.simulate_keystrokes(FOLD);
     visual.run_until_parked();
     assert_eq!(rows(&owner, &visual), [(0, 2)]);
     (temp, owner, visual)
+}
+
+fn edit_fold_document(doc: &mut Document, range: Range<usize>, text: &str) {
+    let tx = tempest_text::Transaction::new(
+        vec![tempest_text::Change::new(range, text)],
+        doc.selections.clone(),
+        doc.selections.clone(),
+    );
+    doc.apply(&tx, tempest_text::EditKind::Isolated, Default::default())
+        .unwrap();
+}
+
+fn edit_and_parse(
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    range: Range<usize>,
+    text: &str,
+) {
+    owner.update(visual, |view, cx| {
+        let id = view.documents.active.unwrap();
+        let doc = view.documents.get_mut(id).unwrap();
+        edit_fold_document(doc, range, text);
+        let windows = doc.syntax.desired();
+        view.request_syntax(id, windows, cx);
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn an_inside_edit_that_keeps_the_block_keeps_the_fold(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = open_folded(cx);
+    let at = SOURCE.find("body").unwrap();
+    edit_and_parse(&owner, &mut visual, at..at + 4, "changed");
+    assert_eq!(rows(&owner, &visual), [(0, 2)]);
+    assert!(inspect(&owner, &visual, |doc| {
+        let buffer = doc.buffer.as_ref().unwrap();
+        let closer = doc.folds.iter().next().unwrap().closer.clone().unwrap();
+        buffer.slice(closer).unwrap().to_string() == "}"
+            && doc.syntax.tree(doc.version).is_some()
+            && doc.folds.suspect_windows(buffer).is_empty()
+    }));
+}
+
+#[gpui::test]
+fn removing_the_opening_brace_drops_the_fold_after_the_parse(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = open_folded_text(cx, SPACED_OPENER);
+    let opener = SPACED_OPENER.find('{').unwrap();
+    edit_and_parse(&owner, &mut visual, opener..opener + 1, "");
+    assert!(rows(&owner, &visual).is_empty());
+}
+
+#[gpui::test]
+fn a_block_whose_end_moves_over_another_function_is_dropped_not_extended(cx: &mut TestAppContext) {
+    let text = "function f() {\n  body();\n} // end f\nfunction g() {\n  other();\n}\n}\n";
+    let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+    visual.simulate_keystrokes(FOLD);
+    visual.run_until_parked();
+    assert_eq!(rows(&owner, &visual), [(0, 1)]);
+    let at = text.find("body();").unwrap();
+    edit_and_parse(&owner, &mut visual, at..at + 7, "if (ok) {");
+    assert!(rows(&owner, &visual).is_empty());
+    assert!(inspect(&owner, &visual, |doc| {
+        let buffer = doc.buffer.as_ref().unwrap();
+        let candidate = tempest_syntax::structure::fold_at(
+            doc.syntax.tree(doc.version).unwrap(),
+            buffer,
+            "typescript",
+            0,
+        )
+        .unwrap();
+        candidate.hidden_rows(buffer) == Some((0, 6))
+    }));
+}
+
+#[gpui::test]
+fn a_dropped_fold_never_adopts_an_unrelated_candidate(cx: &mut TestAppContext) {
+    let text = "function f() { const x = {\n  body: 1\n};\n}\n";
+    let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+    visual.simulate_keystrokes(FOLD);
+    visual.run_until_parked();
+    assert_eq!(rows(&owner, &visual), [(0, 3)]);
+    let opener = text.find('{').unwrap();
+    edit_and_parse(&owner, &mut visual, opener..opener + 1, ";");
+    assert!(rows(&owner, &visual).is_empty());
+    assert!(inspect(&owner, &visual, |doc| {
+        let buffer = doc.buffer.as_ref().unwrap();
+        let candidate = tempest_syntax::structure::fold_at(
+            doc.syntax.tree(doc.version).unwrap(),
+            buffer,
+            "typescript",
+            buffer.line_to_byte(1),
+        )
+        .unwrap();
+        candidate.hidden_rows(buffer) == Some((0, 1))
+    }));
+}
+
+#[gpui::test]
+fn untouched_folds_are_not_revalidated(cx: &mut TestAppContext) {
+    let text = "function f() {\n  body();\n}\nplain\nuntouched\nbelow\n";
+    let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+    visual.simulate_keystrokes(FOLD);
+    visual.run_until_parked();
+    owner.update(&mut visual, |view, _| {
+        let doc = view
+            .documents
+            .get_mut(view.documents.active.unwrap())
+            .unwrap();
+        // A sentinel with no syntax candidate would disappear if it were queried.
+        add_fold(doc.buffer.as_ref().unwrap(), &mut doc.folds, 3, 4);
+    });
+    let at = text.find("body").unwrap();
+    edit_and_parse(&owner, &mut visual, at..at + 4, "work");
+    assert_eq!(rows(&owner, &visual), [(0, 2), (3, 4)]);
+}
+
+fn change_fold_language(
+    owner: &Entity<Foundation>,
+    visual: &mut VisualTestContext,
+    extension: &str,
+) {
+    owner.update(visual, |view, cx| {
+        let id = view.documents.active.unwrap();
+        let doc = view.documents.get_mut(id).unwrap();
+        doc.path.set_extension(extension);
+        let windows = doc.syntax.desired();
+        view.request_syntax(id, windows, cx);
+    });
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn language_change_without_a_grammar_drops_every_fold(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = open_folded(cx);
+    change_fold_language(&owner, &mut visual, "txt");
+    assert!(rows(&owner, &visual).is_empty());
+    assert!(inspect(&owner, &visual, |doc| doc
+        .syntax
+        .tree(doc.version)
+        .is_none()));
+}
+
+#[gpui::test]
+fn language_change_with_a_grammar_revalidates_every_fold(cx: &mut TestAppContext) {
+    let text = "const x = [\n  1\n]\n/*\n  body\n*/\n";
+    let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+    visual.simulate_keystrokes("alt-cmd-{");
+    visual.run_until_parked();
+    assert_eq!(rows(&owner, &visual), [(0, 2), (3, 5)]);
+    change_fold_language(&owner, &mut visual, "json");
+    assert_eq!(rows(&owner, &visual), [(0, 2)]);
+}
+
+#[gpui::test]
+fn else_trailing_tokens_jsx_comment_import_and_eof_folds_validate(cx: &mut TestAppContext) {
+    let text = "import a from 'a';\nimport b from 'b';\nif (ok) {\n  first();\n} else {\n  second();\n}\nconst x = [\n  1\n];\nconst y = <div>\n  hello\n</div>\n/* note\n * words\n*/";
+    let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+    change_fold_language(&owner, &mut visual, "tsx");
+    visual.simulate_keystrokes("alt-cmd-{");
+    visual.run_until_parked();
+    let expected = [(0, 1), (2, 3), (4, 6), (7, 8), (10, 12), (13, 15)];
+    assert_eq!(rows(&owner, &visual), expected);
+    for (before, after) in [
+        ("b from", "c from"),
+        ("first", "later"),
+        ("second", "nextup"),
+        ("  1", "  2"),
+        ("hello", "world"),
+        ("words", "lines"),
+    ] {
+        let at = text.find(before).unwrap();
+        edit_and_parse(&owner, &mut visual, at..at + before.len(), after);
+        assert_eq!(rows(&owner, &visual), expected, "{before}");
+    }
+}
+
+#[gpui::test]
+fn an_inner_fold_on_a_shared_header_survives_a_fresh_parse(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SHARED_HEADER.as_bytes());
+    select(
+        &owner,
+        &mut visual,
+        vec![at(SHARED_HEADER, "a:"), at(SHARED_HEADER, "b:")],
+    );
+    visual.simulate_keystrokes(FOLD);
+    visual.run_until_parked();
+    assert_eq!(rows(&owner, &visual), [(0, 4), (0, 1)]);
+    let at = SHARED_HEADER.find('1').unwrap();
+    edit_and_parse(&owner, &mut visual, at..at + 1, "3");
+    assert_eq!(rows(&owner, &visual), [(0, 4), (0, 1)]);
+}
+
+#[gpui::test]
+fn a_background_tab_adopts_its_own_fold_validation(cx: &mut TestAppContext) {
+    let (temp, owner, mut visual) = open_folded_text(cx, SPACED_OPENER);
+    let other = temp.path().join("other.ts");
+    std::fs::write(&other, SOURCE).unwrap();
+    let first = inspect(&owner, &visual, |doc| doc.id);
+    let opener = SPACED_OPENER.find('{').unwrap();
+    owner.update(&mut visual, |view, cx| {
+        let doc = view.documents.get_mut(first).unwrap();
+        edit_fold_document(doc, opener..opener + 1, "");
+        assert_eq!(doc.folds.len(), 1);
+        let windows = doc.syntax.desired();
+        view.request_syntax(first, windows, cx);
+        view.open_document(other, cx);
+        assert_ne!(view.documents.active, Some(first));
+    });
+    visual.run_until_parked();
+    owner.read_with(&visual, |view, _| {
+        assert_ne!(view.documents.active, Some(first));
+        let doc = view.documents.get(first).unwrap();
+        assert!(doc.syntax.tree(doc.version).is_some());
+        assert!(doc.folds.is_empty());
+    });
 }
 
 fn finish_draw(owner: &Entity<Foundation>, visual: &mut VisualTestContext, expected: Selection) {
