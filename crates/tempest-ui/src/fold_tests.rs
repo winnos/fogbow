@@ -918,6 +918,398 @@ mod folded_diagnostics {
     }
 }
 
+mod lifecycle {
+    use super::*;
+    use crate::state::{
+        completion::{Additional, ItemIdentity, ResolveState, ResolvedAnswer},
+        documents::DocumentId,
+    };
+
+    fn settle(visual: &mut VisualTestContext) {
+        visual.run_until_parked();
+        draw(visual);
+        visual.run_until_parked();
+    }
+
+    fn prepare_replace(
+        owner: &Entity<Foundation>,
+        visual: &mut VisualTestContext,
+        query: &str,
+        replacement: &str,
+        regex: bool,
+    ) {
+        visual.simulate_keystrokes("alt-cmd-f");
+        settle(visual);
+        if regex {
+            visual.simulate_keystrokes("alt-cmd-r");
+        }
+        visual.simulate_keystrokes("cmd-a");
+        visual.simulate_input(query);
+        settle(visual);
+        visual.simulate_keystrokes("tab cmd-a");
+        visual.simulate_input(replacement);
+        settle(visual);
+        visual.update(|window, app| owner.update(app, |view, cx| view.focus_editor(window, cx)));
+    }
+
+    fn replace_all(visual: &mut VisualTestContext) {
+        let field = visual.debug_bounds("replace-field").unwrap();
+        visual.simulate_click(field.center(), gpui::Modifiers::default());
+        visual.simulate_keystrokes("alt-cmd-enter escape");
+        settle(visual);
+    }
+
+    #[gpui::test]
+    fn replace_all_inside_a_fold_keeps_it_folded(cx: &mut TestAppContext) {
+        let text = SOURCE.replace("body();", "body(); body();");
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        prepare_replace(&owner, &mut visual, "body", "work", false);
+        select(&owner, &mut visual, vec![Selection::caret(0)]);
+        visual.simulate_keystrokes(FOLD);
+        settle(&mut visual);
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        replace_all(&mut visual);
+        assert_eq!(state(&owner, &visual).0, text.replace("body", "work"));
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        assert_eq!(inspect(&owner, &visual, |doc| doc.version), 1);
+    }
+
+    #[gpui::test]
+    fn equal_net_newline_replace_all_keeps_the_header_visible(cx: &mut TestAppContext) {
+        let text = "// pre\nconst keep = 1;\nfunction f() {\n  body();\n  extra();\n}\nbelow();\n";
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        prepare_replace(
+            &owner,
+            &mut visual,
+            r"(// pre\n)|body\(\);\n[ ]+",
+            "$1$1",
+            true,
+        );
+        select(&owner, &mut visual, vec![at(text, "function")]);
+        visual.simulate_keystrokes(FOLD);
+        settle(&mut visual);
+        assert_eq!(rows(&owner, &visual), [(2, 5)]);
+        replace_all(&mut visual);
+        let expected = "// pre\n// pre\nconst keep = 1;\nfunction f() {\n  extra();\n}\nbelow();\n";
+        assert_eq!(state(&owner, &visual).0, expected);
+        assert_eq!(rows(&owner, &visual), [(3, 5)]);
+        assert_eq!(
+            inspect(&owner, &visual, |doc| doc
+                .folds
+                .map()
+                .runs(0..6)
+                .collect::<Vec<_>>()),
+            [0..4, 6..8]
+        );
+    }
+
+    #[gpui::test]
+    fn auto_import_into_folded_imports_keeps_them_folded(cx: &mut TestAppContext) {
+        let text = "import a from 'a';\nimport b from 'b';\nimport c from 'c';\ntar;\n";
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        visual.simulate_keystrokes(FOLD);
+        settle(&mut visual);
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        let word = text.find("tar;").unwrap();
+        let import = text.find("import b").unwrap();
+        let additional = "import { target } from 'new-module';\n";
+        select(&owner, &mut visual, vec![Selection::caret(word + 3)]);
+        owner.update(&mut visual, |view, _| {
+            overlays::completion(view, word);
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            let list = doc.completion.showing.as_mut().unwrap();
+            list.resolve.insert(
+                0,
+                ResolveState::Resolved(ResolvedAnswer {
+                    version: doc.version,
+                    identity: ItemIdentity {
+                        list: list.id,
+                        index: 0,
+                    },
+                    text: None,
+                    detail: None,
+                    documentation: None,
+                    edit_text: None,
+                    edit_range: None,
+                    additional: Additional::Valid(vec![(import..import, additional.into())]),
+                }),
+            );
+        });
+        visual.simulate_keystrokes("tab");
+        settle(&mut visual);
+        assert_eq!(
+            state(&owner, &visual).0,
+            format!(
+                "{}{additional}{}target;\n",
+                &text[..import],
+                &text[import..word]
+            )
+        );
+        assert_eq!(rows(&owner, &visual), [(0, 3)]);
+        assert_eq!(inspect(&owner, &visual, |doc| doc.version), 1);
+    }
+
+    #[gpui::test]
+    fn typing_at_a_folded_header_end_unfolds(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("cmd-right");
+        visual.simulate_input("x");
+        assert_eq!(state(&owner, &visual).0, SOURCE.replacen('\n', "x\n", 1));
+        assert!(rows(&owner, &visual).is_empty());
+    }
+
+    #[gpui::test]
+    fn enter_at_a_folded_header_end_unfolds(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("cmd-right enter");
+        let (text, caret) = state(&owner, &visual);
+        let header_end = SOURCE.find('\n').unwrap();
+        assert_eq!(&text[..=header_end], &SOURCE[..=header_end]);
+        assert_eq!(text.lines().count(), SOURCE.lines().count() + 1);
+        assert!(caret.head > header_end);
+        assert!(rows(&owner, &visual).is_empty());
+    }
+
+    #[gpui::test]
+    fn deleting_the_closing_brace_unfolds(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        let closer = SOURCE.find('}').unwrap();
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.replace_text_in_range(Some(closer..closer + 1), "", window, cx);
+                assert!(view.documents.active().unwrap().folds.is_empty());
+            })
+        });
+        assert_eq!(state(&owner, &visual).0, SOURCE.replacen('}', "", 1));
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_of_an_inside_edit_keep_the_fold(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        prepare_replace(&owner, &mut visual, "body", "work", false);
+        select(&owner, &mut visual, vec![Selection::caret(0)]);
+        visual.simulate_keystrokes(FOLD);
+        settle(&mut visual);
+        replace_all(&mut visual);
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        assert_eq!(state(&owner, &visual).0, SOURCE.replace("body", "work"));
+        for (key, text) in [
+            ("cmd-z", SOURCE.into()),
+            ("shift-cmd-z", SOURCE.replace("body", "work")),
+        ] {
+            visual.simulate_keystrokes(key);
+            settle(&mut visual);
+            assert_eq!(state(&owner, &visual).0, text);
+            assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        }
+    }
+
+    #[gpui::test]
+    fn tab_and_shift_tab_through_hidden_snippet_stops_reveal_them(cx: &mut TestAppContext) {
+        let text = "function f() {\n  first();\n}\nfunction g() {\n  second();\n}\nvisible();\n";
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        visual.simulate_keystrokes("alt-cmd-{");
+        settle(&mut visual);
+        assert_eq!(rows(&owner, &visual), [(0, 2), (3, 5)]);
+        let span = |word: &str| {
+            let start = text.find(word).unwrap();
+            start..start + word.len()
+        };
+        let first = span("first");
+        let visible = span("visible");
+        let second = span("second");
+        owner.update(&mut visual, |view, _| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            let before = SelectionSet {
+                selections: vec![Selection {
+                    anchor: first.start,
+                    head: first.end,
+                }],
+            };
+            let mut snippet = SnippetSession::start(
+                vec![
+                    vec![first.clone()],
+                    vec![visible.clone()],
+                    vec![second.clone()],
+                    vec![text.len()..text.len()],
+                ],
+                &before,
+            )
+            .unwrap();
+            doc.selections = snippet.step(false);
+            doc.snippet = Some(snippet);
+        });
+        assert_eq!(state(&owner, &visual).1.range(), visible);
+        visual.simulate_keystrokes("tab");
+        settle(&mut visual);
+        assert_eq!(state(&owner, &visual).1.range(), second);
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        visual.simulate_keystrokes("shift-tab shift-tab");
+        settle(&mut visual);
+        assert_eq!(state(&owner, &visual).1.range(), first);
+        assert!(rows(&owner, &visual).is_empty());
+    }
+
+    fn switch(owner: &Entity<Foundation>, visual: &mut VisualTestContext, id: DocumentId) {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| view.switch_document(id, window, cx))
+        });
+        settle(visual);
+    }
+
+    #[gpui::test]
+    fn folds_survive_a_tab_switch(cx: &mut TestAppContext) {
+        let (temp, owner, mut visual) = open_folded(cx);
+        let first = inspect(&owner, &visual, |doc| doc.id);
+        let path = temp.path().join("other.ts");
+        std::fs::write(&path, SOURCE).unwrap();
+        owner.update(&mut visual, |view, cx| view.open_document(path, cx));
+        settle(&mut visual);
+        assert_ne!(inspect(&owner, &visual, |doc| doc.id), first);
+        assert!(rows(&owner, &visual).is_empty());
+        switch(&owner, &mut visual, first);
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        assert!(placeholder(&mut visual).is_some());
+    }
+
+    #[gpui::test]
+    fn folds_survive_an_in_place_path_change(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        let before = inspect(&owner, &visual, |doc| {
+            (
+                doc.id,
+                doc.folds.iter().cloned().collect::<Vec<_>>(),
+                doc.folds.map().clone(),
+            )
+        });
+        owner.update(&mut visual, |view, cx| {
+            let doc = view.documents.get_mut(before.0).unwrap();
+            doc.path.set_file_name("renamed.ts");
+            cx.notify();
+        });
+        settle(&mut visual);
+        assert_eq!(
+            inspect(&owner, &visual, |doc| {
+                (
+                    doc.id,
+                    doc.folds.iter().cloned().collect::<Vec<_>>(),
+                    doc.folds.map().clone(),
+                )
+            }),
+            before
+        );
+        assert!(placeholder(&mut visual).is_some());
+    }
+
+    #[gpui::test]
+    fn closing_and_reopening_starts_without_folds(cx: &mut TestAppContext) {
+        let (temp, owner, mut visual) = open_folded(cx);
+        let id = inspect(&owner, &visual, |doc| doc.id);
+        owner.update(&mut visual, |view, cx| view.close_document(id, cx));
+        settle(&mut visual);
+        assert!(owner.read_with(&visual, |view, _| view.documents.get(id).is_none()));
+        owner.update(&mut visual, |view, cx| {
+            view.open_document(temp.path().join("a.ts"), cx)
+        });
+        settle(&mut visual);
+        assert_ne!(inspect(&owner, &visual, |doc| doc.id), id);
+        assert_eq!(state(&owner, &visual).0, SOURCE);
+        assert!(rows(&owner, &visual).is_empty());
+    }
+
+    #[gpui::test]
+    fn reload_from_disk_drops_folds(cx: &mut TestAppContext) {
+        let (temp, owner, mut visual) = open_folded(cx);
+        let path = temp.path().join("a.ts");
+        let disk = SOURCE.replace("body", "disk");
+        visual.simulate_keystrokes("cmd-down");
+        visual.simulate_input("local");
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        std::fs::write(&path, &disk).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(42))
+            .unwrap();
+        visual.simulate_keystrokes("cmd-s");
+        settle(&mut visual);
+        assert!(owner.read_with(&visual, |view, _| view.save_conflict_visible()));
+        visual.simulate_keystrokes("tab space");
+        settle(&mut visual);
+        assert_eq!(state(&owner, &visual).0, disk);
+        assert!(rows(&owner, &visual).is_empty());
+        assert!(!inspect(&owner, &visual, |doc| doc.dirty));
+    }
+
+    #[gpui::test]
+    fn large_file_fold_actions_do_nothing(cx: &mut TestAppContext) {
+        let threshold = crate::state::file_policy::FILE_THRESHOLDS.large_file_bytes as usize;
+        let line = "// padding\n";
+        let text = format!("{SOURCE}{}", line.repeat(threshold / line.len() + 1));
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        visual.simulate_keystrokes("alt-cmd-[ alt-cmd-{ alt-cmd-] alt-cmd-}");
+        settle(&mut visual);
+        assert!(inspect(&owner, &visual, |doc| {
+            let size = doc.buffer.as_ref().unwrap().len_bytes();
+            size > threshold
+                && !doc.mode.language_features_enabled()
+                && doc.syntax.tree(doc.version).is_none()
+                && doc.syntax.desired().is_empty()
+                && doc.folds.is_empty()
+                && doc.version == 0
+        }));
+        assert!(placeholder(&mut visual).is_none());
+    }
+
+    #[gpui::test]
+    fn multi_caret_telex_with_a_caret_below_a_fold(cx: &mut TestAppContext) {
+        let text = "const above = '';\nfunction f() {\n  body();\n}\nconst below = '';\n";
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        select(&owner, &mut visual, vec![at(text, "function")]);
+        visual.simulate_keystrokes(FOLD);
+        settle(&mut visual);
+        assert_eq!(rows(&owner, &visual), [(1, 3)]);
+        let carets = text
+            .match_indices("''")
+            .map(|(at, _)| Selection::caret(at + 1))
+            .collect();
+        select(&owner, &mut visual, carets);
+        visual.simulate_input("x");
+        assert_eq!(state(&owner, &visual).0, text.replace("''", "'x'"));
+        visual.simulate_keystrokes("cmd-z");
+        assert_eq!(state(&owner, &visual).0, text);
+        assert_eq!(rows(&owner, &visual), [(1, 3)]);
+        for marked in ["tie", "tiế"] {
+            mark(&owner, &mut visual, marked);
+            draw(&mut visual);
+            assert_eq!(state(&owner, &visual).0, text);
+            assert_eq!(
+                owner.read_with(&visual, |view, _| {
+                    view.editor_snapshot().unwrap().0.serialize()
+                }),
+                text.replacen("''", &format!("'{marked}'"), 1)
+            );
+            assert!(placeholder(&mut visual).is_some());
+        }
+        visual.simulate_input("tiếng");
+        settle(&mut visual);
+        assert_eq!(state(&owner, &visual).0, text.replace("''", "'tiếng'"));
+        assert_eq!(rows(&owner, &visual), [(1, 3)]);
+        assert!(owner.read_with(&visual, |view, _| view.composition().is_none()));
+        assert_eq!(
+            inspect(&owner, &visual, |doc| doc.selections.selections.len()),
+            2
+        );
+    }
+}
+
 #[gpui::test]
 fn alt_cmd_bracket_folds_the_function_at_the_caret(cx: &mut TestAppContext) {
     let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
