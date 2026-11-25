@@ -187,6 +187,17 @@ fn a_nul_byte_is_rejected_like_std() {
 }
 
 #[test]
+fn a_nul_byte_in_an_environment_removal_key_is_ignored_like_std() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = spec(dir.path(), "/usr/bin/true", &[]);
+    spec.env_remove
+        .push(OsString::from_vec(b"TEMPEST_REMOVE\0KEY".to_vec()));
+    let (output, status) = run(&spec);
+    assert!(output.is_empty());
+    assert_eq!(status, ExitStatus::Code(0));
+}
+
+#[test]
 fn passes_special_arguments_through_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let raw = OsString::from_vec(b"\xff\xfe raw".to_vec());
