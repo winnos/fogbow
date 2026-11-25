@@ -1,7 +1,6 @@
 use std::{
-    collections::BTreeMap,
     env,
-    ffi::{CString, OsStr, c_char},
+    ffi::{CString, c_char},
     io, mem,
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
@@ -20,7 +19,7 @@ use std::{
 use crate::{
     ProcessError, Spec,
     spawn::{
-        apple::{c_string, invalid_input, pointers, validate},
+        apple::{RemovalKeys, c_string, exec_environment, invalid_input, pointers},
         wait_pid,
     },
     unix::close_inherited_fds,
@@ -114,22 +113,10 @@ impl Exec {
             .collect::<io::Result<Vec<_>>>()?;
         let cwd = c_string(spec.cwd.as_os_str())?;
         let argv = pointers(&args);
-        let mut env = env::vars_os().collect::<BTreeMap<_, _>>();
-        for (key, value) in &spec.env {
-            validate(key.as_bytes())?;
-            validate(value.as_bytes())?;
-            env.insert(key.clone(), value.clone());
-        }
-        for key in &spec.env_remove {
-            validate(key.as_bytes())?;
-            env.remove(key);
-        }
+        let env = exec_environment(spec, RemovalKeys::IgnoreNul)?;
         let search_path = !program.is_empty() && !program.as_bytes().contains(&b'/');
         let candidates = if search_path {
-            let path = env
-                .get(OsStr::new("PATH"))
-                .map_or(OsStr::new("/usr/bin:/bin"), AsRef::as_ref);
-            env::split_paths(path)
+            env::split_paths(&env.path)
                 .map(|entry| {
                     let entry = entry.as_os_str().as_bytes();
                     let entry = if entry.is_empty() { b"." } else { entry };
@@ -148,19 +135,10 @@ impl Exec {
         } else {
             vec![Candidate::new(args[0].clone(), &argv)]
         };
-        let env = env
-            .iter()
-            .map(|(key, value)| {
-                let mut entry = key.as_bytes().to_vec();
-                entry.push(b'=');
-                entry.extend_from_slice(value.as_bytes());
-                CString::new(entry).map_err(invalid_input)
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        let envp = pointers(&env);
+        let envp = pointers(&env.entries);
         Ok(Self {
             _argv: args,
-            _env: env,
+            _env: env.entries,
             argv,
             envp,
             cwd,
