@@ -3,7 +3,10 @@ use std::{
     future::Future,
     io, mem,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -27,8 +30,8 @@ use super::{Crash, HostEvent, HostOptions, Level, PluginState, Refusal, Shared, 
 use crate::{
     Capability, Enablement, Main, Plugin, PluginId, Store, Version,
     protocol::{
-        CAPABILITY_DENIED, EXIT, HOST_BUSY, INITIALIZE, INITIALIZED, PROTOCOL_VERSION,
-        SHOW_NOTIFICATION, SHUTDOWN,
+        CAPABILITY_DENIED, EXIT, HOST_BUSY, INITIALIZE, INITIALIZED, NOT_ADMITTED,
+        PROTOCOL_VERSION, SHOW_NOTIFICATION, SHUTDOWN,
     },
 };
 
@@ -249,15 +252,30 @@ async fn run_once(
     let tail = Arc::new(Mutex::new(VecDeque::new()));
     let stderr = tokio::spawn(read_stderr_tail(stderr, tail.clone()));
     let (router, mut events) = Router::start(stdout, stdin, None);
-    register_host_handlers(&router, id, &launch.effective, &shared.events);
-    let mut transport = Transport { router, stderr };
+    let admitted = Arc::new(AtomicBool::new(false));
+    register_host_handlers(
+        &router,
+        id,
+        &launch.effective,
+        &shared.events,
+        &admitted,
+        quit,
+    );
+    let mut transport = Transport {
+        router,
+        stderr,
+        admitted,
+    };
     let router = &transport.router;
 
     let initialized = async {
         let initialize = initialize_params(id, host_version, &launch.effective);
-        timeout(timeouts.handshake, handshake(router, initialize))
-            .await
-            .unwrap_or(Err(End::HandshakeTimeout))
+        timeout(
+            timeouts.handshake,
+            handshake(router, initialize, &transport.admitted),
+        )
+        .await
+        .unwrap_or(Err(End::HandshakeTimeout))
     };
     let end = match phase(quit, exited.clone(), initialized).await {
         Ok(Ok(())) if !shared.stopping(quit) => {
@@ -276,6 +294,7 @@ async fn run_once(
         Ok(Ok(())) => End::Stop,
         Ok(Err(end)) | Err(end) => end,
     };
+    transport.admitted.store(false, Ordering::Release);
     let end = if shared.stopping(quit) {
         End::Stop
     } else {
@@ -340,12 +359,23 @@ fn register_host_handlers(
     id: &PluginId,
     effective: &BTreeSet<Capability>,
     events: &mpsc::Sender<HostEvent>,
+    admitted: &Arc<AtomicBool>,
+    quit: &watch::Receiver<()>,
 ) {
     for (method, capability) in HOST_METHODS {
         let allowed = effective.contains(&capability);
         let plugin = id.clone();
         let events = events.clone();
+        let admitted = admitted.clone();
+        let quit = quit.clone();
         router.register_request_handler(method, move |params| {
+            if !admitted.load(Ordering::Acquire) || quit.has_changed().unwrap_or(true) {
+                return Err(rpc::ResponseError {
+                    code: NOT_ADMITTED,
+                    message: "plugin is not admitted".into(),
+                    data: None,
+                });
+            }
             if !allowed {
                 return Err(rpc::ResponseError {
                     code: CAPABILITY_DENIED,
@@ -421,7 +451,7 @@ async fn phase<T>(
     }
 }
 
-async fn handshake(router: &Router, initialize: Value) -> Result<(), End> {
+async fn handshake(router: &Router, initialize: Value, admitted: &AtomicBool) -> Result<(), End> {
     let reply = match router.request(INITIALIZE, initialize).await {
         Ok(value) => value,
         Err(rpc::Error::Remote(_)) => return Err(End::Refused),
@@ -430,6 +460,8 @@ async fn handshake(router: &Router, initialize: Value) -> Result<(), End> {
     if reply.get("protocolVersion").and_then(Value::as_u64) != Some(u64::from(PROTOCOL_VERSION)) {
         return Err(End::Refused);
     }
+    // A peer can call the host as soon as the writer sends the initialized frame.
+    admitted.store(true, Ordering::Release);
     router
         .notify(INITIALIZED, json!({}))
         .await
@@ -447,10 +479,12 @@ async fn transport_closed(events: &mut mpsc::UnboundedReceiver<rpc::Event>) {
 struct Transport {
     router: Router,
     stderr: JoinHandle<()>,
+    admitted: Arc<AtomicBool>,
 }
 
 impl Drop for Transport {
     fn drop(&mut self) {
+        self.admitted.store(false, Ordering::Release);
         self.router.close();
         self.stderr.abort();
     }

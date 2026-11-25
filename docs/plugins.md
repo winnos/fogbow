@@ -164,9 +164,9 @@ A valid RPC error reply to `initialize`, a missing or invalid `protocolVersion`
 in its result, or a version mismatch causes `Refused(IncompatibleProtocol)`.
 The host tears down the process and ends supervision. Invalid framing or a
 malformed RPC envelope closes the transport and follows the crash path.
-Plugins should wait for `initialized` before making host requests. Calls sent
-before the initialize reply may receive `-32601` if handler registration has
-yet to finish.
+Plugins should wait for `initialized` before making host requests.
+`host/showNotification` returns `-32012` (plugin is not admitted) until the
+host accepts the initialize result and once the instance starts stopping.
 
 `PluginHost::new` returns a receiver that buffers up to 64 events per host.
 When the queue is full, a notification request gets `-32011` (host event queue

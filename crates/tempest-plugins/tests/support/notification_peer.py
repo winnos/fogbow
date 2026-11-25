@@ -30,7 +30,12 @@ def notify(index):
 while (message := receive(root)) is not None:
     method = message.get("method")
     if method == "initialize":
-        send(id=message["id"], result={"protocolVersion": 1})
+        version = 1
+        if scenario.get("refuse_handshake"):
+            error = notify("early")
+            (root / "early-reply.json").write_text(json.dumps(error), encoding="utf-8")
+            version = 2
+        send(id=message["id"], result={"protocolVersion": version})
     elif method == "command/execute":
         errors = [notify(index) for index in range(scenario["burst"])]
         send(id=message["id"], result=errors)

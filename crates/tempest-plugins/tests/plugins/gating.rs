@@ -3,7 +3,7 @@ use std::{fs, path::PathBuf, time::Duration};
 use serde_json::{Value, json};
 use tempest_plugins::{
     CAPABILITY_DENIED, Capability, HostError, HostEvent, HostOptions, Level, PluginHost, PluginId,
-    PluginState, Store, Timeouts,
+    PluginState, Refusal, Store, Timeouts,
 };
 use tokio::{sync::mpsc::Receiver, time::timeout};
 
@@ -232,6 +232,54 @@ fn flooding_notifications_is_bounded_and_other_commands_keep_working() {
                 .all(|reply| reply["code"] == -32011)
         );
         assert_eq!(other_reply.unwrap(), json!({"call": "pending"}));
+    });
+}
+
+#[test]
+fn refused_peer_cannot_send_a_notification_before_admission() {
+    run(async {
+        let fixture = Fixture::with_peer(
+            true,
+            true,
+            &["--notifications"],
+            json!({"refuse_handshake": true}),
+        );
+        let (host, mut events) = fixture.host(READY);
+        let mut children = fixture.children(1);
+        host.start(&fixture.id).await.unwrap();
+        let mut notifications = Vec::new();
+        timeout(READY, async {
+            loop {
+                match events.recv().await.unwrap() {
+                    HostEvent::State {
+                        state: PluginState::Starting { pid },
+                        ..
+                    } => {
+                        children.record_leader(pid);
+                    }
+                    HostEvent::State {
+                        state: PluginState::Refused(Refusal::IncompatibleProtocol),
+                        ..
+                    } => {
+                        break;
+                    }
+                    HostEvent::State { state, .. } => panic!("unexpected plugin state: {state:?}"),
+                    event @ HostEvent::Notification { .. } => notifications.push(event),
+                }
+            }
+        })
+        .await
+        .expect("plugin was not refused");
+        children.assert_gone().await;
+        host.shutdown().await;
+        assert!(
+            notifications.is_empty(),
+            "pre-admission events: {notifications:?}"
+        );
+        let reply: Value =
+            serde_json::from_slice(&fs::read(fixture.root.join("early-reply.json")).unwrap())
+                .unwrap();
+        assert_eq!(reply["code"], -32012);
     });
 }
 
