@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    fmt,
+    fmt, io,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tempest_lsp::rpc::{self, Router};
 use tokio::{
     runtime::Handle,
-    sync::{Mutex as AsyncMutex, mpsc, watch},
+    sync::{Mutex as AsyncMutex, OwnedMutexGuard, mpsc, watch},
     task::AbortHandle,
     time::timeout,
 };
@@ -153,7 +153,7 @@ impl std::error::Error for HostError {
 
 pub struct PluginHost {
     store: Store,
-    lifecycle: AsyncMutex<()>,
+    lifecycle: Arc<AsyncMutex<()>>,
     options: HostOptions,
     runtime: Handle,
     shared: Arc<Shared>,
@@ -234,7 +234,7 @@ impl PluginHost {
         let (events, receiver) = mpsc::channel(EVENT_CAPACITY);
         let host = Self {
             store,
-            lifecycle: AsyncMutex::new(()),
+            lifecycle: Arc::new(AsyncMutex::new(())),
             options,
             runtime: Handle::current(),
             shared: Arc::new(Shared {
@@ -248,22 +248,27 @@ impl PluginHost {
 
     pub async fn start(&self, id: &PluginId) -> Result<(), HostError> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.start_installed(id)
+        let registry = self.discover().await?;
+        self.start_installed(&registry, id)
     }
 
-    fn start_installed(&self, id: &PluginId) -> Result<(), HostError> {
-        let registry = self.store.discover();
+    fn start_installed(&self, registry: &Registry, id: &PluginId) -> Result<(), HostError> {
         let plugin = registry.get(id).ok_or(HostError::UnknownPlugin)?;
         self.start_plugin(plugin)
     }
 
-    pub async fn start_enabled(&self) -> Registry {
+    pub async fn start_enabled(&self) -> Result<Registry, HostError> {
         let _lifecycle = self.lifecycle.lock().await;
-        let registry = self.store.discover();
+        let registry = self.discover().await?;
         for plugin in registry.plugins() {
             let _ = self.start_plugin(plugin);
         }
-        registry
+        Ok(registry)
+    }
+
+    async fn discover(&self) -> Result<Registry, HostError> {
+        let store = self.store.clone();
+        store_task(move || Ok(store.discover())).await
     }
 
     fn start_plugin(&self, plugin: &Plugin) -> Result<(), HostError> {
@@ -374,33 +379,54 @@ impl PluginHost {
     }
 
     pub async fn enable(&self, id: &PluginId) -> Result<(), HostError> {
-        let _lifecycle = self.lifecycle.lock().await;
-        self.stop(id).await;
-        self.store.enable(id).map_err(HostError::Store)?;
-        match self.start_installed(id) {
+        let lifecycle = self.lifecycle.clone().lock_owned().await;
+        let (_lifecycle, registry) = self
+            .stop_and_write(id, lifecycle, |store, id| {
+                store.enable(id)?;
+                Ok(store.discover())
+            })
+            .await?;
+        match self.start_installed(&registry, id) {
             Err(HostError::NoMain) => Ok(()),
             result => result,
         }
     }
 
     pub async fn disable(&self, id: &PluginId) -> Result<(), HostError> {
-        let _lifecycle = self.lifecycle.lock().await;
-        self.stop(id).await;
-        self.store.disable(id).map_err(HostError::Store)
+        let lifecycle = self.lifecycle.clone().lock_owned().await;
+        self.stop_and_write(id, lifecycle, Store::disable).await?;
+        Ok(())
     }
 
     pub async fn uninstall(&self, id: &PluginId) -> Result<(), HostError> {
-        let _lifecycle = self.lifecycle.lock().await;
+        let lifecycle = self.lifecycle.clone().lock_owned().await;
         if self
-            .store
             .discover()
+            .await?
             .get(id)
             .is_some_and(|plugin| plugin.source == Source::Bundled)
         {
             return Err(HostError::Store(StoreError::BundledNotUninstallable));
         }
+        self.stop_and_write(id, lifecycle, Store::uninstall).await?;
+        Ok(())
+    }
+
+    async fn stop_and_write<T: Send + 'static>(
+        &self,
+        id: &PluginId,
+        lifecycle: OwnedMutexGuard<()>,
+        write: impl FnOnce(&Store, &PluginId) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<(OwnedMutexGuard<()>, T), HostError> {
         self.stop(id).await;
-        self.store.uninstall(id).map_err(HostError::Store)
+        let store = self.store.clone();
+        let id = id.clone();
+        store_task(move || {
+            // Keep starts serialized with the write even if its caller is cancelled.
+            let result = write(&store, &id)?;
+            Ok((lifecycle, result))
+        })
+        .await
     }
 
     pub async fn shutdown(self) {
@@ -419,6 +445,15 @@ impl PluginHost {
             let _ = done.changed().await;
         }
     }
+}
+
+async fn store_task<T: Send + 'static>(
+    task: impl FnOnce() -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, HostError> {
+    tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|error| HostError::Store(StoreError::Io(io::Error::other(error))))?
+        .map_err(HostError::Store)
 }
 
 impl Drop for PluginHost {

@@ -289,6 +289,46 @@ fn concurrent_start_cannot_relaunch_during_disable() {
 }
 
 #[test]
+fn disable_yields_while_the_store_lock_is_held() {
+    run(async {
+        let fixture = Fixture::new(json!({}));
+        let store = fixture.dirs.store();
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .open(store.plugins_dir().join("state.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let (release, held) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            // Release even on regression so a blocked runtime can report the failure.
+            let released = held.recv_timeout(Duration::from_secs(3));
+            drop(lock);
+            released
+        });
+        let (host, _) = PluginHost::new(store, options(policy()));
+        let mut disable = std::pin::pin!(host.disable(&fixture.id));
+        let first_poll = futures_util::poll!(disable.as_mut());
+        tokio::task::yield_now().await;
+        let _ = release.send(());
+        let released = holder.join().unwrap();
+        let yielded = first_poll.is_pending();
+        match first_poll {
+            std::task::Poll::Pending => disable.await.unwrap(),
+            std::task::Poll::Ready(result) => result.unwrap(),
+        }
+        assert!(
+            yielded,
+            "disable blocked the runtime until state.lock was released"
+        );
+        assert!(
+            released.is_ok(),
+            "only the watchdog could release state.lock"
+        );
+        assert_eq!(fixture.enablement(), Enablement::Disabled);
+    });
+}
+
+#[test]
 fn refused_plugin_is_not_restarted() {
     run(async {
         let fixture = Fixture::new(json!({"handshake": "wrong_version"}));
@@ -435,7 +475,7 @@ fn plugin_directory_inside_a_project_is_never_discovered_or_run() {
                 json!({"required": [name]}).to_string(),
             )
             .unwrap();
-            let registry = host.start_enabled().await;
+            let registry = host.start_enabled().await.unwrap();
             assert!(registry.get(&id).is_none());
             assert_eq!(
                 suggestions(project, &registry),
@@ -452,7 +492,7 @@ fn plugin_directory_inside_a_project_is_never_discovered_or_run() {
             children.record_pid_file(installed.join("pids"));
             store.enable(&id).unwrap();
             store.grant(&id, &[Capability::Notifications]).unwrap();
-            let registry = host.start_enabled().await;
+            let registry = host.start_enabled().await.unwrap();
             assert_eq!(suggestions(project, &registry), (vec![], vec![]));
             starting(&mut events, &id, &mut children).await;
             wait_for_state(&mut events, &id, |state| *state == PluginState::Running).await;

@@ -247,7 +247,7 @@ fn disabled_and_declarative_plugins_are_never_spawned() {
             host.start(&declarative).await,
             Err(HostError::NoMain)
         ));
-        let registry = host.start_enabled().await;
+        let registry = host.start_enabled().await.unwrap();
         assert_eq!(
             registry.get(&disabled).unwrap().enablement,
             Enablement::Disabled
@@ -270,7 +270,7 @@ fn disabled_and_declarative_plugins_are_never_spawned() {
         store
             .grant(&disabled, &[Capability::Notifications])
             .unwrap();
-        host.start_enabled().await;
+        host.start_enabled().await.unwrap();
         record_start(&mut events, &disabled, &mut children).await;
         wait_for_state(&mut events, &disabled, |s| *s == PluginState::Running).await;
         assert!(disabled_root.join("pids").is_file());
