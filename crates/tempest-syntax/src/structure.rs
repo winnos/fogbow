@@ -313,65 +313,101 @@ fn header_in_windows(buffer: &Buffer, start: usize, windows: Option<&[Range<usiz
     })
 }
 
-fn walk_candidates(
-    node: Node<'_>,
-    buffer: &Buffer,
-    kinds: &FoldKinds,
-    windows: Option<&[Range<usize>]>,
-    result: &mut Vec<FoldCandidate>,
-) {
-    visit_node();
-    if header_in_windows(buffer, node.start_byte(), windows)
-        && let Some(candidate) = node_candidate(kinds, node, buffer)
-    {
-        result.push(candidate);
+struct CandidateChildren<'tree, 'windows> {
+    cursor: TreeCursor<'tree>,
+    windows: Option<&'windows [Range<usize>]>,
+    import_end: usize,
+    advance: bool,
+}
+
+impl<'tree, 'windows> CandidateChildren<'tree, 'windows> {
+    fn new(node: Node<'tree>, windows: Option<&'windows [Range<usize>]>) -> Option<Self> {
+        let mut cursor = node.walk();
+        let windows = if let Some(windows) = windows {
+            let windows =
+                &windows[windows.partition_point(|window| window.end <= node.start_byte())..];
+            cursor.goto_first_child_for_byte(windows.first()?.start)?;
+            Some(windows)
+        } else if cursor.goto_first_child() {
+            None
+        } else {
+            return None;
+        };
+        Some(Self {
+            cursor,
+            windows,
+            import_end: 0,
+            advance: false,
+        })
     }
-    let mut child = node.walk();
-    let mut import_end = 0;
-    let mut visit_child = |child: &TreeCursor<'_>, windows| {
-        let node = child.node();
+
+    fn next(
+        &mut self,
+        buffer: &Buffer,
+        kinds: &FoldKinds,
+        result: &mut Vec<FoldCandidate>,
+    ) -> Option<Node<'tree>> {
+        if self.advance && !self.cursor.goto_next_sibling() {
+            return None;
+        }
+        self.advance = true;
+        if let Some(mut windows) = self.windows {
+            loop {
+                let node = self.cursor.node();
+                windows =
+                    &windows[windows.partition_point(|window| window.end <= node.start_byte())..];
+                let window = windows.first()?;
+                if node.end_byte() > window.start {
+                    break;
+                }
+                self.cursor.goto_parent();
+                self.cursor.goto_first_child_for_byte(window.start)?;
+            }
+            self.windows = Some(windows);
+        }
+        let node = self.cursor.node();
         if matches!(kinds, FoldKinds::Script)
-            && node.start_byte() >= import_end
+            && node.start_byte() >= self.import_end
             && node.kind() == "import_statement"
-            && let Some(group) = import_run(child)
+            && let Some(group) = import_run(&self.cursor)
         {
-            import_end = group.end;
-            if header_in_windows(buffer, group.start, windows) {
+            self.import_end = group.end;
+            if header_in_windows(buffer, group.start, self.windows) {
                 result.push(group);
             }
         }
-        walk_candidates(node, buffer, kinds, windows, result);
-    };
-    if let Some(windows) = windows {
-        let mut windows =
-            &windows[windows.partition_point(|window| window.end <= node.start_byte())..];
-        if let Some(first) = windows.first()
-            && child.goto_first_child_for_byte(first.start).is_some()
+        Some(node)
+    }
+}
+
+fn walk_candidates(
+    mut node: Node<'_>,
+    buffer: &Buffer,
+    kinds: &FoldKinds,
+    mut windows: Option<&[Range<usize>]>,
+    result: &mut Vec<FoldCandidate>,
+) {
+    let mut stack = Vec::new();
+    loop {
+        visit_node();
+        if header_in_windows(buffer, node.start_byte(), windows)
+            && let Some(candidate) = node_candidate(kinds, node, buffer)
         {
-            loop {
-                let current = child.node();
-                windows = &windows
-                    [windows.partition_point(|window| window.end <= current.start_byte())..];
-                let Some(window) = windows.first() else { break };
-                if current.end_byte() <= window.start {
-                    child.reset(node);
-                    if child.goto_first_child_for_byte(window.start).is_none() {
-                        break;
-                    }
-                    continue;
-                }
-                visit_child(&child, Some(windows));
-                if !child.goto_next_sibling() {
-                    break;
-                }
-            }
+            result.push(candidate);
         }
-    } else if child.goto_first_child() {
+        if let Some(children) = CandidateChildren::new(node, windows) {
+            stack.push(children);
+        }
         loop {
-            visit_child(&child, None);
-            if !child.goto_next_sibling() {
+            let Some(children) = stack.last_mut() else {
+                return;
+            };
+            if let Some(child) = children.next(buffer, kinds, result) {
+                node = child;
+                windows = children.windows;
                 break;
             }
+            stack.pop();
         }
     }
 }
@@ -570,6 +606,43 @@ mod fold_tests {
 
     fn windows(buffer: &Buffer, rows: Range<usize>) -> Vec<Range<usize>> {
         std::iter::once(buffer.line_to_byte(rows.start)..buffer.line_to_byte(rows.end)).collect()
+    }
+
+    fn deep_json_fold_discovery(windowed: bool) {
+        let depth = 80_000;
+        let source = format!("{}0\n{}", "[\n".repeat(depth), "]\n".repeat(depth));
+        let (tree, buffer, language) = parse("deep.json", &source);
+        std::thread::Builder::new()
+            .stack_size(8 * 1024 * 1024)
+            .spawn(move || {
+                let candidates = if windowed {
+                    fold_candidates_in_windows(
+                        &tree,
+                        &buffer,
+                        language,
+                        &windows(&buffer, 0..depth),
+                    )
+                } else {
+                    fold_candidates_all(&tree, &buffer, language)
+                };
+                assert_eq!(candidates.len(), depth);
+                assert!(candidates.iter().enumerate().all(|(row, candidate)| {
+                    candidate.hidden_rows(&buffer) == Some((row, 2 * depth - row))
+                }));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn whole_tree_fold_discovery_handles_deep_json() {
+        deep_json_fold_discovery(false);
+    }
+
+    #[test]
+    fn windowed_fold_discovery_handles_deep_json() {
+        deep_json_fold_discovery(true);
     }
 
     #[test]
