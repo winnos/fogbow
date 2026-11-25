@@ -584,12 +584,12 @@ impl Folds {
                         }
                     }
                     Some(anchor) => {
+                        visit_edit();
                         ends += 1;
                         let index = anchor.index();
                         let entry = &mut self.entries[index];
                         match anchor {
                             EndAnchor::End(_) => {
-                                visit_edit();
                                 if let Some(before) = kept[index] {
                                     if range.as_ref().is_some_and(|range| range.start <= point) {
                                         kept[index] = None;
@@ -1249,6 +1249,63 @@ mod tests {
             assert_eq!(folds.len(), count);
             assert!(folds.entries.iter().all(|entry| entry.suspect));
         }
+    }
+
+    #[test]
+    fn fold_edit_visits_count_closers_in_large_replace_all_records() {
+        let count = 10_000;
+        let buffer = Buffer::new(&"head {\n0123456789\n}\n".repeat(count));
+        let mut folds = Folds::default();
+        let candidates = (0..count)
+            .map(|index| {
+                let closer = buffer.line_to_byte(3 * index + 2);
+                FoldCandidate {
+                    start: buffer.line_to_byte(3 * index),
+                    end: closer + 1,
+                    closer: Some(closer..closer + 1),
+                    group: false,
+                }
+            })
+            .collect();
+        folds.replace_candidates(&buffer, candidates);
+        assert_eq!(folds.len(), count);
+        assert!(folds.iter().all(|fold| fold.closer.is_some()));
+
+        let changes = (0..count)
+            .flat_map(|index| {
+                let body = buffer.line_to_byte(3 * index + 1);
+                (body..body + 10).map(|at| Change::new(at..at + 1, "z"))
+            })
+            .collect();
+        let applied = record(&buffer, changes);
+        assert_eq!(applied.edits.len(), 100_000);
+        let expected = 3 * count + applied.edits.len();
+
+        FOLD_EDIT_VISITS.set(0);
+        let preview = folds.previewed(&applied);
+        println!(
+            "preview visited {} anchor and edit events",
+            FOLD_EDIT_VISITS.get()
+        );
+        assert_eq!(
+            FOLD_EDIT_VISITS.get(),
+            expected,
+            "preview must count each closer"
+        );
+        assert_eq!(preview.len(), count);
+
+        FOLD_EDIT_VISITS.set(0);
+        folds.edited(&[applied]);
+        println!(
+            "commit visited {} anchor and edit events",
+            FOLD_EDIT_VISITS.get()
+        );
+        assert_eq!(
+            FOLD_EDIT_VISITS.get(),
+            expected,
+            "commit must count each closer"
+        );
+        assert_eq!(folds.len(), count);
     }
 
     #[test]
