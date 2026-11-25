@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 
 use crate::schema::{Assertions, InstanceType, Items};
-use crate::{Diagnostic, Document, Node, NodeKind, Property, SchemaId, SchemaSet, Severity, Value};
+use crate::{
+    Diagnostic, Document, Draft, Node, NodeKind, Property, SchemaId, SchemaSet, Severity, Value,
+};
 
 // An acyclic chain of references can be much deeper than the parsed tree.
 const MAX_EVALUATION_DEPTH: usize = 128;
@@ -93,6 +95,7 @@ impl Outcome {
 #[derive(Clone, Copy)]
 struct Frame<'d> {
     schema: SchemaId,
+    draft: Draft,
     instance: Instance<'d>,
     depth: usize,
 }
@@ -123,6 +126,7 @@ impl Evaluator<'_> {
         self.active.insert(key);
         let frame = Frame {
             schema: id,
+            draft: schema.draft,
             instance,
             depth,
         };
@@ -327,7 +331,11 @@ impl Evaluator<'_> {
                         self.fail(
                             result,
                             frame,
-                            Some("dependencies"),
+                            Some(if frame.draft == Draft::Draft7 {
+                                "dependencies"
+                            } else {
+                                "dependentRequired"
+                            }),
                             opening.clone(),
                             format!("Property {trigger:?} requires {name:?}"),
                         );
@@ -340,8 +348,15 @@ impl Evaluator<'_> {
                 result.merge_same_instance(self.branch(frame, *id));
             }
         }
-        for property in properties {
+        for &property in &properties {
             self.property(frame, property, a, result);
+        }
+        if let Some(id) = a.unevaluated_properties {
+            for property in properties {
+                if result.evaluated.insert(property.value().id()) {
+                    self.extra_property(frame, result, property, id, "unevaluatedProperties");
+                }
+            }
         }
     }
 
@@ -444,29 +459,90 @@ impl Evaluator<'_> {
         }
         for (index, item) in node.items().enumerate() {
             let id = match &a.items {
-                Some(Items::Single(id)) => Some(*id),
+                Some(Items::Single(id)) => Some(a.prefix_items.get(index).copied().unwrap_or(*id)),
                 Some(Items::Tuple(tuple)) => tuple.get(index).copied().or(a.additional_items),
-                None => None,
+                None => a.prefix_items.get(index).copied(),
             };
             if let Some(id) = id {
                 result.evaluated.insert(index);
                 result.merge_child(self.evaluate(id, Instance::Value(item, None), frame.depth + 1));
             }
         }
-        if let Some(id) = a.contains
-            && !node.items().any(|item| {
-                !self
-                    .evaluate(id, Instance::Value(item, None), frame.depth + 1)
-                    .failed
-            })
+        if let Some(id) = a.contains {
+            self.contains(frame, node, a, id, result);
+        }
+        if let Some(id) = a.unevaluated_items {
+            for (index, item) in node.items().enumerate() {
+                if result.evaluated.insert(index) {
+                    let child = self.evaluate(id, Instance::Value(item, None), frame.depth + 1);
+                    if child.failed {
+                        self.fail(
+                            result,
+                            frame,
+                            Some("unevaluatedItems"),
+                            item.range(),
+                            "Array item is not allowed here",
+                        );
+                    } else {
+                        result.merge_child(child);
+                    }
+                }
+            }
+        }
+    }
+
+    fn contains(
+        &mut self,
+        frame: Frame<'_>,
+        node: Node<'_>,
+        a: &Assertions,
+        id: SchemaId,
+        result: &mut Outcome,
+    ) {
+        let mut count = 0;
+        let mut unknown = 0;
+        let mut matches = Vec::new();
+        for (index, item) in node.items().enumerate() {
+            if matches!(item.kind(), NodeKind::Missing | NodeKind::Error) {
+                unknown += 1;
+                continue;
+            }
+            if !self
+                .evaluate(id, Instance::Value(item, None), frame.depth + 1)
+                .failed
+            {
+                count += 1;
+                if frame.draft == Draft::Draft7 {
+                    break;
+                }
+                matches.push(index);
+            }
+        }
+        let min = a.min_contains.unwrap_or(1);
+        if count + unknown < min {
+            self.fail(
+                result,
+                frame,
+                Some(if a.min_contains.is_some() {
+                    "minContains"
+                } else {
+                    "contains"
+                }),
+                node.range(),
+                format!("Array must contain at least {min} matching item(s)"),
+            );
+        } else if let Some(max) = a.max_contains
+            && count > max
         {
             self.fail(
                 result,
                 frame,
-                Some("contains"),
-                range,
-                "Array must contain a matching item",
+                Some("maxContains"),
+                node.range(),
+                format!("Array must contain at most {max} matching item(s)"),
             );
+        } else {
+            result.evaluated.extend(matches);
         }
     }
 

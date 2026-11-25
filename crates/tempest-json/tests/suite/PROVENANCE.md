@@ -11,6 +11,7 @@ The test runner selects each dialect's applicable cases from this shared copy.
 | `validation/additionalProperties.json` | `validation/tests/additionalProperties.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `779b60476175d8c1677088f5c160e56c4a3992c877d58d133640af68581d8ff3` | MIT |
 | `validation/allOf.json` | `validation/tests/allOf.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `bcd9bac0a64f9fccae9d3d738b764cd4939b4fcf7d860b64b1a35a13ebffde27` | MIT |
 | `validation/anchor-legacy.json` | `validation/tests/anchor-legacy.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `f8ad8343f3ae84865b57339551e369305318109fef35ee404f04a90fa7676adc` | MIT |
+| `validation/anchor.json` | `validation/tests/anchor.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `d3ef889c08822600ebfc387fef1e5a7f8d1f8e39163a9543178cccd292f84c32` | MIT |
 | `validation/anyOf.json` | `validation/tests/anyOf.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `25ad8964557ccd7968eef36984c97f70974a76e860a4f04de5a9e7174b21853c` | MIT |
 | `validation/boolean_schema.json` | `validation/tests/boolean_schema.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `7c0b7fafcfd360ee6ac9d23bf81ae5616726b5489cabea0427c05e5abd434c64` | MIT |
 | `validation/const.json` | `validation/tests/const.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `101260a1a2adfbe7e334ec634a49235ddf8345040ea5a715a8a99127aff3cccd` | MIT |
@@ -44,4 +45,6 @@ The test runner selects each dialect's applicable cases from this shared copy.
 | `validation/ref.json` | `validation/tests/ref.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `767059bc5d2f3c3b82c44e25979f581baab14ca2379765445e71e346bb36cd93` | MIT |
 | `validation/required.json` | `validation/tests/required.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `8741afa4d6ba986c0ff72f20ccffd0d1213445e88f784cfd9025ee766f426c1e` | MIT |
 | `validation/type.json` | `validation/tests/type.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `ba9818a7b63bba299573c9c5bc7b4c9d97298a9539d84a2377800b0947ad4ecd` | MIT |
+| `validation/unevaluatedItems.json` | `validation/tests/unevaluatedItems.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `f2c32c81fe7904d84b54d1e20b5aa17acf0dc7719e9052fa39b6644e43449eb2` | MIT |
+| `validation/unevaluatedProperties.json` | `validation/tests/unevaluatedProperties.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `ac05b7bb8beb966c3bcc861380ea699fd597fcaa9f2d7e8130c35759ae388e62` | MIT |
 | `validation/uniqueItems.json` | `validation/tests/uniqueItems.json` | `e2a68a15cd490750fd6b95e604e4054d7d978d1f` | `9575cb933ca13a19006f0bfa0e360383670841bbda5e85a96e819c073368e4af` | MIT |

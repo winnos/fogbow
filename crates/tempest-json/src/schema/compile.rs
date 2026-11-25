@@ -116,7 +116,6 @@ impl PatternProperty {
 }
 
 #[derive(Default)]
-#[allow(dead_code)]
 pub(crate) struct Assertions {
     pub types: Vec<InstanceType>,
     pub enumeration: Option<Vec<Value>>,

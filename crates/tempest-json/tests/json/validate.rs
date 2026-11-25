@@ -140,3 +140,45 @@ fn unsupported_patterns_give_coverage_and_supported_patterns_still_apply() {
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].keyword, Some("type"));
 }
+
+#[test]
+fn unevaluated_properties_follow_all_of_and_the_selected_conditional() {
+    let schema = r#"{
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "allOf": [{"properties": {"kind": true}}],
+        "if": {"properties": {"kind": {"const": "advanced"}}},
+        "then": {"properties": {"advanced": true}},
+        "else": {"properties": {"basic": true}},
+        "unevaluatedProperties": false
+    }"#;
+    let source = r#"{"kind":"advanced","advanced":true,"basic":false}"#;
+    let diagnostics = check(schema, source);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].keyword, Some("unevaluatedProperties"));
+    assert_eq!(&source[diagnostics[0].range.clone()], r#""basic""#);
+    assert!(check(schema, r#"{"kind":"simple","basic":true}"#).is_empty());
+}
+
+#[test]
+fn modern_ref_siblings_and_ref_annotations_apply_together() {
+    let schema = r##"{
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"rule": {"properties": {"count": {"type": "integer"}}}},
+        "$ref": "#/$defs/rule",
+        "required": ["count"],
+        "unevaluatedProperties": false
+    }"##;
+    assert!(check(schema, r#"{"count":1}"#).is_empty());
+    assert_eq!(check(schema, r#"{"count":false}"#)[0].keyword, Some("type"));
+    assert_eq!(check(schema, "{}")[0].keyword, Some("required"));
+}
+
+#[test]
+fn an_unsupported_pattern_also_covers_unevaluated_properties() {
+    let schema = r#"{
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "patternProperties": {"(?=x)": false},
+        "unevaluatedProperties": false
+    }"#;
+    assert!(check(schema, r#"{"x":1,"other":true}"#).is_empty());
+}

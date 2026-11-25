@@ -9,11 +9,29 @@ struct Exclusion {
     reason: &'static str,
 }
 
-const EXCLUDED: &[Exclusion] = &[];
+const EXCLUDED: &[Exclusion] = &[
+    Exclusion {
+        draft: Draft::Draft2020,
+        file: "unevaluatedItems.json",
+        case: "unevaluatedItems with $dynamicRef (2020-12)",
+        reason: "$dynamicRef and $dynamicAnchor are out of scope",
+    },
+    Exclusion {
+        draft: Draft::Draft2020,
+        file: "unevaluatedProperties.json",
+        case: "unevaluatedProperties with $dynamicRef (2020)",
+        reason: "$dynamicRef and $dynamicAnchor are out of scope",
+    },
+];
 
 #[test]
 fn draft_07_matches_the_official_validation_suite() {
     run(Draft::Draft7);
+}
+
+#[test]
+fn draft_2020_12_matches_the_official_validation_suite() {
+    run(Draft::Draft2020);
 }
 
 fn run(draft: Draft) {
@@ -100,7 +118,11 @@ fn run(draft: Draft) {
         failures.len(),
         failures.join("\n")
     );
-    eprintln!("{draft:?}: {count} suite examples passed");
+    let excluded = matched_exclusions
+        .iter()
+        .filter(|&&matched| matched)
+        .count();
+    eprintln!("{draft:?}: {count} suite examples passed, {excluded} cases excluded");
 }
 
 fn member<'a>(node: Node<'a>, name: &str) -> Node<'a> {
