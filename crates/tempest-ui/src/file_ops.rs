@@ -36,6 +36,14 @@ pub(crate) struct PendingTrash {
     canonical: PathBuf,
 }
 
+type DeferredOpen = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>)>;
+
+pub(crate) struct RenameDestination {
+    path: PathBuf,
+    canonical: Option<PathBuf>,
+    opens: Vec<DeferredOpen>,
+}
+
 const TRASH_BUTTON: &str = "Move to Trash and discard";
 type ReopenedFile = Result<(FileState, EditorConfig, bool), String>;
 
@@ -346,11 +354,47 @@ impl Foundation {
         .detach();
     }
 
+    pub(crate) fn rename_destination_reserved(&self, path: &Path) -> bool {
+        self.rename_destination.as_ref().is_some_and(|destination| {
+            path.starts_with(&destination.path)
+                || destination.canonical.as_ref().is_some_and(|canonical| {
+                    path.starts_with(canonical)
+                        || path
+                            .canonicalize()
+                            .is_ok_and(|path| path.starts_with(canonical))
+                })
+        })
+    }
+
+    pub(crate) fn open_after_rename(
+        &mut self,
+        open: impl FnOnce(&mut Foundation, &mut Context<Foundation>) + 'static,
+    ) {
+        self.rename_destination
+            .as_mut()
+            .expect("rename in flight")
+            .opens
+            .push(Box::new(open));
+    }
+
+    fn release_rename_destination(&mut self, cx: &mut Context<Self>) {
+        if let Some(destination) = self.rename_destination.take() {
+            for open in destination.opens {
+                open(self, cx);
+            }
+        }
+    }
+
     fn prepare_rename(&mut self, old: PathBuf, new: PathBuf, cx: &mut Context<Self>) {
         if self.file_operation {
             return;
         }
         self.file_operation = true;
+        self.rename_destination = Some(RenameDestination {
+            path: new.clone(),
+            canonical: None,
+            opens: Vec::new(),
+        });
         let path = old.clone();
         let task = cx
             .background_executor()
@@ -361,6 +405,7 @@ impl Foundation {
                 Ok(parent) => this.rename_tree_item(old, new, parent, cx),
                 Err(error) => {
                     this.file_operation = false;
+                    this.release_rename_destination(cx);
                     this.file_operation_notice("Could not rename item", error.to_string(), cx);
                 }
             });
@@ -377,10 +422,14 @@ impl Foundation {
     ) {
         let canonical_old = parent.join(old.file_name().unwrap());
         let canonical_new = parent.join(new.file_name().unwrap());
+        if let Some(destination) = &mut self.rename_destination {
+            destination.canonical = Some(canonical_new.clone());
+        }
         let ids = match self.prepare_file_operation(&old, &canonical_old, cx) {
             Ok(ids) => ids,
             Err(error) => {
                 self.file_operation = false;
+                self.release_rename_destination(cx);
                 self.file_operation_notice("Could not rename item", error, cx);
                 return;
             }
@@ -399,6 +448,7 @@ impl Foundation {
                 && !ids.contains(&doc.id)
         }) {
             self.file_operation = false;
+            self.release_rename_destination(cx);
             self.file_operation_notice(
                 "Could not rename item",
                 "The destination is already open".into(),
@@ -418,6 +468,8 @@ impl Foundation {
         let root = self.project_root.clone();
         #[cfg(test)]
         let after_rename = self.test_after_rename.take();
+        #[cfg(test)]
+        let gate = self.test_rename_gate.take();
         let task = cx.background_executor().spawn(async move {
             let baseline = locked
                 .iter()
@@ -441,43 +493,44 @@ impl Foundation {
                     Ok((*id, before))
                 })
                 .collect::<Result<HashMap<_, _>, _>>();
-            let result = baseline
-                .and_then(|baseline| {
-                    file_ops::exclusive_rename(&old, &new).map_err(|e| e.to_string())?;
-                    Ok(baseline)
-                })
-                .map(|mut baseline| {
-                    #[cfg(test)]
-                    if let Some(after_rename) = after_rename {
-                        after_rename(&new);
-                    }
-                    let aliases: HashMap<_, _> = keys
-                        .into_iter()
-                        .filter_map(|key| {
-                            let new = file_ops::rekey(&key, &canonical_old, &canonical_new)?;
-                            Some((key, new))
-                        })
-                        .collect();
-                    let reopened = targets
-                        .into_iter()
-                        .map(|(id, path)| {
-                            let result =
-                                crate::document_view::read_document(path.clone(), root.clone())
-                                    .map(|(opened, config)| {
-                                        let before = baseline.remove(&id).expect("rename baseline");
-                                        let changed = before.disk.known_mtime()
-                                            != opened.disk.known_mtime()
-                                            || before.size_bytes != opened.size_bytes
-                                            || before.buffer.serialize()
-                                                != opened.buffer.serialize();
-                                        (opened.disk, config, changed)
-                                    })
-                                    .map_err(|error| format!("{}: {error}", path.display()));
-                            (id, result)
-                        })
-                        .collect::<Vec<_>>();
-                    (aliases, reopened)
-                });
+            let result = async {
+                let mut baseline = baseline?;
+                file_ops::exclusive_rename(&old, &new).map_err(|e| e.to_string())?;
+                #[cfg(test)]
+                if let Some(after_rename) = after_rename {
+                    after_rename(&new);
+                }
+                #[cfg(test)]
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
+                let aliases: HashMap<_, _> = keys
+                    .into_iter()
+                    .filter_map(|key| {
+                        let new = file_ops::rekey(&key, &canonical_old, &canonical_new)?;
+                        Some((key, new))
+                    })
+                    .collect();
+                let reopened = targets
+                    .into_iter()
+                    .map(|(id, path)| {
+                        let result =
+                            crate::document_view::read_document(path.clone(), root.clone())
+                                .map(|(opened, config)| {
+                                    let before = baseline.remove(&id).expect("rename baseline");
+                                    let changed = before.disk.known_mtime()
+                                        != opened.disk.known_mtime()
+                                        || before.size_bytes != opened.size_bytes
+                                        || before.buffer.serialize() != opened.buffer.serialize();
+                                    (opened.disk, config, changed)
+                                })
+                                .map_err(|error| format!("{}: {error}", path.display()));
+                        (id, result)
+                    })
+                    .collect::<Vec<_>>();
+                Ok((aliases, reopened))
+            }
+            .await;
             (locked, new, result)
         });
         cx.spawn(async move |this, cx| {
@@ -489,8 +542,13 @@ impl Foundation {
                     Ok((aliases, reopened)) => {
                         this.finish_rename(aliases, reopened, cx);
                         this.refresh_file_parent(&new, Some((new.clone(), false)), cx);
+                        this.release_rename_destination(cx);
+                        this.navigation.invalidate();
                     }
-                    Err(error) => this.file_operation_notice("Could not rename item", error, cx),
+                    Err(error) => {
+                        this.release_rename_destination(cx);
+                        this.file_operation_notice("Could not rename item", error, cx);
+                    }
                 }
             });
         })
@@ -504,7 +562,6 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.sync_navigation_history();
-        self.navigation.invalidate();
         let mut errors = Vec::new();
         let mut conflict = None;
         self.rename_conflicts
@@ -519,6 +576,17 @@ impl Foundation {
             };
             let new = disk.key().clone();
             let Some(old) = self.documents.retarget(id, disk) else {
+                if self
+                    .documents
+                    .tabs
+                    .iter()
+                    .any(|doc| doc.id != id && doc.key() == Some(&new))
+                {
+                    errors.push(format!(
+                        "{}: The destination is already open",
+                        new.path().display()
+                    ));
+                }
                 continue;
             };
             if changed_on_disk {

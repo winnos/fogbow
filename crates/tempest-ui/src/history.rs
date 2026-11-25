@@ -116,6 +116,12 @@ impl Foundation {
         if !self.navigation.origin_current(&request, &self.documents) {
             return;
         }
+        if self.rename_destination_reserved(target.key.path()) {
+            self.open_after_rename(move |view, cx| {
+                view.finish_history(direction, request, current, target, opened, cx);
+            });
+            return;
+        }
         let Some(id) = self.documents.activate_navigation(&target.key, opened) else {
             return;
         };

@@ -111,6 +111,12 @@ pub(crate) fn read_document(
 
 impl Foundation {
     pub fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.rename_destination_reserved(&path) {
+            self.open_after_rename(move |view, cx| {
+                view.open_document(path.canonicalize().unwrap_or(path), cx);
+            });
+            return;
+        }
         if self
             .documents
             .active()

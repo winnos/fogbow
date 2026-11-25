@@ -387,6 +387,14 @@ impl Foundation {
         if !self.definition_current(request) {
             return;
         }
+        if self.rename_destination_reserved(target.key.path()) {
+            let request = request.clone();
+            let target = target.clone();
+            self.open_after_rename(move |view, cx| {
+                view.finish_definition(&request, &target, opened, cx)
+            });
+            return;
+        }
         self.sync_navigation_history();
         let origin = crate::state::navigation::Location::active(&self.documents);
         let Some(id) = self.documents.activate_navigation(&target.key, opened) else {

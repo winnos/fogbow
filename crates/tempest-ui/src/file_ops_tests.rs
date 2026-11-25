@@ -1273,3 +1273,67 @@ fn an_external_write_after_rename_still_requires_conflict_resolution(cx: &mut Te
     work.settle();
     assert_eq!(fs::read_to_string(&new).unwrap(), "edited external");
 }
+
+#[gpui::test]
+fn opening_a_renamed_descendant_waits_and_joins_its_original_tab(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("file.txt"), "disk").unwrap();
+    let alias = temp.path().join("alias");
+    std::os::unix::fs::symlink(&new, &alias).unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let id = work.open(&old.join("file.txt"));
+    work.dirty();
+    let (release, gate) = futures::channel::oneshot::channel();
+    work.update(|view, _, cx| {
+        view.test_rename_gate = Some(gate);
+        view.prepare_rename(old, new.clone(), cx);
+    });
+    work.settle();
+    assert!(new.join("file.txt").is_file());
+    work.update(|view, _, cx| view.open_document(alias.join("file.txt"), cx));
+    work.settle();
+    let during_rename = work.read(|view, _| view.open_document_ids());
+    release.send(()).unwrap();
+    work.settle();
+    assert_eq!(
+        during_rename,
+        [id],
+        "the new path opened before retargeting"
+    );
+    work.read(|view, _| {
+        assert_eq!(view.open_document_ids(), [id]);
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.id, id);
+        assert_eq!(
+            doc.key().unwrap().path(),
+            new.join("file.txt").canonicalize().unwrap()
+        );
+        assert!(doc.dirty);
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "edited disk");
+    });
+}
+
+#[test]
+fn retarget_refuses_a_key_held_by_another_tab() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.txt");
+    let new = temp.path().join("new.txt");
+    fs::write(&old, "first").unwrap();
+    fs::write(&new, "second").unwrap();
+    let mut docs = Documents::default();
+    let first = load(&mut docs, &old);
+    let second = load(&mut docs, &new);
+
+    let disk = tempest_project::open_file(&new).unwrap().disk;
+    assert!(
+        docs.retarget(first, disk).is_none(),
+        "retarget duplicated the key"
+    );
+    assert_ne!(
+        docs.get(first).unwrap().key(),
+        docs.get(second).unwrap().key()
+    );
+}
