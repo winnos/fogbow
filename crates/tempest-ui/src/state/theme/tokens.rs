@@ -387,7 +387,7 @@ impl Colors {
         tinted
     }
 
-    pub fn entries(&self) -> [(&'static str, Color); 80] {
+    pub fn entries(&self) -> [(&'static str, Color); 76] {
         [
             (
                 "editor.snippet-placeholder",
@@ -464,13 +464,6 @@ impl Colors {
             ("picker.match-disabled", self.picker_match_disabled),
             ("scrollbar.thumb", self.scrollbar_thumb),
             ("scrollbar.thumb-hover", self.scrollbar_thumb_hover),
-            ("editor.fold-placeholder", self.editor_fold_placeholder),
-            (
-                "editor.fold-placeholder-text",
-                self.editor_fold_placeholder_text,
-            ),
-            ("editor.fold-chevron", self.editor_fold_chevron),
-            ("editor.fold-chevron-hover", self.editor_fold_chevron_hover),
             ("terminal.ansi.black", self.terminal_ansi_black),
             ("terminal.ansi.red", self.terminal_ansi_red),
             ("terminal.ansi.green", self.terminal_ansi_green),
@@ -503,5 +496,28 @@ impl Colors {
                 self.terminal_ansi_bright_white,
             ),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn generic_color_entries_exclude_fold_tokens() {
+        use crate::state::theme::{Appearance, Theme};
+
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let theme = Theme::load(appearance).unwrap();
+            let entries = theme.color.entries();
+            assert_eq!(
+                entries.len(),
+                76,
+                "fold colors duplicated in generic contrast entries"
+            );
+            assert!(
+                entries
+                    .iter()
+                    .all(|(key, _)| !key.starts_with("editor.fold-"))
+            );
+        }
     }
 }
