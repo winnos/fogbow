@@ -356,3 +356,42 @@ fn an_invalid_tsdk_shows_in_the_status_text() {
     status.state = Some(State::NotFound(reason.into()));
     assert_eq!(status.presentation(Some(true)).1, reason);
 }
+
+#[gpui::test]
+fn the_picker_preserves_settings_changed_after_reading_and_reloads_them(cx: &mut TestAppContext) {
+    const BEFORE: &str = "{\n  \"editor.fontSize\": 14,\n}\n";
+    const EXTERNAL: &str = "{\n  // External editor\n  \"editor.fontSize\": 19,\n}\n";
+    let (temp, owner, mut visual) = setup(cx, b"");
+    let settings = temp.path().join("settings.json");
+    fs::write(&settings, BEFORE).unwrap();
+    owner.update(&mut visual, |view, cx| {
+        view.config_directory = Some(temp.path().to_owned());
+        view.open_document(settings.clone(), cx);
+    });
+    visual.run_until_parked();
+    owner.update(&mut visual, |view, cx| {
+        assert_eq!(
+            view.documents
+                .active()
+                .unwrap()
+                .buffer
+                .as_ref()
+                .unwrap()
+                .serialize(),
+            BEFORE
+        );
+        view.test_before_settings_publish = Some(|path| fs::write(path, EXTERNAL).unwrap());
+        view.choose_typescript_version(PROJECT_TSDK, cx);
+    });
+    assert_eq!(fs::read_to_string(&settings).unwrap(), EXTERNAL);
+    owner.read_with(&visual, |view, _| {
+        assert_eq!(view.settings, read_settings(temp.path()).unwrap());
+        let doc = view.documents.active().unwrap();
+        assert!(!doc.dirty);
+        assert_eq!(doc.buffer.as_ref().unwrap().serialize(), EXTERNAL);
+        assert_eq!(
+            view.dialog.as_ref().unwrap().title,
+            "settings.json changed on disk"
+        );
+    });
+}

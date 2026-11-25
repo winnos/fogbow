@@ -1,10 +1,16 @@
 use crate::{
-    foundation::Foundation,
-    state::{dialog::Dialog, popup::Popup, settings, settings_write::edit_tsdk, typescript},
+    foundation::{Foundation, read_settings},
+    state::{
+        dialog::Dialog, documents::DocumentId, popup::Popup, settings, settings_write::edit_tsdk,
+        typescript,
+    },
     theme_adapter::ThemeAdapter,
 };
 use gpui::{Context, Window};
-use std::{fs, io, path::Path};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 impl Foundation {
     pub(crate) fn open_typescript_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -55,18 +61,14 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) -> Result<(), (&'static str, String)> {
         let write_error = |error: io::Error| ("Could not update settings.json", error.to_string());
-        let Some(directory) = &self.config_directory else {
+        let Some(directory) = self.config_directory.clone() else {
             return Err((
                 "Could not update settings.json",
                 "The settings folder is unavailable.".into(),
             ));
         };
         let path = directory.join("settings.json");
-        let destination = match path.canonicalize() {
-            Ok(path) => path,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => path.clone(),
-            Err(error) => return Err(write_error(error)),
-        };
+        let destination = settings_destination(&path).map_err(write_error)?;
         let tab = self
             .documents
             .tabs
@@ -103,36 +105,79 @@ impl Foundation {
         let (edited, settings) = edit_tsdk(&source, tsdk)
             .map_err(|error| ("Fix settings.json first", error.to_string()))?;
         if edited != source {
-            publish_settings(&destination, exists, &edited).map_err(write_error)?;
+            #[cfg(test)]
+            if let Some(before_publish) = self.test_before_settings_publish.take() {
+                before_publish(&destination);
+            }
+            let latest_destination = settings_destination(&path).map_err(write_error)?;
+            let latest = settings_bytes(&latest_destination).map_err(write_error)?;
+            let same_source = latest_destination == destination
+                && latest.as_deref() == exists.then_some(source.as_bytes());
+            if !same_source
+                || !publish_settings(&destination, exists, &edited).map_err(write_error)?
+            {
+                self.apply_settings(read_settings(&directory), cx);
+                let mut detail =
+                    "Choose the TypeScript version again to use the current settings.".to_owned();
+                if latest_destination == destination
+                    && let Some(id) = tab
+                    && let Err(error) = self.reload_picker_settings_tab(id, &destination, cx)
+                {
+                    detail.push_str(&format!(" Could not reload the settings tab: {error}"));
+                }
+                return Err(("settings.json changed on disk", detail));
+            }
         }
         self.apply_settings(Ok(settings), cx);
         if edited != source
             && let Some(id) = tab
         {
-            let version = self.documents.get(id).expect("settings tab").version;
-            let reload = tempest_project::open_file_with_limit(
-                &destination,
-                crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
-            )
-            .map_err(|error| error.to_string())
-            .and_then(|opened| self.documents.complete_reload(id, version, opened));
-            reload.map_err(|error| ("Could not reload settings.json", error))?;
-            self.request_syntax(id, Vec::new(), cx);
-            self.reset_caret(cx);
+            self.reload_picker_settings_tab(id, &destination, cx)
+                .map_err(|error| ("Could not reload settings.json", error))?;
         }
+        Ok(())
+    }
+
+    fn reload_picker_settings_tab(
+        &mut self,
+        id: DocumentId,
+        path: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let version = self.documents.get(id).expect("settings tab").version;
+        let opened = tempest_project::open_file_with_limit(
+            path,
+            crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
+        )
+        .map_err(|error| error.to_string())?;
+        self.documents.complete_reload(id, version, opened)?;
+        self.request_syntax(id, Vec::new(), cx);
+        self.reset_caret(cx);
         Ok(())
     }
 }
 
-fn publish_settings(path: &Path, exists: bool, edited: &str) -> io::Result<()> {
+fn settings_destination(path: &Path) -> io::Result<PathBuf> {
+    match path.canonicalize() {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(path.to_owned()),
+        Err(error) => Err(error),
+    }
+}
+
+fn settings_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn publish_settings(path: &Path, exists: bool, edited: &str) -> io::Result<bool> {
     if exists {
-        return tempest_project::atomic::write(path, edited.as_bytes());
+        tempest_project::atomic::write(path, edited.as_bytes())?;
+        return Ok(true);
     }
     tempest_project::create_config_file(path, edited.as_bytes())?;
-    if fs::read(path)? != edited.as_bytes() {
-        return Err(io::Error::other(
-            "settings.json changed. Choose the version again.",
-        ));
-    }
-    Ok(())
+    Ok(settings_bytes(path)?.as_deref() == Some(edited.as_bytes()))
 }

@@ -87,6 +87,8 @@ pub struct Foundation {
     pub(crate) test_trash_gate: Option<futures::channel::oneshot::Receiver<()>>,
     #[cfg(test)]
     pub(crate) test_after_rename: Option<fn(&std::path::Path)>,
+    #[cfg(test)]
+    pub(crate) test_before_settings_publish: Option<fn(&std::path::Path)>,
     pub(crate) find: Option<crate::state::find::FindBar>,
     #[cfg(test)]
     pub(crate) find_gate: Option<crate::find::FindGate>,
@@ -216,6 +218,8 @@ impl Foundation {
             test_trash_gate: None,
             #[cfg(test)]
             test_after_rename: None,
+            #[cfg(test)]
+            test_before_settings_publish: None,
             find: None,
             #[cfg(test)]
             find_gate: None,
