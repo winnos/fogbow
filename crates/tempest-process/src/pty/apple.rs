@@ -335,7 +335,7 @@ fn child(
         check(libc::setsid())?;
         check(libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0))?;
         close_inherited_fds(fd_limit);
-        start_foreground_guard(guard, fd_limit, page)
+        start_foreground_guard(guard, fd_limit, parent, page)
     };
     let errno = match setup() {
         Ok(()) => exec.run(),
@@ -367,13 +367,13 @@ pub(super) fn await_guard(guard: libc::pid_t, page: &Page) -> ! {
 pub(super) fn guard_wait(
     socket: RawFd,
     fd_limit: RawFd,
-    shell: libc::pid_t,
+    parent: libc::pid_t,
     page: &Page,
 ) -> Option<libc::pid_t> {
     let queue = queue().unwrap_or_else(|_| unsafe { libc::_exit(1) });
     let fd = queue.as_raw_fd();
     let read = event(socket as _, libc::EVFILT_READ, libc::EV_ADD, 0);
-    if let Err(error) = change(fd, &[read, watch_process(shell, libc::NOTE_EXIT)]) {
+    if let Err(error) = change(fd, &[read, watch_process(parent, libc::NOTE_EXIT)]) {
         unsafe { libc::_exit(i32::from(error.raw_os_error() != Some(libc::ESRCH))) };
     }
     page.guard_ready.store(true, Ordering::Release);
@@ -387,11 +387,11 @@ pub(super) fn guard_wait(
     let mut received = 0;
     loop {
         let count = wait_events(fd, &mut ready).unwrap_or_else(|_| unsafe { libc::_exit(1) });
-        let shell_exited = ready[..count]
+        let parent_exited = ready[..count]
             .iter()
             .any(|event| event.filter == libc::EVFILT_PROC && event.fflags & libc::NOTE_EXIT != 0);
-        // A foreground PID written before SIGHUP takes priority over NOTE_EXIT,
-        // even if the kernel returned only the process event this time.
+        // A pending message takes priority over host exit. Zero tells the guard
+        // to leave even when a foreign process is holding a copy of the socket.
         loop {
             let unread = &mut bytes[received..];
             let count = unsafe {
@@ -412,7 +412,7 @@ pub(super) fn guard_wait(
                 }
                 _ => match unsafe { *libc::__error() } {
                     libc::EINTR => continue,
-                    libc::EAGAIN if shell_exited => return None,
+                    libc::EAGAIN if parent_exited => return None,
                     libc::EAGAIN => break,
                     _ => unsafe { libc::_exit(1) },
                 },

@@ -146,6 +146,7 @@ impl Session {
                 .ok()
                 .map(|()| wait)
         } else {
+            let _ = terminal.foreground.write_all(&0i32.to_ne_bytes());
             None
         };
         signal_group(shell, libc::SIGHUP);
@@ -185,7 +186,14 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     #[cfg(not(target_os = "macos"))]
     let (mut child, command) = start_child(spec, &slave, guard_fd, fd_limit)?;
     #[cfg(target_os = "macos")]
-    let mut child = start_child(spec, &slave, guard_fd, fd_limit)?;
+    let (mut child, foreground) = match start_child(spec, &slave, guard_fd, fd_limit) {
+        Ok(child) => (child, foreground),
+        Err(error) => {
+            // Exec can fail after the guard starts. A foreign holder can hide EOF.
+            let _ = (&foreground).write_all(&0i32.to_ne_bytes());
+            return Err(error);
+        }
+    };
     #[cfg(test)]
     let read_delay = tests::pause_after_spawn();
     #[cfg(not(target_os = "macos"))]
@@ -234,7 +242,12 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
         let _ = observe_exit(pid, 0);
         let escalation = {
             let mut control = waiter.lock().unwrap();
+            #[cfg(not(target_os = "macos"))]
             control.terminal.take();
+            #[cfg(target_os = "macos")]
+            if let Some(mut terminal) = control.terminal.take() {
+                let _ = terminal.foreground.write_all(&0i32.to_ne_bytes());
+            }
             control.escalation.take()
         };
         if let Some(escalation) = escalation {
@@ -329,6 +342,7 @@ fn cloexec(fd: &OwnedFd) -> io::Result<()> {
 fn start_foreground_guard(
     socket: RawFd,
     fd_limit: RawFd,
+    #[cfg(target_os = "macos")] parent: libc::pid_t,
     #[cfg(target_os = "macos")] page: &apple::Page,
 ) -> io::Result<()> {
     // The guard must survive a hangup of the shell group before it joins the
@@ -343,8 +357,6 @@ fn start_foreground_guard(
             hup.as_ptr(),
             previous.as_mut_ptr(),
         ))?;
-        #[cfg(target_os = "macos")]
-        let shell = libc::getpid();
         let child = libc::fork();
         check(child)?;
         if child == 0 {
@@ -353,7 +365,7 @@ fn start_foreground_guard(
                 #[cfg(not(target_os = "macos"))]
                 0 => guard_foreground(socket, fd_limit),
                 #[cfg(target_os = "macos")]
-                0 => guard_foreground(socket, fd_limit, shell, page),
+                0 => guard_foreground(socket, fd_limit, parent, page),
                 -1 => libc::_exit(1),
                 #[cfg(not(target_os = "macos"))]
                 _ => libc::_exit(0),
@@ -384,7 +396,7 @@ fn start_foreground_guard(
 fn guard_foreground(
     socket: RawFd,
     fd_limit: RawFd,
-    #[cfg(target_os = "macos")] shell: libc::pid_t,
+    #[cfg(target_os = "macos")] parent: libc::pid_t,
     #[cfg(target_os = "macos")] page: &apple::Page,
 ) -> ! {
     unsafe {
@@ -412,7 +424,7 @@ fn guard_foreground(
             libc::pid_t::from_ne_bytes(bytes)
         };
         #[cfg(target_os = "macos")]
-        let group = match apple::guard_wait(socket, fd_limit, shell, page) {
+        let group = match apple::guard_wait(socket, fd_limit, parent, page) {
             Some(group) => group,
             None => libc::_exit(0),
         };
