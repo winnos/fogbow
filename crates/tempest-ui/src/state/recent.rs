@@ -31,6 +31,11 @@ impl Recent {
         self.entries.retain(|(key, _)| seen.insert(key.clone()));
     }
 
+    pub(crate) fn forget(&mut self, path: &std::path::Path) {
+        self.entries
+            .retain(|(key, _)| !key.path().starts_with(path));
+    }
+
     pub fn keys(&self) -> impl Iterator<Item = &DocumentKey> {
         self.entries.iter().map(|(key, _)| key)
     }

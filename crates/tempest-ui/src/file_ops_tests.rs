@@ -632,7 +632,10 @@ fn trashing_a_clean_open_file_closes_its_tab_without_asking(cx: &mut TestAppCont
     let trash = work.redirect_trash();
     work.open(&file);
     work.tree_menu(&file, "up enter");
-    work.read(|view, _| assert!(view.dialog.is_none() && view.documents.tabs.is_empty()));
+    work.read(|view, _| {
+        assert!(view.dialog.is_none() && view.documents.tabs.is_empty());
+        assert_eq!(view.documents.recent.keys().count(), 0);
+    });
     assert!(!file.exists());
     assert_eq!(
         fs::read_to_string(trash.path().join("clean.ts")).unwrap(),
@@ -712,8 +715,19 @@ fn trashing_a_folder_closes_every_open_descendant(cx: &mut TestAppContext) {
     let b = folder.join("sub/b.ts");
     fs::write(&a, "a").unwrap();
     fs::write(&b, "b").unwrap();
+    let closed = folder.join("closed.ts");
+    let other = temp.path().join("other.ts");
+    fs::write(&closed, "closed").unwrap();
+    fs::write(&other, "other").unwrap();
     let mut work = Workbench::new(temp.path(), cx);
     let trash = work.redirect_trash();
+    for path in [&closed, &other] {
+        let id = work.open(path);
+        work.update(|view, _, _| {
+            view.documents.close(id);
+        });
+    }
+    let other_key = tempest_project::DocumentKey::new(&other).unwrap();
     work.open(&a);
     let initial = work.read(|view, _| Location::active(&view.documents).unwrap());
     work.open(&b);
@@ -723,6 +737,10 @@ fn trashing_a_folder_closes_every_open_descendant(cx: &mut TestAppContext) {
     });
     work.tree_menu(&folder, "up enter");
     work.read(|view, _| {
+        assert_eq!(
+            view.documents.recent.keys().collect::<Vec<_>>(),
+            [&other_key]
+        );
         assert!(view.documents.tabs.is_empty());
         assert!(view.history.target(Direction::Back).is_none());
     });

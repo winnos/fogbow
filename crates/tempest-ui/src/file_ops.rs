@@ -939,6 +939,7 @@ impl Foundation {
                             }
                             this.sync_navigation_history();
                             this.history.forget(&canonical);
+                            this.documents.recent.forget(&canonical);
                             this.ensure_active_tab_visible();
                             this.sync_language_server(cx);
                             this.refresh_file_parent(&path, None, cx);
