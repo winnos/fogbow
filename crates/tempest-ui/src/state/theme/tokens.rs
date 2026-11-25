@@ -268,6 +268,12 @@ tokens!(Metric {
     switcher_width: f32 => "switcher.width",
     go_to_line_width: f32 => "go-to-line.width",
     status_config_error_max_width: f32 => "status.config-error.max-width",
+    dock_height_default: f32 => "dock.height.default",
+    dock_height_min: f32 => "dock.height.min",
+    dock_editor_min_height: f32 => "dock.editor.min-height",
+    dock_tabstrip_height: f32 => "dock.tabstrip.height",
+    dock_tab_padding_x: f32 => "dock.tab.padding-x",
+    dock_resize_handle: f32 => "dock.resize.handle",
 
 });
 

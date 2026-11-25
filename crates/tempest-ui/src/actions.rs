@@ -2,7 +2,8 @@
 //! Behavior handlers are registered only by the item owning that behavior.
 use crate::state::actions::{ActionContext, ActionId, action_table};
 use crate::state::keymap::Keymap;
-use gpui::{Action, App, KeyBinding};
+use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction};
+use std::rc::Rc;
 use tempest_project::jsonc::ConfigError;
 
 macro_rules! define_actions {
@@ -71,29 +72,46 @@ fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigE
         KeyBinding::new("tab", gpui::NoAction, Some("Tempest")),
         KeyBinding::new("shift-tab", gpui::NoAction, Some("Tempest")),
     ];
-    bindings.extend(
-        keymap
-            .bindings
-            .iter()
-            .map(|binding| {
-                KeyBinding::load(
-                    &binding.keystroke(),
-                    action(binding.action),
-                    None,
-                    false,
-                    None,
-                    cx,
-                )
-                .map_err(|error| ConfigError {
+    let mut dock_bindings = Vec::new();
+    let dock_context = Rc::new(KeyBindingContextPredicate::Identifier("Dock".into()));
+    for binding in &keymap.bindings {
+        let keystroke = binding.keystroke();
+        let load = |action, context| {
+            KeyBinding::load(&keystroke, action, context, false, None, cx).map_err(|error| {
+                ConfigError {
                     file: "keymap.json".into(),
                     line: binding.line,
                     column: binding.column,
                     message: error.to_string(),
-                })
+                }
             })
-            .collect::<Result<Vec<_>, _>>()?,
-    );
+        };
+        bindings.push(load(action(binding.action), None)?);
+        if matches!(
+            binding.action,
+            ActionId::Undo
+                | ActionId::Redo
+                | ActionId::Cut
+                | ActionId::Copy
+                | ActionId::Paste
+                | ActionId::SelectAll
+        ) {
+            dock_bindings.push(load(Box::new(NoAction), Some(dock_context.clone()))?);
+        }
+    }
+    bindings.extend(dock_bindings);
     Ok(bindings)
+}
+
+pub(crate) fn dock_blocks_keystroke(keystroke: &Keystroke, cx: &App) -> bool {
+    cx.key_bindings().borrow().bindings().rev().any(|binding| {
+        gpui::is_no_action(binding.action())
+            && matches!(
+                binding.predicate().as_deref(),
+                Some(KeyBindingContextPredicate::Identifier(name)) if name.as_ref() == "Dock"
+            )
+            && binding.match_keystrokes(std::slice::from_ref(keystroke)) == Some(false)
+    })
 }
 
 pub fn reload_keymap(result: Result<Keymap, ConfigError>, cx: &mut App) -> Result<(), ConfigError> {

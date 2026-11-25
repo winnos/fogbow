@@ -33,7 +33,7 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 .iter()
                 .filter(|binding| gpui::is_no_action(binding.action()))
                 .count(),
-            2
+            8
         );
         assert!(
             bindings

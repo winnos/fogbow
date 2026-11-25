@@ -199,6 +199,7 @@ impl Foundation {
             let shutdown = track_shutdown(session, cx);
             cx.background_spawn(shutdown).detach();
         }
+        let dock_layout = self.dock.layout();
         window.defer(cx, move |window, cx| {
             let state = cx.global_mut::<ProjectSwitch>();
             if let Err(error) = state.recent.record(&project) {
@@ -209,6 +210,7 @@ impl Foundation {
             let settings = read_settings(&directory);
             let title = window_title(&project);
             let view = build_root(window, cx, project, None, directory, settings);
+            view.update(cx, |view, _| view.dock.restore(dock_layout));
             window.replace_root(cx, |window, cx| Root::new(view, window, cx));
             window.set_window_title(&title);
             refresh_menus(cx);

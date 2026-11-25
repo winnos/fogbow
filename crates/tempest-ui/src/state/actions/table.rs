@@ -83,8 +83,8 @@ macro_rules! action_table {
             Structure, "Structure", "Structure", None, key("7", CMD), 4, None, true;
             Git, "Git", "Git", None, key("9", CMD), 4, None, true;
             Problems, "Problems", "Problems", None, key("6", CMD), 3, None, true;
-            Terminal, "Terminal", "Terminal", None, key("f12", ALT), 4, None, true;
-            Run, "Run", "Run", None, key("4", CMD), 4, None, true;
+            Terminal, "Terminal", "Terminal", None, key("f12", ALT), 4, Some(always), true;
+            Run, "Run", "Run", None, key("4", CMD), 4, Some(always), true;
             Debug, "Debug", "Debug", None, key("5", CMD), 5, None, true;
             CommandPalette, "CommandPalette", "Command Palette…", None, key("p", SHIFT | CMD), 2, Some(always), true;
             ZoomIn, "ZoomIn", "Zoom In", None, key("=", CMD), 2, Some(active), true;
@@ -126,6 +126,8 @@ macro_rules! action_table {
             RevealInProjectTree, "RevealInProjectTree", "Reveal in Project Tree", None, key("f1", ALT), 2, Some(reveal), true;
             CloseOthers, "CloseOthers", "Close Others", None, None, 1, Some(others), true;
             CloseAll, "CloseAll", "Close All", None, None, 1, Some(tabs), true;
+            HideToolWindow, "HideToolWindow", "Hide Tool Window", None, key("escape", SHIFT), 4, Some(dock_open), true;
+            RunSelected, "RunSelected", "Run Configuration", None, key("f10", SHIFT), 4, None, true;
         }
     };
 }

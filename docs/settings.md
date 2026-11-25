@@ -272,8 +272,8 @@ expanded when recent projects are available.
 | `Structure` | Structure | `cmd-7` | Not built |
 | `Git` | Git | `cmd-9` | Not built |
 | `Problems` | Problems | `cmd-6` | Not built |
-| `Terminal` | Terminal | `alt-f12` | Not built |
-| `Run` | Run | `cmd-4` | Not built |
+| `Terminal` | Terminal | `alt-f12` | Built |
+| `Run` | Run | `cmd-4` | Built |
 | `Debug` | Debug | `cmd-5` | Not built |
 | `CommandPalette` | Command Palette… | `shift-cmd-p` | Built |
 | `ZoomIn` | Zoom In | `cmd-=` | Built |
@@ -315,6 +315,8 @@ expanded when recent projects are available.
 | `RevealInProjectTree` | Reveal in Project Tree | `alt-f1` | Built |
 | `CloseOthers` | Close Others | `Unbound` | Built |
 | `CloseAll` | Close All | `Unbound` | Built |
+| `HideToolWindow` | Hide Tool Window | `shift-escape` | Built |
+| `RunSelected` | Run Configuration | `shift-f10` | Not built |
 
 <!-- /actions -->
 

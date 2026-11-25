@@ -107,6 +107,8 @@ pub struct ActionContext {
     pub tab_count: usize,
     pub project_visible: bool,
     pub can_reveal: bool,
+    pub dock_visible: bool,
+    pub dock_focused: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -316,4 +318,8 @@ fn last_edit(c: &ActionContext) -> bool {
 
 fn reveal(c: &ActionContext) -> bool {
     c.can_reveal
+}
+
+fn dock_open(c: &ActionContext) -> bool {
+    c.dock_visible
 }

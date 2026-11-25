@@ -55,6 +55,7 @@ pub enum Step {
     TypeScriptPicker,
     TypeScriptPickerUntrusted,
     OpenRecentMenu,
+    DockEmpty,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -790,6 +791,12 @@ pub const SCENES: &[Scene] = &[
         tree_required: false,
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::RevealFile],
+    },
+    Scene {
+        name: "dock-empty",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::DockEmpty],
     },
 ];
 

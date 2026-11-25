@@ -1,0 +1,298 @@
+use crate::{
+    actions,
+    foundation::Foundation,
+    input::tests::{setup, state},
+    project_switch,
+    state::{dock::ToolWindowId, focus::FocusRegion, settings::Settings, theme::Appearance},
+    theme_adapter::ThemeAdapter,
+};
+use gpui::{
+    ClipboardItem, Entity, KeyDownEvent, Keystroke, Modifiers, MouseButton, PlatformInput,
+    TestAppContext, VisualTestContext, point, px, size,
+};
+use gpui_component::Root;
+
+fn init(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_global(ThemeAdapter::new(Appearance::Dark));
+        app.bind_keys(actions::key_bindings(app));
+    });
+}
+
+fn shell(cx: &mut TestAppContext) -> (Entity<Foundation>, VisualTestContext) {
+    init(cx);
+    let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+    let owner = window.root(cx).unwrap();
+    cx.run_until_parked();
+    (owner, VisualTestContext::from_window(window.into(), cx))
+}
+
+fn click(target: &'static str, v: &mut VisualTestContext) {
+    let at = v.debug_bounds(target).unwrap().center();
+    v.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    v.run_until_parked();
+}
+
+#[gpui::test]
+fn option_f12_opens_the_dock_on_terminal_and_focuses_it(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    assert!(v.debug_bounds("dock").is_none());
+    v.simulate_keystrokes("alt-f12");
+    owner.read_with(&v, |view, _| {
+        assert!(view.dock.visible);
+        assert_eq!(view.dock.active, ToolWindowId::Terminal);
+        assert!(view.dock_focused());
+    });
+    assert!(v.debug_bounds("dock-empty").is_some());
+    let dock = v.debug_bounds("dock").unwrap();
+    let editor = v.debug_bounds("editor-column").unwrap();
+    let status = v.debug_bounds("statusbar").unwrap();
+    assert_eq!(editor.bottom(), dock.top());
+    assert_eq!(dock.bottom(), status.top());
+    assert_eq!(dock.size.width, status.size.width);
+}
+
+#[gpui::test]
+fn the_same_key_on_the_focused_tab_hides_the_dock_and_focuses_the_editor(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    v.simulate_keystrokes("alt-f12 alt-f12");
+    owner.read_with(&v, |view, _| {
+        assert!(!view.dock.visible);
+        assert!(view.editor_focused());
+    });
+    assert!(v.debug_bounds("dock").is_none());
+}
+
+#[gpui::test]
+fn command_4_switches_to_the_run_tab(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    v.simulate_keystrokes("alt-f12 cmd-4");
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dock.active, ToolWindowId::Run);
+        assert!(view.dock_focused());
+    });
+    assert!(v.debug_bounds("dock-empty").is_some());
+}
+
+#[gpui::test]
+fn shift_escape_hides_the_dock_from_any_focus(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"text");
+    for region in [
+        FocusRegion::Dock,
+        FocusRegion::Tree,
+        FocusRegion::Editor,
+        FocusRegion::Find,
+    ] {
+        v.simulate_keystrokes("cmd-4");
+        match region {
+            FocusRegion::Dock => {}
+            FocusRegion::Tree => click("project-region", &mut v),
+            FocusRegion::Editor => v.simulate_keystrokes("escape"),
+            FocusRegion::Find => v.simulate_keystrokes("cmd-f"),
+            FocusRegion::Query => unreachable!(),
+        }
+        owner.read_with(&v, |view, _| assert!(view.focus.owns(region)));
+        v.simulate_keystrokes("shift-escape");
+        owner.read_with(&v, |view, _| {
+            assert!(!view.dock.visible);
+            assert!(view.focus.owns(if region == FocusRegion::Dock {
+                FocusRegion::Editor
+            } else {
+                region
+            }));
+        });
+    }
+}
+
+#[gpui::test]
+fn escape_in_a_non_terminal_panel_returns_focus_to_the_editor(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    v.simulate_keystrokes("cmd-4 escape");
+    owner.read_with(&v, |view, _| {
+        assert!(view.dock.visible);
+        assert_eq!(view.dock.active, ToolWindowId::Run);
+        assert!(view.editor_focused());
+    });
+    v.simulate_keystrokes("cmd-4");
+    owner.read_with(&v, |view, _| assert!(view.dock_focused()));
+    assert!(v.debug_bounds("dock").is_some());
+}
+
+#[gpui::test]
+fn dragging_the_handle_resizes_between_the_token_limits(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    let (width, height, smaller_height) = (1000., 800., 650.);
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    v.simulate_keystrokes("cmd-4");
+    let a = ThemeAdapter::new(Appearance::Dark);
+    let m = &a.scales.metric;
+    let handle = v.debug_bounds("dock-resize-handle").unwrap();
+    assert_eq!(handle.size.height, px(m.dock_resize_handle));
+    let start = handle.center();
+    let top = point(start.x, px(m.titlebar_height));
+    let bottom = point(start.x, px(height - 1.));
+    let modifiers = Modifiers::default();
+    v.simulate_mouse_down(start, MouseButton::Left, modifiers);
+    v.simulate_mouse_move(bottom, MouseButton::Left, modifiers);
+    v.run_until_parked();
+    assert_eq!(
+        v.debug_bounds("dock").unwrap().size.height,
+        px(m.dock_height_min)
+    );
+    v.simulate_mouse_move(top, MouseButton::Left, modifiers);
+    v.simulate_mouse_up(top, MouseButton::Left, modifiers);
+    v.run_until_parked();
+    let max_height =
+        |viewport| viewport - m.titlebar_height - m.statusbar_height - m.dock_editor_min_height;
+    assert_eq!(
+        v.debug_bounds("dock").unwrap().size.height,
+        px(max_height(height))
+    );
+    assert_eq!(
+        v.debug_bounds("editor-column").unwrap().size.height,
+        px(m.dock_editor_min_height)
+    );
+    v.simulate_resize(size(px(width), px(smaller_height)));
+    v.run_until_parked();
+    assert_eq!(
+        v.debug_bounds("dock").unwrap().size.height,
+        px(max_height(smaller_height))
+    );
+    owner.read_with(&v, |view, _| {
+        assert_eq!(view.dock.height, max_height(smaller_height))
+    });
+}
+
+#[gpui::test]
+fn clicking_the_dock_moves_focus_out_of_the_editor(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    v.simulate_keystrokes("cmd-4 escape");
+    click("dock-panel", &mut v);
+    owner.read_with(&v, |view, _| assert!(view.dock_focused()));
+    click("dock-tab-terminal", &mut v);
+    click("dock-tab-terminal", &mut v);
+    owner.read_with(&v, |view, _| {
+        assert!(view.dock_focused());
+        assert_eq!(view.dock.active, ToolWindowId::Terminal);
+    });
+    click("dock-hide", &mut v);
+    owner.read_with(&v, |view, _| assert!(view.editor_focused()));
+    assert!(v.debug_bounds("dock").is_none());
+}
+
+#[gpui::test]
+fn stripe_buttons_toggle_their_tool_windows(cx: &mut TestAppContext) {
+    let (owner, mut v) = shell(cx);
+    click("stripe-terminal", &mut v);
+    owner.read_with(&v, |view, _| {
+        assert!(view.dock_focused());
+        assert_eq!(view.dock.active, ToolWindowId::Terminal);
+    });
+    click("stripe-run", &mut v);
+    owner.read_with(&v, |view, _| {
+        assert!(view.dock_focused());
+        assert_eq!(view.dock.active, ToolWindowId::Run);
+    });
+    click("stripe-run", &mut v);
+    assert!(v.debug_bounds("dock").is_none());
+}
+
+#[gpui::test]
+fn the_dock_layout_survives_a_project_switch(cx: &mut TestAppContext) {
+    init(cx);
+    cx.executor().allow_parking();
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let old = root.join("old");
+    let new = root.join("new");
+    let support = root.join("support");
+    for path in [&old, &new] {
+        std::fs::create_dir(path).unwrap();
+    }
+    tempest_project::TrustStore::load(&support)
+        .trust(&old)
+        .unwrap();
+    cx.update(|app| project_switch::install(support.clone(), &old, |_| {}, app));
+    let window = cx.add_window(|window, cx| {
+        let view =
+            project_switch::build_root(window, cx, old, None, support, Ok(Settings::default()));
+        window.activate_window();
+        Root::new(view, window, cx)
+    });
+    cx.run_until_parked();
+    let foundation = |v: &mut VisualTestContext| {
+        window.root(v).unwrap().read_with(v, |root, _| {
+            root.view().clone().downcast::<Foundation>().unwrap()
+        })
+    };
+    let mut v = VisualTestContext::from_window(window.into(), cx);
+    v.simulate_keystrokes("cmd-4");
+    let before = foundation(&mut v);
+    let layout = before.update(&mut v, |view, cx| {
+        view.dock.height = cx.global::<ThemeAdapter>().scales.metric.dock_height_min;
+        cx.notify();
+        view.dock.layout()
+    });
+    v.run_until_parked();
+    assert!(layout.visible && layout.active == ToolWindowId::Run);
+    v.dispatch_action(project_switch::OpenRecentProject { path: new.clone() });
+    v.run_until_parked();
+    let after = foundation(&mut v);
+    assert_ne!(after, before);
+    after.read_with(&v, |view, _| {
+        assert_eq!(view.project_root.as_deref(), Some(new.as_path()));
+        assert_eq!(view.dock.layout(), layout);
+        assert!(!view.dock_focused());
+    });
+    assert!(v.debug_bounds("dock").is_some());
+}
+
+#[gpui::test]
+fn editor_buffer_shortcuts_do_nothing_while_the_dock_is_focused(cx: &mut TestAppContext) {
+    let (_temp, owner, mut v) = setup(cx, b"");
+    v.simulate_input("alpha ");
+    v.simulate_input("beta");
+    v.simulate_keystrokes("cmd-z cmd-left shift-right");
+    v.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("clipboard".into())));
+    let history = |v: &VisualTestContext| {
+        owner.read_with(v, |view, _| {
+            let history = &view.documents.active().unwrap().history;
+            (history.version(), history.can_undo(), history.can_redo())
+        })
+    };
+    let before = state(&owner, &v);
+    let before_history = history(&v);
+    assert_eq!(before.0, "alpha ");
+    assert!(!before.1.is_empty());
+    assert!(before_history.1 && before_history.2);
+    v.simulate_keystrokes("cmd-4");
+    owner.read_with(&v, |view, _| assert!(view.dock_focused()));
+    for key in ["cmd-z", "cmd-shift-z", "cmd-x", "cmd-c", "cmd-v", "cmd-a"] {
+        // Assert the platform result too, since AppKit would try the menu
+        // equivalent if the event propagated past the dispatch tree.
+        let result = v.update(|window, app| {
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse(key).unwrap(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                app,
+            )
+        });
+        assert!(!result.propagate, "{key}");
+        assert_eq!(state(&owner, &v), before, "{key}");
+        assert_eq!(history(&v), before_history, "{key}");
+    }
+    v.update(|_, app| {
+        assert_eq!(
+            app.read_from_clipboard().unwrap().text().as_deref(),
+            Some("clipboard")
+        )
+    });
+    v.simulate_keystrokes("escape cmd-shift-z");
+    assert_eq!(state(&owner, &v).0, "alpha beta");
+}

@@ -370,7 +370,10 @@ mod tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         for (target, expected) in [
-            ("toolbar-run", vec!["Run", "Coming in milestone 4"]),
+            (
+                "toolbar-run",
+                vec!["Run Configuration (⇧F10)", "Coming in milestone 4"],
+            ),
             ("toolbar-debug", vec!["Debug", "Coming in milestone 5"]),
             ("toolbar-settings", vec!["Settings (⌘,)"]),
         ] {

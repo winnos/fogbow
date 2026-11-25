@@ -201,6 +201,12 @@
     "picker.top-fraction": 0.12,
     "switcher.width": 420,
     "go-to-line.width": 360,
-    "status.config-error.max-width": 480
+    "status.config-error.max-width": 480,
+    "dock.height.default": 304,
+    "dock.height.min": 160,
+    "dock.editor.min-height": 200,
+    "dock.tabstrip.height": 32,
+    "dock.tab.padding-x": 12,
+    "dock.resize.handle": 4
   }
 }

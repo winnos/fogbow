@@ -87,7 +87,7 @@ pub const FUTURE: &[FutureControl] = &[
         icon: None,
     },
     FutureControl {
-        action: ActionId::Run,
+        action: ActionId::RunSelected,
         target: "toolbar-run",
         icon: Some("icons/play.svg"),
     },
@@ -178,7 +178,7 @@ mod tests {
             FUTURE.iter().map(|c| c.action).collect::<Vec<_>>(),
             [
                 ActionId::RunConfigurations,
-                ActionId::Run,
+                ActionId::RunSelected,
                 ActionId::Debug,
                 ActionId::Settings
             ]

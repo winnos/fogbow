@@ -355,6 +355,8 @@ fn enabled_rule_table() {
         SelectTypeScriptVersion,
         CloseOthers,
         CloseAll,
+        Terminal,
+        Run,
     ]
     .into_iter()
     .collect();
@@ -383,6 +385,8 @@ fn enabled_rule_table() {
         OpenFolder,
         OpenRecent,
         SelectTypeScriptVersion,
+        Terminal,
+        Run,
     ]
     .into_iter()
     .collect();
@@ -663,7 +667,8 @@ fn enabled_rule_table() {
         live.union(&HashSet::from([
             ShowHover,
             SignatureHelp,
-            RevealInProjectTree
+            RevealInProjectTree,
+            HideToolWindow,
         ]))
         .copied()
         .collect()
@@ -721,8 +726,8 @@ fn shortcut_text_uses_glyphs_in_modifier_order() {
 fn tooltip_lines_for_live_and_future_actions() {
     assert_eq!(ActionId::Back.spec().tooltip_lines(), ["Back (⌘[)"]);
     assert_eq!(
-        ActionId::Run.spec().tooltip_lines(),
-        ["Run (⌘4)", "Coming in milestone 4"]
+        ActionId::Debug.spec().tooltip_lines(),
+        ["Debug (⌘5)", "Coming in milestone 5"]
     );
     assert_eq!(
         ActionId::Settings.spec().tooltip_lines(),
@@ -871,6 +876,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RevealInProjectTree,
         CloseOthers,
         CloseAll,
+        HideToolWindow,
+        RunSelected,
     ]
     .into_iter()
     .collect();

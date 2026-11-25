@@ -200,8 +200,8 @@ mod tests {
     fn future_action_tooltip_has_two_lines_and_a_live_one_has_one() {
         assert_eq!(ActionId::Back.spec().tooltip_lines(), ["Back (⌘[)"]);
         assert_eq!(
-            ActionId::Run.spec().tooltip_lines(),
-            ["Run (⌘4)", "Coming in milestone 4"]
+            ActionId::Debug.spec().tooltip_lines(),
+            ["Debug (⌘5)", "Coming in milestone 5"]
         );
     }
 }

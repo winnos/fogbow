@@ -101,7 +101,7 @@ mod tests {
         assert!(focus.owns(FocusRegion::Editor));
     }
     #[test]
-    fn stripe_has_seven_buttons_in_two_groups_and_one_is_live() {
+    fn stripe_has_seven_buttons_in_two_groups_and_three_are_live() {
         assert_eq!(
             BUTTONS.iter().map(|b| b.action).collect::<Vec<_>>(),
             [
@@ -125,7 +125,7 @@ mod tests {
                 .filter(|b| b.action.spec().is_built())
                 .map(|b| b.action)
                 .collect::<Vec<_>>(),
-            [ActionId::Project]
+            [ActionId::Project, ActionId::Terminal, ActionId::Run]
         );
     }
 }

@@ -101,3 +101,9 @@ mod syntax_command_tests;
 
 #[cfg(test)]
 mod smart_key_tests;
+
+mod dock;
+mod dock_panels;
+#[cfg(test)]
+mod dock_tests;
+mod run_scenes;
