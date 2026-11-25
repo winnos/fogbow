@@ -336,6 +336,26 @@ impl Foundation {
         });
         cx.notify();
     }
+    pub(crate) fn expand_open_recent_menu(&mut self, cx: &mut Context<Self>) {
+        if !self.project_menu_target || self.menu.as_ref().is_some_and(|menu| menu.closing) {
+            self.clear_menu(cx);
+            self.toggle_project_menu(cx);
+        }
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        if menu.state.levels.len() == 1
+            && let Some(index) = menu.state.levels[0]
+                .rows
+                .iter()
+                .position(|row| row.action == Some(ActionId::OpenRecent) && row.enabled)
+        {
+            menu.state.hover(0, Some(index), 0);
+            menu.state.key("right");
+            cx.notify();
+        }
+    }
+
     pub(crate) fn menu_effect(
         &mut self,
         effect: Effect,

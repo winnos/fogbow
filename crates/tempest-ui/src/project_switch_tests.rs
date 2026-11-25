@@ -358,6 +358,32 @@ fn a_missing_recent_folder_shows_a_notice_and_is_removed(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn the_open_recent_binding_expands_the_toolbar_submenu(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    cx.update(|app| {
+        app.bind_keys([gpui::KeyBinding::new(
+            "f6",
+            actions::OpenRecent,
+            Some("Tempest"),
+        )]);
+    });
+    workbench.draw(cx);
+    cx.simulate_keystrokes(workbench.window.into(), "f6");
+    cx.run_until_parked();
+    workbench.foundation(cx).read_with(cx, |view, _| {
+        let menu = view
+            .menu
+            .as_ref()
+            .expect("project menu opened by the binding");
+        assert_eq!(menu.state.levels.len(), 2);
+        assert_eq!(
+            menu.state.levels[1].rows[0].project_path.as_ref(),
+            Some(&workbench.old)
+        );
+    });
+}
+
+#[gpui::test]
 fn the_toolbar_menu_lists_recent_projects_under_open_recent(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx);
     cx.update(|cx| {

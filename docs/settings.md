@@ -184,6 +184,9 @@ While a query picker is open, edit/clipboard actions target its query and
 Other commands, including Save, Close Tab and Quit, wait until the popup is
 closed with Escape or a selection.
 
+A binding for `OpenRecent` opens the toolbar project menu with Open Recent
+expanded when recent projects are available.
+
 <!-- actions -->
 
 | Identifier | Title | Default key | Availability |

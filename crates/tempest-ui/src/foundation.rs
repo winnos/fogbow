@@ -930,32 +930,17 @@ impl Foundation {
         if self.project_widget_bounds.get().width <= 0. {
             return false;
         }
-        if !self.project_menu_target {
-            self.toggle_project_menu(cx);
-        }
-        let Some(menu) = &mut self.menu else {
-            return false;
-        };
-        let level = &menu.state.levels[0];
-        let Some(index) = level
-            .rows
-            .iter()
-            .position(|row| row.action == Some(ActionId::OpenRecent) && row.enabled)
-        else {
-            return false;
-        };
-        if menu.state.levels.len() == 1 {
-            menu.state.hover(0, Some(index), 0);
-            menu.state.key("right");
-            cx.notify();
-        }
-        menu.state.levels.get(1).is_some_and(|submenu| {
-            submenu
-                .rows
-                .iter()
-                .filter_map(|row| row.project_path.as_ref()?.file_name())
-                .eq(["jest-sample", "cypress-sample", "karma-sample"])
-        })
+        self.expand_open_recent_menu(cx);
+        self.menu
+            .as_ref()
+            .and_then(|menu| menu.state.levels.get(1))
+            .is_some_and(|submenu| {
+                submenu
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.project_path.as_ref()?.file_name())
+                    .eq(["jest-sample", "cypress-sample", "karma-sample"])
+            })
     }
 
     pub fn arrange_picker(
@@ -1624,7 +1609,15 @@ impl Render for Foundation {
             .when(
                 self.can_switch_project(ActionId::OpenRecent.spec(), cx),
                 |el| {
-                    el.on_action(cx.listener(
+                    el.when(
+                        !crate::project_switch::recent_projects(cx).is_empty(),
+                        |el| {
+                            el.on_action(cx.listener(|this, _: &actions::OpenRecent, _, cx| {
+                                this.expand_open_recent_menu(cx);
+                            }))
+                        },
+                    )
+                    .on_action(cx.listener(
                         |this, action: &crate::project_switch::OpenRecentProject, window, cx| {
                             this.request_project_switch(action.path.clone(), window, cx);
                         },
