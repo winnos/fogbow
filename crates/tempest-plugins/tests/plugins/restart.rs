@@ -542,7 +542,6 @@ fn host_uninstall_of_a_bundled_plugin_is_refused_and_keeps_it() {
 }
 
 #[test]
-#[ignore = "bug: PluginHost::uninstall stops a running bundled plugin before the store refuses the uninstall"]
 fn refused_bundled_uninstall_leaves_the_plugin_running() {
     run(async {
         let (dirs, id, root) = bundled_fixture();

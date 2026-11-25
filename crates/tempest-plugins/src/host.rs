@@ -17,7 +17,9 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{Enablement, Plugin, PluginId, Registry, Store, StoreError, protocol::EXECUTE_COMMAND};
+use crate::{
+    Enablement, Plugin, PluginId, Registry, Source, Store, StoreError, protocol::EXECUTE_COMMAND,
+};
 
 mod supervisor;
 
@@ -375,6 +377,14 @@ impl PluginHost {
     }
 
     pub async fn uninstall(&self, id: &PluginId) -> Result<(), HostError> {
+        if self
+            .store
+            .discover()
+            .get(id)
+            .is_some_and(|plugin| plugin.source == Source::Bundled)
+        {
+            return Err(HostError::Store(StoreError::BundledNotUninstallable));
+        }
         self.stop(id).await;
         self.store.uninstall(id).map_err(HostError::Store)
     }
