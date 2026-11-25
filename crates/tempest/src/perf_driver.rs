@@ -936,50 +936,107 @@ async fn run_completion(
         fail("complete revision-tagged completion filter phase");
     }
     measurement::record(|m| m.completion_phase = None);
-    let timed_out = |waiting| format!("timed out waiting for {waiting}");
-    let informational = async {
+    run_informational_completion(&mut NativeInformationalCompletion {
+        view: &view,
+        cx,
+        deadline: phase_deadline,
+    })
+    .await;
+}
+
+trait InformationalCompletion {
+    fn retrigger(&mut self) -> Result<Option<u64>, String>;
+    async fn wait_for_row(
+        &mut self,
+        ready: impl Fn(Option<measurement::CompletionState>) -> bool,
+    ) -> Result<(), String>;
+    fn accept(&mut self) -> Result<(), String>;
+    async fn wait_for_submission(&mut self) -> Result<(), String>;
+    fn finish(&mut self, failure: Option<String>);
+}
+
+async fn run_informational_completion(driver: &mut impl InformationalCompletion) {
+    let result = async {
+        let previous = driver.retrigger()?;
+        driver
+            .wait_for_row(|state| {
+                state.is_some_and(|state| {
+                    Some(state.list) != previous && state.visible && state.resolved
+                })
+            })
+            .await?;
+        driver.accept()?;
+        driver.wait_for_submission().await
+    }
+    .await;
+    driver.finish(result.err());
+}
+
+struct NativeInformationalCompletion<'a> {
+    view: &'a Entity<Foundation>,
+    cx: &'a mut gpui::AsyncWindowContext,
+    deadline: Instant,
+}
+
+impl InformationalCompletion for NativeInformationalCompletion<'_> {
+    fn retrigger(&mut self) -> Result<Option<u64>, String> {
         // The gated strokes can leave the selected row's resolve in a terminal state.
-        let gated_list = cx
+        self.cx
             .update(|window, cx| {
                 require_foreground(window);
-                let gated_list = view.read(cx).completion_state().map(|state| state.list);
+                let gated_list = self
+                    .view
+                    .read(cx)
+                    .completion_state()
+                    .map(|state| state.list);
                 window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx);
                 gated_list
             })
-            .map_err(|error| format!("re-trigger completion: {error}"))?;
+            .map_err(|error| format!("re-trigger completion: {error}"))
+    }
+
+    async fn wait_for_row(
+        &mut self,
+        ready: impl Fn(Option<measurement::CompletionState>) -> bool,
+    ) -> Result<(), String> {
         wait_for_language(
-            &view,
-            cx,
-            phase_deadline.into(),
-            |view| {
-                view.completion_state().is_some_and(|state| {
-                    Some(state.list) != gated_list && state.visible && state.resolved
-                })
-            },
+            self.view,
+            self.cx,
+            self.deadline.into(),
+            |view| ready(view.completion_state()),
             "resolved completion row for informational accept",
         )
         .await
-        .map_err(timed_out)?;
-        cx.update(|window, cx| {
-            require_foreground(window);
-            window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
-        })
-        .map_err(|error| format!("accept resolved completion: {error}"))?;
+        .map_err(|waiting| format!("timed out waiting for {waiting}"))
+    }
+
+    fn accept(&mut self) -> Result<(), String> {
+        self.cx
+            .update(|window, cx| {
+                require_foreground(window);
+                window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+            })
+            .map_err(|error| format!("accept resolved completion: {error}"))
+    }
+
+    async fn wait_for_submission(&mut self) -> Result<(), String> {
         wait_for_language(
-            &view,
-            cx,
-            phase_deadline.into(),
+            self.view,
+            self.cx,
+            self.deadline.into(),
             |_| measurement::record(|m| !m.completion_accept_ms.is_empty()).unwrap_or(false),
             "resolved completion accept submission",
         )
         .await
-        .map_err(timed_out)
+        .map_err(|waiting| format!("timed out waiting for {waiting}"))
     }
-    .await;
-    if let Err(reason) = informational {
-        measurement::record(|m| m.completion_informational_failure = Some(reason));
+
+    fn finish(&mut self, failure: Option<String>) {
+        if let Some(reason) = failure {
+            measurement::record(|m| m.completion_informational_failure = Some(reason));
+        }
+        gpui::AsyncApp::update(self.cx, |cx| cx.quit());
     }
-    gpui::AsyncApp::update(cx, |cx| cx.quit());
 }
 
 const SNIPPET_LABEL: &str = "setCachedType";
@@ -1263,41 +1320,123 @@ mod tests {
         );
     }
 
+    #[derive(Default)]
+    struct CompletionProbe {
+        rows: std::collections::VecDeque<tempest_ui::measurement::CompletionState>,
+        seen: Vec<(u64, bool, bool)>,
+        steps: Vec<&'static str>,
+        report: tempest_ui::state::measurement::Measurement,
+    }
+
+    impl super::InformationalCompletion for CompletionProbe {
+        fn retrigger(&mut self) -> Result<Option<u64>, String> {
+            self.steps.push("retrigger");
+            Ok(Some(17))
+        }
+
+        async fn wait_for_row(
+            &mut self,
+            ready: impl Fn(Option<tempest_ui::measurement::CompletionState>) -> bool,
+        ) -> Result<(), String> {
+            self.steps.push("wait for row");
+            while let Some(row) = self.rows.pop_front() {
+                self.seen.push((row.list, row.visible, row.resolved));
+                if ready(Some(row)) {
+                    return Ok(());
+                }
+            }
+            Err("timed out waiting for a resolved row".into())
+        }
+
+        fn accept(&mut self) -> Result<(), String> {
+            self.steps.push("accept");
+            Ok(())
+        }
+
+        async fn wait_for_submission(&mut self) -> Result<(), String> {
+            self.steps.push("wait for submission");
+            Ok(())
+        }
+
+        fn finish(&mut self, failure: Option<String>) {
+            self.steps.push("finish");
+            self.report.completion_informational_failure = failure;
+        }
+    }
+
+    fn run_completion_probe(probe: &mut CompletionProbe) {
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+
+        let mut run = std::pin::pin!(super::run_informational_completion(probe));
+        assert_eq!(
+            run.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(())
+        );
+    }
+
     #[test]
     fn informational_completion_accept_retriggers_and_waits_for_a_fresh_resolved_list() {
-        // The native driver must leave the gated list before accepting a row.
-        let (_, scenario) = include_str!("perf_driver.rs")
-            .split_once("async fn run_completion(")
-            .unwrap();
-        let (_, informational) = scenario.split_once("m.finish_completion_phase(1)").unwrap();
-        let (before_accept, _) = informational.split_once("parse(\"enter\")").unwrap();
-        let (capture, wait) = before_accept
-            .split_once(
-                "window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx)",
-            )
-            .expect("informational accept must re-trigger completion");
-        assert!(capture.contains("completion_state().map(|state| state.list)"));
-        assert!(wait.contains("Some(state.list) != gated_list && state.visible && state.resolved"));
+        let offered = [
+            (17, true, true),
+            (18, false, true),
+            (18, true, false),
+            (18, true, true),
+        ];
+        let mut probe = CompletionProbe {
+            rows: offered
+                .into_iter()
+                .map(
+                    |(list, visible, resolved)| tempest_ui::measurement::CompletionState {
+                        list,
+                        visible,
+                        resolved,
+                        revision: 1,
+                        item_count: 1,
+                    },
+                )
+                .collect(),
+            ..Default::default()
+        };
+        run_completion_probe(&mut probe);
+        assert_eq!(probe.seen, offered);
+        assert_eq!(
+            probe.steps,
+            [
+                "retrigger",
+                "wait for row",
+                "accept",
+                "wait for submission",
+                "finish"
+            ]
+        );
+        assert_eq!(probe.report.completion_informational_failure, None);
     }
 
     #[test]
     fn informational_completion_failure_preserves_the_gated_record() {
-        let (_, scenario) = include_str!("perf_driver.rs")
-            .split_once("async fn run_completion(")
-            .unwrap();
-        let (_, after_finish) = scenario.split_once("m.finish_completion_phase(1)").unwrap();
-        let (_, informational) = after_finish
-            .split_once("m.completion_phase = None")
-            .unwrap();
-        let (informational, _) = informational.split_once("const SNIPPET_LABEL").unwrap();
-        for hard_exit in ["fail(", "language_wait(", "process::exit("] {
-            assert!(
-                !informational.contains(hard_exit),
-                "{hard_exit} loses the gated record"
-            );
+        use tempest_ui::state::measurement::CompletionSample;
+
+        let mut probe = CompletionProbe::default();
+        for (index, phase) in probe.report.completion_phases.iter_mut().enumerate() {
+            phase.complete = true;
+            phase.samples.push(CompletionSample {
+                revision: 1,
+                ms: 2.0 + index as f64,
+            });
         }
-        let (record, _) = informational.split_once("cx.quit()").unwrap();
-        assert!(record.contains("m.completion_informational_failure = Some(reason)"));
+        run_completion_probe(&mut probe);
+        assert_eq!(probe.steps, ["retrigger", "wait for row", "finish"]);
+        assert_eq!(
+            probe.report.completion_informational_failure.as_deref(),
+            Some("timed out waiting for a resolved row")
+        );
+        let [typing, filter] = &probe.report.completion_phases;
+        assert!(typing.complete && filter.complete);
+        assert_eq!(typing.samples[0].ms, 2.0);
+        assert_eq!(filter.samples[0].ms, 3.0);
     }
 
     #[test]
