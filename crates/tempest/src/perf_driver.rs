@@ -936,11 +936,24 @@ async fn run_completion(
         fail("complete revision-tagged completion filter phase");
     }
     measurement::record(|m| m.completion_phase = None);
+    // The gated strokes can leave the selected row's resolve in a terminal state.
+    let gated_list = cx
+        .update(|window, cx| {
+            require_foreground(window);
+            let gated_list = view.read(cx).completion_state().map(|state| state.list);
+            window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx);
+            gated_list
+        })
+        .unwrap();
     language_wait(
         &view,
         cx,
         phase_deadline,
-        |view| view.completion_state().is_some_and(|state| state.resolved),
+        |view| {
+            view.completion_state().is_some_and(|state| {
+                Some(state.list) != gated_list && state.visible && state.resolved
+            })
+        },
         "resolved completion row for informational accept",
     )
     .await;
@@ -1239,6 +1252,23 @@ mod tests {
             CompletionWait::List.description(),
             "completion server did not return a list within the scenario limit"
         );
+    }
+
+    #[test]
+    fn informational_completion_accept_retriggers_and_waits_for_a_fresh_resolved_list() {
+        // The native driver must leave the gated list before accepting a row.
+        let (_, scenario) = include_str!("perf_driver.rs")
+            .split_once("async fn run_completion(")
+            .unwrap();
+        let (_, informational) = scenario.split_once("m.finish_completion_phase(1)").unwrap();
+        let (before_accept, _) = informational.split_once("parse(\"enter\")").unwrap();
+        let (capture, wait) = before_accept
+            .split_once(
+                "window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx)",
+            )
+            .expect("informational accept must re-trigger completion");
+        assert!(capture.contains("completion_state().map(|state| state.list)"));
+        assert!(wait.contains("Some(state.list) != gated_list && state.visible && state.resolved"));
     }
 
     #[test]
