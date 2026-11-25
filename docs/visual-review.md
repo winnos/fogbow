@@ -752,7 +752,7 @@ look approval.
 | `status-file-readonly` | [PNG](../target/shots/pr8-final/status-file-readonly-dark.png) · Pass | [PNG](../target/shots/pr8-final/status-file-readonly-light.png) · Pass | W06. `CRLF`, `Not UTF-8`, `4 spaces` and the lock precede `1:1`. CRLF is the allowed alternative to the mock’s LF. The active `bad-utf8.ts` tab shows a lock and the window title gives its scratch path. |
 | `typescript-picker` | [PNG](../target/shots/pr8-final-picker/typescript-picker-dark.png) · Pass at 1× | [PNG](../target/shots/pr8-final-picker/typescript-picker-light.png) · Pass at 1× | C09. The heading and three rows match D1. Project is selected and marked `Current` at right. The Project path and version and the launcher version use secondary ink. |
 | `typescript-picker-untrusted` | [PNG](../target/shots/pr8-final-picker/typescript-picker-untrusted-dark.png) · Pass at 1× | [PNG](../target/shots/pr8-final-picker/typescript-picker-untrusted-light.png) · Pass at 1× | C09. The same heading and row order are visible. Automatic is selected and marked `Current` at right. The dimmed Project row carries `Requires a trusted folder`. The enabled launcher’s version uses secondary ink. |
-| `menu-open-recent` | [PNG](../target/shots/pr8-final-rest3/menu-open-recent-dark.png) · **Fix (medium)** | [PNG](../target/shots/pr8-final-rest3/menu-open-recent-light.png) · **Fix (medium)** | W10. Four toolbar actions, the divider, ⌘O and the submenu arrow match D1. The child menu opens alongside Open Recent, highlights its first row and preserves the order. Separate muted, right-aligned parent labels preserve the `Tempest/m2-pr8-workbench/fixtures` tail. All three project names now truncate. |
+| `menu-open-recent` | [Debug PNG](../target/shots/pr8-recent-names-debug/menu-open-recent-dark.png) · **Resolved at 1× in debug** | [Debug PNG](../target/shots/pr8-recent-names-debug/menu-open-recent-light.png) · **Resolved at 1× in debug** | W10. Four toolbar actions, the divider, ⌘O and the submenu arrow match D1. The child menu opens alongside Open Recent, highlights its first row and preserves the order. `4f5e614` restores all three project names in full. The muted parent paths ellipsize at the start and retain `m2-pr8-workbench/fixtures`. The release capture of `menu-open-recent` at the final head is pending the Manager release gate and the user live look approval. |
 | `dialog-trash` | [PNG](../target/shots/pr8-final-rest3/dialog-trash-dark.png) · Visible clauses pass | [PNG](../target/shots/pr8-final-rest3/dialog-trash-light.png) · Visible clauses pass | W03/S2. One dimming modal shows the dirty-file count and a path ending in `session/store.ts`. Cancel has the yellow focus ring and the discard action is visible. |
 | `tree-reveal` | [PNG](../target/shots/pr8-final-rest3/tree-reveal-dark.png) · Visible clauses pass | [PNG](../target/shots/pr8-final-rest3/tree-reveal-light.png) · Visible clauses pass | E10. The Project panel is open with `src/session` expanded and `store.ts` selected in view. |
 | Native File › Open Recent (AppKit) | Evidence missing | Evidence missing | W10. AppKit appearance and the actual menu click remain pending as part of live line 5. |
@@ -764,11 +764,16 @@ look approval.
 | C09 picker metadata ink | **Resolved at 1×.** Trusted Project details and both enabled launcher versions use secondary ink as in the updated mocks. |
 | W03 inline field layout | **Unresolved (low).** All four inline scenes use a single aligned icon, a field filling the remaining width and no selection band behind the edit row. D1 shows two glyphs, a more inset field and a band. |
 
-**New finding (medium), W10 project-name truncation.** Both final PNGs
-show `jest-sa…`, `cypress-s…` and `karma-s…`. The D1 mocks and the first
-D3 captures showed all three names in full. With the long fixture parent
-paths, the final menu preserves the path tail at the expense of the
-project names.
+**W10 project-name truncation (medium). Resolved by `4f5e614`.** The
+earlier release PNGs show `jest-sa…`, `cypress-s…` and `karma-s…`.
+[Squall Dark](../target/shots/pr8-final-rest3/menu-open-recent-dark.png) ·
+[Squall Light](../target/shots/pr8-final-rest3/menu-open-recent-light.png)
+
+The GPUI layout test `recent_project_rows_keep_full_names_and_truncate_paths`
+passes with the fix. Both 1440×900 (1×) debug PNGs linked in the scene row
+show `jest-sample`, `cypress-sample` and `karma-sample` in full, with start
+ellipses on the muted parent paths and `m2-pr8-workbench/fixtures` visible
+in each row.
 
 The standard fixture tree omits `node_modules` in the visible rows.
 Watcher refresh and ignore-rule changes, the collision tooltip, the OS
