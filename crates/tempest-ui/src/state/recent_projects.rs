@@ -35,10 +35,18 @@ impl Store {
 
     /// The launch and switch paths supply the canonical project root.
     pub fn record(&mut self, path: &Path) -> io::Result<()> {
+        if self.paths.first().is_some_and(|first| first == path) {
+            return Ok(());
+        }
+        let previous = self.paths.clone();
         self.paths.retain(|entry| entry != path);
         self.paths.insert(0, path.to_owned());
         self.paths.truncate(LIMIT);
-        self.persist()
+        if let Err(error) = self.persist() {
+            self.paths = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn remove(&mut self, path: &Path) -> io::Result<()> {
@@ -99,6 +107,22 @@ mod tests {
             store.record(Path::new(path)).unwrap();
         }
         assert_eq!(store.paths(), [Path::new("/a"), Path::new("/b")]);
+    }
+
+    #[test]
+    fn recording_the_first_project_leaves_the_persisted_file_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = Store::load(directory.path().into());
+        let project = directory.path().join("project");
+        store.record(&project).unwrap();
+        let persisted = directory.path().join(FILE);
+        let original = fs::File::open(&persisted).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        store.record(&project).unwrap();
+        assert_eq!(
+            fs::metadata(persisted).unwrap().ino(),
+            original.metadata().unwrap().ino()
+        );
     }
 
     #[test]
