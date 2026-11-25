@@ -313,6 +313,115 @@ fn finish_draw(owner: &Entity<Foundation>, visual: &mut VisualTestContext, expec
     assert!(rows(owner, visual).is_empty(), "the reveal must be durable");
 }
 
+mod motion {
+    use super::*;
+    use crate::editor_commands::ADD_CARET_ROW_VISITS;
+
+    #[gpui::test]
+    fn down_from_a_folded_header_lands_on_the_next_visible_row(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("down");
+        draw(&mut visual);
+        assert_eq!(state(&owner, &visual).1, at(SOURCE, "below"));
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+    }
+
+    #[gpui::test]
+    fn up_onto_a_folded_block_lands_on_its_header(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        select(&owner, &mut visual, vec![at(SOURCE, "below")]);
+        visual.simulate_keystrokes("up");
+        draw(&mut visual);
+        assert_eq!(state(&owner, &visual).1, Selection::caret(0));
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+    }
+
+    #[gpui::test]
+    fn shift_down_selects_across_the_whole_fold(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("shift-down");
+        draw(&mut visual);
+        assert_eq!(
+            state(&owner, &visual).1,
+            Selection {
+                anchor: 0,
+                head: SOURCE.find("below").unwrap()
+            }
+        );
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+    }
+
+    #[gpui::test]
+    fn goal_column_survives_a_fold(cx: &mut TestAppContext) {
+        let text = "function f() {\n  body();\n}\nx\nlong_target();\n";
+        let (_temp, owner, mut visual) = open_folded_text(cx, text);
+        select(&owner, &mut visual, vec![Selection::caret(8)]);
+        visual.simulate_keystrokes("down");
+        assert_eq!(state(&owner, &visual).1, at(text, "\nlong_target"));
+        visual.simulate_keystrokes("down");
+        assert_eq!(
+            state(&owner, &visual).1,
+            Selection::caret(text.find("long_target").unwrap() + 8)
+        );
+        draw(&mut visual);
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+    }
+
+    #[gpui::test]
+    fn add_caret_below_skips_hidden_rows(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("alt-cmd-down");
+        draw(&mut visual);
+        assert_eq!(
+            inspect(&owner, &visual, |doc| doc.selections.selections.clone()),
+            [at(SOURCE, "below"), Selection::caret(0),]
+        );
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+    }
+
+    #[gpui::test]
+    fn carets_to_line_ends_skip_hidden_rows_and_stop_at_the_cap(cx: &mut TestAppContext) {
+        let hidden = 5_000;
+        let text = format!(
+            "function f() {{\n{}}}\n{}",
+            "  body();\n".repeat(hidden - 1),
+            "visible();\n".repeat(1_200)
+        );
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        visual.simulate_keystrokes(FOLD);
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(0, hidden)]);
+        select(
+            &owner,
+            &mut visual,
+            vec![Selection {
+                anchor: 0,
+                head: text.len() - 1,
+            }],
+        );
+        ADD_CARET_ROW_VISITS.set(0);
+        visual.simulate_keystrokes("alt-shift-i");
+        assert!(
+            ADD_CARET_ROW_VISITS.get() <= SelectionSet::MAX + 2,
+            "{} row visits",
+            ADD_CARET_ROW_VISITS.get()
+        );
+        let caret_rows = inspect(&owner, &visual, |doc| {
+            let buffer = doc.buffer.as_ref().unwrap();
+            doc.selections
+                .selections
+                .iter()
+                .map(|caret| buffer.byte_to_line(caret.head))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(caret_rows.len(), SelectionSet::MAX);
+        assert_eq!(caret_rows[0], hidden + SelectionSet::MAX - 1);
+        assert_eq!(caret_rows[1], 0);
+        assert!(!caret_rows.iter().any(|row| (1..=hidden).contains(row)));
+        assert!(owner.read_with(&visual, |view, _| view.input.selection_cap.is_some()));
+    }
+}
+
 #[gpui::test]
 fn alt_cmd_bracket_folds_the_function_at_the_caret(cx: &mut TestAppContext) {
     let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
