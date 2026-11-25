@@ -1711,6 +1711,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "filetime"
+version = "0.2.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6772,6 +6782,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tar"
+version = "0.4.44"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d863878d212c87a19c1a610eb53bb01fe12951c0501cf5a0d65f724914a667a"
+dependencies = [
+ "filetime",
+ "libc",
+]
+
+[[package]]
 name = "target-features"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7041,6 +7061,24 @@ dependencies = [
  "tempest-project",
  "tempfile",
  "ureq",
+]
+
+[[package]]
+name = "tempest-plugins"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "futures-util",
+ "libc",
+ "nodejs-semver",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempest-lsp",
+ "tempest-process",
+ "tempest-project",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
