@@ -15,6 +15,8 @@ enum Command {
     Move(Movement, bool),
     Syntax(SyntaxCommand),
     Unfold,
+    FoldAll,
+    UnfoldAll,
     LastEdit,
     Edit(EditCommand<'static>),
     Indent(bool),
@@ -59,6 +61,8 @@ commands! {
     ToggleComment => Command::Syntax(SyntaxCommand::ToggleComment),
     Fold => Command::Syntax(SyntaxCommand::Fold),
     Unfold => Command::Unfold,
+    FoldAll => Command::FoldAll,
+    UnfoldAll => Command::UnfoldAll,
     ToggleBlockComment => Command::Syntax(SyntaxCommand::ToggleBlockComment),
     MoveToMatchingBracket => Command::Syntax(SyntaxCommand::MoveToMatchingBracket),
     MoveToBlockStart => Command::Syntax(SyntaxCommand::MoveToBlockStart),
@@ -215,6 +219,8 @@ impl Foundation {
         match command {
             Command::LastEdit => self.navigate_location(None, cx),
             Command::Unfold => self.unfold_at_carets(cx),
+            Command::FoldAll => self.fold_all(cx),
+            Command::UnfoldAll => self.unfold_all(cx),
             Command::Syntax(command) => {
                 let now = self.input_now();
                 let mut relocated = false;

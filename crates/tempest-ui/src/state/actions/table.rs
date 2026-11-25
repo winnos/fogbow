@@ -81,6 +81,8 @@ macro_rules! action_table {
             ToggleComment, "ToggleComment", "Toggle Comment", None, key("/", CMD), 2, Some(comment), true;
             Fold, "Fold", "Fold", None, key("[", ALT | CMD), 2, Some(caret_command), true;
             Unfold, "Unfold", "Unfold", None, key("]", ALT | CMD), 2, Some(caret_command), true;
+            FoldAll, "FoldAll", "Fold All", None, key("{", ALT | CMD), 2, Some(caret_command), true;
+            UnfoldAll, "UnfoldAll", "Unfold All", None, key("}", ALT | CMD), 2, Some(caret_command), true;
             Project, "Project", "Project", None, key("1", CMD), 1, Some(always), true;
             Structure, "Structure", "Structure", None, key("7", CMD), 4, None, true;
             Git, "Git", "Git", None, key("9", CMD), 4, None, true;

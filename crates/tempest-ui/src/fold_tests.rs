@@ -1110,3 +1110,335 @@ mod overlays {
         );
     }
 }
+
+mod bulk {
+    use super::*;
+    use crate::{
+        fold::{FOLD_WALKS, hold_walk},
+        state::folds::{DISPLAY_MAP_BUILDS, FOLD_ADOPT_VISITS},
+    };
+    use std::{sync::atomic::Ordering, time::Duration};
+
+    const ALL: &str = "alt-cmd-{";
+    const NONE: &str = "alt-cmd-}";
+    const MANY: &str =
+        "function f() {\n  if (ok) {\n    body();\n  }\n}\nfunction g() {\n  other();\n}\n";
+
+    #[gpui::test]
+    fn fold_all_key_folds_every_candidate(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, MANY.as_bytes());
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(0, 4), (1, 3), (5, 7)]);
+    }
+
+    #[gpui::test]
+    fn unfold_all_key_clears_every_fold(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, MANY.as_bytes());
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual).len(), 3);
+        visual.simulate_keystrokes(NONE);
+        assert!(rows(&owner, &visual).is_empty());
+    }
+
+    #[gpui::test]
+    fn fold_all_runs_off_the_ui_thread_and_applies_at_its_version(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        let (started, release) = hold_walk();
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        assert!(started.load(Ordering::Relaxed));
+        assert!(rows(&owner, &visual).is_empty());
+        visual.simulate_keystrokes("right");
+        assert_eq!(state(&owner, &visual).1, Selection::caret(1));
+        release.send(()).unwrap();
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        assert_eq!(inspect(&owner, &visual, |doc| doc.version), 0);
+    }
+
+    #[gpui::test]
+    fn a_stale_fold_all_result_is_requested_once_more(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        FOLD_WALKS.set(0);
+        let (_, first) = hold_walk();
+        let (retry, second) = hold_walk();
+        visual.simulate_keystrokes(ALL);
+        visual.simulate_input(" ");
+        visual.run_until_parked();
+        first.send(()).unwrap();
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(16));
+        visual.run_until_parked();
+        assert!(retry.load(Ordering::Relaxed));
+        assert!(rows(&owner, &visual).is_empty());
+        visual.simulate_input(" ");
+        visual.run_until_parked();
+        second.send(()).unwrap();
+        visual.run_until_parked();
+        assert!(rows(&owner, &visual).is_empty());
+        assert_eq!(FOLD_WALKS.get(), 2);
+    }
+
+    #[gpui::test]
+    fn unfold_all_before_the_result_returns_supersedes_it(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        FOLD_WALKS.set(0);
+        let (_, release) = hold_walk();
+        visual.simulate_keystrokes(ALL);
+        visual.simulate_keystrokes(NONE);
+        release.send(()).unwrap();
+        visual.run_until_parked();
+        assert!(rows(&owner, &visual).is_empty());
+        assert_eq!(FOLD_WALKS.get(), 1);
+    }
+
+    #[gpui::test]
+    fn a_manual_toggle_supersedes_an_earlier_fold_all(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, MANY.as_bytes());
+        let (_, release) = hold_walk();
+        visual.simulate_keystrokes(ALL);
+        visual.simulate_keystrokes(FOLD);
+        release.send(()).unwrap();
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(0, 4)]);
+    }
+
+    #[gpui::test]
+    fn a_second_fold_all_supersedes_the_first(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        let (_, first) = hold_walk();
+        let (_, second) = hold_walk();
+        visual.simulate_keystrokes(ALL);
+        visual.simulate_keystrokes(ALL);
+        first.send(()).unwrap();
+        visual.run_until_parked();
+        assert!(rows(&owner, &visual).is_empty());
+        second.send(()).unwrap();
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+    }
+
+    #[gpui::test]
+    fn fold_all_result_for_a_closed_tab_is_dropped(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        let id = inspect(&owner, &visual, |doc| doc.id);
+        let (_, release) = hold_walk();
+        visual.simulate_keystrokes(ALL);
+        owner.update(&mut visual, |view, cx| view.close_document(id, cx));
+        release.send(()).unwrap();
+        visual.run_until_parked();
+        owner.read_with(&visual, |view, _| assert!(view.documents.get(id).is_none()));
+    }
+
+    #[gpui::test]
+    fn fold_all_result_for_an_inactive_tab_never_moves_the_active_viewport(
+        cx: &mut TestAppContext,
+    ) {
+        let (temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        let first = inspect(&owner, &visual, |doc| doc.id);
+        // A body selection would have to be relocated in the owning tab.
+        select(&owner, &mut visual, vec![at(SOURCE, "body")]);
+        let (_, release) = hold_walk();
+        visual.simulate_keystrokes(ALL);
+        let path = temp.path().join("second.ts");
+        std::fs::write(&path, "// other\n".repeat(100)).unwrap();
+        owner.update(&mut visual, |view, cx| view.open_document(path, cx));
+        visual.run_until_parked();
+        assert_ne!(inspect(&owner, &visual, |doc| doc.id), first);
+        owner.update(&mut visual, |view, cx| view.scroll_editor(0., 200., cx));
+        draw(&mut visual);
+        let before = inspect(&owner, &visual, |doc| {
+            (doc.id, doc.viewport.borrow().y, doc.selections.clone())
+        });
+        assert!(before.1 > 0.);
+        release.send(()).unwrap();
+        visual.run_until_parked();
+        assert_eq!(
+            inspect(&owner, &visual, |doc| (
+                doc.id,
+                doc.viewport.borrow().y,
+                doc.selections.clone()
+            )),
+            before
+        );
+        owner.read_with(&visual, |view, _| {
+            let doc = view.documents.get(first).unwrap();
+            assert_eq!(doc.folds.len(), 1);
+            assert_eq!(
+                doc.selections,
+                SelectionSet::caret(SOURCE.find('\n').unwrap())
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn fold_all_result_waits_for_a_composition_that_started_during_the_walk(
+        cx: &mut TestAppContext,
+    ) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        FOLD_WALKS.set(0);
+        let (_, release) = hold_walk();
+        visual.simulate_keystrokes(ALL);
+        mark(&owner, &mut visual, " ");
+        release.send(()).unwrap();
+        visual.run_until_parked();
+        assert!(rows(&owner, &visual).is_empty());
+        assert_eq!(FOLD_WALKS.get(), 1);
+        visual.simulate_input(" ");
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(16));
+        visual.run_until_parked();
+        assert_eq!(FOLD_WALKS.get(), 2);
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        assert_eq!(state(&owner, &visual).0, format!(" {SOURCE}"));
+    }
+
+    #[gpui::test]
+    fn same_version_rename_to_another_language_retries_once(cx: &mut TestAppContext) {
+        let text = "{\n  \"item\": [\n    1\n  ]\n}\n";
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        FOLD_WALKS.set(0);
+        let (_, release) = hold_walk();
+        visual.simulate_keystrokes(ALL);
+        owner.update(&mut visual, |view, _| {
+            view.documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap()
+                .path
+                .set_extension("json");
+        });
+        release.send(()).unwrap();
+        visual.run_until_parked();
+        assert_eq!(FOLD_WALKS.get(), 2);
+        assert_eq!(rows(&owner, &visual), [(0, 4), (1, 3)]);
+        assert_eq!(inspect(&owner, &visual, |doc| doc.version), 0);
+    }
+
+    #[gpui::test]
+    fn fold_all_adopts_in_one_bulk_replace_and_one_build(cx: &mut TestAppContext) {
+        let text = "function f() {\n  body();\n}\n".repeat(128);
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        DISPLAY_MAP_BUILDS.set(0);
+        FOLD_ADOPT_VISITS.set(0);
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual).len(), 128);
+        assert_eq!(DISPLAY_MAP_BUILDS.get(), 1);
+        assert!(FOLD_ADOPT_VISITS.get() > 0 && FOLD_ADOPT_VISITS.get() <= 128);
+    }
+
+    fn caret_display_y(
+        owner: &Entity<Foundation>,
+        visual: &mut VisualTestContext,
+    ) -> (usize, f32, f32) {
+        let line =
+            visual.update(|_, app| app.global::<ThemeAdapter>().scales.typography.code_md.line);
+        inspect(owner, visual, |doc| {
+            let row = doc
+                .buffer
+                .as_ref()
+                .unwrap()
+                .byte_to_line(doc.selections.selections[0].head);
+            let display = doc.folds.map().to_display(row);
+            let scene = display as f32 * line - doc.viewport.borrow().y;
+            (display, scene, line)
+        })
+    }
+
+    #[gpui::test]
+    fn fold_all_keeps_the_primary_screen_y(cx: &mut TestAppContext) {
+        let text = format!(
+            "{}{}target\n{}function end() {{\n{}}}\n",
+            "// lead\n".repeat(30),
+            SOURCE,
+            "// tail\n".repeat(60),
+            "  body();\n".repeat(40),
+        );
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        select(&owner, &mut visual, vec![at(&text, "target")]);
+        draw(&mut visual);
+        let (before, _, line) = caret_display_y(&owner, &mut visual);
+        owner.update(&mut visual, |view, cx| {
+            view.scroll_editor(0., (before as f32 - 5.) * line, cx)
+        });
+        draw(&mut visual);
+        let (before, y, _) = caret_display_y(&owner, &mut visual);
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        let (after, folded_y, _) = caret_display_y(&owner, &mut visual);
+        assert_eq!(after, before - 2);
+        assert_eq!(folded_y, y);
+        visual.simulate_keystrokes(NONE);
+        visual.run_until_parked();
+        assert_eq!(caret_display_y(&owner, &mut visual).1, y);
+
+        // When collapse would need to scroll above the document, clamp at 0.
+        owner.update(&mut visual, |view, cx| view.scroll_editor(0., line, cx));
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        assert_eq!(inspect(&owner, &visual, |doc| doc.viewport.borrow().y), 0.);
+
+        visual.simulate_keystrokes(NONE);
+        owner.update(&mut visual, |view, cx| view.scroll_editor(0., f32::MAX, cx));
+        let old_max = inspect(&owner, &visual, |doc| doc.viewport.borrow().y);
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        inspect(&owner, &visual, |doc| {
+            let v = doc.viewport.borrow();
+            assert_eq!(v.y, v.content_height - v.height);
+            assert!(v.y < old_max - 2. * line);
+        });
+    }
+
+    #[gpui::test]
+    fn fold_all_folds_nested_children_and_adjacent_headers_separately(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, MANY.as_bytes());
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        inspect(&owner, &visual, |doc| {
+            assert!(doc.folds.header(1).is_some());
+            assert_eq!(doc.folds.map().to_buffer(1), 5);
+        });
+        visual.simulate_keystrokes(UNFOLD);
+        assert_eq!(rows(&owner, &visual), [(1, 3), (5, 7)]);
+    }
+
+    #[gpui::test]
+    fn unfold_after_fold_all_opens_one_level(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, MANY.as_bytes());
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        visual.simulate_keystrokes(UNFOLD);
+        inspect(&owner, &visual, |doc| {
+            assert_eq!(doc.folds.map().to_buffer(1), 1);
+            assert!(doc.folds.map().is_hidden(2));
+            assert!(doc.folds.header(5).is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn fold_all_in_large_mode_starts_no_parse_or_walk(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        FOLD_WALKS.set(0);
+        owner.update(&mut visual, |view, _| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.mode = crate::state::file_policy::FileMode::Large {
+                size_bytes: 20_000_001,
+            };
+            doc.syntax = Default::default();
+        });
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        assert!(inspect(&owner, &visual, |doc| doc
+            .syntax
+            .tree(doc.version)
+            .is_none()));
+        assert!(rows(&owner, &visual).is_empty());
+        assert_eq!(FOLD_WALKS.get(), 0);
+    }
+}

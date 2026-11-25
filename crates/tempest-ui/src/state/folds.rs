@@ -10,9 +10,10 @@ use tempest_text::{AppliedTransaction, Buffer, Selection, SelectionSet};
 
 #[cfg(test)]
 thread_local! {
-    static DISPLAY_MAP_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DISPLAY_MAP_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DISPLAY_MAP_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FOLD_EDIT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FOLD_ADOPT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FOLD_REVEAL_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -397,6 +398,57 @@ impl Folds {
         self.reindex();
         self.rebuild();
         true
+    }
+
+    pub(crate) fn replace_candidates(&mut self, buffer: &Buffer, candidates: Vec<FoldCandidate>) {
+        let mut entries: Vec<IndexedFold> = Vec::new();
+        let mut parent: Option<usize> = None;
+        for candidate in candidates {
+            #[cfg(test)]
+            FOLD_ADOPT_VISITS.with(|count| count.set(count.get() + 1));
+            let Some(fold) = Fold::from_candidate(buffer, &candidate) else {
+                continue;
+            };
+            while let Some(above) = parent {
+                if entries[above].fold.end > fold.start {
+                    break;
+                }
+                parent = entries[above].parent;
+            }
+            if parent.is_some_and(|index| fold.end > entries[index].fold.end) {
+                continue;
+            }
+            let header = buffer.byte_to_line(fold.start);
+            let last = buffer.byte_to_line(fold.end);
+            entries.push(IndexedFold {
+                fold,
+                header,
+                last,
+                parent,
+                suspect: false,
+            });
+            parent = Some(entries.len() - 1);
+        }
+        if self.entries.len() == entries.len()
+            && self.entries.iter().zip(&entries).all(|(old, new)| {
+                #[cfg(test)]
+                FOLD_ADOPT_VISITS.with(|count| count.set(count.get() + 1));
+                old.fold == new.fold
+            })
+        {
+            return;
+        }
+        self.entries = entries;
+        self.reindex();
+        self.rebuild();
+    }
+
+    pub(crate) fn clear(&mut self) {
+        if !self.entries.is_empty() {
+            self.entries.clear();
+            self.by_end.clear();
+            self.rebuild();
+        }
     }
 
     pub fn remove(&mut self, header: usize) -> bool {
