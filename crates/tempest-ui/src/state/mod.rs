@@ -74,3 +74,4 @@ pub mod git_markers;
 
 pub mod diff_view;
 pub mod git_view;
+pub mod merge;

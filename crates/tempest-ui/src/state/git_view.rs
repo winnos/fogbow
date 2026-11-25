@@ -6,6 +6,7 @@ use super::git_markers::normalize_crlf;
 
 pub enum GitView {
     Diff(DiffTab),
+    Merge(super::merge::MergeTab),
 }
 
 impl GitView {
