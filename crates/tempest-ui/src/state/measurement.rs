@@ -437,6 +437,366 @@ impl Measurement {
         record.complete
     }
 }
+pub const FOLD_MIN_COUNT: usize = 1_000;
+pub const FOLD_SCROLL_SAMPLES: usize = 300;
+pub const FOLD_KEY_SAMPLES: usize = 100;
+
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct FoldWork {
+    pub map_builds: usize,
+    pub edit_visits: usize,
+}
+
+thread_local! {
+    static FOLD_WORK: std::cell::Cell<Option<FoldWork>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn enable_fold_work() {
+    FOLD_WORK.set(Some(FoldWork::default()));
+}
+
+pub(crate) fn fold_work() -> Option<FoldWork> {
+    FOLD_WORK.get()
+}
+
+#[cfg(test)]
+pub(crate) fn clear_fold_work() {
+    FOLD_WORK.set(None);
+}
+
+pub(crate) fn count_fold_work(update: impl FnOnce(&mut FoldWork)) {
+    if let Some(mut work) = fold_work() {
+        update(&mut work);
+        FOLD_WORK.set(Some(work));
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoldRevision {
+    pub document: u64,
+    pub version: u64,
+    pub generation: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FoldViewport {
+    pub(crate) revision: FoldRevision,
+    pub(crate) first_row: usize,
+    pub(crate) folded_header: bool,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct FoldReadings {
+    pub scroll_ms: Vec<f64>,
+    pub keystroke_ms: Vec<f64>,
+    initial_fold_count: usize,
+    final_fold_count: usize,
+    typing_work: FoldWork,
+    complete: bool,
+}
+
+#[derive(Debug, Default)]
+enum FoldPhase {
+    #[default]
+    Setup,
+    Scroll {
+        start: f64,
+        previous: FoldViewport,
+    },
+    Typing {
+        before: FoldWork,
+        key: Option<(FoldRevision, f64)>,
+    },
+    Complete,
+}
+
+#[derive(Debug, Default)]
+struct FoldRun {
+    document: u64,
+    phase: FoldPhase,
+    paints: Vec<(FoldViewport, f64)>,
+    submitted: Option<(FoldViewport, f64)>,
+    error: Option<&'static str>,
+}
+
+impl Measurement {
+    pub(crate) fn begin_fold(&mut self, document: u64) {
+        self.fold = Some(FoldReadings::default());
+        self.fold_run.document = document;
+        self.pending_inputs.clear();
+        self.pending_keys.clear();
+    }
+
+    pub fn fold_ready(
+        &self,
+        revision: FoldRevision,
+        count: usize,
+        fresh: bool,
+        after: f64,
+    ) -> bool {
+        fresh && count >= FOLD_MIN_COUNT && self.fold_viewport_submitted(revision, after)
+    }
+
+    pub fn fold_viewport_submitted(&self, revision: FoldRevision, after: f64) -> bool {
+        self.fold_run.document == revision.document
+            && revision.generation != 0
+            && self.fold_run.submitted.is_some_and(|(stamp, draw_start)| {
+                stamp.revision == revision && stamp.folded_header && draw_start >= after
+            })
+    }
+
+    pub fn fold_scroll(&mut self, start: f64) {
+        let (previous, _) = self
+            .fold_run
+            .submitted
+            .expect("submitted starting viewport");
+        self.fold_run.phase = FoldPhase::Scroll { start, previous };
+    }
+
+    pub fn finish_fold_scroll(&mut self) -> Result<(), &'static str> {
+        self.fold_run.phase = FoldPhase::Setup;
+        if let Some(error) = self.fold_run.error {
+            return Err(error);
+        }
+        if self.fold.as_ref().unwrap().scroll_ms.len() < FOLD_SCROLL_SAMPLES {
+            return Err("fewer than 300 advancing folded scroll submissions");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fold_typing(&mut self, count: usize, before: FoldWork) {
+        self.fold.as_mut().unwrap().initial_fold_count = count;
+        self.fold_run.phase = FoldPhase::Typing { before, key: None };
+    }
+
+    pub fn fold_key(&mut self, revision: FoldRevision, start: f64) {
+        let FoldPhase::Typing { key, .. } = &mut self.fold_run.phase else {
+            unreachable!("fold key outside typing phase");
+        };
+        assert!(key.replace((revision, start)).is_none());
+    }
+
+    pub fn fold_error(&self) -> Option<&'static str> {
+        self.fold_run.error
+    }
+
+    pub(crate) fn finish_fold(
+        &mut self,
+        count: usize,
+        after: FoldWork,
+    ) -> Result<(), &'static str> {
+        let FoldPhase::Typing { before, key } = self.fold_run.phase else {
+            return Err("missing fold typing phase");
+        };
+        if let Some(error) = self.fold_run.error {
+            return Err(error);
+        }
+        let readings = self.fold.as_mut().unwrap();
+        if readings.scroll_ms.len() < FOLD_SCROLL_SAMPLES {
+            return Err("fewer than 300 advancing folded scroll submissions");
+        }
+        readings.final_fold_count = count;
+        readings.typing_work = FoldWork {
+            map_builds: after.map_builds - before.map_builds,
+            edit_visits: after.edit_visits - before.edit_visits,
+        };
+        if key.is_some() || readings.keystroke_ms.len() < FOLD_KEY_SAMPLES {
+            return Err("fewer than 100 matching folded keystroke submissions");
+        }
+        if count != readings.initial_fold_count
+            || count < FOLD_MIN_COUNT
+            || readings.typing_work.map_builds != 0
+        {
+            return Err("fold count changed or the display map rebuilt during typing");
+        }
+        if !self.submission_errors.is_empty() {
+            return Err("frame submission errors during fold workload");
+        }
+        readings.complete = true;
+        self.fold_run.phase = FoldPhase::Complete;
+        Ok(())
+    }
+
+    pub(crate) fn fold_painted(&mut self, stamp: FoldViewport, at: f64) {
+        self.fold_run.paints.push((stamp, at));
+    }
+
+    fn fold_submitted(&mut self, draw_start: f64, submitted: f64) {
+        let run = &mut self.fold_run;
+        let mut stamp = None;
+        run.paints.retain(|&(paint, at)| {
+            if (draw_start..=submitted).contains(&at) {
+                stamp = Some(paint);
+            }
+            at > submitted
+        });
+        let Some(stamp) = stamp else { return };
+        run.submitted = Some((stamp, draw_start));
+        let folded = stamp.revision.document == run.document
+            && stamp.revision.generation != 0
+            && stamp.folded_header;
+        let readings = self.fold.as_mut().expect("fold measurement");
+        match &mut run.phase {
+            FoldPhase::Scroll { start, previous }
+                if (*start..=*start + 10_000.).contains(&draw_start) =>
+            {
+                if !folded || stamp.revision != previous.revision {
+                    run.error =
+                        Some("scroll submission changed document, revision or folded viewport");
+                } else if stamp.first_row > previous.first_row {
+                    *previous = stamp;
+                    readings.scroll_ms.push(submitted - draw_start);
+                }
+            }
+            FoldPhase::Typing { key, .. } => {
+                if !folded {
+                    run.error =
+                        Some("typing submission used another document or an unfolded viewport");
+                } else if let Some((revision, start)) = *key
+                    && revision == stamp.revision
+                    && start <= draw_start
+                {
+                    readings.keystroke_ms.push(submitted - start);
+                    *key = None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod fold_measurement_tests {
+    use super::*;
+
+    fn viewport(version: u64, generation: u64, first_row: usize) -> FoldViewport {
+        FoldViewport {
+            revision: FoldRevision {
+                document: 1,
+                version,
+                generation,
+            },
+            first_row,
+            folded_header: true,
+        }
+    }
+
+    fn submit(m: &mut Measurement, stamp: FoldViewport, at: f64) {
+        m.fold_painted(stamp, at + 0.5);
+        m.submitted(at, at + 1., None, None);
+    }
+
+    #[test]
+    fn fold_readiness_requires_an_adopted_and_submitted_map() {
+        let mut m = Measurement::default();
+        m.begin_fold(1);
+        let adopted = viewport(1, 5, 0);
+        let ready =
+            |m: &Measurement, count, fresh| m.fold_ready(adopted.revision, count, fresh, 1.);
+        submit(&mut m, viewport(1, 4, 0), 1.);
+        assert!(!ready(&m, 1_000, true));
+        m.fold_painted(adopted, 3.);
+        assert!(!ready(&m, 1_000, true));
+        m.submitted(3.5, 4., None, None);
+        assert!(!ready(&m, 1_000, true));
+        submit(&mut m, adopted, 5.);
+        assert!(!ready(&m, 999, true));
+        assert!(!ready(&m, 1_000, false));
+        assert!(ready(&m, 1_000, true));
+        assert!(!m.fold_viewport_submitted(adopted.revision, 5.5));
+    }
+
+    #[test]
+    fn stationary_scroll_samples_are_invalid() {
+        let mut m = Measurement::default();
+        m.begin_fold(1);
+        let start = viewport(1, 5, 10);
+        submit(&mut m, start, 1.);
+        m.fold_scroll(3.);
+        for tick in 0..300 {
+            submit(&mut m, start, f64::from(tick) * 5. + 4.);
+        }
+        assert!(m.fold.as_ref().unwrap().scroll_ms.is_empty());
+        assert!(m.finish_fold_scroll().is_err());
+        m.fold_scroll(2_000.);
+        for tick in 0..300 {
+            submit(&mut m, viewport(1, 5, 11 + tick), tick as f64 * 5. + 2_001.);
+        }
+        assert_eq!(m.fold.as_ref().unwrap().scroll_ms, vec![1.; 300]);
+        assert!(m.finish_fold_scroll().is_ok());
+    }
+
+    #[test]
+    fn a_sample_from_another_document_or_an_unfolded_viewport_is_invalid() {
+        let valid = viewport(1, 5, 10);
+        let mut wrong_document = valid;
+        wrong_document.revision.document = 2;
+        let unfolded = FoldViewport {
+            folded_header: false,
+            ..valid
+        };
+        for invalid in [wrong_document, unfolded] {
+            let mut m = Measurement::default();
+            m.begin_fold(1);
+            submit(&mut m, valid, 1.);
+            m.fold_scroll(3.);
+            submit(
+                &mut m,
+                FoldViewport {
+                    first_row: 11,
+                    ..invalid
+                },
+                4.,
+            );
+            assert!(m.fold_error().is_some());
+            assert!(m.fold.as_ref().unwrap().scroll_ms.is_empty());
+
+            let mut m = Measurement::default();
+            m.begin_fold(1);
+            m.fold_typing(1_000, FoldWork::default());
+            m.fold_key(valid.revision, 3.);
+            submit(&mut m, invalid, 4.);
+            submit(&mut m, valid, 6.);
+            assert!(m.fold_error().is_some());
+            assert!(m.finish_fold(1_000, FoldWork::default()).is_err());
+        }
+    }
+
+    #[test]
+    fn fold_samples_do_not_enter_other_buckets() {
+        let mut m = Measurement::default();
+        m.begin_fold(1);
+        m.scroll_window = Some((0., 20.));
+        submit(&mut m, viewport(1, 5, 0), 1.);
+        m.fold_scroll(3.);
+        submit(&mut m, viewport(1, 5, 1), 4.);
+        m.fold_typing(1_000, FoldWork::default());
+        let keyed = viewport(2, 6, 1);
+        m.fold_key(keyed.revision, 6.);
+        m.input(6.);
+        m.edited(6., Target::Document(1, 2, 0));
+        m.edit_painted(Target::Document(1, 2, 0), 7.);
+        submit(&mut m, viewport(3, 6, 1), 7.);
+        submit(&mut m, viewport(2, 5, 1), 9.);
+        assert!(m.fold.as_ref().unwrap().keystroke_ms.is_empty());
+        submit(&mut m, keyed, 11.);
+        assert!(m.scroll_samples.is_empty());
+        assert!(m.keystroke_samples.is_empty());
+        assert!(m.input_samples.is_empty());
+        assert_eq!(m.fold.as_ref().unwrap().scroll_ms, [1.]);
+        assert_eq!(m.fold.as_ref().unwrap().keystroke_ms, [6.]);
+
+        let mut ordinary = Measurement::default();
+        ordinary.scroll_window = Some((0., 10.));
+        ordinary.edited(1., Target::Document(1, 2, 0));
+        ordinary.edit_painted(Target::Document(1, 2, 0), 2.);
+        ordinary.submitted(1.5, 3., None, None);
+        assert_eq!(ordinary.scroll_samples, [1.5]);
+        assert_eq!(ordinary.keystroke_samples, [2.]);
+        assert!(ordinary.fold.is_none());
+    }
+}
+
 pub const SNIPPET_CARETS: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -630,6 +990,10 @@ mod snippet_measurement_tests {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Measurement {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fold: Option<FoldReadings>,
+    #[serde(skip)]
+    fold_run: FoldRun,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<SnippetReadings>,
     #[serde(skip)]
@@ -914,6 +1278,9 @@ impl Measurement {
         )
     }
     pub fn edited(&mut self, start: f64, target: impl Into<Target>) {
+        if self.fold.is_some() {
+            return;
+        }
         let target = target.into();
         if self.snippet.is_some() && matches!(target, Target::Document(..)) {
             return;
@@ -1109,6 +1476,9 @@ impl Measurement {
         }
     }
     pub fn input(&mut self, at: f64) {
+        if self.fold.is_some() {
+            return;
+        }
         if self.interactive.is_none() && self.root_frame.is_some_and(|frame| at >= frame) {
             self.interactive = Some(at);
             self.listings_before_interactive = Some(self.listings_requested);
@@ -1122,7 +1492,9 @@ impl Measurement {
         signal: Option<f64>,
         refresh: Option<f64>,
     ) {
-        if self.snippet.is_some() {
+        if self.fold.is_some() {
+            self.fold_submitted(draw_start, submitted);
+        } else if self.snippet.is_some() {
             self.snippet_submitted(draw_start, submitted);
         } else {
             self.completion_submitted(draw_start, submitted);
@@ -1227,9 +1599,10 @@ impl Measurement {
                 listing.visible = Some(submitted);
             }
         }
-        if self
-            .scroll_window
-            .is_some_and(|(start, end)| draw_start >= start && draw_start <= end)
+        if self.fold.is_none()
+            && self
+                .scroll_window
+                .is_some_and(|(start, end)| draw_start >= start && draw_start <= end)
         {
             self.scroll_samples.push(submitted - draw_start);
             if let (Some(signal), Some(refresh)) = (signal, refresh) {

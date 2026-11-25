@@ -171,7 +171,11 @@ impl Foundation {
         if !area.contains(&position) {
             return None;
         }
-        let byte = buffer.utf16_offset_to_byte(self.input_index_at(position, window, cx)?);
+        let (index, on_placeholder) = self.editor_hit_at(position, window, cx)?;
+        if on_placeholder {
+            return None;
+        }
+        let byte = buffer.utf16_offset_to_byte(index);
         let range = tempest_text::word_range_at_offset(buffer, byte).ok()?;
         let first = buffer
             .slice(range.clone())
@@ -306,6 +310,18 @@ impl Foundation {
             self.diagnostic_hover.hide();
         }
         self.hover_window_active = active;
+        let source = self
+            .diagnostic_hover
+            .word()
+            .map(|word| (word.document, word.range.start))
+            .or_else(|| {
+                self.diagnostic_hover
+                    .target()
+                    .map(|target| (target.document, target.diagnostic.range.start))
+            });
+        if source.is_some_and(|(document, byte)| self.hover_source_hidden(document, byte)) {
+            self.diagnostic_hover.hide();
+        }
         if self.diagnostic_hover.caret_anchored() {
             let visible = self
                 .hover_word_bounds(window, cx)
@@ -434,8 +450,30 @@ impl Foundation {
         self.diagnostic_hover.remove_word();
     }
 
+    fn hover_source_hidden(
+        &self,
+        document: crate::state::documents::DocumentId,
+        byte: usize,
+    ) -> bool {
+        self.documents
+            .active()
+            .filter(|doc| doc.id == document)
+            .is_some_and(|doc| {
+                let Some(buffer) = &doc.buffer else {
+                    return false;
+                };
+                let Some(map) = self.visible_display_map(None) else {
+                    return false;
+                };
+                map.is_hidden(buffer.byte_to_line(byte))
+            })
+    }
+
     pub(crate) fn hover_word_bounds(&self, window: &Window, cx: &App) -> Option<Rect> {
         let key = self.diagnostic_hover.word()?;
+        if self.hover_source_hidden(key.document, key.range.start) {
+            return None;
+        }
         let doc = self.documents.active()?;
         let buffer = doc.buffer.as_ref()?;
         let (_, area) = self.input.bounds.filter(|(id, _)| *id == key.document)?;
@@ -758,11 +796,12 @@ impl Foundation {
         if let HoverProbe::Pointer(index) = probe {
             let point = (|| {
                 let doc = self.documents.active()?;
-                let buffer = doc.buffer.as_ref()?;
+                let (buffer, _, preview) = self.editor_snapshot()?;
+                let display_map = self.visible_display_map(preview.as_ref())?;
                 let visible = doc.viewport.borrow().visible.clone();
                 let (_, area) = self.input.bounds?;
                 let mut remaining = index;
-                for row in visible {
+                for row in display_map.runs(visible).flatten() {
                     let start = buffer.line_to_byte(row);
                     let text = buffer.line(row)?.to_string();
                     for (byte, c) in text.char_indices().filter(|(_, c)| !c.is_whitespace()) {

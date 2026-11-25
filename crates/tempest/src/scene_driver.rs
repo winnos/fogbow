@@ -7,6 +7,10 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+use tempest_ui::{
+    measurement,
+    state::scenes::{FoldScene, Step},
+};
 
 pub fn start(
     window: &mut Window,
@@ -35,6 +39,16 @@ pub fn start(
         let mut completion_ready_frame = None;
         let workbench_step = workbench_step(scene);
         let mut workbench_ready_frame = None;
+        let fold_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Fold(kind) => Some(*kind),
+            _ => None,
+        });
+        if fold_scene.is_some() && !measurement::enabled() {
+            eprintln!("tempest-scene-failed: fold scenes require TEMPEST_MEASURE=1 for the submitted frame stamp");
+            std::process::exit(1);
+        }
+        let fold_fixture = fold_scene.map(fold_fixture);
+        let mut fold_arranged_at = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -83,6 +97,11 @@ pub fn start(
                     if workbench_step.is_some_and(workbench_trusted) && view.trust_dialog_visible() {
                         view.answer_folder_trust(true, cx);
                     }
+                    if matches!(fold_scene, Some(FoldScene::ChevronsHover | FoldScene::Diagnostic))
+                        && view.trust_dialog_visible()
+                    {
+                        view.answer_folder_trust(true, cx);
+                    }
                     if scene.name != "dialog-trust" && view.trust_dialog_visible() {
                         view.answer_folder_trust(features_main(scene), cx);
                     }
@@ -90,6 +109,9 @@ pub fn start(
                         return false;
                     }
                     arrange(scene, false, view, window, cx);
+                    if let Some((_, path)) = &fold_fixture {
+                        view.open_document(path.clone(), cx);
+                    }
                     true
                 })).unwrap_or(false);
             }
@@ -171,7 +193,38 @@ pub fn start(
                 });
                 submitted.is_some_and(|painted| painted >= ready_at)
             });
+            if let Some(kind) = fold_scene
+                && foreground && steps_arranged && fold_arranged_at.is_none() {
+                fold_arranged_at = cx.update(|window, cx| {
+                    let arranged = view.update(cx, |view, cx| view.arrange_fold_scene(kind, window, cx));
+                    if !arranged {
+                        return None;
+                    }
+                    if let Some(position) = view.read(cx).arrange_fold_hover_point(kind, window, cx) {
+                        window.dispatch_event(
+                            gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                                position,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    }
+                    let after = measurement::now();
+                    view.update(cx, |_, cx| cx.notify());
+                    Some(after)
+                }).ok().flatten();
+            }
+            let fold_frame = fold_scene.zip(fold_arranged_at).and_then(|(kind, after)| {
+                cx.update(|_, cx| {
+                    measurement::collect(cx);
+                    let revision = view.read(cx).arrange_fold_scene_revision(kind)?;
+                    measurement::record(|m| m.fold_viewport_submitted(revision, after))
+                        .unwrap_or(false)
+                        .then_some(revision)
+                }).ok().flatten()
+            });
             let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
+            let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 if completion_scene {
@@ -179,10 +232,16 @@ pub fn start(
                         eprintln!("tempest-scene-completion {evidence}");
                     }
                 }
+                if let Some(stamp) = fold_frame {
+                    eprintln!("tempest-scene-fold-submitted {stamp:?}");
+                }
                 eprintln!("tempest-scene-ready pid={} window={id} scale={scale}", std::process::id());
                 break;
             }
             if started.elapsed() >= Duration::from_secs(30) {
+                if fold_scene.is_some() {
+                    eprintln!("tempest-scene-fold-incomplete arranged={} matched={}", fold_arranged_at.is_some(), fold_frame.is_some());
+                }
                 let state = cx.update(|window, cx| {
                     let view=view.read(cx);
                     let active = window.is_window_active();
@@ -286,8 +345,89 @@ fn arrange(
             Step::FocusEditor => view.focus_editor(window, cx),
             Step::HoverBack => view.hover_tooltip_when_laid_out("back", cx),
             Step::ShowSpecimen => view.show_specimen(cx),
+            Step::Fold(_) => {}
         }
     }
+}
+
+fn fold_fixture(kind: FoldScene) -> (Option<tempfile::TempDir>, std::path::PathBuf) {
+    use FoldScene::*;
+
+    let (name, source) = match kind {
+        ChevronsHover | Diagnostic => {
+            let root = std::path::PathBuf::from(std::env::args_os().nth(1).expect("scene fixture"));
+            return (None, root.join("src/session/store.ts"));
+        }
+        Collapsed | Zoom => (
+            "folding.ts",
+            r#"function join(items: string[]) {
+  return items.join(", ");
+}
+
+const options = {
+  limit: 12,
+  suffix: " more",
+}
+
+function render(items: string[]) {
+  if (items.length > options.limit) {
+    return join(items.slice(0, options.limit)) + options.suffix;
+  } else {
+    return join(items);
+  }
+}
+"#,
+        ),
+        CloserOnBodyRow => (
+            "folding.ts",
+            "function run() {\n  prepare();\n  foo(); }\nconst completed = true;\n",
+        ),
+        Nested => (
+            "folding.ts",
+            r#"function collect(entries: string[]) {
+  const names: string[] = [];
+  for (const entry of entries) {
+    names.push(entry.trim());
+  }
+  return names;
+}
+
+function next() {
+  return collect(["Session"]);
+}
+"#,
+        ),
+        JsxImportsComment => (
+            "view.tsx",
+            r#"import {
+  type Session,
+} from "./types";
+import { logger } from "../util/log";
+
+/**
+ * Summarizes the active session.
+ */
+export const view = <div>
+  <span>Active session</span>
+</div>
+"#,
+        ),
+        Selection | Telex | CaretPlaceholder => (
+            "folding.ts",
+            r#"const title = "Session";
+function openSession() {
+  const active = title.toLowerCase();
+  return active;
+}
+const caption = title;
+console.log(caption);
+"#,
+        ),
+    };
+    let directory = tempfile::tempdir().expect("fold scene scratch directory");
+    let path = directory.path().join(name);
+    std::fs::write(&path, source).expect("fold scene source");
+    (Some(directory), path)
 }
 
 fn workbench_step(

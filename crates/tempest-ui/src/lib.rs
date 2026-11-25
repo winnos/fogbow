@@ -36,6 +36,9 @@ mod menu;
 mod toolbar;
 
 mod editor;
+mod fold;
+#[cfg(test)]
+mod fold_tests;
 
 mod input;
 

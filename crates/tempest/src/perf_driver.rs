@@ -55,6 +55,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 || scene == "perf-find"
                 || scene == "perf-lsp"
                 || scene == "perf-completion"
+                || scene == "perf-fold"
             {
                 let path = if matches!(
                     scene,
@@ -64,6 +65,7 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                         | "perf-find"
                         | "perf-lsp"
                         | "perf-completion"
+                        | "perf-fold"
                 ) {
                     "src/compiler/checker.ts".into()
                 } else {
@@ -109,6 +111,10 @@ pub fn start(scene: &'static str, window: &mut Window, view: Entity<Foundation>,
                 }
                 if let Some(readiness) = readiness {
                     run_language(view.clone(), cx, readiness).await;
+                    return;
+                }
+                if scene == "perf-fold" {
+                    run_fold(&view, cx).await;
                     return;
                 }
                 if scene == "perf-completion" {
@@ -701,12 +707,12 @@ fn begin_scroll(
     view: Entity<Foundation>,
     editor: Option<bool>,
     request_definition: bool,
-    cx: &mut App,
+    _cx: &mut App,
 ) {
     let start = Instant::now();
     let at = measurement::at(start);
     measurement::record(|m| m.scroll_window = Some((at, at + 10_000.)));
-    scroll_frame(window, view, start, editor, request_definition, cx);
+    scroll_frame(window, view, start, editor, request_definition, None);
 }
 fn scroll_frame(
     window: &mut Window,
@@ -714,7 +720,7 @@ fn scroll_frame(
     start: Instant,
     editor: Option<bool>,
     request_definition: bool,
-    _cx: &mut App,
+    fold_origin: Option<f32>,
 ) {
     window.on_next_frame(move |window, cx| {
         require_foreground(window);
@@ -738,22 +744,277 @@ fn scroll_frame(
         if requested {
             eprintln!("tempest-perf-definition-requested");
         }
-        view.update(cx, |view, cx| {
+        let moved = view.update(cx, |view, cx| {
+            if let Some(origin) = fold_origin {
+                let probe = view
+                    .perf_fold_probe()
+                    .unwrap_or_else(|| fold_failed("missing scroll probe"));
+                if probe.scroll >= probe.scroll_max {
+                    return false;
+                }
+                view.scroll_editor_by_axis(origin + elapsed * 3_000., false, cx);
+                return true;
+            }
             if let Some(horizontal) = editor {
                 view.scroll_editor_by_axis(elapsed * 3_000., horizontal, cx)
             } else {
                 view.scroll_tree(elapsed * 3_000., cx)
             }
+            true
         });
+        if moved {
+            scroll_frame(
+                window,
+                view,
+                start,
+                editor,
+                request_definition && !requested,
+                fold_origin,
+            );
+        }
+    });
+}
+
+fn fold_failed(reason: &str) -> ! {
+    eprintln!("tempest-perf-failed: perf-fold {reason}");
+    std::process::exit(1)
+}
+
+async fn wait_fold_viewport(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    after: f64,
+    waiting: &str,
+    accepts: impl Fn(&measurement::FoldProbe) -> bool,
+) -> measurement::FoldProbe {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(probe) = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                measurement::collect(cx);
+                view.read(cx).perf_fold_probe().filter(|probe| {
+                    accepts(probe)
+                        && measurement::record(|m| {
+                            m.fold_ready(probe.revision, probe.count, probe.fresh, after)
+                        })
+                        .unwrap_or(false)
+                })
+            })
+            .expect("fold viewport window")
+        {
+            return probe;
+        }
+        if Instant::now() >= until {
+            fail(waiting);
+        }
+        cx.background_executor()
+            .timer(Duration::from_millis(2))
+            .await;
+    }
+}
+
+async fn run_fold(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
+    use tempest_ui::state::measurement::FOLD_KEY_SAMPLES;
+
+    let (document, requested) = cx
+        .update(|window, cx| {
+            require_foreground(window);
+            let document = view.update(cx, |view, cx| {
+                view.focus_editor(window, cx);
+                view.begin_perf_fold()
+                    .unwrap_or_else(|| {
+                        fold_failed("measurement or checker document is unavailable")
+                    })
+                    .revision
+                    .document
+            });
+            let requested = measurement::now();
+            window.dispatch_keystroke(gpui::Keystroke::parse("alt-cmd-{").unwrap(), cx);
+            (document, requested)
+        })
+        .expect("Fold All window");
+    let folded = wait_fold_viewport(
+        view,
+        cx,
+        requested,
+        "fresh and submitted Fold All map",
+        |probe| probe.revision.document == document,
+    )
+    .await;
+
+    // Fold All hides most of checker.ts inside this function. Keep its nested folds.
+    let unfolded_at = cx
+        .update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| {
+                let header = view
+                    .perf_fold_location(1475, "export function createTypeChecker(", 0, cx)
+                    .unwrap_or_else(|| fold_failed("missing visible createTypeChecker header"));
+                view.select_at(header.start, false, false, cx);
+            });
+            let requested = measurement::now();
+            window.dispatch_keystroke(gpui::Keystroke::parse("alt-cmd-]").unwrap(), cx);
+            requested
+        })
+        .expect("Unfold window");
+    let unfolded = wait_fold_viewport(
+        view,
+        cx,
+        unfolded_at,
+        "submitted nested folds after Unfold",
+        |probe| {
+            probe.revision.document == document
+                && probe.revision.generation != folded.revision.generation
+                && probe.count + 1 == folded.count
+        },
+    )
+    .await;
+
+    let (scroll, positioned) = cx
+        .update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let location = view
+                    .perf_fold_location(
+                        26630,
+                        "    function inferFromLiteralPartsToTemplateLiteral(",
+                        0,
+                        cx,
+                    )
+                    .unwrap_or_else(|| fold_failed("missing folded scroll start"));
+                let positioned = measurement::now();
+                view.scroll_editor_by_axis(location.scroll, false, cx);
+                (location.scroll, positioned)
+            })
+        })
+        .expect("fold scroll window");
+    wait_fold_viewport(
+        view,
+        cx,
+        positioned,
+        "submitted folded scroll start",
+        |probe| probe.revision == unfolded.revision && probe.scroll == scroll,
+    )
+    .await;
+
+    cx.update(|window, _| {
+        let start = Instant::now();
+        measurement::record(|m| m.fold_scroll(measurement::at(start))).expect("fold measurement");
         scroll_frame(
             window,
-            view,
+            view.clone(),
             start,
-            editor,
-            request_definition && !requested,
-            cx,
+            Some(false),
+            false,
+            Some(scroll),
         );
-    });
+    })
+    .expect("fold scroll window");
+    cx.background_executor()
+        .timer(Duration::from_millis(10_100))
+        .await;
+    cx.update(|_, cx| measurement::collect(cx))
+        .expect("fold submission journal");
+    if let Err(error) = measurement::record(|m| m.finish_fold_scroll()).expect("fold measurement") {
+        fold_failed(error);
+    }
+
+    let (pin, positioned) = cx
+        .update(|window, cx| {
+            require_foreground(window);
+            view.update(cx, |view, cx| {
+                const PREFIX: &str = "    var pote";
+                let location = view
+                    .perf_fold_location(
+                        2356,
+                        "    var potentialUnusedRenamedBindingElementsInTypes:",
+                        20,
+                        cx,
+                    )
+                    .unwrap_or_else(|| {
+                        fold_failed("typing pin is hidden, changed or within 20 rows of an anchor")
+                    });
+                let pin = location.start + PREFIX.len();
+                let positioned = measurement::now();
+                view.select_at(pin, false, false, cx);
+                view.scroll_editor_by_axis(location.scroll, false, cx);
+                (pin, positioned)
+            })
+        })
+        .expect("fold typing window");
+    wait_fold_viewport(
+        view,
+        cx,
+        positioned,
+        "submitted viewport at the safe typing pin",
+        |probe| probe.revision == unfolded.revision && probe.head == pin,
+    )
+    .await;
+    cx.update(|_, cx| view.read(cx).begin_perf_fold_typing())
+        .expect("fold typing window")
+        .expect("fold measurement");
+
+    for key in 0..FOLD_KEY_SAMPLES {
+        let owner = view.clone();
+        cx.update(|window, _| {
+            window.on_next_frame(move |window, cx| {
+                require_foreground(window);
+                let probe = |cx: &App| {
+                    owner
+                        .read(cx)
+                        .perf_fold_probe()
+                        .unwrap_or_else(|| fold_failed("missing typing probe"))
+                };
+                let before = probe(cx);
+                let offset = key % 2;
+                if before.revision.document != document
+                    || before.head != pin + offset
+                    || before.count != unfolded.count
+                {
+                    fold_failed("typing pin, document or fold count changed before input");
+                }
+                let stroke = if offset == 0 { "x" } else { "backspace" };
+                let start = measurement::now();
+                window.dispatch_keystroke(gpui::Keystroke::parse(stroke).unwrap(), cx);
+                let after = probe(cx);
+                if after.revision.document != document
+                    || after.revision.version != before.revision.version + 1
+                    || after.head != pin + 1 - offset
+                    || after.count != unfolded.count
+                {
+                    fold_failed(
+                        "platform key did not edit the pinned document and preserve its folds",
+                    );
+                }
+                measurement::record(|m| m.fold_key(after.revision, start))
+                    .expect("fold measurement");
+            });
+        })
+        .expect("fold input frame");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(2),
+            |_| {
+                measurement::record(|m| {
+                    if let Some(error) = m.fold_error() {
+                        fold_failed(error);
+                    }
+                    m.fold.as_ref().unwrap().keystroke_ms.len() > key
+                })
+                .expect("fold measurement")
+            },
+            "exact folded keystroke submission",
+        )
+        .await;
+    }
+    cx.update(|_, cx| {
+        if let Err(error) = view.read(cx).finish_perf_fold() {
+            fold_failed(error);
+        }
+        cx.quit();
+    })
+    .expect("fold shutdown window");
 }
 fn fail(waiting: &str) -> ! {
     eprintln!("tempest-perf-failed: timed out waiting for {waiting}");

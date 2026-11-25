@@ -268,6 +268,10 @@ expanded when recent projects are available.
 | `ReindentLines` | Reindent Lines | `ctrl-alt-i` | Built |
 | `ToggleBlockComment` | Toggle Block Comment | `alt-shift-a` | Built |
 | `ToggleComment` | Toggle Comment | `cmd-/` | Built |
+| `Fold` | Fold | `alt-cmd-[` | Built |
+| `Unfold` | Unfold | `alt-cmd-]` | Built |
+| `FoldAll` | Fold All | `alt-cmd-{` | Built |
+| `UnfoldAll` | Unfold All | `alt-cmd-}` | Built |
 | `Project` | Project | `cmd-1` | Built |
 | `Structure` | Structure | `cmd-7` | Not built |
 | `Git` | Git | `cmd-9` | Not built |

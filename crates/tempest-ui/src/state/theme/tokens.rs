@@ -54,6 +54,10 @@ tokens!(Colors {
     editor_occurrence_border: Color => "editor.occurrence-border",
     editor_line_number: Color => "editor.line-number",
     editor_line_number_active: Color => "editor.line-number-active",
+    editor_fold_placeholder: Color => "editor.fold-placeholder",
+    editor_fold_placeholder_text: Color => "editor.fold-placeholder-text",
+    editor_fold_chevron: Color => "editor.fold-chevron",
+    editor_fold_chevron_hover: Color => "editor.fold-chevron-hover",
     diag_error: Color => "diag.error",
     diag_warning: Color => "diag.warning",
     diag_info: Color => "diag.info",
@@ -240,6 +244,10 @@ tokens!(Metric {
     gutter_number_min_digits: f32 => "gutter.number-min-digits",
     gutter_pad_left: f32 => "gutter.pad-left",
     gutter_pad_right: f32 => "gutter.pad-right",
+    fold_chevron_size: f32 => "fold.chevron-size",
+    fold_placeholder_pad_x: f32 => "fold.placeholder-pad-x",
+    fold_placeholder_gap: f32 => "fold.placeholder-gap",
+    fold_placeholder_closer_gap: f32 => "fold.placeholder-closer-gap",
     caret_width: f32 => "caret.width",
     squiggle_thickness: f32 => "squiggle.thickness",
     hovercard_max_width: f32 => "hovercard.max-width",
@@ -370,7 +378,16 @@ impl Syntax {
 }
 
 impl Colors {
-    pub fn entries(&self) -> [(&'static str, Color); 76] {
+    pub fn fold_placeholder_tinted(&self, diagnostic: Color) -> Color {
+        let mut tinted = self.editor_fold_placeholder;
+        for (channel, diagnostic) in tinted.0[..3].iter_mut().zip(diagnostic.0) {
+            // Blend encoded sRGB channels at 16%, rounding half up.
+            *channel = ((84 * u16::from(*channel) + 16 * u16::from(diagnostic) + 50) / 100) as u8;
+        }
+        tinted
+    }
+
+    pub fn entries(&self) -> [(&'static str, Color); 80] {
         [
             (
                 "editor.snippet-placeholder",
@@ -447,6 +464,13 @@ impl Colors {
             ("picker.match-disabled", self.picker_match_disabled),
             ("scrollbar.thumb", self.scrollbar_thumb),
             ("scrollbar.thumb-hover", self.scrollbar_thumb_hover),
+            ("editor.fold-placeholder", self.editor_fold_placeholder),
+            (
+                "editor.fold-placeholder-text",
+                self.editor_fold_placeholder_text,
+            ),
+            ("editor.fold-chevron", self.editor_fold_chevron),
+            ("editor.fold-chevron-hover", self.editor_fold_chevron_hover),
             ("terminal.ansi.black", self.terminal_ansi_black),
             ("terminal.ansi.red", self.terminal_ansi_red),
             ("terminal.ansi.green", self.terminal_ansi_green),

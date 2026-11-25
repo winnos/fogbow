@@ -12,6 +12,7 @@ pub use parse::{SyntaxState, TreeSnapshot};
 mod highlight;
 pub mod structure;
 pub use highlight::{Highlighter, Span, Token, shift_spans};
+pub use structure::{FoldCandidate, fold_candidates, fold_candidates_all};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServerDefinition {

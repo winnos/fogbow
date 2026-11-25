@@ -37,6 +37,33 @@ pub fn move_selection(
     extend: bool,
     goal_column: Option<usize>,
 ) -> Result<MovedSelection, TextError> {
+    move_selection_with(
+        buffer,
+        selection,
+        movement,
+        extend,
+        goal_column,
+        &adjacent_row,
+    )
+}
+
+fn adjacent_row(row: usize, down: bool) -> Option<usize> {
+    if down {
+        row.checked_add(1)
+    } else {
+        row.checked_sub(1)
+    }
+}
+
+/// Use the caller's row step for vertical movement and preserve the logical column.
+pub fn move_selection_with(
+    buffer: &Buffer,
+    selection: Selection,
+    movement: Movement,
+    extend: bool,
+    goal_column: Option<usize>,
+    step: &dyn Fn(usize, bool) -> Option<usize>,
+) -> Result<MovedSelection, TextError> {
     buffer.validate_range(&selection.range())?;
     let byte = selection.head;
     let row = buffer.byte_to_line(byte);
@@ -68,11 +95,9 @@ pub fn move_selection(
                     column
                 });
                 goal = Some(column);
-                let target_row = if movement == Movement::Up {
-                    row.saturating_sub(1)
-                } else {
-                    (row + 1).min(buffer.line_count() - 1)
-                };
+                let target_row = step(row, movement == Movement::Down)
+                    .filter(|target| *target < buffer.line_count())
+                    .unwrap_or(row);
                 let end = line_end(buffer, target_row);
                 let mut cursor = buffer.line_to_byte(target_row);
                 for _ in 0..column {
@@ -104,6 +129,17 @@ pub fn move_selections(
     extend: bool,
     goals: &[Option<usize>],
 ) -> Result<(SelectionSet, Vec<Option<usize>>), TextError> {
+    move_selections_with(buffer, selections, movement, extend, goals, &adjacent_row)
+}
+
+pub fn move_selections_with(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    movement: Movement,
+    extend: bool,
+    goals: &[Option<usize>],
+    step: &dyn Fn(usize, bool) -> Option<usize>,
+) -> Result<(SelectionSet, Vec<Option<usize>>), TextError> {
     if goals.len() != selections.selections.len() {
         return Err(TextError::InvalidRange {
             start: goals.len(),
@@ -114,7 +150,7 @@ pub fn move_selections(
     let mut after = selections.clone();
     let mut next_goals = Vec::with_capacity(goals.len());
     for (index, selection) in after.selections.iter_mut().enumerate() {
-        let moved = move_selection(buffer, *selection, movement, extend, goals[index])?;
+        let moved = move_selection_with(buffer, *selection, movement, extend, goals[index], step)?;
         *selection = moved.selection;
         next_goals.push(moved.goal_column);
     }
@@ -491,6 +527,48 @@ fn boundary(buffer: &Buffer, byte: usize, forward: bool) -> usize {
             Err(GraphemeIncomplete::InvalidOffset) => {
                 unreachable!("cursor and chunk offsets follow the rope")
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_step_moves_over_skipped_rows_keeping_the_goal_column() {
+        let buffer = Buffer::new("abcd\nx\nskipped\nyzab");
+        let from = SelectionSet::caret(buffer.line_to_byte(3) + 3);
+        let step = |row, down| match (row, down) {
+            (3, false) => Some(1),
+            (1, true) => Some(3),
+            (1, false) => Some(0),
+            _ => None,
+        };
+        let (short, goal) =
+            move_selections_with(&buffer, &from, Movement::Up, false, &[None], &step).unwrap();
+        assert_eq!(short, SelectionSet::caret(buffer.line_to_byte(1) + 1));
+        assert_eq!(goal, [Some(3)]);
+
+        let (above, goal) =
+            move_selections_with(&buffer, &short, Movement::Up, false, &goal, &step).unwrap();
+        assert_eq!(above, SelectionSet::caret(3));
+        assert_eq!(goal, [Some(3)]);
+        let (below, _) =
+            move_selections_with(&buffer, &short, Movement::Down, false, &goal, &step).unwrap();
+        assert_eq!(below, from);
+    }
+
+    #[test]
+    fn step_returning_none_stays_on_the_row() {
+        let buffer = Buffer::new("abc\ndef\nghi");
+        let selection = Selection::caret(5);
+        for direction in [Movement::Up, Movement::Down] {
+            let moved =
+                move_selection_with(&buffer, selection, direction, false, None, &|_, _| None)
+                    .unwrap();
+            assert_eq!(moved.selection, selection);
+            assert_eq!(moved.goal_column, Some(1));
         }
     }
 }

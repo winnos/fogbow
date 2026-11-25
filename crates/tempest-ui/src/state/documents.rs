@@ -43,6 +43,8 @@ pub struct Document {
     pub selections: SelectionSet,
     pub pairs: super::pairs::Pairs,
     pub viewport: std::rc::Rc<std::cell::RefCell<super::editor::Viewport>>,
+    pub folds: super::folds::Folds,
+    pub fold_cache: super::folds::FoldCache,
     pub history: UndoHistory,
     pub dirty: bool,
     saved_history_version: u64,
@@ -149,6 +151,7 @@ impl Document {
             self.dirty = self.history.version() != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
+            self.folds.edited(&records);
             self.find.edited(&records);
             self.usages.edited(&records, self.version);
             self.completion.edited(&records, self.version);
@@ -317,6 +320,8 @@ impl Documents {
             selections: SelectionSet::default(),
             pairs: Default::default(),
             viewport: Default::default(),
+            folds: Default::default(),
+            fold_cache: Default::default(),
             history: UndoHistory::new(Duration::from_millis(500)),
             dirty: false,
             saved_history_version: 0,
