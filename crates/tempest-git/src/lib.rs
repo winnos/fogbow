@@ -131,7 +131,7 @@ impl fmt::Display for GitError {
             Self::IgnoredCheckout { path } => {
                 write!(
                     f,
-                    "Rebase would overwrite an ignored path: {}",
+                    "This operation would overwrite an ignored path: {}",
                     path.display()
                 )
             }

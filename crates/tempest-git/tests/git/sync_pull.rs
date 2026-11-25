@@ -382,13 +382,19 @@ fn assert_ignored_file_survives(update: bool) {
     };
     assert_eq!(fs::read(&local).unwrap(), b"local-only");
     assert_eq!(fixture.git_text(&["rev-parse", "HEAD"]), base);
+    let error = outcome.unwrap_err();
     assert!(
         matches!(
-            outcome,
-            Ok(UpdateOutcome::Blocked { .. })
-                | Err(SyncError::Git(GitError::IgnoredCheckout { .. }))
+            &error,
+            SyncError::Git(GitError::IgnoredCheckout { path }) if path == Path::new("local.conf")
         ),
-        "{outcome:?}"
+        "{error:?}"
+    );
+    let message = error.to_string();
+    assert!(!message.contains("Rebase"), "{message}");
+    assert!(
+        message.contains("would overwrite an ignored path: local.conf"),
+        "{message}"
     );
 }
 
