@@ -7,3 +7,7 @@ license.workspace = true
 
 [dependencies]
 regex.workspace = true
+
+[dev-dependencies]
+jsonc-parser = { version = "=0.34.0", features = ["serde"] }
+serde_json.workspace = true
