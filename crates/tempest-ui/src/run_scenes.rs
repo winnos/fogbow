@@ -47,6 +47,9 @@ pub(crate) fn owns(step: Step) -> bool {
             | Step::RunFailed
             | Step::NpmScripts
             | Step::NpmScriptsUntrusted
+            | Step::RunDialogScript
+            | Step::RunDialogCommandInvalid
+            | Step::RunDialogTelex
     )
 }
 
@@ -99,6 +102,9 @@ impl Foundation {
             Step::NpmScripts | Step::NpmScriptsUntrusted => {
                 self.seed_npm_scripts_scene(step, cx);
                 ToolWindowId::NpmScripts
+            }
+            Step::RunDialogScript | Step::RunDialogCommandInvalid | Step::RunDialogTelex => {
+                return self.arrange_run_dialog_scene(step, window, cx);
             }
             _ => return false,
         };

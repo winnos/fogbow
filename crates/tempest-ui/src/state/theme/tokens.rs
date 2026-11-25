@@ -293,6 +293,9 @@ tokens!(Metric {
     terminal_padding_x: f32 => "terminal.padding-x",
     terminal_padding_y: f32 => "terminal.padding-y",
     run_header_height: f32 => "run.header.height",
+    run_dialog_width: f32 => "run-dialog.width",
+    run_dialog_height: f32 => "run-dialog.height",
+    run_dialog_list_width: f32 => "run-dialog.list.width",
 
 });
 

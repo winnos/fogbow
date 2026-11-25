@@ -111,6 +111,9 @@ mod npm_scripts;
 #[cfg(test)]
 mod npm_scripts_tests;
 mod run;
+mod run_dialog;
+#[cfg(test)]
+mod run_dialog_tests;
 mod run_environment;
 mod run_panel;
 mod run_scenes;

@@ -102,6 +102,10 @@ pub struct Foundation {
     font_sample_recorded: bool,
     editor_font: Option<(SharedString, f32, f32)>,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
+    pub(crate) run_configs: crate::state::run_configs::Configs,
+    pub(crate) run_config_packages: Vec<tempest_run::Package>,
+    pub(crate) run_config_load: Option<Task<()>>,
+    pub(crate) run_dialog: Option<crate::run_dialog::Form>,
     pub(crate) pending_project: Option<PathBuf>,
     pub(crate) project_prompt_open: bool,
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
@@ -201,11 +205,13 @@ impl Foundation {
         window.focus(&focus_handle, cx);
         cx.on_blur(&focus_handle, window, |this, window, cx| {
             this.commit_terminal_mark(window, cx);
+            this.commit_run_dialog_mark(window, cx);
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.commit_terminal_mark(window, cx);
+                this.commit_run_dialog_mark(window, cx);
             }
         })
         .detach();
@@ -266,6 +272,10 @@ impl Foundation {
             document_scene: None,
             document_scene_ready: false,
             dialog: None,
+            run_configs: Default::default(),
+            run_config_packages: Vec::new(),
+            run_config_load: None,
+            run_dialog: None,
             pending_project: None,
             project_prompt_open: false,
             folder_trust: None,
@@ -647,6 +657,7 @@ impl Foundation {
     ) {
         self.cancel_tree_edit(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
+        self.load_run_configurations(root.clone(), cx);
         self.project_root = Some(root);
         if let Some(generation) = self.active_reveal.take()
             && let Some(old) = &self.project
@@ -1214,6 +1225,7 @@ impl Foundation {
             && !self.quit_started
             && !self.active_document_is_trashing()
             && self.dialog.is_none()
+            && self.run_dialog.is_none()
             && self.menu.is_none()
     }
     pub(crate) fn find_focused(&self) -> bool {
@@ -1443,7 +1455,14 @@ impl Foundation {
                 .popup
                 .as_ref()
                 .is_some_and(|popup| popup.tabs.is_some()),
-            dialog_open: self.dialog.is_some() || self.save_batch.is_some() || self.quit_started,
+            dialog_open: self.dialog.is_some()
+                || self.run_dialog.is_some()
+                || self.save_batch.is_some()
+                || self.quit_started,
+            run_dialog_text: self.run_dialog.is_some()
+                && self.dialog.is_none()
+                && self.menu.is_none()
+                && self.line_input.is_some(),
             has_active_tab: self.documents.active.is_some(),
             read_only: trash_locked
                 || self
@@ -1607,6 +1626,10 @@ impl Render for Foundation {
         self.sync_project_switch(window, cx);
         self.sync_popup(cx);
         self.sync_find(window, cx);
+        if self.dialog.is_some() {
+            self.commit_run_dialog_mark(window, cx);
+        }
+        self.sync_run_dialog_text();
         if let Some(id) = self.popup_action.take() {
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
         }
@@ -1673,6 +1696,17 @@ impl Render for Foundation {
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
             .map(|el| self.register_run_actions(el, &context, cx))
+            .when(
+                self.can_edit_configurations()
+                    && ActionId::EditConfigurations.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::EditConfigurations, window, cx| {
+                            this.open_run_dialog(window, cx);
+                        },
+                    ))
+                },
+            )
             .when(
                 self.can_switch_project(ActionId::OpenFolder.spec(), cx),
                 |el| {
@@ -1947,7 +1981,7 @@ impl Render for Foundation {
                 },
             )
             .when(
-                self.project_root.is_some() && self.dialog.is_none() && self.popup.is_none(),
+                self.project_root.is_some() && !context.dialog_open && self.popup.is_none(),
                 |el| {
                     el.on_action(cx.listener(|this, _: &actions::ProjectMenu, _, cx| {
                         this.toggle_project_menu(cx)
@@ -2055,7 +2089,7 @@ impl Render for Foundation {
                 {
                     popup.query_dragging = false;
                 }
-                if this.dialog.is_some() {
+                if this.dialog.is_some() || this.run_dialog.is_some() {
                     return;
                 }
                 if event.pressed_button == Some(MouseButton::Left)
@@ -2131,7 +2165,7 @@ impl Render for Foundation {
                 this.tooltips.hide_on_input();
                 this.diagnostic_hover.hide();
                 cx.notify();
-                if this.menu.is_some() {
+                if this.menu.is_some() && this.dialog.is_none() {
                     let effect = this.menu.as_mut().unwrap().state.key(&event.keystroke.key);
                     this.menu_effect(effect, window, cx);
                     cx.stop_propagation();
@@ -2154,6 +2188,12 @@ impl Render for Foundation {
                         this.respond_workbench_dialog(choice, cx);
                     }
                     cx.stop_propagation();
+                    return;
+                }
+                if this.run_dialog.is_some() {
+                    if this.run_dialog_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 if this.tree_edit.is_some() {
@@ -2361,12 +2401,16 @@ impl Render for Foundation {
                     ),
             )
             .when(
-                self.line_input.is_some() && self.popup.is_none() && self.tree_edit.is_none(),
+                self.line_input.is_some()
+                    && self.popup.is_none()
+                    && self.tree_edit.is_none()
+                    && self.run_dialog.is_none(),
                 |el| el.child(self.line_input_element(cx)),
             )
             .children(caret_panels)
             .children(hover_panel)
             .children(self.render_popup(a, window, cx))
+            .children(self.render_run_dialog(a, cx))
             .children(self.render_menu(a, cx))
             .when_some(
                 self.tooltips.render(a, &actions::effective_keymap(cx)),

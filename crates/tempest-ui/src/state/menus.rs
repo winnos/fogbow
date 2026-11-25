@@ -179,7 +179,7 @@ pub const MENUS: &[Menu] = &[
     },
     Menu {
         title: "Run",
-        rows: &[A(Stop), A(Rerun)],
+        rows: &[A(Stop), A(Rerun), S, A(EditConfigurations)],
     },
     Menu {
         title: "Window",
@@ -307,6 +307,7 @@ mod tests {
                 PreviousProblem,
                 Stop,
                 Rerun,
+                EditConfigurations,
                 KeyboardShortcuts
             ]
         );

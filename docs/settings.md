@@ -328,6 +328,7 @@ expanded when recent projects are available.
 | `Stop` | Stop | `cmd-f2` | Built |
 | `Rerun` | Rerun | `cmd-r` | Built |
 | `NpmScripts` | npm Scripts | `Unbound` | Built |
+| `EditConfigurations` | Edit Configurations… | `Unbound` | Built |
 
 <!-- /actions -->
 

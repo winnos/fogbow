@@ -113,6 +113,7 @@ pub struct ActionContext {
     pub terminal_has_selection: bool,
     pub run_can_stop: bool,
     pub run_can_rerun: bool,
+    pub run_dialog_text: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -136,19 +137,19 @@ impl ActionSpec {
     }
 
     pub fn enabled(&self, context: &ActionContext, handler_present: bool) -> bool {
-        !context.dialog_open
+        let line_edit = matches!(
+            self.id,
+            ActionId::Undo
+                | ActionId::Redo
+                | ActionId::Cut
+                | ActionId::Copy
+                | ActionId::Paste
+                | ActionId::SelectAll
+        );
+        (!context.dialog_open || context.run_dialog_text && line_edit)
             && (!context.popup_open
                 || matches!(self.id, ActionId::GoToFile | ActionId::CommandPalette)
-                || (!context.tab_switcher_open
-                    && matches!(
-                        self.id,
-                        ActionId::Undo
-                            | ActionId::Redo
-                            | ActionId::Cut
-                            | ActionId::Copy
-                            | ActionId::Paste
-                            | ActionId::SelectAll
-                    ))
+                || (!context.tab_switcher_open && line_edit)
                 || (context.tab_switcher_open
                     && matches!(
                         self.id,

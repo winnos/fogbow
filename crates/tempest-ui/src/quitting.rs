@@ -9,7 +9,11 @@ use crate::{
 use gpui::Context;
 impl Foundation {
     pub fn request_quit(&mut self, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.save_batch.is_some() || self.quit_started {
+        if self.dialog.is_some()
+            || self.run_dialog.is_some()
+            || self.save_batch.is_some()
+            || self.quit_started
+        {
             return;
         }
         self.flush_pending_command(cx);
@@ -25,7 +29,11 @@ impl Foundation {
         }
     }
     pub fn save_all(&mut self, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.save_batch.is_some() || self.quit_started {
+        if self.dialog.is_some()
+            || self.run_dialog.is_some()
+            || self.save_batch.is_some()
+            || self.quit_started
+        {
             return;
         }
         self.break_edit_run();

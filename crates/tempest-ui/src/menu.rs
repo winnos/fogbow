@@ -336,6 +336,26 @@ impl Foundation {
         });
         cx.notify();
     }
+    pub(crate) fn open_choice_menu(
+        &mut self,
+        rows: Vec<Row>,
+        anchor: Rect,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_menu(cx);
+        self.menu_generation += 1;
+        self.menu = Some(Session {
+            state: MenuState::new(rows),
+            anchor,
+            protected: None,
+            widget: true,
+            started: Instant::now(),
+            closing: false,
+            bounds: Rc::default(),
+        });
+        cx.notify();
+    }
+
     pub(crate) fn expand_open_recent_menu(&mut self, cx: &mut Context<Self>) {
         if !self.project_menu_target || self.menu.as_ref().is_some_and(|menu| menu.closing) {
             self.clear_menu(cx);
@@ -377,7 +397,8 @@ impl Foundation {
                 window.dispatch_action(actions::action(id), cx);
                 cx.notify();
             }
-            Effect::None | Effect::Pick(_) => cx.notify(),
+            Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
+            Effect::None => cx.notify(),
         }
     }
     fn hover_menu_row(&mut self, depth: usize, row: usize, cx: &mut Context<Self>) {
@@ -490,7 +511,7 @@ impl Foundation {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
             for (index, row) in level.rows.iter().enumerate() {
-                if row.action.is_none() && row.project_path.is_none() {
+                if row.action.is_none() && row.project_path.is_none() && row.choice.is_none() {
                     panel = panel.child(
                         div()
                             .my(length(s.metric.menu_separator_gap))

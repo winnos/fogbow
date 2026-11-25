@@ -1,0 +1,403 @@
+use std::{fs, path::PathBuf};
+
+use gpui::{
+    App, Context, Entity, EntityInputHandler, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext, Window,
+};
+use tempest_run::{CONFIG_PATH, RunConfiguration, Target, load_configurations};
+
+use crate::{
+    actions,
+    foundation::Foundation,
+    project_switch,
+    state::{
+        actions::ActionId,
+        run_dialog::{Field, Focus},
+        scenes::Step,
+        theme::Appearance,
+    },
+    theme_adapter::{ThemeAdapter, register_fonts},
+};
+
+struct Workbench {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    other: PathBuf,
+    support: PathBuf,
+    owner: Entity<Foundation>,
+    visual: VisualTestContext,
+}
+
+impl Workbench {
+    fn new(cx: &mut TestAppContext, initial_file: Option<&str>, appearance: Appearance) -> Self {
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().canonicalize().unwrap();
+        let root = path.join("project");
+        let other = path.join("another");
+        let support = path.join("support");
+        fs::create_dir_all(root.join(".tempest")).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(
+            root.join("package.json"),
+            r#"{"name":"example","scripts":{"dev":"vite","build":"vite build"}}"#,
+        )
+        .unwrap();
+        if let Some(contents) = initial_file {
+            fs::write(root.join(CONFIG_PATH), contents).unwrap();
+        }
+        cx.update(|app| {
+            gpui_component::init(app);
+            register_fonts(app);
+            app.set_global(ThemeAdapter::new(appearance));
+            app.bind_keys(actions::key_bindings(app));
+            project_switch::install(support.clone(), &root, |_| {}, app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_project(root.clone(), cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        let visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        Self {
+            _temp: temp,
+            root,
+            other,
+            support,
+            owner,
+            visual,
+        }
+    }
+
+    fn existing_command(cx: &mut TestAppContext) -> Self {
+        let mut app = Self::new(
+            cx,
+            Some(
+                r#"{"configurations":[{"name":"Type check","type":"command","command":"npm run check","cwd":"."}]}"#,
+            ),
+            Appearance::Dark,
+        );
+        app.open();
+        app
+    }
+
+    fn open(&mut self) {
+        self.visual.dispatch_action(actions::EditConfigurations);
+        self.visual.run_until_parked();
+        assert!(self.visual.debug_bounds("run-dialog").is_some());
+    }
+
+    fn update(&mut self, f: impl FnOnce(&mut Foundation, &mut Window, &mut Context<Foundation>)) {
+        self.visual
+            .update(|window, cx| self.owner.update(cx, |view, cx| f(view, window, cx)));
+        self.visual.run_until_parked();
+    }
+
+    fn read<T>(&self, f: impl FnOnce(&Foundation, &App) -> T) -> T {
+        self.owner.read_with(&self.visual, f)
+    }
+
+    fn click(&mut self, id: &'static str) {
+        let point = self
+            .visual
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"))
+            .center();
+        self.visual
+            .simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+        self.visual
+            .simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+        self.visual.run_until_parked();
+    }
+
+    fn field(&mut self, field: Field) {
+        self.click(match field {
+            Field::Name => "run-dialog-name",
+            Field::Command => "run-dialog-command",
+            Field::WorkingDirectory => "run-dialog-directory",
+        });
+        assert_eq!(
+            self.read(|view, _| view.run_dialog.as_ref().unwrap().model.focus),
+            Focus::Text(field)
+        );
+    }
+
+    fn mark(&mut self, text: &str) {
+        self.visual.simulate_keystrokes("cmd-a");
+        self.update(|view, window, cx| {
+            view.replace_and_mark_text_in_range(None, text, None, window, cx)
+        });
+        self.read(|view, _| {
+            let line = view.line_input.as_ref().unwrap();
+            assert_eq!(line.composition().unwrap().text, text);
+            assert_eq!(line.text(), text);
+            assert_ne!(line.buffer.serialize(), text);
+            assert!(view.input.line_bounds.is_some());
+        });
+    }
+
+    fn committed(&self, field: Field, text: &str) {
+        self.read(|view, _| {
+            let form = view.run_dialog.as_ref().unwrap();
+            assert_eq!(form.model.current().unwrap().text(field), text);
+            assert!(
+                view.line_input
+                    .as_ref()
+                    .is_none_or(|line| line.composition().is_none())
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn the_command_palette_opens_the_run_dialog(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    app.visual.dispatch_action(actions::CommandPalette);
+    app.visual.run_until_parked();
+    app.visual.simulate_input("Edit Configurations");
+    app.read(|view, _| {
+        let popup = view.popup.as_ref().unwrap();
+        let index = popup.state.filtered[popup.state.selected.unwrap()].index;
+        assert_eq!(popup.actions[index], ActionId::EditConfigurations);
+    });
+    app.visual.simulate_keystrokes("enter");
+    app.visual.update(|window, cx| {
+        assert!(window.simulate_next_frame(cx) > 0);
+    });
+    app.visual.run_until_parked();
+    assert!(app.visual.debug_bounds("run-dialog").is_some());
+}
+
+#[gpui::test]
+fn ok_writes_the_configuration_file(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    app.open();
+    app.click("run-dialog-add");
+    app.visual.simulate_keystrokes("cmd-a");
+    app.visual.simulate_input("chạy thử");
+    app.click("run-dialog-ok");
+    assert_eq!(
+        load_configurations(&app.root).unwrap(),
+        [RunConfiguration {
+            name: "chạy thử".into(),
+            target: Target::Script {
+                package_dir: app.root.clone(),
+                script: "dev".into()
+            },
+        }]
+    );
+    assert!(app.read(|view, _| view.run_dialog.is_none()));
+}
+
+#[gpui::test]
+fn cancel_leaves_the_file_untouched(cx: &mut TestAppContext) {
+    let mut app = Workbench::existing_command(cx);
+    let path = app.root.join(CONFIG_PATH);
+    let before = fs::read(&path).unwrap();
+    app.click("run-dialog-remove");
+    app.click("run-dialog-cancel");
+    assert!(app.read(|view, _| view.run_dialog.is_none()));
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[gpui::test]
+fn a_load_error_is_shown_and_nothing_is_overwritten_until_ok(cx: &mut TestAppContext) {
+    let malformed = "{\n  configurations: [";
+    let mut app = Workbench::new(cx, Some(malformed), Appearance::Dark);
+    app.open();
+    assert!(app.visual.debug_bounds("run-dialog-file-error").is_some());
+    assert_eq!(
+        fs::read_to_string(app.root.join(CONFIG_PATH)).unwrap(),
+        malformed
+    );
+    app.click("run-dialog-cancel");
+    assert_eq!(
+        fs::read_to_string(app.root.join(CONFIG_PATH)).unwrap(),
+        malformed
+    );
+    app.open();
+    app.click("run-dialog-add");
+    app.click("run-dialog-ok");
+    assert_eq!(load_configurations(&app.root).unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn an_invalid_multiline_command_can_be_edited_without_rewriting_its_file(cx: &mut TestAppContext) {
+    let file = r#"{"configurations":[{"name":"Broken","type":"command","command":"npm\nrun check","cwd":"."}]}"#;
+    let mut app = Workbench::new(cx, Some(file), Appearance::Dark);
+    app.open();
+    app.field(Field::Command);
+    assert!(app.visual.debug_bounds("run-dialog-invalid").is_some());
+    app.click("run-dialog-ok");
+    assert_eq!(
+        fs::read_to_string(app.root.join(CONFIG_PATH)).unwrap(),
+        file
+    );
+    app.visual.simulate_keystrokes("cmd-a");
+    app.visual.simulate_input("npm run check");
+    app.click("run-dialog-apply");
+    assert!(app.read(|view, _| view.run_dialog.is_some()));
+    assert_eq!(
+        load_configurations(&app.root).unwrap()[0].target,
+        Target::Command {
+            line: "npm run check".into(),
+            cwd: app.root.clone(),
+        }
+    );
+}
+
+#[gpui::test]
+fn marked_text_in_the_name_field_is_previewed_and_enter_commits_only_the_mark(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Workbench::existing_command(cx);
+    mark_then_enter(&mut app, Field::Name, "chạy thử");
+}
+
+#[gpui::test]
+fn marked_text_in_the_command_field_is_previewed_and_enter_commits_only_the_mark(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Workbench::existing_command(cx);
+    mark_then_enter(&mut app, Field::Command, "echo tiếng");
+}
+
+#[gpui::test]
+fn marked_text_in_the_working_directory_field_is_previewed_and_enter_commits_only_the_mark(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Workbench::existing_command(cx);
+    mark_then_enter(&mut app, Field::WorkingDirectory, "thư mục");
+}
+
+fn mark_then_enter(app: &mut Workbench, field: Field, text: &str) {
+    app.field(field);
+    let before = fs::read(app.root.join(CONFIG_PATH)).unwrap();
+    app.mark(text);
+    app.visual.simulate_keystrokes("enter");
+    app.committed(field, text);
+    assert_eq!(fs::read(app.root.join(CONFIG_PATH)).unwrap(), before);
+}
+
+#[gpui::test]
+fn marked_text_in_the_command_field_survives_a_tab_to_the_next_field(cx: &mut TestAppContext) {
+    let mut app = Workbench::existing_command(cx);
+    app.field(Field::Command);
+    app.mark("echo tiếng");
+    app.visual.simulate_keystrokes("tab");
+    app.committed(Field::Command, "echo tiếng");
+    assert_eq!(
+        app.read(|view, _| view.run_dialog.as_ref().unwrap().model.focus),
+        Focus::Text(Field::WorkingDirectory)
+    );
+    app.mark("thư mục");
+    app.visual.simulate_keystrokes("shift-tab");
+    app.committed(Field::WorkingDirectory, "thư mục");
+}
+
+#[gpui::test]
+fn marked_text_in_the_working_directory_field_is_committed_by_clicking_another_field(
+    cx: &mut TestAppContext,
+) {
+    let mut app = Workbench::existing_command(cx);
+    app.field(Field::WorkingDirectory);
+    app.mark("thư mục");
+    app.field(Field::Name);
+    app.committed(Field::WorkingDirectory, "thư mục");
+}
+
+#[gpui::test]
+fn escape_with_a_mark_clears_the_mark_before_closing(cx: &mut TestAppContext) {
+    let mut app = Workbench::existing_command(cx);
+    app.mark("chạy thử");
+    app.visual.simulate_keystrokes("escape");
+    app.committed(Field::Name, "Type check");
+    app.visual.simulate_keystrokes("escape");
+    assert!(app.read(|view, _| view.run_dialog.is_none()));
+}
+
+#[gpui::test]
+fn actions_are_disabled_while_the_dialog_is_open(cx: &mut TestAppContext) {
+    let mut app = Workbench::existing_command(cx);
+    let other = app.other.clone();
+    app.update(|view, window, cx| {
+        assert!(view.action_context().dialog_open);
+        for id in [
+            ActionId::EditConfigurations,
+            ActionId::Terminal,
+            ActionId::OpenFolder,
+            ActionId::Quit,
+        ] {
+            assert!(!id.spec().enabled(&view.action_context(), true));
+        }
+        view.request_quit(cx);
+        view.request_project_switch(other, window, cx);
+        assert!(!view.quit_started);
+        assert!(view.pending_project.is_none());
+        assert!(!view.project_switch_waiting);
+    });
+}
+
+#[gpui::test]
+fn the_trust_dialog_stays_above_the_run_dialog(cx: &mut TestAppContext) {
+    let mut app = Workbench::existing_command(cx);
+    app.mark("chạy thử");
+    let support = app.support.clone();
+    app.update(|view, _, cx| view.begin_folder_trust(support, cx));
+    assert!(app.visual.debug_bounds("modal-panel").is_some());
+    app.read(|view, _| assert!(view.trust_dialog_visible()));
+    app.committed(Field::Name, "chạy thử");
+    app.visual.simulate_keystrokes("escape");
+    assert!(app.read(|view, _| view.run_dialog.is_some()));
+}
+
+#[gpui::test]
+fn the_script_choice_menu_updates_the_form(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    app.open();
+    app.click("run-dialog-add");
+    app.visual.simulate_keystrokes("tab tab tab enter");
+    assert!(app.visual.debug_bounds("menu-row-title-0-1").is_some());
+    app.visual.simulate_keystrokes("down down enter");
+    app.click("run-dialog-ok");
+    assert_eq!(
+        load_configurations(&app.root).unwrap()[0].target,
+        Target::Script {
+            package_dir: app.root.clone(),
+            script: "build".into(),
+        }
+    );
+}
+
+#[gpui::test]
+fn the_dialog_scenes_render_in_both_themes_and_arrange_once(cx: &mut TestAppContext) {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let mut app = Workbench::new(cx, None, appearance);
+        for step in [
+            Step::RunDialogScript,
+            Step::RunDialogCommandInvalid,
+            Step::RunDialogTelex,
+        ] {
+            app.update(|view, window, cx| {
+                assert!(!view.arrange_run_dialog_scene(step, window, cx))
+            });
+            assert!(app.visual.debug_bounds("run-dialog").is_some());
+            app.update(|view, window, cx| assert!(view.arrange_run_dialog_scene(step, window, cx)));
+            assert_eq!(
+                app.visual.debug_bounds("run-dialog-invalid").is_some(),
+                step == Step::RunDialogCommandInvalid
+            );
+            app.read(|view, _| {
+                let line = view.line_input.as_ref().unwrap();
+                assert_eq!(
+                    line.composition().map(|mark| mark.text.as_str()),
+                    (step == Step::RunDialogTelex).then_some("chạy thử")
+                );
+            });
+            app.click("run-dialog-cancel");
+        }
+        assert!(!app.root.join(CONFIG_PATH).exists());
+    }
+}

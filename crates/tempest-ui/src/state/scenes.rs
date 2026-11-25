@@ -64,6 +64,9 @@ pub enum Step {
     RunFailed,
     NpmScripts,
     NpmScriptsUntrusted,
+    RunDialogScript,
+    RunDialogCommandInvalid,
+    RunDialogTelex,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -854,6 +857,28 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::MainTree, Step::NpmScriptsUntrusted],
     },
+    Scene {
+        name: "run-dialog-script",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunDialogScript],
+    },
+    Scene {
+        name: "run-dialog-command-invalid",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::RunDialogCommandInvalid,
+        ],
+    },
+    Scene {
+        name: "run-dialog-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunDialogTelex],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -915,6 +940,9 @@ mod tests {
             "run-failed",
             "npm-scripts",
             "npm-scripts-untrusted",
+            "run-dialog-script",
+            "run-dialog-command-invalid",
+            "run-dialog-telex",
         ] {
             assert_eq!(find(name).unwrap().name, name);
             assert_eq!(registered.iter().filter(|&&entry| entry == name).count(), 1);

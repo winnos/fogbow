@@ -254,7 +254,10 @@ fn arrange(
             | Step::RunRunning
             | Step::RunFailed
             | Step::NpmScripts
-            | Step::NpmScriptsUntrusted => {
+            | Step::NpmScriptsUntrusted
+            | Step::RunDialogScript
+            | Step::RunDialogCommandInvalid
+            | Step::RunDialogTelex => {
                 view.start_workbench_scene(*step, crate::menus::refresh, window, cx)
             }
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
@@ -311,6 +314,9 @@ fn workbench_step(
                 | Step::RunFailed
                 | Step::NpmScripts
                 | Step::NpmScriptsUntrusted
+                | Step::RunDialogScript
+                | Step::RunDialogCommandInvalid
+                | Step::RunDialogTelex
         )
     })
 }

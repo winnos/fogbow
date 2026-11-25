@@ -210,6 +210,9 @@
     "dock.resize.handle": 4,
     "terminal.padding-x": 12,
     "terminal.padding-y": 8,
-    "run.header.height": 36
+    "run.header.height": 36,
+    "run-dialog.width": 720,
+    "run-dialog.height": 400,
+    "run-dialog.list.width": 212
   }
 }

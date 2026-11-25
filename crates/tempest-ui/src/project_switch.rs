@@ -143,6 +143,7 @@ impl Foundation {
             && !self.project_switch_waiting
             && !self.project_prompt_open
             && self.dialog.is_none()
+            && self.run_dialog.is_none()
             && self.save_batch.is_none()
             && self.close_targets.is_none()
             && !self.quit_started
