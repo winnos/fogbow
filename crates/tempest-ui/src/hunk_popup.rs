@@ -112,6 +112,7 @@ enum Control {
     Next,
     Rollback,
     Stage,
+    ShowDiff,
 }
 
 pub(crate) struct HunkPopup {
@@ -137,12 +138,22 @@ impl HunkPopup {
             if preview.rollback {
                 controls.push(Control::Rollback);
             }
+            controls.push(Control::ShowDiff);
             if preview.stage {
                 controls.push(Control::Stage);
             }
         }
         controls
     }
+}
+
+fn default_control(controls: &[Control]) -> Option<Control> {
+    controls
+        .iter()
+        .rev()
+        .copied()
+        .find(|&control| control != Control::ShowDiff)
+        .or_else(|| controls.last().copied())
 }
 
 pub(crate) fn hunk_rows(hunk: &Hunk) -> Range<usize> {
@@ -419,7 +430,7 @@ impl Foundation {
                         let controls = popup.controls();
                         popup.focus = preferred
                             .filter(|control| controls.contains(control))
-                            .or_else(|| controls.last().copied());
+                            .or_else(|| default_control(&controls));
                         this.update_hunk_outline();
                         cx.notify();
                     }
@@ -513,11 +524,15 @@ impl Foundation {
                 } else {
                     popup.selected += 1;
                 }
-                popup.focus = popup.controls().last().copied();
+                popup.focus = default_control(&popup.controls());
                 self.update_hunk_outline();
                 cx.notify();
             }
             Control::Stage => self.submit_hunk(Operation::Stage, cx),
+            Control::ShowDiff => {
+                self.close_hunk_popup(cx);
+                self.show_active_diff(cx);
+            }
             Control::Rollback => {
                 let document = popup.press.document;
                 let path = self.documents.get(document).map(|doc| doc.name());
@@ -800,6 +815,12 @@ impl Foundation {
                             "Rollback Hunk",
                             preview.rollback,
                             Control::Rollback,
+                        ))
+                        .child(button(
+                            "hunk-show-diff",
+                            "Show Diff",
+                            true,
+                            Control::ShowDiff,
                         ))
                         .child(button(
                             "hunk-stage",

@@ -208,10 +208,12 @@ impl Foundation {
         cx.notify();
     }
     pub fn documents_ready(&self) -> bool {
-        self.documents
-            .tabs
-            .iter()
-            .all(|doc| doc.buffer.is_some() && doc.error.is_none())
+        self.documents.tabs.iter().all(|doc| {
+            doc.diff().map_or_else(
+                || doc.buffer.is_some() && doc.error.is_none(),
+                |tab| tab.content.as_ref().is_some_and(Result::is_ok),
+            )
+        })
     }
     pub fn open_document_ids(&self) -> Vec<DocumentId> {
         self.documents.tabs.iter().map(|doc| doc.id).collect()

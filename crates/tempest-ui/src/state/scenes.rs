@@ -76,6 +76,8 @@ pub enum GitScene {
     WorktreeTrust,
     GutterMarkers,
     HunkPopup,
+    DiffSideBySide,
+    DiffUnified,
 }
 
 #[derive(Debug)]
@@ -953,6 +955,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell],
     },
+    Scene {
+        name: "git-diff-side-by-side",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::DiffSideBySide)],
+    },
+    Scene {
+        name: "git-diff-unified",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::DiffUnified)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1078,5 +1092,17 @@ mod tests {
     #[test]
     fn perf_git_is_registered() {
         assert_eq!(find("perf-git").unwrap().steps, &[Step::ShowShell]);
+    }
+    #[test]
+    fn diff_scenes_are_registered_with_their_layouts() {
+        for (name, mode) in [
+            ("git-diff-side-by-side", GitScene::DiffSideBySide),
+            ("git-diff-unified", GitScene::DiffUnified),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Git(mode)]
+            );
+        }
     }
 }

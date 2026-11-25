@@ -2996,6 +2996,40 @@ async fn run_git(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
         "the final background marker recompute",
     )
     .await;
+    use tempest_ui::state::git_view::DiffMode;
+    cx.update(|_, cx| {
+        measurement::collect(cx);
+        view.read(cx)
+            .finish_perf_git_typing()
+            .unwrap_or_else(|error| fail(error));
+        view.update(cx, |view, cx| view.begin_perf_git_diff(cx))
+            .expect("Git diff fixture");
+    })
+    .expect("Git diff window");
+    for mode in [DiffMode::SideBySide, DiffMode::Unified] {
+        if mode == DiffMode::Unified {
+            cx.update(|_, cx| view.update(cx, |view, cx| view.toggle_perf_git_diff(cx)))
+                .expect("Git diff layout toggle");
+        }
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(10),
+            |view| view.perf_git_diff_ready(mode),
+            "a diff with 1000 hunks and 50000 rows",
+        )
+        .await;
+        cx.update(|window, _| scroll_git_diff(window, view.clone(), mode, 0))
+            .expect("Git diff scroll window");
+        language_wait(
+            view,
+            cx,
+            Instant::now() + Duration::from_secs(20),
+            |_| measurement::record(|m| m.git_diff_scroll_samples(mode) >= 300).unwrap_or(false),
+            "300 submitted Git diff scroll frames",
+        )
+        .await;
+    }
     cx.update(|_, cx| {
         measurement::collect(cx);
         if let Err(error) = view.read(cx).finish_perf_git() {
@@ -3005,4 +3039,22 @@ async fn run_git(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
         cx.quit();
     })
     .expect("Git perf shutdown");
+}
+
+fn scroll_git_diff(
+    window: &mut Window,
+    view: Entity<Foundation>,
+    mode: tempest_ui::state::git_view::DiffMode,
+    step: usize,
+) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if measurement::record(|m| m.git_diff_scroll_samples(mode) >= 300).unwrap_or(false) {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_git_diff(step, cx));
+        scroll_git_diff(window, view, mode, (step + 1) % 600);
+        window.refresh();
+    });
 }

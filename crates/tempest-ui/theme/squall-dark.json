@@ -69,7 +69,8 @@
     "git.modified": "#6DB6F5",
     "git.deleted": "#F47C86",
     "diff.added-background": "#233632",
-    "diff.removed-background": "#392930"
+    "diff.removed-background": "#392930",
+    "diff.filler-background": "#1D2129"
   },
   "syntax": {
     "keyword": {

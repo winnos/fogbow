@@ -1315,4 +1315,14 @@ completed background recompute after typing starts.
 | `marker_keystroke_p95` | Input to submitted frame with the change lane present | Report above 10 ms |
 | `marker_recompute_ms` | p95 background buffer conversion and marker classification time | Informational |
 
-Both readings are informational and carry no regression budget.
+The driver opens the same in-memory pair in a diff tab after the marker phase.
+It requires 1,000 hunks, 50,000 rows per layout and 300 submitted frames with
+a new scroll position per layout.
+
+| Diff reading | What it measures | Threshold |
+|---|---|---|
+| `diff_open_ms` | Open request to the first submitted frame containing diff rows | Report above 500 ms |
+| `diff_scroll_frame_p95` | Draw start to submission while scrolling side by side | Report above 10 ms |
+| `diff_unified_scroll_frame_p95` | Draw start to submission while scrolling in unified mode | Report above 10 ms |
+
+All five readings are informational.

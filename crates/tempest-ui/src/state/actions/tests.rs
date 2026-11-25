@@ -672,6 +672,24 @@ fn enabled_rule_table() {
                 .chain([ShowChangeAtCaret, RollbackHunk, StageHunk])
                 .collect(),
         ),
+        (
+            ActionContext {
+                git_repo: true,
+                git_file: true,
+                ..ready()
+            },
+            live.iter().copied().chain([ShowDiff]).collect(),
+        ),
+        (
+            ActionContext {
+                git_view: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ToggleDiffLayout, NextChange, PreviousChange])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -686,6 +704,10 @@ fn enabled_rule_table() {
             ShowChangeAtCaret,
             RollbackHunk,
             StageHunk,
+            ShowDiff,
+            ToggleDiffLayout,
+            NextChange,
+            PreviousChange,
         ]))
         .copied()
         .collect()
@@ -900,6 +922,10 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ShowChangeAtCaret,
         RollbackHunk,
         StageHunk,
+        ShowDiff,
+        ToggleDiffLayout,
+        NextChange,
+        PreviousChange,
     ]
     .into_iter()
     .collect();

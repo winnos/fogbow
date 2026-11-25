@@ -109,6 +109,8 @@ pub struct ActionContext {
     pub can_reveal: bool,
     pub git_repo: bool,
     pub git_change_at_caret: bool,
+    pub git_file: bool,
+    pub git_view: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -322,4 +324,12 @@ fn reveal(c: &ActionContext) -> bool {
 
 fn git_change_at_caret(c: &ActionContext) -> bool {
     active(c) && c.git_repo && c.git_change_at_caret
+}
+
+fn git_file(c: &ActionContext) -> bool {
+    active(c) && c.git_repo && c.git_file
+}
+
+fn git_view(c: &ActionContext) -> bool {
+    active(c) && c.git_view
 }

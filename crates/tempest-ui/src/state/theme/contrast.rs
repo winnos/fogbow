@@ -489,6 +489,28 @@ impl Theme {
                 add(name, fill, background, color(background), 1.05);
             }
         }
+        add(
+            "diff.filler-background",
+            self.color.diff_filler_background,
+            "surface.editor",
+            self.color.surface_editor,
+            1.05,
+        );
+        for (background, fill) in [
+            ("diff.added-background", self.color.diff_added_background),
+            (
+                "diff.removed-background",
+                self.color.diff_removed_background,
+            ),
+        ] {
+            add(
+                "editor.line-number-active",
+                self.color.editor_line_number_active,
+                background,
+                fill,
+                4.5,
+            );
+        }
         pairs
     }
 }

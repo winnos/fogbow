@@ -1225,6 +1225,10 @@ class GitTests(unittest.TestCase):
     def record(self):
         return {'keystroke_samples': [9999] * 100, 'git': {
             'complete': True, 'initial_marker_count': 1001, 'final_marker_count': 1000,
+            'diff_open_ms': 120, 'diff_hunk_count': 1000,
+            'diff_split_rows': 50000, 'diff_unified_rows': 51000,
+            'diff_split_scroll_ms': list(range(1, 301)),
+            'diff_unified_scroll_ms': [8] * 300,
             'keystroke_ms': list(range(100, 0, -1)), 'recompute_ms': [4, 15, 9],
         }}
 
@@ -1232,6 +1236,27 @@ class GitTests(unittest.TestCase):
         values = perf.git_readings(self.record())
         self.assertEqual(values['marker_keystroke_p95'], 95)
         self.assertEqual(values['marker_recompute_ms'], 15)
+
+    def test_diff_rows_use_git_samples(self):
+        values = perf.git_readings(self.record())
+        self.assertEqual(values['diff_open_ms'], 120)
+        self.assertEqual(values['diff_scroll_frame_p95'], 285)
+        self.assertEqual(values['diff_unified_scroll_frame_p95'], 8)
+        for field in ('diff_split_scroll_ms', 'diff_unified_scroll_ms'):
+            with self.subTest(field=field):
+                record = self.record()
+                record['git'][field].pop()
+                with self.assertRaisesRegex(RuntimeError, 'at least 300 valid samples'):
+                    perf.git_readings(record)
+
+    def test_diff_workload_with_too_few_hunks_is_invalid(self):
+        for field, count in [('diff_hunk_count', 999),
+                             ('diff_split_rows', 49999), ('diff_unified_rows', 49999)]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['git'][field] = count
+                with self.assertRaisesRegex(RuntimeError, field):
+                    perf.git_readings(record)
 
     def test_git_workload_with_too_few_markers_is_invalid(self):
         for field in ['initial_marker_count', 'final_marker_count']:
@@ -1263,8 +1288,11 @@ class GitTests(unittest.TestCase):
     def test_missing_git_readings_read_not_measured(self):
         rows, missed = perf.compare({}, perf.git_readings(None))
         self.assertFalse(missed)
-        self.assertEqual(len(rows), 2)
-        self.assertTrue(all(row.endswith('n/a | NOT MEASURED') for row in rows), rows)
+        self.assertEqual(rows, [
+            f'{name} | informational | n/a | NOT MEASURED'
+            for name in ('marker_keystroke_p95', 'marker_recompute_ms', 'diff_open_ms',
+                         'diff_scroll_frame_p95', 'diff_unified_scroll_frame_p95')
+        ])
 
 
 

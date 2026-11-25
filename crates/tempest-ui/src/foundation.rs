@@ -185,6 +185,7 @@ pub struct Foundation {
     pub(crate) document_scene_ready: bool,
     pub(crate) git: crate::git::Host,
     pub(crate) hunk_popup: Option<crate::hunk_popup::HunkPopup>,
+    pub(crate) diff: crate::diff_view::Host,
 }
 
 impl Foundation {
@@ -305,6 +306,7 @@ impl Foundation {
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
             git: Default::default(),
             hunk_popup: None,
+            diff: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1482,6 +1484,7 @@ impl Foundation {
             && !self.lsp_restart_running;
         crate::state::find::line_action_context(&mut context, self.text_target());
         self.hunk_action_context(&mut context);
+        self.diff_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1537,6 +1540,7 @@ impl Render for Foundation {
         self.show_pending_git_trust(cx);
         self.sync_git_markers(cx);
         self.sync_hunk_popup(cx);
+        self.sync_diff_tab(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),
@@ -1615,6 +1619,7 @@ impl Render for Foundation {
             .map(|el| crate::find::register(el, &context, cx))
             .map(|el| crate::git::register(el, &context, cx))
             .map(|el| crate::hunk_popup::register(el, &context, cx))
+            .map(|el| crate::diff_view::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .when(
                 self.can_switch_project(ActionId::OpenFolder.spec(), cx),
@@ -2222,6 +2227,7 @@ impl Render for Foundation {
                                             && self.line_input.is_none(),
                                         cx,
                                     ))
+                                    .children(self.git_view(a, cx))
                                     .children(self.problem_widget(a, cx)),
                             ),
                     ),

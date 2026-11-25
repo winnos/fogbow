@@ -541,7 +541,7 @@ impl crate::foundation::Foundation {
         })
     }
 
-    pub fn finish_perf_git(&self) -> Result<(), &'static str> {
+    pub fn finish_perf_git_typing(&self) -> Result<(), &'static str> {
         let probe = self
             .perf_git_probe()
             .filter(|probe| probe.fresh && probe.count >= 1000)
@@ -554,6 +554,57 @@ impl crate::foundation::Foundation {
             }
             git.final_marker_count = probe.count;
             git.keystroke_ms = m.keystroke_samples[start..].to_vec();
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+
+    pub fn begin_perf_git_diff(&mut self, cx: &mut gpui::Context<Self>) -> Option<()> {
+        let doc = self.documents.get(self.git.perf_marker_document?)?;
+        let before = doc.changes.base.clone()?;
+        let after = doc.buffer.as_ref()?.snapshot();
+        self.open_perf_diff(doc.path.clone(), before, after, cx);
+        Some(())
+    }
+
+    pub fn perf_git_diff_ready(&self, mode: crate::state::git_view::DiffMode) -> bool {
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        let Some(tab) = doc.diff() else { return false };
+        let Some(Ok(data)) = &tab.content else {
+            return false;
+        };
+        self.diff_ui(doc.id).is_some_and(|ui| ui.perf)
+            && tab.mode == mode
+            && data.hunks >= 1000
+            && data.layout(mode).rows.len() >= 50_000
+    }
+
+    pub fn scroll_perf_git_diff(&mut self, step: usize, cx: &mut gpui::Context<Self>) {
+        if let Some(ui) = self.documents.active.and_then(|id| self.diff_ui(id)) {
+            ui.scroll
+                .scroll_to_item_strict(step * 24, gpui::ScrollStrategy::Top);
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_perf_git_diff(&mut self, cx: &mut gpui::Context<Self>) {
+        self.toggle_diff_layout(cx);
+    }
+
+    pub fn finish_perf_git(&self) -> Result<(), &'static str> {
+        record(|m| {
+            let git = m.git.as_mut().ok_or("missing Git measurements")?;
+            if git.diff_open_ms.is_none()
+                || git.diff_hunk_count < 1000
+                || git.diff_split_rows < 50_000
+                || git.diff_unified_rows < 50_000
+                || git.diff_split_scroll_ms.len() < 300
+                || git.diff_unified_scroll_ms.len() < 300
+            {
+                return Err("insufficient diff rows, hunks or submitted scroll frames");
+            }
             git.complete = true;
             Ok(())
         })

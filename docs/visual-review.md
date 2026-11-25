@@ -886,6 +886,8 @@ and originals are in the capture archive.
 | `dialog-trust` | pending-manager | pending-manager | The folder-trust body now mentions Git hooks and configuration. |
 | `git-gutter-markers` | pending-manager | pending-manager | Added, modified, deleted and staged runs are distinct. A marker, error dot and folded chevron share the refresh header. The flush header represents a hidden change. |
 | `git-hunk-popup` | pending-manager | pending-manager | The change opens next to its row and shows the removed and added lines with both actions enabled. |
+| `git-diff-side-by-side` | pending-manager | pending-manager | Rows align across both columns. Empty cells use the filler tint. The header names the comparison. |
+| `git-diff-unified` | pending-manager | pending-manager | Removed lines appear above their additions. Both line number gutters remain visible. |
 
 ### Git bar sheet
 
@@ -894,6 +896,7 @@ and originals are in the capture archive.
 | Repository trust prompt | The repository path, folder-trust disclosure and focused Don't Trust button are legible in both Squall themes. | pending-manager |
 | Change gutter | The bar and hollow outline stay separate from right-aligned numbers, diagnostic dots and the full-row fold strip. The lane appears on repository discovery. | pending-manager |
 | Hunk popup | The focused button is visible and the diff backgrounds distinguish old and new lines in both Squall themes. Markers covered by the displayed hunk carry an outline. | pending-manager |
+| Diff tab | The header stays in place while rows scroll. Both columns move horizontally together. The layout toggle preserves the top source line. | pending-manager |
 
 ### Git live input checklist
 
@@ -902,3 +905,4 @@ and originals are in the capture archive.
 | Open and trust a subfolder of an untrusted worktree. Check that the second prompt names the worktree root and that Escape declines it. | pending-user |
 | Compose “tiếng” on a changed row, then verify the mark, gutter bar and neighboring fold chevron stay aligned when the text commits. | pending-user |
 | Click a changed row while composing “tiếng”. Check that the mark commits before the popup opens. Verify Tab, Enter, Escape and an outside click in the popup. | pending-user |
+| Open Show Diff from a changed file and from the hunk popup. Check layout switching, F7, Shift-F7 and horizontal trackpad scrolling in both layouts. | pending-user |

@@ -120,6 +120,18 @@ impl Document {
     pub(crate) fn is_diff(&self) -> bool {
         matches!(self.view, Some(super::git_view::GitView::Diff(_)))
     }
+    pub(crate) fn diff(&self) -> Option<&super::git_view::DiffTab> {
+        match &self.view {
+            Some(super::git_view::GitView::Diff(tab)) => Some(tab),
+            _ => None,
+        }
+    }
+    pub(crate) fn diff_mut(&mut self) -> Option<&mut super::git_view::DiffTab> {
+        match &mut self.view {
+            Some(super::git_view::GitView::Diff(tab)) => Some(tab),
+            _ => None,
+        }
+    }
     pub(crate) fn matches_file_path(&self, path: &std::path::Path) -> bool {
         !self.is_diff() && (self.path == path || self.key().is_some_and(|key| key.path() == path))
     }

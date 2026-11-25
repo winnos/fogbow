@@ -322,6 +322,10 @@ expanded when recent projects are available.
 | `ShowChangeAtCaret` | Show Change at Caret | `Unbound` | Built |
 | `RollbackHunk` | Rollback Hunk | `Unbound` | Built |
 | `StageHunk` | Stage Hunk | `Unbound` | Built |
+| `ShowDiff` | Show Diff | `Unbound` | Built |
+| `ToggleDiffLayout` | Toggle Diff Layout | `Unbound` | Built |
+| `NextChange` | Next Change | `f7` | Built |
+| `PreviousChange` | Previous Change | `shift-f7` | Built |
 
 <!-- /actions -->
 

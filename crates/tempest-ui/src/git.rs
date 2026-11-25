@@ -48,7 +48,7 @@ pub(crate) struct Host {
     trust_directory: Option<PathBuf>,
     opening_task: Option<Task<()>>,
     pending_trust_prompt: Option<PathBuf>,
-    marker_epoch: u64,
+    pub(crate) marker_epoch: u64,
     marker_task: Option<Task<()>>,
     marker_timer: Option<Task<()>>,
     pub(crate) marker_root: Option<PathBuf>,
@@ -365,6 +365,7 @@ fn write_error(error: &(dyn Error + 'static)) -> String {
 impl Foundation {
     pub(crate) fn reset_git_project(&mut self) {
         self.git = Host::default();
+        self.diff = Default::default();
         if self
             .dialog
             .as_ref()
@@ -517,7 +518,7 @@ impl Foundation {
                 let changed = self.apply_git_snapshot(snapshot);
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);
-                if !changed {
+                if !changed && !self.documents.active().is_some_and(|doc| doc.is_diff()) {
                     return;
                 }
             }

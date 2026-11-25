@@ -9,6 +9,7 @@ use crate::{
         diagnostics::{Diagnostic, Severity},
         dialog::Dialog,
         git::{Off, Repo},
+        git_view::{DiffBase, DiffMode},
         scenes::GitScene,
     },
 };
@@ -23,7 +24,11 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         match kind {
-            GitScene::WorktreeTrust | GitScene::GutterMarkers | GitScene::HunkPopup => {
+            GitScene::WorktreeTrust
+            | GitScene::GutterMarkers
+            | GitScene::HunkPopup
+            | GitScene::DiffSideBySide
+            | GitScene::DiffUnified => {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
@@ -41,6 +46,20 @@ impl Foundation {
             return;
         }
         let path = fixture.join("cache.ts");
+        if matches!(kind, GitScene::DiffSideBySide | GitScene::DiffUnified) {
+            let active = self.documents.active().and_then(|doc| doc.diff());
+            match active {
+                None => {
+                    self.focus_editor(window, cx);
+                    self.open_git_diff(path, DiffBase::HeadVsWorktree, cx);
+                }
+                Some(tab) if kind == GitScene::DiffUnified && tab.mode == DiffMode::SideBySide => {
+                    self.toggle_diff_layout(cx);
+                }
+                Some(_) => {}
+            }
+            return;
+        }
         let Some(doc) = self.documents.active().filter(|doc| doc.path == path) else {
             self.open_document(path, cx);
             return;
@@ -103,6 +122,23 @@ impl Foundation {
                     && doc.folds.iter().count() >= 2
                     && !doc.diagnostics.entries.is_empty()
             }),
+            GitScene::DiffSideBySide | GitScene::DiffUnified => {
+                let mode = if kind == GitScene::DiffUnified {
+                    DiffMode::Unified
+                } else {
+                    DiffMode::SideBySide
+                };
+                self.documents
+                    .active()
+                    .and_then(|doc| doc.diff())
+                    .is_some_and(|tab| {
+                        tab.mode == mode
+                            && tab.content.as_ref().is_some_and(|data| {
+                                data.as_ref()
+                                    .is_ok_and(|data| !data.layout(mode).changes.is_empty())
+                            })
+                    })
+            }
             GitScene::HunkPopup => self.hunk_popup.as_ref().is_some_and(|popup| {
                 popup
                     .previews

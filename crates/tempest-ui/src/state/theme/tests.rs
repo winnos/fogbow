@@ -530,4 +530,22 @@ fn git_tokens_match_the_approved_delta() {
     assert_eq!(scale.metric.gutter_change_lane, 6.);
     assert_eq!(scale.metric.gutter_change_bar, 3.);
     assert_eq!(scale.metric.hunk_popup_max_rows, 12.);
+    assert_eq!(scale.metric.diff_header_height, 28.);
+    assert_eq!(scale.metric.diff_number_pad_x, 8.);
+    for (appearance, filler) in [
+        (Appearance::Dark, "#1D2129"),
+        (Appearance::Light, "#EFF0F3"),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        assert_eq!(
+            theme.color.diff_filler_background,
+            Color::parse(filler).unwrap()
+        );
+        assert!(theme.contrast_pairs().iter().any(|pair| {
+            pair.foreground == "diff.filler-background"
+                && pair.background == "surface.editor"
+                && pair.minimum == 1.05
+                && pair.ratio >= pair.minimum
+        }));
+    }
 }

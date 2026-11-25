@@ -80,6 +80,7 @@ tokens!(Colors {
     git_deleted: Color => "git.deleted",
     diff_added_background: Color => "diff.added-background",
     diff_removed_background: Color => "diff.removed-background",
+    diff_filler_background: Color => "diff.filler-background",
 });
 
 tokens!(Syntax {
@@ -284,6 +285,8 @@ tokens!(Metric {
     gutter_change_lane: f32 => "gutter.change-lane",
     gutter_change_bar: f32 => "gutter.change-bar",
     hunk_popup_max_rows: f32 => "hunk-popup.max-rows",
+    diff_header_height: f32 => "diff.header.height",
+    diff_number_pad_x: f32 => "diff.number-pad-x",
 
 });
 

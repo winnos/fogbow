@@ -133,6 +133,10 @@ macro_rules! action_table {
             ShowChangeAtCaret, "ShowChangeAtCaret", "Show Change at Caret", None, None, 4, Some(git_change_at_caret), true;
             RollbackHunk, "RollbackHunk", "Rollback Hunk", None, None, 4, Some(git_change_at_caret), true;
             StageHunk, "StageHunk", "Stage Hunk", None, None, 4, Some(git_change_at_caret), true;
+            ShowDiff, "ShowDiff", "Show Diff", None, None, 4, Some(git_file), true;
+            ToggleDiffLayout, "ToggleDiffLayout", "Toggle Diff Layout", None, None, 4, Some(git_view), true;
+            NextChange, "NextChange", "Next Change", None, key("f7", 0), 4, Some(git_view), true;
+            PreviousChange, "PreviousChange", "Previous Change", None, key("f7", SHIFT), 4, Some(git_view), true;
         }
     };
 }

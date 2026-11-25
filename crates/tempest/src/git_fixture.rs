@@ -17,7 +17,7 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             git(&worktree, &["commit", "-m", "Add demo app"])?;
             Ok(project)
         }
-        GitScene::GutterMarkers => {
+        GitScene::GutterMarkers | GitScene::DiffSideBySide | GitScene::DiffUnified => {
             let worktree = directory.join("gutter-repository");
             fs::create_dir_all(&worktree)?;
             let path = worktree.join("cache.ts");

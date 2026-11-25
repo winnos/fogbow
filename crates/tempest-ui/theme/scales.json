@@ -208,6 +208,8 @@
     "status.config-error.max-width": 480,
     "gutter.change-lane": 6,
     "gutter.change-bar": 3,
-    "hunk-popup.max-rows": 12
+    "hunk-popup.max-rows": 12,
+    "diff.header.height": 28,
+    "diff.number-pad-x": 8
   }
 }

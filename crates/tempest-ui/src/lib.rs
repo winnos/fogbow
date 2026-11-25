@@ -122,3 +122,7 @@ pub use tempest_git::fixture as git_fixture_commands;
 
 #[cfg(test)]
 mod git_view_tests;
+
+mod diff_view;
+#[cfg(test)]
+mod diff_view_tests;
