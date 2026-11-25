@@ -17,6 +17,7 @@ use std::{
 };
 
 const DEBOUNCE: Duration = Duration::from_millis(200);
+const MAX_LATENCY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChangeKind {
@@ -116,6 +117,7 @@ fn receive(
     let (started_at, startup_until) = startup;
     let mut batch = Batch::default();
     let mut deadline: Option<Instant> = None;
+    let mut batch_started: Option<Instant> = None;
     while !stopped.load(Ordering::Relaxed) {
         let now = Instant::now();
         let message = match deadline {
@@ -143,7 +145,9 @@ fn receive(
                     });
                 }
                 if batch.add(root, &matcher, event) {
-                    deadline = Some(Instant::now() + DEBOUNCE);
+                    let now = Instant::now();
+                    let started = *batch_started.get_or_insert(now);
+                    deadline = Some((now + DEBOUNCE).min(started + MAX_LATENCY));
                 }
             }
             Ok(Message::Event(_, Err(error))) => publish(Err(error)),
@@ -151,6 +155,7 @@ fn receive(
             Err(RecvTimeoutError::Timeout) => {
                 std::mem::take(&mut batch).flush(root, &mut matcher, &mut publish);
                 deadline = None;
+                batch_started = None;
             }
         }
     }
@@ -333,4 +338,60 @@ fn path_kind(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn receive_delivers_a_batch_during_continuous_events() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let path = root.join("continuous.txt");
+        fs::write(&path, b"contents").unwrap();
+        let matcher = IgnoreMatcher::new(root, false).unwrap();
+        let (send, receiver) = mpsc::channel();
+        let (publish, events) = mpsc::channel();
+        let cadence = Duration::from_millis(50);
+        let bound = MAX_LATENCY + Duration::from_millis(600);
+
+        let (start, first) = thread::scope(|scope| {
+            let startup = (SystemTime::now(), Instant::now());
+            scope.spawn(move || {
+                receive(
+                    root,
+                    matcher,
+                    receiver,
+                    &AtomicBool::new(false),
+                    startup,
+                    |event| publish.send((Instant::now(), event)).unwrap(),
+                );
+            });
+
+            let start = Instant::now();
+            while start.elapsed() < bound {
+                let event = Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path.clone());
+                send.send(Message::Event(Instant::now(), Ok(event)))
+                    .unwrap();
+                thread::sleep(cadence);
+            }
+            let first = events.try_recv();
+            send.send(Message::Stop).unwrap();
+            (start, first)
+        });
+
+        let (published_at, event) = first.expect("no batch published during the event stream");
+        assert!(published_at.duration_since(start) <= bound);
+        let ProjectEvent::Changes(changes) = event.unwrap() else {
+            panic!("expected a change batch");
+        };
+        assert_eq!(
+            changes,
+            [ProjectChange {
+                path: "continuous.txt".into(),
+                kind: ChangeKind::Changed,
+            }]
+        );
+    }
 }

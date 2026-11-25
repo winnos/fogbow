@@ -4,8 +4,7 @@ use std::{
 };
 
 use serde::Deserialize;
-
-use crate::run::resolve_path;
+use tempest_project::resolve_path;
 
 pub(crate) const MAX_COVERAGE_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -247,7 +246,7 @@ fn coverage_path(path: &str, base: &Path, root: &Path) -> Option<PathBuf> {
     if path.is_empty() {
         return None;
     }
-    let resolved = resolve_path(&base.join(path), 40).ok()?;
+    let resolved = resolve_path(&base.join(path)).ok()?;
     resolved.starts_with(root).then_some(resolved)
 }
 

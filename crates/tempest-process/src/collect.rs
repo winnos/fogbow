@@ -1,7 +1,12 @@
+#[cfg(target_os = "macos")]
+use crate::{PipedChild, SpawnStdin, spawn_clean};
+#[cfg(not(unix))]
+use std::process::Child;
+#[cfg(not(target_os = "macos"))]
+use std::process::Stdio;
 use std::{
     io,
     io::{Read, Write},
-    process::{Child, Stdio},
     sync::mpsc::{self, Receiver, Sender},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -47,39 +52,71 @@ pub fn collect(
     termination: Termination,
 ) -> Result<Collected, ProcessError> {
     let started = Instant::now();
-    let mut command = spec.command();
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
     #[cfg(unix)]
     let (wake, stop) = UnixStream::pair().map_err(ProcessError::Io)?;
     #[cfg(unix)]
     let wake = WakeOnDrop(wake);
-    let mut child = command.spawn().map_err(ProcessError::Spawn)?;
-    let input = child.stdin.take().expect("piped stdin");
-    let stdout_pipe = child.stdout.take().expect("piped stdout");
-    let stderr_pipe = child.stderr.take().expect("piped stderr");
+    #[cfg(target_os = "macos")]
+    let (child, input, stdout_pipe, stderr_pipe) = {
+        let (input, child_stdin) = UnixStream::pair().map_err(ProcessError::Io)?;
+        let PipedChild {
+            pid,
+            stdout,
+            stderr,
+            ..
+        } = spawn_clean(spec, SpawnStdin::Fd(child_stdin.into())).map_err(ProcessError::Spawn)?;
+        (
+            pid,
+            input,
+            io::PipeReader::from(stdout),
+            io::PipeReader::from(stderr),
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (mut child, input, stdout_pipe, stderr_pipe) = {
+        #[cfg(unix)]
+        use std::os::unix::process::CommandExt;
+
+        let mut command = spec.command();
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn().map_err(ProcessError::Spawn)?;
+        let input = child.stdin.take().expect("piped stdin");
+        let stdout = child.stdout.take().expect("piped stdout");
+        let stderr = child.stderr.take().expect("piped stderr");
+        (child, input, stdout, stderr)
+    };
     let stdin = stdin.to_vec();
     #[cfg(unix)]
     let stop = Arc::new(stop);
+    #[cfg(target_os = "macos")]
+    let input = WakeOnDrop(input);
     #[cfg(unix)]
-    let writer = {
+    let writer = if stdin.is_empty() {
+        drop(input);
+        None
+    } else {
         let stop = Arc::clone(&stop);
-        thread::spawn(move || write_stdin(input, &stdin, &stop))
+        Some(thread::spawn(move || {
+            let mut input = input;
+            #[cfg(target_os = "macos")]
+            let input = &mut input.0;
+            #[cfg(not(target_os = "macos"))]
+            let input = &mut input;
+            write_stdin(input, &stdin, &stop)
+        }))
     };
     #[cfg(not(unix))]
     let mut input = input;
     #[cfg(not(unix))]
-    let writer = thread::spawn(move || match input.write_all(&stdin) {
+    let writer = Some(thread::spawn(move || match input.write_all(&stdin) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         result => result.map_err(ProcessError::Io),
-    });
+    }));
     let (overflow_tx, overflow_rx) = mpsc::channel();
     let stdout_overflow = overflow_tx.clone();
     #[cfg(unix)]
@@ -112,18 +149,44 @@ pub fn collect(
     let stderr =
         thread::spawn(move || drain(stderr_pipe, limits.stderr, Stream::Stderr, overflow_tx));
 
-    let result = wait_for_exit(&mut child, started, timeout, &overflow_rx);
-    // A failed OS wait may mean the leader was already reaped.
-    if !matches!(result, Err(ProcessError::Io(_))) {
-        stop_process_group(&mut child, result.is_err(), termination);
+    #[cfg(unix)]
+    let pid = child.id();
+    let result = match wait_for_exit(
+        #[cfg(unix)]
+        pid,
+        #[cfg(not(unix))]
+        &mut child,
+        started,
+        timeout,
+        &overflow_rx,
+    ) {
+        // A failed OS wait may mean the leader was already reaped.
+        Err(ProcessError::Io(error)) => return Err(ProcessError::Io(error)),
+        result => result,
+    };
+    #[cfg(unix)]
+    stop_process_group(pid, result.is_err(), termination);
+    #[cfg(not(unix))]
+    let _ = termination;
+    #[cfg(target_os = "macos")]
+    if result.is_err() {
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
     }
+    #[cfg(not(target_os = "macos"))]
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().map_err(ProcessError::Io);
     result?;
-    let status = child.wait().map_err(ProcessError::Io)?;
+    let status = status?;
     // After the group is killed, only outside processes can keep the pipes open.
     // Drain buffered output without waiting for those processes to close them.
     #[cfg(unix)]
     drop(wake);
-    while !(writer.is_finished() && stdout.is_finished() && stderr.is_finished()) {
+    while !(writer.as_ref().is_none_or(JoinHandle::is_finished)
+        && stdout.is_finished()
+        && stderr.is_finished())
+    {
         check_overflow(&overflow_rx)?;
         if !pause(started, timeout) {
             return Err(ProcessError::TimedOut);
@@ -131,7 +194,9 @@ pub fn collect(
     }
     let stdout = join(stdout)?;
     let stderr = join(stderr)?;
-    join(writer)?;
+    if let Some(writer) = writer {
+        join(writer)?;
+    }
     Ok(Collected {
         code: status.code(),
         stdout,
@@ -140,7 +205,8 @@ pub fn collect(
 }
 
 fn wait_for_exit(
-    child: &mut Child,
+    #[cfg(unix)] pid: u32,
+    #[cfg(not(unix))] child: &mut Child,
     started: Instant,
     timeout: Duration,
     overflow: &Receiver<Stream>,
@@ -148,7 +214,7 @@ fn wait_for_exit(
     loop {
         check_overflow(overflow)?;
         #[cfg(unix)]
-        let exited = crate::unix::observe_exit(child.id(), libc::WNOHANG);
+        let exited = crate::unix::observe_exit(pid, libc::WNOHANG);
         #[cfg(not(unix))]
         let exited = child.try_wait().map(|status| status.is_some());
         if exited.map_err(ProcessError::Io)? {
@@ -160,23 +226,17 @@ fn wait_for_exit(
     }
 }
 
-fn stop_process_group(child: &mut Child, running: bool, _termination: Termination) {
-    #[cfg(unix)]
-    {
-        use crate::unix::{KILL_GRACE, signal_group};
+#[cfg(unix)]
+fn stop_process_group(pid: u32, running: bool, termination: Termination) {
+    use crate::unix::{KILL_GRACE, signal_group};
 
-        if running && matches!(_termination, Termination::Graceful) {
-            // Keep the leader unreaped while the group has time to clean up.
-            signal_group(child.id(), libc::SIGTERM);
-            thread::sleep(KILL_GRACE);
-        }
-        // Descendants can keep the group and the pipes open after the leader exits.
-        signal_group(child.id(), libc::SIGKILL);
+    if running && matches!(termination, Termination::Graceful) {
+        // Keep the leader unreaped while the group has time to clean up.
+        signal_group(pid, libc::SIGTERM);
+        thread::sleep(KILL_GRACE);
     }
-    if running {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    // Descendants can keep the group and the pipes open after the leader exits.
+    signal_group(pid, libc::SIGKILL);
 }
 
 fn pause(started: Instant, timeout: Duration) -> bool {
@@ -201,12 +261,12 @@ impl Drop for WakeOnDrop {
 
 #[cfg(unix)]
 fn write_stdin(
-    mut input: impl Write + AsRawFd,
+    input: &mut (impl Write + AsRawFd),
     mut bytes: &[u8],
     stop: &UnixStream,
 ) -> Result<(), ProcessError> {
-    set_nonblocking(&input)?;
-    let mut fds = pipe_and_stop(&input, libc::POLLOUT, stop);
+    set_nonblocking(input)?;
+    let mut fds = pipe_and_stop(input, libc::POLLOUT, stop);
     while !bytes.is_empty() {
         poll(&mut fds, -1)?;
         if fds[1].revents != 0 {
@@ -581,6 +641,47 @@ mod tests {
     #[test]
     fn timeout_kills_the_whole_process_group() {
         assert_timeout_kills_the_whole_process_group(0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn timeout_kills_the_leader_after_it_changes_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = format!(
+            "tempest-collect-regroup-{}",
+            dir.path().file_name().unwrap().to_str().unwrap()
+        );
+        let _cleanup = DetachedHolderCleanup(token.clone());
+        let tool = Spec {
+            program: "/usr/bin/python3".into(),
+            args: vec![
+                "-c".into(),
+                concat!(
+                    "import os, pathlib, time\n",
+                    "os.setpgid(0, os.getpgid(os.getppid()))\n",
+                    "pathlib.Path('child.pid').write_text(f'{os.getpid()}\\n')\n",
+                    "time.sleep(30)\n",
+                )
+                .into(),
+                token.into(),
+            ],
+            cwd: dir.path().to_owned(),
+            env: vec![],
+            env_remove: vec![],
+        };
+        let timeout = Duration::from_secs(8);
+        let started = Instant::now();
+        let result = collect(&tool, &[], timeout, LIMITS, Termination::Immediate);
+        let elapsed = started.elapsed();
+        let pid = read_pid(dir.path(), "child.pid")
+            .unwrap_or_else(|| panic!("leader never joined the other group: {result:?}"));
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "leader survived");
+        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        assert!(matches!(result, Err(ProcessError::TimedOut)), "{result:?}");
+        assert!(
+            elapsed < Duration::from_secs(15),
+            "collect returned after {elapsed:?} with a {timeout:?} deadline"
+        );
     }
 
     fn assert_timeout_kills_the_whole_process_group(startup_delay_secs: u64) {

@@ -107,7 +107,7 @@ exec "$npm" "$@"
             )
         });
         assert_eq!(
-            summary.dev.as_ref().map(|dev| dev.script.as_str()),
+            summary.dev.as_ref().map(|dev| dev.name.as_str()),
             info.dev_script
         );
         assert!(

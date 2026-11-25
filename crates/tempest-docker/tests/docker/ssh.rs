@@ -1,5 +1,15 @@
+use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::{
+    io,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    time::Instant,
+};
+
 use tempest_docker::{Docker, DockerError, Endpoint};
 
+#[cfg(target_os = "macos")]
+use crate::support::cli::dial_stdio_kept_alive;
 use crate::support::cli::{Cli, dial_stdio, dial_stdio_cases, quoted};
 
 pub(crate) const PING: &str = "HTTP/1.1 200 OK\r\nAPI-Version: 1.47\r\nContent-Length: 2\r\n\r\nOK";
@@ -128,4 +138,60 @@ fn kills_and_reaps_the_tunnel_when_the_client_drops() {
     assert_eq!(unsafe { libc::kill(pid, 0) }, 0);
     drop(docker);
     cli.children.assert_gone();
+}
+
+#[test]
+#[cfg(target_os = "macos")]
+fn the_tunnel_does_not_inherit_a_stray_descriptor() {
+    let cli = Cli::new(true);
+    let listing = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]";
+    cli.install(
+        "docker",
+        &dial_stdio_kept_alive(&[
+            ("GET /_ping HTTP/1.1", PING),
+            ("GET /v1.47/containers/json?all=1 HTTP/1.1", listing),
+        ]),
+    );
+    let mut pipe = [-1; 2];
+    let [read, write] = unsafe {
+        assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
+        pipe.map(|fd| OwnedFd::from_raw_fd(fd))
+    };
+    for fd in [&read, &write] {
+        assert_eq!(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) }, 0);
+    }
+    cli.children.expect_spawns(1);
+    let docker = Docker::connect(&ssh(), &cli.env()).unwrap();
+    drop(write);
+    assert!(
+        reads_eof(&read, Duration::from_secs(5)),
+        "the tunnel holds a copy of a stray pipe"
+    );
+    // The same tunnel still answers, so it was alive while the pipe was checked.
+    assert!(docker.containers().unwrap().is_empty());
+    assert_eq!(cli.children.pids().len(), 1);
+    drop(docker);
+    cli.children.assert_gone();
+}
+
+#[cfg(target_os = "macos")]
+fn reads_eof(fd: &OwnedFd, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let mut poll = libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        match unsafe { libc::poll(&mut poll, 1, remaining.as_millis() as libc::c_int) } {
+            0 => return false,
+            -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            -1 => panic!("poll stray pipe: {}", io::Error::last_os_error()),
+            _ => {
+                let mut byte = 0u8;
+                return unsafe { libc::read(fd.as_raw_fd(), (&raw mut byte).cast(), 1) } == 0;
+            }
+        }
+    }
 }

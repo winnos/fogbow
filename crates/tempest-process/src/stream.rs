@@ -1,13 +1,10 @@
 use std::{
     io::{self, Read},
+    net::Shutdown,
     os::{
         fd::AsRawFd,
-        unix::{
-            net::UnixStream,
-            process::{CommandExt, ExitStatusExt},
-        },
+        unix::{net::UnixStream, process::ExitStatusExt},
     },
-    process::Stdio,
     sync::{
         Arc, Mutex,
         mpsc::{self, Receiver, SyncSender},
@@ -16,7 +13,7 @@ use std::{
 };
 
 use crate::{
-    ProcessError, Spec,
+    PipedChild, ProcessError, SpawnStdin, Spec, spawn_clean,
     unix::{KILL_GRACE, observe_exit, signal_group},
 };
 
@@ -98,18 +95,16 @@ impl Killer {
 /// Start a child in its own process group with no stdin.
 pub fn spawn(spec: &Spec) -> Result<Running, ProcessError> {
     let (wake, stop) = UnixStream::pair().map_err(ProcessError::Io)?;
-    let mut child = spec
-        .command()
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(ProcessError::Spawn)?;
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
+    let PipedChild {
+        pid,
+        stdout,
+        stderr,
+        ..
+    } = spawn_clean(spec, SpawnStdin::Null).map_err(ProcessError::Spawn)?;
+    let stdout = io::PipeReader::from(stdout);
+    let stderr = io::PipeReader::from(stderr);
     let killer = Killer {
-        pid: child.id(),
+        pid: pid.id(),
         state: Arc::new(Mutex::new(State::Running)),
     };
     let (sender, events) = mpsc::sync_channel(CHANNEL_CAPACITY);
@@ -129,8 +124,10 @@ pub fn spawn(spec: &Spec) -> Result<Running, ProcessError> {
                 signal_group(waiter.pid, libc::SIGKILL);
             }
             *state = State::Exited;
-            child.wait()
+            pid.wait()
         };
+        // Wake both drains even if a concurrent spawn inherited this socket.
+        let _ = wake.shutdown(Shutdown::Write);
         drop(wake);
         let _ = stdout.join();
         let _ = stderr.join();

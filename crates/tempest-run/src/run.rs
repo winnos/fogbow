@@ -1,4 +1,8 @@
-use std::{ffi::OsStr, fmt, path::Path};
+use std::{
+    ffi::{OsStr, OsString},
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use tempest_process::{ProcessError, Running, Spec, find_executable_in, spawn};
 use tempest_project::TrustStore;
@@ -48,13 +52,46 @@ impl std::error::Error for RunError {
 
 /// Run a declared script from a package inside a trusted project.
 pub fn run_script(request: &RunRequest<'_>, trust: &TrustStore) -> Result<Running, RunError> {
-    let project_root = request
-        .project_root
-        .canonicalize()
-        .map_err(|_| RunError::Untrusted)?;
-    if !TrustStore::load(trust.directory()).is_trusted(&project_root) {
+    let script = prepare_script(request, trust)?;
+    let program = find_executable_in(OsStr::new(script.program), request.path_env, &script.cwd)
+        .ok_or(RunError::ManagerNotFound(script.manager))?;
+    let spec = Spec {
+        program,
+        args: script.args,
+        cwd: script.cwd,
+        env: vec![("PATH".into(), request.path_env.to_owned())],
+        env_remove: Vec::new(),
+    };
+    require_trust(trust, &script.project_root)?;
+    spawn(&spec).map_err(RunError::Process)
+}
+
+pub(super) fn trusted_root(root: &Path, trust: &TrustStore) -> Result<PathBuf, RunError> {
+    let root = root.canonicalize().map_err(|_| RunError::Untrusted)?;
+    require_trust(trust, &root)?;
+    Ok(root)
+}
+
+pub(super) fn require_trust(trust: &TrustStore, root: &Path) -> Result<(), RunError> {
+    if !TrustStore::load(trust.directory()).is_trusted(root) {
         return Err(RunError::Untrusted);
     }
+    Ok(())
+}
+
+pub(super) struct PreparedScript {
+    project_root: PathBuf,
+    pub cwd: PathBuf,
+    manager: PackageManager,
+    pub program: &'static str,
+    pub args: Vec<OsString>,
+}
+
+pub(super) fn prepare_script(
+    request: &RunRequest<'_>,
+    trust: &TrustStore,
+) -> Result<PreparedScript, RunError> {
+    let project_root = trusted_root(request.project_root, trust)?;
     let package_dir = request
         .package_dir
         .canonicalize()
@@ -76,17 +113,11 @@ pub fn run_script(request: &RunRequest<'_>, trust: &TrustStore) -> Result<Runnin
     }
     let manager = detect_within_project(&package_dir, &project_root);
     let (program, args) = command_line(manager, request.script).ok_or(RunError::UnknownScript)?;
-    let program = find_executable_in(OsStr::new(program), request.path_env, &package_dir)
-        .ok_or(RunError::ManagerNotFound(manager))?;
-    let spec = Spec {
+    Ok(PreparedScript {
+        project_root,
+        cwd: package_dir,
+        manager,
         program,
         args,
-        cwd: package_dir,
-        env: vec![("PATH".into(), request.path_env.to_owned())],
-        env_remove: Vec::new(),
-    };
-    if !TrustStore::load(trust.directory()).is_trusted(&project_root) {
-        return Err(RunError::Untrusted);
-    }
-    spawn(&spec).map_err(RunError::Process)
+    })
 }

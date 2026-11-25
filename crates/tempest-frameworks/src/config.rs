@@ -1,9 +1,12 @@
 use std::{io, path::Path};
 
 use globset::{Candidate, GlobBuilder, GlobSet};
-use tempest_project::jsonc::{self, ConfigError, Ranged, Value};
+use tempest_project::{
+    jsonc::{self, ConfigError, Ranged, Value},
+    read_bounded, resolve_path,
+};
 
-use crate::{CONFIG_PATH, Framework, FrameworksError, Resolved, Source, detect, read_bounded};
+use crate::{CONFIG_PATH, Framework, FrameworksError, Resolved, Source};
 
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
@@ -15,7 +18,7 @@ pub(crate) struct Rule {
 
 pub(crate) fn read(root: &Path) -> Result<Vec<Rule>, FrameworksError> {
     let path = root.join(CONFIG_PATH);
-    let canonical = detect::resolve_path(&path).map_err(FrameworksError::Io)?;
+    let canonical = resolve_path(&path).map_err(FrameworksError::Io)?;
     if !canonical.starts_with(root) {
         return Err(FrameworksError::OutsideProject);
     }

@@ -1,7 +1,16 @@
 #[cfg(unix)]
+use tempest_interpreter::{DockerEnv, Endpoint, TlsFiles};
+
+#[cfg(unix)]
 #[path = "run/execute.rs"]
 mod execute;
 #[path = "run/manager.rs"]
 mod manager;
+#[cfg(unix)]
+#[path = "run/remote.rs"]
+mod remote;
 #[path = "run/scripts.rs"]
 mod scripts;
+#[cfg(unix)]
+#[path = "../../tempest-interpreter/tests/support/mod.rs"]
+mod support;

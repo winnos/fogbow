@@ -3,15 +3,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use tempest_run::{PackageManager, detect_package_manager, discover_scripts};
+use tempest_run::{
+    PackageManager, RunConfiguration, Target, detect_package_manager, discover_scripts,
+};
 
 use crate::{ScaffoldError, Template, TemplateInfo};
-
-#[derive(Debug)]
-pub struct DevRun {
-    pub package_dir: PathBuf,
-    pub script: String,
-}
 
 #[derive(Debug)]
 pub struct DebugLaunch {
@@ -26,7 +22,7 @@ pub struct Summary {
     pub template: Template,
     pub files: Vec<PathBuf>,
     pub package_manager: PackageManager,
-    pub dev: Option<DevRun>,
+    pub dev: Option<RunConfiguration>,
     pub debug: Option<DebugLaunch>,
     pub next_steps: Vec<String>,
 }
@@ -41,9 +37,12 @@ impl Summary {
             root.scripts
                 .iter()
                 .any(|script| script.name == name)
-                .then(|| DevRun {
-                    package_dir: root.dir,
-                    script: name.into(),
+                .then(|| RunConfiguration {
+                    name: name.into(),
+                    target: Target::Script {
+                        package_dir: root.dir,
+                        script: name.into(),
+                    },
                 })
         });
         let debug = if info.template == Template::SvelteKit {

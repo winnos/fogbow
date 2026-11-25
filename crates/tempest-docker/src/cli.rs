@@ -100,6 +100,13 @@ impl CliEnv {
 }
 
 impl Docker {
+    /// Builds a pipe-spawnable Docker CLI command with this connection's flags.
+    pub fn cli_spec(&self, args: Vec<OsString>) -> Result<Spec, DockerError> {
+        let mut command = connection_flags(&self.connector.endpoint)?;
+        command.extend(args);
+        self.connector.cli.make_spec(OsStr::new("docker"), command)
+    }
+
     #[doc(hidden)]
     pub fn cli_connection_flags(&self) -> Result<Vec<OsString>, DockerError> {
         connection_flags(&self.connector.endpoint)
