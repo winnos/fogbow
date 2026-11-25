@@ -353,7 +353,9 @@ impl Foundation {
             }
             ActionId::Copy | ActionId::Cut => {
                 let copied = self.documents.active().and_then(|doc| {
-                    crate::state::clipboard::copy(doc.buffer.as_ref()?, &doc.selections).ok()
+                    let buffer = doc.buffer.as_ref()?;
+                    let unit = |row| doc.folds.unit(row);
+                    crate::state::clipboard::copy_with(buffer, &doc.selections, Some(&unit)).ok()
                 });
                 if let Some((text, metadata, tx)) = copied {
                     cx.write_to_clipboard(match metadata {

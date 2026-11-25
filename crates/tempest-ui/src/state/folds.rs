@@ -9,7 +9,7 @@ use std::{
 };
 
 use tempest_syntax::FoldCandidate;
-use tempest_text::{AppliedEdit, AppliedTransaction, Buffer, Selection, SelectionSet};
+use tempest_text::{AppliedEdit, AppliedTransaction, Buffer, Change, Selection, SelectionSet};
 
 #[cfg(test)]
 thread_local! {
@@ -469,6 +469,13 @@ struct IndexedFold {
     suspect: bool,
 }
 
+pub(crate) struct MovedFold {
+    header: usize,
+    last: usize,
+    closer: Option<(usize, Range<usize>)>,
+    suspect: bool,
+}
+
 /// The end index also orders the real tokens associated with those ends.
 /// A whitespace edit between a token and its anchor can move just the anchor.
 #[derive(Clone, Copy, Debug)]
@@ -569,6 +576,83 @@ impl Folds {
 
     pub fn outer_header(&self, row: usize) -> Option<usize> {
         self.map.outer_header(row)
+    }
+
+    pub(crate) fn unit(&self, row: usize) -> RangeInclusive<usize> {
+        let header = self.outer_header(row).unwrap_or(row);
+        self.header_index(header)
+            .map_or(row..=row, |index| header..=self.entries[index].last)
+    }
+
+    pub(crate) fn moved_folds(
+        &self,
+        buffer: &Buffer,
+        changes: &[Change],
+        down: bool,
+    ) -> Vec<MovedFold> {
+        let mut moved = Vec::new();
+        for change in changes {
+            let first = buffer.byte_to_line(change.range.start);
+            let last = buffer.byte_to_line(change.range.end - 1);
+            let split = if down {
+                *self.unit(last).start()
+            } else {
+                self.unit(first).end() + 1
+            };
+            let index = self.first_header_at_or_after(first, probe);
+            for fold in self
+                .active
+                .range(index..)
+                .map(|&index| &self.entries[index])
+                .take_while(|fold| fold.header <= last)
+            {
+                let destination = |row| {
+                    if fold.header < split {
+                        row + (last + 1 - split)
+                    } else {
+                        row - (split - first)
+                    }
+                };
+                let closer = fold.fold.closer.as_ref().map(|closer| {
+                    let row = buffer.byte_to_line(closer.start);
+                    let start = buffer.line_to_byte(row);
+                    (destination(row), closer.start - start..closer.end - start)
+                });
+                moved.push(MovedFold {
+                    header: destination(fold.header),
+                    last: destination(fold.last),
+                    closer,
+                    suspect: fold.suspect,
+                });
+            }
+        }
+        moved
+    }
+
+    pub(crate) fn restore_moved(&mut self, buffer: &Buffer, moved: Vec<MovedFold>) {
+        self.compact();
+        self.entries.extend(moved.into_iter().map(|entry| {
+            self.needs_validation |= entry.suspect;
+            let closer = entry.closer.map(|(row, token)| {
+                let start = buffer.line_to_byte(row);
+                start + token.start..start + token.end
+            });
+            IndexedFold {
+                fold: Fold {
+                    start: line_end(buffer, entry.header),
+                    end: line_end(buffer, entry.last),
+                    closer,
+                },
+                header: entry.header,
+                last: entry.last,
+                parent: None,
+                suspect: entry.suspect,
+            }
+        }));
+        self.entries
+            .sort_by_key(|entry| (entry.fold.start, Reverse(entry.fold.end)));
+        self.reindex();
+        self.rebuild();
     }
 
     pub fn relocate_heads(&self, buffer: &Buffer, selections: &mut SelectionSet) -> bool {

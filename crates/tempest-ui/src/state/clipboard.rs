@@ -1,5 +1,6 @@
 //! Clipboard text rules, independent of the platform clipboard.
 use serde::{Deserialize, Serialize};
+use std::ops::RangeInclusive;
 use tempest_text::{
     Buffer, Change, Replacement, Selection, SelectionSet, TextError, Transaction, replace_each,
 };
@@ -14,17 +15,31 @@ pub fn copy(
     buffer: &Buffer,
     selections: &SelectionSet,
 ) -> Result<(String, Option<String>, Transaction), TextError> {
+    copy_with(buffer, selections, None)
+}
+
+pub(crate) fn copy_with(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    unit: Option<&dyn Fn(usize) -> RangeInclusive<usize>>,
+) -> Result<(String, Option<String>, Transaction), TextError> {
     if selections.selections.iter().all(|s| s.is_empty()) {
         let rows: std::collections::BTreeSet<_> = selections
             .selections
             .iter()
-            .map(|s| buffer.byte_to_line(s.head))
+            .map(|s| {
+                let row = buffer.byte_to_line(s.head);
+                let unit = unit.map_or(row..=row, |unit| unit(row));
+                (*unit.start(), *unit.end())
+            })
             .collect();
         let mut text = String::new();
         let mut changes: Vec<Change> = Vec::new();
-        for row in &rows {
-            let start = buffer.line_to_byte(*row);
-            let end = buffer.line_to_byte(*row + 1);
+        let mut physical_lines = 0;
+        for (first, last) in rows {
+            physical_lines += last - first + 1;
+            let start = buffer.line_to_byte(first);
+            let end = buffer.line_to_byte(last + 1);
             let line = buffer.slice(start..end)?.to_string();
             text.push_str(&line);
             if !line.ends_with('\n') {
@@ -45,7 +60,7 @@ pub fn copy(
             }
         }
         let metadata = serde_json::to_string(&LineMetadata {
-            tempest_lines: rows.len(),
+            tempest_lines: physical_lines,
             text: text.clone(),
         })
         .unwrap();

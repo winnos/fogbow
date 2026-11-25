@@ -4,15 +4,18 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
+        documents::Document,
         folds::DisplayMap,
         syntax::SyntaxCommand,
     },
 };
 use gpui::*;
-use tempest_text::lines::{LineCommand, indent_transaction, line_transaction};
+use tempest_text::lines::{
+    LineCommand, indent_transaction, line_transaction, line_transaction_with,
+};
 use tempest_text::{
-    Buffer, EditCommand, EditKind, Movement, Selection, SelectionSet, move_selection_with,
-    move_selections, move_selections_with,
+    Buffer, Change, EditCommand, EditKind, Movement, Selection, SelectionSet, Transaction,
+    move_selection_with, move_selections, move_selections_with,
 };
 
 #[cfg(test)]
@@ -56,6 +59,42 @@ fn visible_line_ends(
     } else {
         (selections.clone(), capped)
     }
+}
+
+fn line_command_transaction(doc: &Document, command: LineCommand) -> Option<Transaction> {
+    let buffer = doc.buffer.as_ref()?;
+    if !doc.folds.is_empty()
+        && matches!(
+            command,
+            LineCommand::Duplicate
+                | LineCommand::Delete
+                | LineCommand::MoveUp
+                | LineCommand::MoveDown
+        )
+    {
+        return line_transaction_with(buffer, &doc.selections, command, &|row| doc.folds.unit(row))
+            .ok();
+    }
+
+    let mut tx = line_transaction(buffer, &doc.selections, command).ok()?;
+    if command == LineCommand::NewBelow && !doc.folds.is_empty() {
+        for change in &mut tx.changes {
+            let Some(at) = change.range.start.checked_sub(1) else {
+                continue;
+            };
+            if doc
+                .folds
+                .header(buffer.byte_to_line(at))
+                .is_some_and(|fold| fold.start == at)
+                && let Some(indent) = change.text().strip_suffix('\n')
+            {
+                // Inserting before the header LF gives the same text and caret,
+                // and edits the fold anchor instead of keeping the new line hidden.
+                *change = Change::new(at..at, format!("\n{indent}"));
+            }
+        }
+    }
+    Some(tx)
 }
 
 enum Command {
@@ -302,10 +341,29 @@ impl Foundation {
                 }
             }
             Command::Lines(command) => {
-                if let Some(tx) = self.documents.active().and_then(|doc| {
-                    line_transaction(doc.buffer.as_ref()?, &doc.selections, command).ok()
+                if let Some((id, version, tx, moved)) = self.documents.active().and_then(|doc| {
+                    let tx = line_command_transaction(doc, command)?;
+                    let moved = if !doc.folds.is_empty()
+                        && matches!(command, LineCommand::MoveUp | LineCommand::MoveDown)
+                    {
+                        doc.folds.moved_folds(
+                            doc.buffer.as_ref()?,
+                            &tx.changes,
+                            command == LineCommand::MoveDown,
+                        )
+                    } else {
+                        Vec::new()
+                    };
+                    Some((doc.id, doc.version, tx, moved))
                 }) {
                     self.apply_editor_transaction(tx, EditKind::Isolated, cx);
+                    if !moved.is_empty()
+                        && let Some(doc) = self.documents.get_mut(id)
+                        && doc.version != version
+                        && let Some(buffer) = &doc.buffer
+                    {
+                        doc.folds.restore_moved(buffer, moved);
+                    }
                 }
             }
             Command::CopyReference => {

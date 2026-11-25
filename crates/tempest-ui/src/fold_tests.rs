@@ -422,6 +422,229 @@ mod motion {
     }
 }
 
+mod line_units {
+    use super::*;
+
+    const BLOCK: &str = "function f() {\n  body();\n}\n";
+    const SECOND: &str = "function g() {\n  if (ready) {\n    other();\n  }\n}\n";
+
+    fn assert_lines(
+        owner: &Entity<Foundation>,
+        visual: &mut VisualTestContext,
+        text: &str,
+        folds: &[(usize, usize)],
+    ) {
+        visual.run_until_parked();
+        draw(visual);
+        assert_eq!(state(owner, visual).0, text);
+        assert_eq!(rows(owner, visual), folds);
+    }
+
+    fn copy_text(visual: &mut VisualTestContext) -> String {
+        visual.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap())
+    }
+
+    #[gpui::test]
+    fn move_line_down_over_a_folded_block_jumps_it_and_keeps_it_folded(cx: &mut TestAppContext) {
+        let text = format!("above();\n{SOURCE}");
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        select(&owner, &mut visual, vec![at(&text, "function")]);
+        visual.simulate_keystrokes(FOLD);
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(1, 3)]);
+        select(&owner, &mut visual, vec![Selection::caret(0)]);
+        visual.simulate_keystrokes("alt-down");
+        assert_lines(
+            &owner,
+            &mut visual,
+            &format!("{BLOCK}above();\nbelow();\n"),
+            &[(0, 2)],
+        );
+        assert_eq!(state(&owner, &visual).1, Selection::caret(BLOCK.len()));
+    }
+
+    #[gpui::test]
+    fn moving_a_folded_header_moves_the_block_and_keeps_it_folded(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("alt-down");
+        assert_lines(
+            &owner,
+            &mut visual,
+            &format!("below();\n{BLOCK}"),
+            &[(1, 3)],
+        );
+        visual.simulate_keystrokes("alt-up");
+        assert_lines(&owner, &mut visual, SOURCE, &[(0, 2)]);
+    }
+
+    #[gpui::test]
+    fn moving_a_block_with_nested_folds_keeps_every_fold(cx: &mut TestAppContext) {
+        let text = format!("{SECOND}below();\n");
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        visual.simulate_keystrokes("alt-cmd-{");
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(0, 4), (1, 3)]);
+        visual.simulate_keystrokes("alt-down");
+        assert_lines(
+            &owner,
+            &mut visual,
+            &format!("below();\n{SECOND}"),
+            &[(1, 5), (2, 4)],
+        );
+    }
+
+    #[gpui::test]
+    fn moving_onto_the_last_row_without_a_newline_keeps_both_units(cx: &mut TestAppContext) {
+        let text = SOURCE.trim_end_matches('\n');
+        let (_temp, owner, mut visual) = open_folded_text(cx, text);
+        visual.simulate_keystrokes("alt-down");
+        let moved = format!("below();\n{}", BLOCK.trim_end_matches('\n'));
+        assert_lines(&owner, &mut visual, &moved, &[(1, 3)]);
+        let closer = inspect(&owner, &visual, |doc| {
+            doc.folds.iter().next().unwrap().closer.clone()
+        });
+        assert_eq!(closer, Some(moved.len() - 1..moved.len()));
+        visual.simulate_keystrokes("alt-up");
+        assert_lines(&owner, &mut visual, text, &[(0, 2)]);
+    }
+
+    #[gpui::test]
+    fn adjacent_folded_units_swap_in_one_command(cx: &mut TestAppContext) {
+        let text = format!("{BLOCK}{SECOND}");
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        visual.simulate_keystrokes("alt-cmd-{");
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(0, 2), (3, 7), (4, 6)]);
+        visual.simulate_keystrokes("alt-down");
+        assert_lines(
+            &owner,
+            &mut visual,
+            &format!("{SECOND}{BLOCK}"),
+            &[(0, 4), (1, 3), (5, 7)],
+        );
+    }
+
+    fn delete_from_hidden_anchor(cx: &mut TestAppContext, mixed: bool) {
+        let text = format!("{SOURCE}tail();\n");
+        let (_temp, owner, mut visual) = open_folded_text(cx, &text);
+        let mut selections = vec![Selection {
+            anchor: text.find("body").unwrap(),
+            head: text.find("below").unwrap() + 2,
+        }];
+        if mixed {
+            selections.insert(0, Selection::caret(0));
+        }
+        select(&owner, &mut visual, selections);
+        visual.simulate_keystrokes("shift-cmd-k");
+        assert_lines(&owner, &mut visual, "tail();\n", &[]);
+        assert_eq!(inspect(&owner, &visual, |doc| doc.version), 1);
+    }
+
+    #[gpui::test]
+    fn a_hidden_selection_endpoint_widens_to_its_whole_unit(cx: &mut TestAppContext) {
+        delete_from_hidden_anchor(cx, false);
+    }
+
+    #[gpui::test]
+    fn mixed_selections_coalesce_before_the_transaction(cx: &mut TestAppContext) {
+        delete_from_hidden_anchor(cx, true);
+    }
+
+    #[gpui::test]
+    fn duplicate_a_folded_line_copies_the_block_unfolded_below(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("alt-shift-down");
+        assert_lines(&owner, &mut visual, &format!("{BLOCK}{SOURCE}"), &[(0, 2)]);
+        assert_eq!(state(&owner, &visual).1, Selection::caret(BLOCK.len()));
+    }
+
+    #[gpui::test]
+    fn delete_a_folded_line_deletes_the_block(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("shift-cmd-k");
+        assert_lines(&owner, &mut visual, "below();\n", &[]);
+    }
+
+    #[gpui::test]
+    fn undo_of_a_folded_move_restores_text_unfolded(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("alt-down");
+        assert_lines(
+            &owner,
+            &mut visual,
+            &format!("below();\n{BLOCK}"),
+            &[(1, 3)],
+        );
+        visual.simulate_keystrokes("cmd-z");
+        assert_lines(&owner, &mut visual, SOURCE, &[]);
+    }
+
+    #[gpui::test]
+    fn copy_line_on_a_folded_header_copies_the_block(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("cmd-c");
+        assert_eq!(copy_text(&mut visual), BLOCK);
+        assert_lines(&owner, &mut visual, SOURCE, &[(0, 2)]);
+    }
+
+    #[gpui::test]
+    fn cut_line_on_a_folded_header_cuts_the_block(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("cmd-x");
+        assert_eq!(copy_text(&mut visual), BLOCK);
+        assert_lines(&owner, &mut visual, "below();\n", &[]);
+    }
+
+    #[gpui::test]
+    fn multi_caret_paste_of_a_copied_folded_block_distributes_by_physical_lines(
+        cx: &mut TestAppContext,
+    ) {
+        let text = format!("{BLOCK}aaa();\nbbb();\nccc();\n");
+        let (_temp, owner, mut visual) = open_folded_text(cx, &text);
+        visual.simulate_keystrokes("cmd-c");
+        select(
+            &owner,
+            &mut visual,
+            ["aaa", "bbb", "ccc"]
+                .map(|word| Selection::caret(text.find(word).unwrap() + 1))
+                .to_vec(),
+        );
+        visual.simulate_keystrokes("cmd-v");
+        assert_eq!(
+            state(&owner, &visual).0,
+            format!("{BLOCK}function f() {{\naaa();\n  body();\nbbb();\n}}\nccc();\n")
+        );
+    }
+
+    #[gpui::test]
+    fn toggle_comment_on_a_folded_header_comments_only_that_row(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("cmd-/");
+        visual.run_until_parked();
+        assert_eq!(state(&owner, &visual).0, format!("// {SOURCE}"));
+    }
+
+    #[gpui::test]
+    fn new_line_below_a_folded_header_unfolds_and_opens_under_the_header(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("cmd-enter");
+        let text = SOURCE.replacen('\n', "\n\n", 1);
+        assert_lines(&owner, &mut visual, &text, &[]);
+        assert_eq!(
+            state(&owner, &visual).1,
+            Selection::caret(SOURCE.find('\n').unwrap() + 1)
+        );
+    }
+
+    #[gpui::test]
+    fn new_line_above_a_folded_header_keeps_it_folded(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        visual.simulate_keystrokes("shift-cmd-enter");
+        assert_lines(&owner, &mut visual, &format!("\n{SOURCE}"), &[(1, 3)]);
+        assert_eq!(state(&owner, &visual).1, Selection::caret(0));
+    }
+}
+
 #[gpui::test]
 fn alt_cmd_bracket_folds_the_function_at_the_caret(cx: &mut TestAppContext) {
     let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
