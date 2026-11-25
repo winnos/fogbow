@@ -69,3 +69,5 @@ pub mod indent;
 pub mod symbols;
 
 pub mod dock;
+
+pub mod terminal;
