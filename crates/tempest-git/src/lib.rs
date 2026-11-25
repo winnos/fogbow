@@ -14,6 +14,7 @@ mod log;
 mod merge;
 mod operation;
 pub mod park;
+mod progress;
 mod rebase;
 mod repo;
 mod sequence;
@@ -53,6 +54,7 @@ pub use operation::{
     OperationRequest, Selection, available, execute, operations,
 };
 pub use park::{ParkEntry, ParkFile, ParkFileStatus, ParkSelection, ParkStore, RestoreOutcome};
+pub use progress::Progress;
 pub use rebase::{PlanAction, PlanError, PlanStep, RebasePlan};
 pub use repo::Repository;
 pub use sequence::{Sequence, SequenceOutcome, StopReason, TodoLine};
