@@ -504,6 +504,24 @@ fn quitting_immediately_after_a_switch_waits_for_the_old_language_server(cx: &mu
     });
 }
 
+fn switched_server_pid(old: libc::pid_t, pids: &[libc::pid_t]) -> libc::pid_t {
+    assert_eq!(pids.len(), 2);
+    assert!(
+        pids.contains(&old),
+        "missing the original server's launch record"
+    );
+    pids.iter()
+        .copied()
+        .find(|&pid| pid != old)
+        .expect("missing the new server's launch record")
+}
+
+#[test]
+fn switched_server_pid_does_not_depend_on_record_order() {
+    assert_eq!(switched_server_pid(42, &[42, 43]), 43);
+    assert_eq!(switched_server_pid(42, &[43, 42]), 43);
+}
+
 #[gpui::test]
 fn quitting_after_a_switch_shuts_the_new_language_server_down(cx: &mut TestAppContext) {
     with_server(cx, false, |workbench, fixture, cx| {
@@ -523,9 +541,8 @@ fn quitting_after_a_switch_shuts_the_new_language_server_down(cx: &mut TestAppCo
             view.read_with(cx, |view, _| view.language_server_ready())
         });
         let pids = fixture.pids();
-        assert_eq!(pids.len(), 2);
-        assert_ne!(pids[1], old);
-        assert!(process_group_alive(pids[1]));
+        let new = switched_server_pid(old, &pids);
+        assert!(process_group_alive(new));
         cx.dispatch_action(workbench.window.into(), actions::Quit);
         assert!(view.read_with(cx, |view, _| view.quit_started));
         wait_for(cx, || pids.iter().all(|&pid| !process_group_alive(pid)));
