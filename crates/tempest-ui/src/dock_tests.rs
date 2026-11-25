@@ -162,8 +162,18 @@ fn dragging_the_handle_resizes_between_the_token_limits(cx: &mut TestAppContext)
         px(max_height(smaller_height))
     );
     owner.read_with(&v, |view, _| {
-        assert_eq!(view.dock.height, max_height(smaller_height))
+        assert_eq!(
+            view.dock.height,
+            max_height(height),
+            "window shrink changed the preferred dock height"
+        )
     });
+    v.simulate_resize(size(px(width), px(height)));
+    v.run_until_parked();
+    assert_eq!(
+        v.debug_bounds("dock").unwrap().size.height,
+        px(max_height(height))
+    );
 }
 
 #[gpui::test]

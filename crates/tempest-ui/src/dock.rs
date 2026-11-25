@@ -94,10 +94,9 @@ impl Foundation {
         actions::dock_blocks_keystroke(key, cx)
     }
 
-    pub(crate) fn resize_dock(&mut self, height: f32, a: &ThemeAdapter, window: &Window) {
+    fn dock_limits(a: &ThemeAdapter, window: &Window) -> (f32, Limits) {
         let metric = &a.scales.metric;
-        self.dock.resize(
-            height,
+        (
             f32::from(window.viewport_size().height)
                 - metric.titlebar_height
                 - metric.statusbar_height,
@@ -105,7 +104,12 @@ impl Foundation {
                 min: metric.dock_height_min,
                 editor_min: metric.dock_editor_min_height,
             },
-        );
+        )
+    }
+
+    pub(crate) fn resize_dock(&mut self, height: f32, a: &ThemeAdapter, window: &Window) {
+        let (body, limits) = Self::dock_limits(a, window);
+        self.dock.resize(height, body, limits);
     }
 
     fn drag_dock(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -120,13 +124,19 @@ impl Foundation {
         }
     }
 
-    pub(crate) fn dock_view(&mut self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn dock_view(
+        &mut self,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.dock.visible {
             return None;
         }
         let s = &a.scales;
         let c = &a.theme.color;
         let active = self.dock.active;
+        let (body, limits) = Self::dock_limits(a, window);
         let panel = crate::dock_panels::panel(self, active, a, cx);
         let weak = cx.weak_entity();
         let handle = div()
@@ -244,7 +254,7 @@ impl Foundation {
                 .flex()
                 .flex_col()
                 .flex_shrink_0()
-                .h(length(self.dock.height))
+                .h(length(limits.clamp(self.dock.height, body)))
                 .overflow_hidden()
                 .bg(color(c.surface_chrome))
                 .child(handle)

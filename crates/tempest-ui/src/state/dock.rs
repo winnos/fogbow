@@ -56,6 +56,14 @@ pub struct Limits {
     pub editor_min: f32,
 }
 
+impl Limits {
+    pub fn clamp(self, height: f32, body: f32) -> f32 {
+        // Keep the editor's space when the viewport cannot fit both minimums.
+        let max = (body - self.editor_min).max(0.);
+        height.clamp(self.min.min(max), max)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {
     pub visible: bool,
@@ -96,9 +104,7 @@ impl Dock {
     }
 
     pub fn resize(&mut self, height: f32, body: f32, limits: Limits) {
-        // Keep the editor's space when the viewport cannot fit both minimums.
-        let max = (body - limits.editor_min).max(0.);
-        self.height = height.clamp(limits.min.min(max), max);
+        self.height = limits.clamp(height, body);
     }
 
     pub fn layout(&self) -> Layout {

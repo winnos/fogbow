@@ -1668,9 +1668,6 @@ impl Render for Foundation {
         }
         let mut context = self.action_context();
         self.terminal_action_context(&mut context, cx);
-        if self.dock.visible {
-            self.resize_dock(self.dock.height, a, window);
-        }
         let measuring = crate::measurement::enabled();
         self.tooltips.begin_frame();
         let signature_panel = self.render_signature(a, window, cx);
@@ -2374,7 +2371,7 @@ impl Render for Foundation {
                             ),
                     ),
             )
-            .children(self.dock_view(a, cx))
+            .children(self.dock_view(a, window, cx))
             .child(
                 div()
                     .id("statusbar")
