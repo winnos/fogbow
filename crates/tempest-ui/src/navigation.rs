@@ -381,6 +381,9 @@ impl Foundation {
         key: &tempest_project::DocumentKey,
         opened: Option<ConfiguredOpen>,
     ) -> Option<crate::state::documents::DocumentId> {
+        if self.project_switch_waiting {
+            return None;
+        }
         match opened {
             Some((opened, config)) => {
                 let opened_key = opened.disk.key().clone();

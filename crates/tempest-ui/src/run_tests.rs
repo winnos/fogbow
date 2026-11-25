@@ -369,10 +369,21 @@ fn switching_projects_kills_every_run(cx: &mut TestAppContext) {
     let build = f.wait_for_job("build", 0, cx);
     f.start("test", cx).unwrap();
     let test = f.wait_for_job("test", 0, cx);
+    let owner = f.view(cx);
+    let attempt = f.project.join("package.json");
+    let opened =
+        crate::document_view::read_document(attempt.clone(), Some(f.project.clone())).unwrap();
+    let key = opened.0.disk.key().clone();
     cx.update(|app| {
         app.dispatch_action(&project_switch::OpenRecentProject {
             path: f.next.clone(),
         })
+    });
+    let reopened = owner.update(cx, |view, cx| {
+        assert!(view.project_switch_waiting);
+        view.open_document(attempt, cx);
+        view.activate_configured_navigation(&key, Some(opened));
+        !view.documents.tabs.is_empty()
     });
     wait(cx, |cx| {
         f.view(cx)
@@ -380,6 +391,10 @@ fn switching_projects_kills_every_run(cx: &mut TestAppContext) {
     });
     build.assert_stopped();
     test.assert_stopped();
+    assert!(
+        !reopened,
+        "opening a document during project-switch wait created a tab"
+    );
 }
 
 #[gpui::test]

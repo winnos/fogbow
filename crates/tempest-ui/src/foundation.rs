@@ -550,6 +550,9 @@ impl Foundation {
     }
 
     fn open_configuration(&mut self, file: &'static str, defaults: String, cx: &mut Context<Self>) {
+        if self.project_switch_waiting {
+            return;
+        }
         let Some(directory) = self.config_directory.clone() else {
             return;
         };
@@ -1235,6 +1238,7 @@ impl Foundation {
         self.line_input.is_none()
             && self.focus.owns(FocusRegion::Editor)
             && !self.quit_started
+            && !self.project_switch_waiting
             && !self.active_document_is_trashing()
             && self.dialog.is_none()
             && self.run_dialog.is_none()
