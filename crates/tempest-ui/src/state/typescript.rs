@@ -8,8 +8,17 @@ use std::{
 const PROJECT_TSDK: &str = "node_modules/typescript/lib";
 const TRUST_REQUIRED: &str = "Requires a trusted folder";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    Automatic,
+    Project,
+    Launcher,
+    Configured,
+}
+
 pub(crate) struct Row {
     pub item: Item,
+    pub source: Source,
     pub tsdk: String,
     pub current: bool,
     pub reason: Option<&'static str>,
@@ -40,20 +49,27 @@ pub(crate) fn expand_tsdk(value: &str) -> Option<PathBuf> {
 
 pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &str) -> Vec<Row> {
     let mut rows = Vec::new();
-    let mut add = |text, tsdk, metadata, reason: Option<&'static str>| {
+    let mut add = |source, text, tsdk, metadata, reason: Option<&'static str>| {
         let is_current = current == tsdk && !rows.iter().any(|row: &Row| row.current);
         rows.push(Row {
             item: Item {
                 text,
                 enabled: reason.is_none(),
             },
+            source,
             tsdk,
             current: is_current,
             reason,
             metadata,
         });
     };
-    add("Automatic".into(), String::new(), None, None);
+    add(
+        Source::Automatic,
+        "Automatic".into(),
+        String::new(),
+        None,
+        None,
+    );
     if let Some(root) = root.and_then(|root| root.canonicalize().ok()) {
         let project = root.join(PROJECT_TSDK);
         if project
@@ -65,6 +81,7 @@ pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &s
             let metadata = version(&project)
                 .map_or_else(|| path.into(), |version| format!("{path} ({version})"));
             add(
+                Source::Project,
                 "Project".into(),
                 PROJECT_TSDK.into(),
                 Some(metadata),
@@ -76,6 +93,7 @@ pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &s
             && let Some(tsdk) = lib.strip_prefix(&root).unwrap_or(lib).to_str()
         {
             add(
+                Source::Launcher,
                 "Language server’s TypeScript".into(),
                 tsdk.into(),
                 version(lib),
@@ -89,6 +107,7 @@ pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &s
                 text: format!("Current setting ({current})"),
                 enabled: false,
             },
+            source: Source::Configured,
             tsdk: current.into(),
             current: true,
             reason: None,

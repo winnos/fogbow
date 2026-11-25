@@ -3,9 +3,13 @@ use crate::{
     input::tests::setup,
     state::{
         lsp::tests::{Fixture, assert_process_groups_stopped, process_group_alive, runtime},
+        scenes::Step,
         settings::Settings,
+        theme::Appearance,
+        trust::FolderTrust,
         typescript,
     },
+    theme_adapter::ThemeAdapter,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use std::{
@@ -81,6 +85,73 @@ fn the_picker_omits_project_typescript_without_a_server_entrypoint() {
     fs::create_dir_all(temp.path().join(PROJECT_TSDK)).unwrap();
     let rows = typescript::rows(Some(temp.path()), true, "".as_ref(), "");
     assert!(rows.iter().all(|row| row.tsdk != PROJECT_TSDK));
+}
+
+#[gpui::test]
+fn trusted_typescript_picker_scene_becomes_ready(cx: &mut TestAppContext) {
+    assert_picker_scene_ready(cx, Step::TypeScriptPicker);
+}
+
+#[gpui::test]
+fn untrusted_typescript_picker_scene_becomes_ready(cx: &mut TestAppContext) {
+    assert_picker_scene_ready(cx, Step::TypeScriptPickerUntrusted);
+}
+
+fn assert_picker_scene_ready(cx: &mut TestAppContext, step: Step) {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/ts-sample");
+    let trusted = step == Step::TypeScriptPicker;
+    let root = if trusted {
+        fixture.clone()
+    } else {
+        install_tsdk(temp.path(), "5.9.3");
+        temp.path().to_owned()
+    };
+    let mut trust = FolderTrust::load(root.clone(), temp.path().join("trust"));
+    if trusted {
+        let (persisted, result) = trust.persist();
+        result.unwrap();
+        trust = persisted;
+    } else {
+        trust.dont_trust();
+    }
+    cx.update(|app| {
+        gpui_component::init(app);
+        app.set_global(ThemeAdapter::new(Appearance::Dark));
+    });
+    let window = cx.add_window(Foundation::new);
+    let owner = window.root(cx).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    owner.update(&mut visual, |view, _| {
+        let path = std::env::join_paths(
+            std::iter::once(fixture.join("node_modules/.bin"))
+                .chain(std::env::split_paths(&view.lsp_environment.path)),
+        )
+        .unwrap();
+        view.project_root = Some(root);
+        view.folder_trust = Some(trust);
+        view.lsp_environment.path = path;
+        // Seed the reported version to exercise arrangement without launching a server.
+        view.lsp_status.typescript = Some(("5.9.3".into(), "workspace".into()));
+        if trusted {
+            view.settings.typescript_tsdk = PROJECT_TSDK.into();
+        }
+    });
+    let arrange = |visual: &mut VisualTestContext| {
+        visual.update(|window, app| {
+            owner.update(app, |view, cx| {
+                view.arrange_workbench_scene(step, window, cx)
+            })
+        })
+    };
+    assert!(!arrange(&mut visual), "picker rows are still loading");
+    wait(&owner, &mut visual, Foundation::picker_ready);
+    owner.read_with(&visual, |view, _| {
+        assert!(view.language_server_process_id().is_none());
+        let rows = view.popup.as_ref().unwrap().typescript.as_ref().unwrap();
+        assert_eq!(rows.len(), 3, "Automatic, Project and launcher SDK");
+    });
+    assert!(arrange(&mut visual), "{step:?} should be ready");
 }
 
 #[gpui::test]

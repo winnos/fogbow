@@ -7,6 +7,7 @@ use crate::{
         focus::{FocusRegion, FocusState},
         stripe::{BUTTONS, Button, Group, ProjectPanel},
         tooltip::Content,
+        typescript::Source as TypeScriptSource,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
@@ -766,7 +767,7 @@ impl Foundation {
                         };
                         let Some(project) = rows
                             .iter()
-                            .find(|row| row.item.text.starts_with("Project —"))
+                            .find(|row| row.source == TypeScriptSource::Project)
                         else {
                             return false;
                         };
@@ -778,9 +779,9 @@ impl Foundation {
                                 } else {
                                     "Requires a trusted folder"
                                 })
-                            && rows.iter().any(|row| {
-                                row.item.text.starts_with("Language server's TypeScript")
-                            })
+                            && rows
+                                .iter()
+                                .any(|row| row.source == TypeScriptSource::Launcher)
                             && popup
                                 .state
                                 .selected
