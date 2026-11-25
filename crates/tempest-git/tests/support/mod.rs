@@ -26,6 +26,11 @@ pub struct Fixture {
     git: PathBuf,
 }
 
+pub enum RemoteUrl {
+    File,
+    Path,
+}
+
 impl Fixture {
     pub fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
@@ -93,6 +98,60 @@ impl Fixture {
     pub fn commit_all(&self, message: &str) {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-m", message]);
+    }
+
+    pub fn bare_remote(&self, name: &str, url: RemoteUrl) -> PathBuf {
+        let bare = tempfile::tempdir_in(self.root.parent().unwrap())
+            .unwrap()
+            .keep();
+        let path = bare.to_str().unwrap();
+        self.git(&["init", "--bare", "-b", "main", path]);
+        self.git(&["-C", path, "config", "receive.autogc", "false"]);
+        self.git(&["-C", path, "config", "gc.auto", "0"]);
+        self.git(&["config", "gc.auto", "0"]);
+        self.git(&["config", "maintenance.auto", "false"]);
+        let url = match url {
+            RemoteUrl::File => format!("file://{path}"),
+            RemoteUrl::Path => path.to_owned(),
+        };
+        self.git(&["remote", "add", name, &url]);
+        bare
+    }
+
+    pub fn remote_commit(&self, bare: &Path, branch: &str, file: &str, content: &str) -> String {
+        let clone = tempfile::tempdir_in(self.root.parent().unwrap()).unwrap();
+        let path = clone.path().to_str().unwrap();
+        self.git(&[
+            "clone",
+            "-c",
+            "user.name=Tempest Test",
+            "-c",
+            "user.email=tempest@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+            "-b",
+            branch,
+            bare.to_str().unwrap(),
+            path,
+        ]);
+        fs::write(clone.path().join(file), content).unwrap();
+        self.git(&["-C", path, "add", "--", file]);
+        self.git(&["-C", path, "commit", "-m", "remote change"]);
+        self.git(&[
+            "-C",
+            path,
+            "push",
+            "origin",
+            &format!("refs/heads/{branch}"),
+        ]);
+        String::from_utf8(self.git(&["-C", path, "rev-parse", "HEAD"]))
+            .unwrap()
+            .trim_end()
+            .to_owned()
     }
 
     pub fn commit_at(&self, message: &str, unix_time: i64) {

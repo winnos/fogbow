@@ -1,9 +1,10 @@
 use std::{collections::VecDeque, ffi::OsString, fmt, io};
 
-use tempest_process::{Event, ExitStatus, ProcessError, Stream};
+use tempest_process::{Collected, Event, ExitStatus, ProcessError, Stream};
 
 use crate::{
     Cancel, GitError, Progress, Repository,
+    invoke::Mode,
     progress::{Lines, parse, redact},
 };
 
@@ -56,6 +57,90 @@ impl From<GitError> for SyncError {
     fn from(error: GitError) -> Self {
         Self::Git(error)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upstream {
+    pub remote: String,
+    pub branch: String,
+    pub tracking_ref: String,
+}
+
+impl Repository {
+    /// List configured remote names in Git's order.
+    pub fn remotes(&self) -> Result<Vec<String>, GitError> {
+        let output = self
+            .git
+            .invoke_raw(&["remote".into()], &[], Mode::Read, None)?;
+        Ok(read_result(output)?.lines().map(str::to_owned).collect())
+    }
+
+    /// Return the current branch's tracked remote branch, if configured.
+    pub fn upstream(&self) -> Result<Option<Upstream>, SyncError> {
+        let reference = format!("refs/heads/{}", self.current_branch()?);
+        let args = [
+            "for-each-ref",
+            "--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+            &reference,
+        ]
+        .map(OsString::from);
+        let text = read_result(self.git.invoke_raw(&args, &[], Mode::Read, None)?)?;
+        let prefix = format!("{reference}\0");
+        let Some(record) = text.lines().find_map(|line| line.strip_prefix(&prefix)) else {
+            return Ok(None);
+        };
+        let Some((remote, refs)) = record.split_once('\0') else {
+            return Err(GitError::Parse("invalid upstream record".into()).into());
+        };
+        let Some((remote_ref, tracking_ref)) = refs.split_once('\0') else {
+            return Err(GitError::Parse("invalid upstream record".into()).into());
+        };
+        if matches!(remote, "" | ".") || tracking_ref.is_empty() {
+            return Ok(None);
+        }
+        let Some(branch) = remote_ref.strip_prefix("refs/heads/") else {
+            return Ok(None);
+        };
+        Ok(Some(Upstream {
+            remote: remote.into(),
+            branch: branch.into(),
+            tracking_ref: tracking_ref.into(),
+        }))
+    }
+
+    pub(crate) fn current_branch(&self) -> Result<String, SyncError> {
+        let args = ["symbolic-ref", "--quiet", "HEAD"].map(OsString::from);
+        let output = self.git.invoke_raw(&args, &[], Mode::Read, None)?;
+        if output.code == Some(1) {
+            return Err(SyncError::DetachedHead);
+        }
+        read_result(output)?
+            .trim_end_matches('\n')
+            .strip_prefix("refs/heads/")
+            .filter(|branch| !branch.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| GitError::Parse("invalid symbolic HEAD".into()).into())
+    }
+
+    pub(crate) fn checked_remote(&self, name: &str) -> Result<(), SyncError> {
+        if name.starts_with('-')
+            || name.contains(':')
+            || !self.remotes()?.iter().any(|remote| remote == name)
+        {
+            return Err(SyncError::UnknownRemote(redact(name)));
+        }
+        Ok(())
+    }
+}
+
+fn read_result(output: Collected) -> Result<String, GitError> {
+    if output.code != Some(0) {
+        return Err(GitError::Failed {
+            code: output.code,
+            stderr: redact(&String::from_utf8_lossy(&output.stderr)),
+        });
+    }
+    String::from_utf8(output.stdout).map_err(|error| GitError::Parse(error.to_string()))
 }
 
 pub(crate) struct Streamed {
@@ -161,6 +246,24 @@ mod tests {
         lock_hook_fixture,
         test_support::{Fixture, SleepingHook},
     };
+
+    #[test]
+    fn checked_remote_refuses_options_transports_and_unconfigured_names() {
+        let fixture = Fixture::new();
+        let repo = fixture.open(&fixture.root);
+        for (input, expected) in [
+            ("-x", "-x"),
+            ("file:///tmp/r", "file:///tmp/r"),
+            ("a/b", "a/b"),
+            ("unknown", "unknown"),
+            ("https://u:SECRET@h/r", "https://***@h/r"),
+            ("ext::helper", "ext::helper"),
+        ] {
+            let error = repo.checked_remote(input).unwrap_err();
+            assert!(matches!(&error, SyncError::UnknownRemote(name) if name == expected));
+            assert!(!format!("{error} {error:?}").contains("SECRET"));
+        }
+    }
 
     #[test]
     fn streams_progress_lines_from_stderr() {
