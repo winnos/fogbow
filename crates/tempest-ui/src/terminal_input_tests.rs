@@ -364,13 +364,22 @@ fn f12_and_f8_reach_the_shell_while_the_terminal_is_focused(cx: &mut TestAppCont
 #[gpui::test]
 fn unencoded_passthrough_stops_at_the_native_key_equivalent_boundary(cx: &mut TestAppContext) {
     let f = TextFixture::new(cx);
+    cx.update(|app| {
+        let map = keymap::load(
+            &Default::default(),
+            Some(r#"[{"key":"alt-escape","action":"RecentFiles"}]"#),
+        );
+        app.clear_key_bindings();
+        actions::install_keymap(map, |_| {}, app);
+    });
+    f.workbench.draw(cx);
     let mods = Mods {
         alt: true,
         ..Mods::default()
     };
-    assert_eq!(encode("backspace", mods, false), None);
+    assert_eq!(encode("escape", mods, false), None);
     // GPUI's macOS callback returns YES to AppKit when propagation is stopped.
-    assert!(!f.propagates("alt-backspace", cx));
+    assert!(!f.propagates("alt-escape", cx));
     assert!(f.bytes().is_empty());
 }
 

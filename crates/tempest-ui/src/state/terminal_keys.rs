@@ -36,7 +36,8 @@ pub fn encode(key: &str, mods: Mods, app_cursor: bool) -> Option<Vec<u8>> {
     };
     let bytes = match key {
         "enter" => vec![b'\r'],
-        "backspace" if !mods.alt => vec![0x7f],
+        "backspace" if mods.alt => b"\x1b\x7f".to_vec(),
+        "backspace" => vec![0x7f],
         "tab" if mods.shift && !mods.control => b"\x1b[Z".to_vec(),
         "tab" => vec![b'\t'],
         "escape" if !mods.alt => vec![0x1b],
@@ -104,6 +105,18 @@ mod tests {
     fn arrows_follow_application_cursor_mode() {
         assert_eq!(encode("up", Mods::default(), false).unwrap(), b"\x1b[A");
         assert_eq!(encode("up", Mods::default(), true).unwrap(), b"\x1bOA");
+    }
+
+    #[test]
+    fn option_backspace_sends_escape_delete() {
+        let mods = Mods {
+            alt: true,
+            ..Mods::default()
+        };
+        assert_eq!(
+            encode("backspace", mods, false).as_deref(),
+            Some(b"\x1b\x7f".as_slice())
+        );
     }
 
     #[test]
