@@ -1,6 +1,7 @@
 //! Per-document fold anchors and the row geometry derived from them.
 use std::{
     cell::RefCell,
+    cmp::Reverse,
     ops::{Range, RangeInclusive},
     rc::Rc,
 };
@@ -63,8 +64,10 @@ impl DisplayMap {
             if let Some(previous) = map.hidden.last_mut()
                 && start <= previous.end() + 1
             {
-                hidden_rows += fold.last.saturating_sub(*previous.end());
-                *previous = *previous.start()..=fold.last.max(*previous.end());
+                if fold.last > *previous.end() {
+                    hidden_rows += fold.last - *previous.end();
+                    *previous = *previous.start()..=fold.last;
+                }
                 continue;
             }
             map.hidden.push(start..=fold.last);
@@ -252,15 +255,20 @@ impl Folds {
         self.entries.iter().map(|entry| &entry.fold)
     }
 
-    fn header_index(&self, row: usize) -> Result<usize, usize> {
-        self.entries.binary_search_by(|entry| {
-            probe();
-            entry.header.cmp(&row)
+    fn first_header_at_or_after(&self, row: usize, visit: fn()) -> usize {
+        self.entries.partition_point(|entry| {
+            visit();
+            entry.header < row
         })
     }
 
+    fn header_index(&self, row: usize) -> Option<usize> {
+        let index = self.first_header_at_or_after(row, probe);
+        (self.entries.get(index)?.header == row).then_some(index)
+    }
+
     pub fn header(&self, row: usize) -> Option<&Fold> {
-        Some(&self.entries[self.header_index(row).ok()?].fold)
+        Some(&self.entries[self.header_index(row)?].fold)
     }
 
     pub fn outer_header(&self, row: usize) -> Option<usize> {
@@ -305,10 +313,7 @@ impl Folds {
     }
 
     fn reveal_from(&self, row: usize, removed: &mut Vec<usize>) -> usize {
-        let after = self.entries.partition_point(|entry| {
-            visit_reveal();
-            entry.header < row
-        });
+        let after = self.first_header_at_or_after(row, visit_reveal);
         let mut index = after.checked_sub(1);
         while let Some(i) = index {
             visit_reveal();
@@ -390,7 +395,10 @@ impl Folds {
             parent: None,
             suspect: false,
         };
-        match self.header_index(header) {
+        // Shared headers have the same start anchor. Keep the outer fold first
+        // so header lookup and the parent stack both see it before its children.
+        let key = |entry: &IndexedFold| (entry.fold.start, Reverse(entry.fold.end));
+        match self.entries.binary_search_by_key(&key(&entry), key) {
             Ok(index) if self.entries[index].fold == entry.fold => return false,
             Ok(index) => self.entries[index] = entry,
             Err(index) => self.entries.insert(index, entry),
@@ -452,7 +460,7 @@ impl Folds {
     }
 
     pub fn remove(&mut self, header: usize) -> bool {
-        let Ok(index) = self.header_index(header) else {
+        let Some(index) = self.header_index(header) else {
             return false;
         };
         self.entries.remove(index);

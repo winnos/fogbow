@@ -14,6 +14,7 @@ use std::{ops::Range, sync::Arc};
 use tempest_text::{Buffer, Selection, SelectionSet};
 
 const SOURCE: &str = "function f() {\n  body();\n}\nbelow();\n";
+const SHARED_HEADER: &str = "const o = { a: {\n  b: 1\n},\n  c: 2\n}";
 const FOLD: &str = "alt-cmd-[";
 const UNFOLD: &str = "alt-cmd-]";
 
@@ -110,6 +111,52 @@ fn alt_cmd_close_bracket_unfolds_it(cx: &mut TestAppContext) {
     visual.simulate_keystrokes(UNFOLD);
     assert!(rows(&owner, &visual).is_empty());
     assert_eq!(state(&owner, &visual), before);
+}
+
+#[gpui::test]
+fn unfolding_a_shared_header_opens_only_the_outer_fold(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SHARED_HEADER.as_bytes());
+    select(&owner, &mut visual, vec![at(SHARED_HEADER, "b:")]);
+    visual.simulate_keystrokes(FOLD);
+    visual.run_until_parked();
+    draw(&mut visual);
+    assert_eq!(rows(&owner, &visual), [(0, 1)], "folded the inner block");
+
+    visual.simulate_keystrokes(FOLD);
+    visual.run_until_parked();
+    draw(&mut visual);
+    visual.simulate_keystrokes(UNFOLD);
+    draw(&mut visual);
+    assert_eq!(
+        rows(&owner, &visual),
+        [(0, 1)],
+        "the inner block stays folded"
+    );
+    assert!(inspect(&owner, &visual, |doc| doc.folds.map().is_hidden(1)));
+    assert!(!inspect(&owner, &visual, |doc| doc
+        .folds
+        .map()
+        .is_hidden(3)));
+}
+
+#[gpui::test]
+fn folding_both_blocks_on_a_shared_header_is_independent_of_caret_order(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SHARED_HEADER.as_bytes());
+    let outer = at(SHARED_HEADER, "a:");
+    let inner = at(SHARED_HEADER, "b:");
+    for carets in [[outer, inner], [inner, outer]] {
+        select(&owner, &mut visual, carets.to_vec());
+        visual.simulate_keystrokes(FOLD);
+        visual.run_until_parked();
+        draw(&mut visual);
+        assert_eq!(
+            rows(&owner, &visual),
+            [(0, 4), (0, 1)],
+            "both candidates fold for {carets:?}"
+        );
+        assert!(inspect(&owner, &visual, |doc| doc.folds.map().is_hidden(4)));
+        visual.simulate_keystrokes("alt-cmd-}");
+    }
 }
 
 fn hold_syntax(
