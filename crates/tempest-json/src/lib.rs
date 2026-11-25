@@ -4,4 +4,4 @@ mod diagnostic;
 pub mod syntax;
 
 pub use diagnostic::{Diagnostic, Severity};
-pub use syntax::{LineIndex, Position};
+pub use syntax::{LineIndex, Position, Token, TokenKind, tokenize};

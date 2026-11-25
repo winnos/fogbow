@@ -7027,6 +7027,9 @@ dependencies = [
 [[package]]
 name = "tempest-json"
 version = "0.1.0"
+dependencies = [
+ "regex",
+]
 
 [[package]]
 name = "tempest-langlevel"
