@@ -8,7 +8,7 @@ use tempest_plugins::{
     Crash, HostError, HostEvent, HostOptions, PluginHost, PluginId, PluginState, RestartPolicy,
     Timeouts,
 };
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::Receiver;
 
 use crate::support::{PluginDirs, children::Children, fake::install, run, wait_for_state};
 
@@ -17,7 +17,7 @@ const READY: Duration = Duration::from_secs(30);
 
 async fn start(
     host: &PluginHost,
-    events: &mut UnboundedReceiver<HostEvent>,
+    events: &mut Receiver<HostEvent>,
     id: &PluginId,
     children: &mut Children,
 ) -> u32 {
@@ -33,7 +33,7 @@ async fn start(
 
 async fn crashed(
     host: &PluginHost,
-    events: &mut UnboundedReceiver<HostEvent>,
+    events: &mut Receiver<HostEvent>,
     id: &PluginId,
     reason: Crash,
 ) -> String {

@@ -14,7 +14,7 @@ use tempest_plugins::{
     PluginState, Refusal, RestartPolicy, Timeouts,
 };
 use tokio::{
-    sync::mpsc::UnboundedReceiver,
+    sync::mpsc::Receiver,
     time::{sleep, timeout},
 };
 
@@ -44,14 +44,14 @@ impl Fixture {
         children
     }
 
-    fn host(&self, options: HostOptions) -> (PluginHost, UnboundedReceiver<HostEvent>) {
+    fn host(&self, options: HostOptions) -> (PluginHost, Receiver<HostEvent>) {
         PluginHost::new(self.dirs.store(), options)
     }
 
     async fn start_running(
         &self,
         host: &PluginHost,
-        events: &mut UnboundedReceiver<HostEvent>,
+        events: &mut Receiver<HostEvent>,
         children: &mut Children,
     ) -> u32 {
         host.start(&self.id).await.unwrap();
@@ -63,7 +63,7 @@ impl Fixture {
     async fn start_handshake(
         &self,
         host: &PluginHost,
-        events: &mut UnboundedReceiver<HostEvent>,
+        events: &mut Receiver<HostEvent>,
         children: &mut Children,
     ) {
         host.start(&self.id).await.unwrap();
@@ -90,7 +90,7 @@ fn options() -> HostOptions {
 }
 
 async fn record_start(
-    events: &mut UnboundedReceiver<HostEvent>,
+    events: &mut Receiver<HostEvent>,
     id: &PluginId,
     children: &mut Children,
 ) -> u32 {

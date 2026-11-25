@@ -5,7 +5,7 @@ use tempest_plugins::{
     CAPABILITY_DENIED, Capability, HostError, HostEvent, HostOptions, Level, PluginHost, PluginId,
     PluginState, Store, Timeouts,
 };
-use tokio::{sync::mpsc::UnboundedReceiver, time::timeout};
+use tokio::{sync::mpsc::Receiver, time::timeout};
 
 use crate::support::{PluginDirs, children::Children, fake::install, run, wait_for_state};
 
@@ -23,6 +23,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(declared: bool, granted: bool, scenario: Value) -> Self {
+        Self::with_peer(declared, granted, &[], scenario)
+    }
+
+    fn with_peer(declared: bool, granted: bool, args: &[&str], scenario: Value) -> Self {
         let dirs = PluginDirs::new();
         let capabilities = if declared {
             vec!["notifications"]
@@ -32,7 +36,10 @@ impl Fixture {
         let root = install(
             &dirs.installed(),
             ID,
-            json!({"capabilities": capabilities}),
+            json!({
+                "capabilities": capabilities,
+                "main": {"command": "bin/plugin", "args": args},
+            }),
             scenario,
         );
         let store = dirs.store();
@@ -49,7 +56,7 @@ impl Fixture {
         }
     }
 
-    fn host(&self, request: Duration) -> (PluginHost, UnboundedReceiver<HostEvent>) {
+    fn host(&self, request: Duration) -> (PluginHost, Receiver<HostEvent>) {
         PluginHost::new(
             self.store.clone(),
             HostOptions {
@@ -72,7 +79,7 @@ impl Fixture {
     async fn start(
         &self,
         host: &PluginHost,
-        events: &mut UnboundedReceiver<HostEvent>,
+        events: &mut Receiver<HostEvent>,
         children: &mut Children,
     ) -> Vec<HostEvent> {
         host.start(&self.id).await.unwrap();
@@ -156,6 +163,75 @@ fn declared_and_granted_call_is_delivered() {
                 message: "hello".into(),
             }]
         );
+    });
+}
+
+#[test]
+fn flooding_notifications_is_bounded_and_other_commands_keep_working() {
+    run(async {
+        const CAPACITY: usize = 64;
+        const BURST: usize = 96;
+        let fixture = Fixture::with_peer(true, true, &["--notifications"], json!({"burst": BURST}));
+        let other = PluginId::parse("acme.other").unwrap();
+        let other_root = install(
+            &fixture._dirs.installed(),
+            other.as_str(),
+            json!({}),
+            json!({}),
+        );
+        fixture.store.enable(&other).unwrap();
+        let (host, mut events) = fixture.host(READY);
+        let mut children = fixture.children(1);
+        let mut other_children = Children::new(1, 0);
+        other_children.record_pid_file(other_root.join("pids"));
+        fixture.start(&host, &mut events, &mut children).await;
+        host.start(&other).await.unwrap();
+        let PluginState::Starting { pid } = wait_for_state(&mut events, &other, |state| {
+            matches!(state, PluginState::Starting { .. })
+        })
+        .await
+        else {
+            unreachable!();
+        };
+        other_children.record_leader(pid);
+        wait_for_state(&mut events, &other, |state| *state == PluginState::Running).await;
+
+        let replies = fixture.execute(&host).await;
+        let other_reply = host
+            .execute_command(&other, "acme.other.run", Value::Null)
+            .await;
+        let mut queued = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            queued.push(event);
+        }
+        host.shutdown().await;
+        children.assert_gone().await;
+        other_children.assert_gone().await;
+
+        assert_eq!(
+            queued.len(),
+            CAPACITY,
+            "notification queue exceeded its capacity"
+        );
+        for (index, event) in queued.into_iter().enumerate() {
+            assert_eq!(
+                event,
+                HostEvent::Notification {
+                    plugin: fixture.id.clone(),
+                    level: Level::Info,
+                    message: index.to_string(),
+                }
+            );
+        }
+        let replies = replies.as_array().unwrap();
+        assert_eq!(replies.len(), BURST);
+        assert!(replies[..CAPACITY].iter().all(Value::is_null));
+        assert!(
+            replies[CAPACITY..]
+                .iter()
+                .all(|reply| reply["code"] == -32011)
+        );
+        assert_eq!(other_reply.unwrap(), json!({"call": "pending"}));
     });
 }
 

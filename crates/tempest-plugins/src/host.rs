@@ -23,6 +23,8 @@ use crate::{
 
 mod supervisor;
 
+const EVENT_CAPACITY: usize = 64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timeouts {
     pub handshake: Duration,
@@ -160,7 +162,7 @@ pub struct PluginHost {
 struct Shared {
     slots: Mutex<Slots>,
     closing: AtomicBool,
-    events: mpsc::UnboundedSender<HostEvent>,
+    events: mpsc::Sender<HostEvent>,
 }
 
 #[derive(Default)]
@@ -218,7 +220,7 @@ impl Shared {
             supervisor.connection = connection;
         }
         slot.state = Some(state.clone());
-        let _ = self.events.send(HostEvent::State {
+        let _ = self.events.try_send(HostEvent::State {
             plugin: id.clone(),
             state,
         });
@@ -227,8 +229,9 @@ impl Shared {
 
 impl PluginHost {
     /// Must be called inside a Tokio runtime with I/O and time enabled.
-    pub fn new(store: Store, options: HostOptions) -> (Self, mpsc::UnboundedReceiver<HostEvent>) {
-        let (events, receiver) = mpsc::unbounded_channel();
+    /// The receiver buffers up to 64 events. Read `state` for the latest state if the queue fills.
+    pub fn new(store: Store, options: HostOptions) -> (Self, mpsc::Receiver<HostEvent>) {
+        let (events, receiver) = mpsc::channel(EVENT_CAPACITY);
         let host = Self {
             store,
             lifecycle: AsyncMutex::new(()),

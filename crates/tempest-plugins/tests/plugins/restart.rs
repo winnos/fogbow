@@ -7,7 +7,7 @@ use tempest_plugins::{
 };
 use tempest_project::TrustStore;
 use tokio::{
-    sync::mpsc::UnboundedReceiver,
+    sync::mpsc::Receiver,
     time::{sleep, timeout},
 };
 
@@ -50,7 +50,7 @@ impl Fixture {
         Self { dirs, id, root }
     }
 
-    async fn start(&self, restart: RestartPolicy) -> (PluginHost, UnboundedReceiver<HostEvent>) {
+    async fn start(&self, restart: RestartPolicy) -> (PluginHost, Receiver<HostEvent>) {
         let (host, events) = PluginHost::new(self.dirs.store(), options(restart));
         host.start(&self.id).await.unwrap();
         (host, events)
@@ -79,12 +79,12 @@ impl Fixture {
             .enablement
     }
 
-    async fn running(&self, events: &mut UnboundedReceiver<HostEvent>, children: &mut Children) {
+    async fn running(&self, events: &mut Receiver<HostEvent>, children: &mut Children) {
         starting(events, &self.id, children).await;
         wait_for_state(events, &self.id, |state| *state == PluginState::Running).await;
     }
 
-    async fn crashed(&self, events: &mut UnboundedReceiver<HostEvent>, children: &mut Children) {
+    async fn crashed(&self, events: &mut Receiver<HostEvent>, children: &mut Children) {
         self.running(events, children).await;
         wait_for_state(events, &self.id, |state| {
             matches!(
@@ -98,14 +98,14 @@ impl Fixture {
         .await;
     }
 
-    async fn restarting(&self, events: &mut UnboundedReceiver<HostEvent>, delay: Duration) {
+    async fn restarting(&self, events: &mut Receiver<HostEvent>, delay: Duration) {
         wait_for_state(events, &self.id, |state| {
             *state == PluginState::Restarting { delay }
         })
         .await;
     }
 
-    async fn crash_loop(&self, events: &mut UnboundedReceiver<HostEvent>, children: &mut Children) {
+    async fn crash_loop(&self, events: &mut Receiver<HostEvent>, children: &mut Children) {
         for delay in [BASE, BASE * 2] {
             self.crashed(events, children).await;
             self.restarting(events, delay).await;
@@ -127,11 +127,7 @@ impl Fixture {
     }
 }
 
-async fn starting(
-    events: &mut UnboundedReceiver<HostEvent>,
-    id: &PluginId,
-    children: &mut Children,
-) {
+async fn starting(events: &mut Receiver<HostEvent>, id: &PluginId, children: &mut Children) {
     let PluginState::Starting { pid } = wait_for_state(events, id, |state| {
         matches!(state, PluginState::Starting { .. })
     })

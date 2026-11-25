@@ -45,11 +45,19 @@ fn dispatcher() -> &'static Path {
                 "/../../fixtures/plugins/fake_plugin.py"
             )
             .replace('\'', "'\\''");
+            let notifications = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/support/notification_peer.py"
+            )
+            .replace('\'', "'\\''");
             let shim = format!(
                 r#"#!/bin/sh
 if [ "$1" = --warm-dispatcher ]; then
     printf 'group %s\n' "$$" > "$2"
     exec /usr/bin/true
+fi
+if [ "$1" = --notifications ]; then
+    exec /usr/bin/python3 '{notifications}' "$(dirname "$0")/.." '{fake}'
 fi
 exec /usr/bin/python3 '{fake}' "$(dirname "$0")/.."
 "#

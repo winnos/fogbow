@@ -1,5 +1,6 @@
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const CAPABILITY_DENIED: i64 = -32010;
+pub(crate) const HOST_BUSY: i64 = -32011;
 
 pub(crate) const INITIALIZE: &str = "initialize";
 pub(crate) const INITIALIZED: &str = "initialized";

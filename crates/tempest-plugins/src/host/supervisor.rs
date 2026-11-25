@@ -27,8 +27,8 @@ use super::{Crash, HostEvent, HostOptions, Level, PluginState, Refusal, Shared, 
 use crate::{
     Capability, Enablement, Main, Plugin, PluginId, Store, Version,
     protocol::{
-        CAPABILITY_DENIED, EXIT, INITIALIZE, INITIALIZED, PROTOCOL_VERSION, SHOW_NOTIFICATION,
-        SHUTDOWN,
+        CAPABILITY_DENIED, EXIT, HOST_BUSY, INITIALIZE, INITIALIZED, PROTOCOL_VERSION,
+        SHOW_NOTIFICATION, SHUTDOWN,
     },
 };
 
@@ -339,7 +339,7 @@ fn register_host_handlers(
     router: &Router,
     id: &PluginId,
     effective: &BTreeSet<Capability>,
-    events: &mpsc::UnboundedSender<HostEvent>,
+    events: &mpsc::Sender<HostEvent>,
 ) {
     for (method, capability) in HOST_METHODS {
         let allowed = effective.contains(&capability);
@@ -369,11 +369,18 @@ fn register_host_handlers(
                 .get("message")
                 .and_then(Value::as_str)
                 .ok_or_else(invalid)?;
-            let _ = events.send(HostEvent::Notification {
+            let queued = events.try_send(HostEvent::Notification {
                 plugin: plugin.clone(),
                 level,
                 message: message.into(),
             });
+            if matches!(queued, Err(mpsc::error::TrySendError::Full(_))) {
+                return Err(rpc::ResponseError {
+                    code: HOST_BUSY,
+                    message: "host event queue is full".into(),
+                    data: None,
+                });
+            }
             Ok(Value::Null)
         });
     }

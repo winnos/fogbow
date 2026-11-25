@@ -168,6 +168,12 @@ Plugins should wait for `initialized` before making host requests. Calls sent
 before the initialize reply may receive `-32601` if handler registration has
 yet to finish.
 
+`PluginHost::new` returns a receiver that buffers up to 64 events per host.
+When the queue is full, a notification request gets `-32011` (host event queue
+is full) and queues nothing. State events may be dropped when the queue fills.
+Use `PluginHost::state` to get the latest state. If the receiver is closed,
+notification requests succeed and the events are discarded.
+
 The host reuses `tempest_lsp::rpc::Router` and relies on these behaviours.
 [Router](../crates/tempest-lsp/src/rpc.rs)
 

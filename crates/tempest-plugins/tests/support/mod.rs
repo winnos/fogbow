@@ -31,7 +31,7 @@ pub static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(unix)]
 pub async fn wait_for_state(
-    events: &mut tokio::sync::mpsc::UnboundedReceiver<tempest_plugins::HostEvent>,
+    events: &mut tokio::sync::mpsc::Receiver<tempest_plugins::HostEvent>,
     id: &tempest_plugins::PluginId,
     expected: impl Fn(&tempest_plugins::PluginState) -> bool,
 ) -> tempest_plugins::PluginState {
