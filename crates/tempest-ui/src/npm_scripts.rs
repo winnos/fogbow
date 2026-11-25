@@ -9,7 +9,6 @@ use crate::{
     state::{
         dock::ToolWindowId,
         npm_scripts::{Row, Scripts},
-        runs::Identity,
         scenes::Step,
         tooltip::Content,
     },
@@ -72,7 +71,11 @@ impl Foundation {
                 let panel = &mut view.npm_scripts;
                 panel.loading = None;
                 match result {
-                    Ok((root, packages)) => panel.model.replace(&root, packages),
+                    Ok((root, packages)) => {
+                        panel.model.replace(&root, packages.clone());
+                        view.run_config_packages = packages;
+                        view.recheck_run_selection();
+                    }
                     Err(error) => {
                         panel.model = Scripts::default();
                         panel.error = Some(error);
@@ -122,7 +125,7 @@ impl Foundation {
         };
         let label = label.clone();
         let target = target.clone();
-        self.start_run(Identity::from(&target), &label, target, window, cx);
+        self.run_script_from_list(&label, target, window, cx);
     }
 
     pub(crate) fn npm_can_run(&self) -> bool {

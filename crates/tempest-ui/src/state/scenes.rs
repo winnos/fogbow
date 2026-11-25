@@ -67,6 +67,7 @@ pub enum Step {
     RunDialogScript,
     RunDialogCommandInvalid,
     RunDialogTelex,
+    RunSelectorMenu,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -879,6 +880,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::MainTree, Step::RunDialogTelex],
     },
+    Scene {
+        name: "run-selector-menu",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunSelectorMenu],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -943,6 +950,7 @@ mod tests {
             "run-dialog-script",
             "run-dialog-command-invalid",
             "run-dialog-telex",
+            "run-selector-menu",
         ] {
             assert_eq!(find(name).unwrap().name, name);
             assert_eq!(registered.iter().filter(|&&entry| entry == name).count(), 1);

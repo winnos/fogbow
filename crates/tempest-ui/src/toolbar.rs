@@ -4,13 +4,21 @@ use crate::{
     foundation::{Foundation, navigation_button},
     state::{
         actions::ActionId,
-        toolbar::{FUTURE, Title, title_budget},
+        label::single_line,
+        toolbar::{ADD_CONFIGURATION, CONTROLS, Title, title_budget},
         tooltip::{Content, Rect},
     },
     theme_adapter::{ThemeAdapter, color, length, weight},
 };
 use gpui::{prelude::*, *};
 impl Foundation {
+    pub(crate) fn run_selector_label(&self) -> String {
+        self.run_configs.selected().map_or_else(
+            || ADD_CONFIGURATION.to_owned(),
+            |entry| single_line(&entry.name),
+        )
+    }
+
     pub(crate) fn toolbar(&self, a: &ThemeAdapter, window: &Window) -> AnyElement {
         let s = &a.scales;
         let measure = |text: &str, strong: bool| -> f32 {
@@ -55,10 +63,12 @@ impl Foundation {
         let left_origin = s.space.step_8 * 2. + s.space.step_2 + s.border.hairline;
         let left_fixed =
             left_origin + s.metric.toolbar_button_width * 2. + s.space.step_0_5 + s.space.step_2;
-        let config_width = measure("No configurations", false)
+        let config_label = self.run_selector_label();
+        let config_width = (measure(&config_label, false)
             + s.metric.menu_chevron_size
             + s.space.step_1_5
-            + s.space.step_2 * 2.;
+            + s.space.step_2 * 2.)
+            .min(s.metric.toolbar_selector_max_width);
         let right_width = config_width
             + s.space.step_1
             + s.metric.toolbar_button_width * 3.
@@ -174,7 +184,8 @@ impl Foundation {
             .h(length(s.metric.toolbar_widget_height))
             .flex()
             .items_center();
-        for (index, control) in FUTURE.iter().enumerate() {
+        let context = self.action_context();
+        for (index, control) in CONTROLS.iter().enumerate() {
             let gap = match index {
                 1 => s.space.step_1,
                 2 => s.space.step_0_5,
@@ -182,8 +193,9 @@ impl Foundation {
                 _ => s.space.step_0,
             };
             right = right.child(div().w(length(gap)).flex_shrink_0());
-            let enabled = control.action == ActionId::Settings
-                && control.action.spec().enabled(&self.action_context(), true);
+            let action = control.action;
+            let handler = action != ActionId::RunConfigurations || self.can_edit_configurations();
+            let enabled = action.spec().enabled(&context, handler);
             let tint = if enabled {
                 a.theme.color.text_secondary
             } else {
@@ -202,12 +214,16 @@ impl Foundation {
                 .items_center()
                 .justify_center()
                 .text_color(color(tint))
+                .when(
+                    action == ActionId::RunConfigurations && self.run_menu_target,
+                    |el| el.bg(color(a.theme.color.fill_active)),
+                )
                 .when(enabled, |el| {
                     el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
                         .active(|style| style.bg(color(a.theme.color.fill_active)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(actions::Settings), cx)
+                        .on_click(move |_, window, cx| {
+                            window.dispatch_action(actions::action(action), cx)
                         })
                 });
             button = if let Some(icon) = control.icon {
@@ -218,24 +234,55 @@ impl Foundation {
                         .text_color(color(tint)),
                 )
             } else {
+                let bounds = self.run_widget_bounds.clone();
                 button
+                    .relative()
                     .w(length(config_width))
                     .px(length(s.space.step_2))
                     .gap(length(s.space.step_1_5))
-                    .child("No configurations")
+                    .child(
+                        div()
+                            .min_w(length(s.space.step_0))
+                            .text_ellipsis()
+                            .child(config_label.clone()),
+                    )
                     .child(
                         svg()
                             .path("icons/chevron-down.svg")
                             .size(length(s.metric.menu_chevron_size))
-                            .text_color(color(a.theme.color.text_disabled)),
+                            .flex_shrink_0()
+                            .text_color(color(tint)),
+                    )
+                    .child(
+                        canvas(
+                            move |rect, _, _| {
+                                bounds.set(Rect {
+                                    x: rect.origin.x.into(),
+                                    y: rect.origin.y.into(),
+                                    width: rect.size.width.into(),
+                                    height: rect.size.height.into(),
+                                })
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset(length(s.space.step_0))
+                        .size_full(),
                     )
             };
-            right = right.child(self.tooltips.anchor(
-                control.target,
-                Content::ToolbarAction(control.action),
-                button,
-                a,
-            ));
+            let reason = if action == ActionId::RunSelected && self.project_root.is_some() {
+                if self.server_trust() != Some(true) {
+                    Some(crate::npm_scripts::TRUST_NOTICE)
+                } else {
+                    self.run_config_error.map(|invalid| invalid.message())
+                }
+            } else {
+                None
+            };
+            let tooltip = reason.map_or(Content::ToolbarAction(action), |message| {
+                Content::Text(message.into())
+            });
+            right = right.child(self.tooltips.anchor(control.target, tooltip, button, a));
         }
         div()
             .id("titlebar")
@@ -305,7 +352,7 @@ mod tests {
     use crate::{
         actions,
         foundation::Foundation,
-        state::{actions::ActionId, theme::Appearance, toolbar::FUTURE},
+        state::{actions::ActionId, theme::Appearance, toolbar::CONTROLS},
         theme_adapter::ThemeAdapter,
     };
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
@@ -370,10 +417,8 @@ mod tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         for (target, expected) in [
-            (
-                "toolbar-run",
-                vec!["Run Configuration (⇧F10)", "Coming in milestone 4"],
-            ),
+            ("toolbar-run", vec!["Run Configuration (⇧F10)"]),
+            ("toolbar-configurations", vec!["Run configurations (⌃⌥R)"]),
             ("toolbar-debug", vec!["Debug", "Coming in milestone 5"]),
             ("toolbar-settings", vec!["Settings (⌘,)"]),
         ] {
@@ -438,9 +483,7 @@ mod tests {
         shell.read_with(&visual, |shell, _| assert!(shell.dialog.is_none()));
     }
     #[gpui::test]
-    fn future_toolbar_buttons_are_inert_and_the_title_is_centred_on_the_window(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_title_keeps_its_budget_beside_a_long_selector(cx: &mut TestAppContext) {
         let temp = tempfile::Builder::new()
             .prefix("Dự án thử có tên thư mục rất dài ")
             .tempdir()
@@ -448,6 +491,18 @@ mod tests {
         let root = temp.path().canonicalize().unwrap();
         std::fs::create_dir_all(root.join("src/session")).unwrap();
         std::fs::write(root.join("src/session/store.ts"), "a").unwrap();
+        tempest_run::save_configurations(
+            &root,
+            &[tempest_run::RunConfiguration {
+                name: "Cấu hình kiểm thử rất dài cho nút chọn ".repeat(8),
+                target: tempest_run::Target::Command {
+                    cwd: root.clone(),
+                    line: "exit 0".into(),
+                },
+            }],
+        )
+        .unwrap();
+        cx.executor().allow_parking();
         init(cx);
         let window = cx.add_window(|window, cx| {
             let mut shell = Foundation::new(window, cx);
@@ -455,7 +510,6 @@ mod tests {
             shell.open_document(root.join("src/session/store.ts"), cx);
             shell
         });
-        let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         let title = visual.debug_bounds("toolbar-title").unwrap();
@@ -465,22 +519,17 @@ mod tests {
         let config = visual.debug_bounds("toolbar-configurations").unwrap();
         assert!(f32::from(title.left() - project.right()) >= 24.);
         assert!(f32::from(config.left() - title.right()) >= 24.);
-        for control in FUTURE {
+        for control in CONTROLS {
             let bounds = visual.debug_bounds(control.target).unwrap();
             assert!((f32::from(bounds.center().y) - f32::from(project.center().y)).abs() < 1.);
-            visual.simulate_mouse_down(bounds.center(), MouseButton::Left, Modifiers::default());
-            visual.simulate_mouse_up(bounds.center(), MouseButton::Left, Modifiers::default());
-            visual.run_until_parked();
             visual.update(|window, cx| {
                 assert_eq!(
                     window.is_action_available(actions::action(control.action).as_ref(), cx),
-                    control.action == ActionId::Settings
+                    matches!(
+                        control.action,
+                        ActionId::Settings | ActionId::RunConfigurations
+                    )
                 )
-            });
-            shell.read_with(&visual, |shell, _| {
-                assert!(shell.menu.is_none());
-                assert!(shell.dialog.is_none());
-                assert_eq!(shell.documents.tabs.len(), 1);
             });
         }
         visual.update(|window, cx| {

@@ -14,6 +14,9 @@ pub struct Row {
     pub project_path: Option<PathBuf>,
     pub parent_label: Option<String>,
     pub choice: Option<usize>,
+    pub configuration: Option<usize>,
+    pub annotation: Option<&'static str>,
+    pub disabled_reason: Option<&'static str>,
 }
 impl Row {
     pub fn action(action: ActionId, context: &ActionContext, handler: bool) -> Self {
@@ -25,6 +28,9 @@ impl Row {
             project_path: None,
             parent_label: None,
             choice: None,
+            configuration: None,
+            annotation: None,
+            disabled_reason: None,
         }
     }
     pub fn separator() -> Self {
@@ -36,6 +42,9 @@ impl Row {
             project_path: None,
             parent_label: None,
             choice: None,
+            configuration: None,
+            annotation: None,
+            disabled_reason: None,
         }
     }
     pub fn recent_project(path: &Path) -> Self {
@@ -57,6 +66,29 @@ impl Row {
             ..Self::separator()
         }
     }
+    pub fn configuration(
+        label: String,
+        index: usize,
+        temporary: bool,
+        disabled_reason: Option<&'static str>,
+    ) -> Self {
+        Self {
+            label: Some(label),
+            configuration: Some(index),
+            annotation: temporary.then_some("Temporary"),
+            enabled: disabled_reason.is_none(),
+            disabled_reason,
+            ..Self::separator()
+        }
+    }
+
+    pub fn is_separator(&self) -> bool {
+        self.action.is_none()
+            && self.project_path.is_none()
+            && self.choice.is_none()
+            && self.configuration.is_none()
+    }
+
     pub fn title(&self) -> &str {
         self.label.as_deref().unwrap_or_else(|| {
             self.action
@@ -144,6 +176,7 @@ pub enum Effect {
     OpenRecent(PathBuf),
     Close,
     Pick(usize),
+    SelectConfiguration(usize),
 }
 impl MenuState {
     pub fn new(rows: Vec<Row>) -> Self {
@@ -201,6 +234,8 @@ impl MenuState {
             Effect::OpenRecent(path.clone())
         } else if let Some(choice) = item.choice {
             Effect::Pick(choice)
+        } else if let Some(index) = item.configuration {
+            Effect::SelectConfiguration(index)
         } else {
             item.action.map_or(Effect::None, Effect::Run)
         }

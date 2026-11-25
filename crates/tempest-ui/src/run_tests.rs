@@ -502,3 +502,310 @@ fn a_visible_running_header_refreshes_each_second(cx: &mut TestAppContext) {
     cx.quit();
     job.assert_stopped();
 }
+
+mod selector {
+    use super::*;
+    use crate::state::{actions::ActionId, run_configs::Selection, scenes::Step};
+    use gpui::{Modifiers, MouseButton, VisualTestContext};
+    use tempest_run::{RunConfiguration, load_configurations, save_configurations};
+
+    fn configure(f: &Fixture, entries: &[RunConfiguration], cx: &mut TestAppContext) {
+        save_configurations(&f.project, entries).unwrap();
+        f.view(cx).update(cx, |view, cx| {
+            view.load_run_configurations(f.project.clone(), cx);
+        });
+        wait(cx, |cx| {
+            f.view(cx)
+                .read_with(cx, |view, _| view.run_config_load.is_none())
+        });
+    }
+
+    fn script(f: &Fixture, name: &str, script: &str) -> RunConfiguration {
+        RunConfiguration {
+            name: name.into(),
+            target: Target::Script {
+                package_dir: f.project.clone(),
+                script: script.into(),
+            },
+        }
+    }
+
+    fn click(f: &Fixture, selector: &'static str, cx: &mut TestAppContext) {
+        let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+        let point = visual.debug_bounds(selector).expect(selector).center();
+        visual.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+        visual.run_until_parked();
+    }
+
+    fn npm_build(f: &Fixture, cx: &mut TestAppContext) -> Job {
+        f.manager(JOB);
+        cx.dispatch_action(f.window.into(), actions::NpmScripts);
+        wait(cx, |cx| {
+            f.view(cx)
+                .read_with(cx, |view, _| view.npm_scripts.model.rows.len() == 3)
+        });
+        cx.simulate_keystrokes(f.window.into(), "enter");
+        f.wait_for_job("build", 0, cx)
+    }
+
+    #[gpui::test]
+    fn the_selector_reads_add_configuration_when_there_are_none(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        f.view(cx).read_with(cx, |view, _| {
+            assert_eq!(view.run_selector_label(), "Add Configuration…")
+        });
+        click(&f, "toolbar-configurations", cx);
+        f.view(cx).read_with(cx, |view, _| {
+            let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+            assert_eq!(row.title(), "Add Configuration…");
+            assert_eq!(row.action, Some(ActionId::EditConfigurations));
+        });
+        cx.simulate_keystrokes(f.window.into(), "down enter");
+        f.view(cx).read_with(cx, |view, _| {
+            assert_eq!(view.run_dialog.as_ref().unwrap().model.entries.len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn the_selector_shows_the_selected_name_and_truncates_a_long_one(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        let name = "Chạy bản kiểm thử rất dài ".repeat(12);
+        configure(
+            &f,
+            &[script(&f, "Build", "build"), script(&f, &name, "test")],
+            cx,
+        );
+        click(&f, "toolbar-configurations", cx);
+        cx.simulate_keystrokes(f.window.into(), "down enter");
+        f.view(cx).read_with(cx, |view, _| {
+            assert_eq!(view.run_selector_label(), name);
+            assert!(view.menu.is_none());
+        });
+        let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+        let width = visual
+            .debug_bounds("toolbar-configurations")
+            .unwrap()
+            .size
+            .width;
+        assert_eq!(f32::from(width), 240.);
+    }
+
+    #[gpui::test]
+    fn control_option_r_opens_the_selector_menu(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        configure(&f, &[script(&f, "Build", "build")], cx);
+        cx.simulate_keystrokes(f.window.into(), "ctrl-alt-r");
+        let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+        assert!(visual.debug_bounds("menu-panel-0").is_some());
+        f.view(cx)
+            .read_with(cx, |view, _| assert!(view.run_menu_target));
+        cx.simulate_keystrokes(f.window.into(), "escape");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        f.view(cx)
+            .read_with(cx, |view, _| assert!(!view.run_menu_target));
+    }
+
+    #[gpui::test]
+    fn a_long_selector_menu_scrolls_to_the_keyboard_highlight(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        let entries: Vec<_> = (0..60)
+            .map(|index| script(&f, &format!("Build {index}"), "build"))
+            .collect();
+        configure(&f, &entries, cx);
+        cx.simulate_keystrokes(f.window.into(), "ctrl-alt-r up");
+        f.view(cx).read_with(cx, |view, _| {
+            let menu = view.menu.as_ref().unwrap();
+            let level = &menu.state.levels[0];
+            let selected = level.highlighted.unwrap();
+            assert_eq!(
+                level.rows[selected].action,
+                Some(ActionId::EditConfigurations)
+            );
+            let scroll = menu.scroll.as_ref().unwrap();
+            assert!(scroll.offset().y < crate::theme_adapter::length(0.));
+            assert!(scroll.bottom_item() >= selected);
+        });
+    }
+
+    #[gpui::test]
+    fn shift_f10_runs_the_selected_configuration_into_its_tab(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        f.manager(JOB);
+        configure(&f, &[script(&f, "Build project", "build")], cx);
+        cx.simulate_keystrokes(f.window.into(), "shift-f10");
+        let job = f.wait_for_job("build", 0, cx);
+        f.view(cx).read_with(cx, |view, _| {
+            assert_eq!(view.dock.active, ToolWindowId::Run);
+            let run = view.runs.model.current().unwrap();
+            assert_eq!(run.identity, Identity::Saved("Build project".into()));
+            assert_eq!(run.label, "Build project");
+        });
+        cx.quit();
+        job.assert_stopped();
+    }
+
+    #[gpui::test]
+    fn running_the_selected_command_and_quitting_leaves_no_child(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        configure(
+            &f,
+            &[RunConfiguration {
+                name: "Command".into(),
+                target: Target::Command {
+                    line: concat!(
+                        "printf '%s\\n' \"$$\" >> build.leader; ",
+                        "trap 'wait \"$child\"; exit 143' TERM; /bin/sleep 60 & child=$!; ",
+                        "printf '%s\\n' \"$child\" >> build.child; wait \"$child\""
+                    )
+                    .into(),
+                    cwd: f.project.clone(),
+                },
+            }],
+            cx,
+        );
+        click(&f, "toolbar-run", cx);
+        let job = f.wait_for_job("build", 0, cx);
+        f.view(cx).read_with(cx, |view, _| {
+            assert_eq!(
+                view.runs.model.current().unwrap().identity,
+                Identity::Saved("Command".into())
+            );
+        });
+        cx.quit();
+        job.assert_stopped();
+    }
+
+    #[gpui::test]
+    fn pressing_run_while_running_reruns_in_the_same_tab(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        f.manager(JOB);
+        configure(&f, &[script(&f, "Build project", "build")], cx);
+        click(&f, "toolbar-run", cx);
+        let old = f.wait_for_job("build", 0, cx);
+        let id = f
+            .view(cx)
+            .read_with(cx, |view, _| view.runs.model.current().unwrap().id);
+        click(&f, "toolbar-run", cx);
+        let new = f.wait_for_job("build", 1, cx);
+        old.assert_stopped();
+        f.view(cx).read_with(cx, |view, _| {
+            assert_eq!(view.runs.model.entries().len(), 1);
+            assert_eq!(view.runs.model.current().unwrap().id, id);
+        });
+        cx.quit();
+        new.assert_stopped();
+    }
+
+    #[gpui::test]
+    fn an_invalid_configuration_cannot_be_run(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        f.manager("printf spawned > spawn.marker");
+        configure(&f, &[script(&f, "Missing script", "missing")], cx);
+        click(&f, "toolbar-run", cx);
+        cx.simulate_keystrokes(f.window.into(), "shift-f10");
+        f.view(cx).read_with(cx, |view, _| {
+            assert!(!view.action_context().can_run_selected);
+            assert_eq!(
+                view.tooltips.content_for("toolbar-run").unwrap().lines(),
+                ["Select a script from this package"]
+            );
+            assert!(view.runs.model.entries().is_empty());
+        });
+        assert!(!f.project.join("spawn.marker").exists());
+    }
+
+    #[gpui::test]
+    fn run_is_disabled_with_a_reason_in_an_untrusted_folder(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, false);
+        f.manager("printf spawned > spawn.marker");
+        f.view(cx)
+            .update(cx, |view, cx| view.answer_folder_trust(false, cx));
+        configure(&f, &[script(&f, "Build", "build")], cx);
+        click(&f, "toolbar-run", cx);
+        cx.simulate_keystrokes(f.window.into(), "shift-f10");
+        click(&f, "toolbar-configurations", cx);
+        f.view(cx).read_with(cx, |view, _| {
+            let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+            assert!(!row.enabled);
+            assert_eq!(row.disabled_reason, Some(crate::npm_scripts::TRUST_NOTICE));
+            for id in ["toolbar-run", "menu-0-0"] {
+                assert_eq!(
+                    view.tooltips.content_for(id).unwrap().lines(),
+                    [crate::npm_scripts::TRUST_NOTICE]
+                );
+            }
+            assert!(view.runs.model.entries().is_empty());
+        });
+        assert!(!f.project.join("spawn.marker").exists());
+    }
+
+    #[gpui::test]
+    fn a_script_run_from_npm_scripts_becomes_a_temporary_entry(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        let job = npm_build(&f, cx);
+        click(&f, "toolbar-configurations", cx);
+        f.view(cx).read_with(cx, |view, _| {
+            let row = &view.menu.as_ref().unwrap().state.levels[0].rows[0];
+            assert_eq!(row.title(), "build");
+            assert_eq!(row.annotation, Some("Temporary"));
+            assert_eq!(view.run_configs.selected, Some(Selection::Temporary(0)));
+        });
+        assert!(!f.project.join(tempest_run::CONFIG_PATH).exists());
+        cx.quit();
+        job.assert_stopped();
+    }
+
+    #[gpui::test]
+    fn save_configuration_promotes_the_temporary_entry_and_writes_the_file(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new(cx, true);
+        let job = npm_build(&f, cx);
+        let id = f
+            .view(cx)
+            .read_with(cx, |view, _| view.runs.model.current().unwrap().id);
+        click(&f, "toolbar-configurations", cx);
+        cx.simulate_keystrokes(f.window.into(), "down down enter");
+        assert_eq!(
+            load_configurations(&f.project).unwrap(),
+            [script(&f, "build", "build")]
+        );
+        f.view(cx).read_with(cx, |view, _| {
+            assert!(view.run_configs.temporary.is_empty());
+            assert_eq!(view.run_configs.selected, Some(Selection::Saved(0)));
+            let run = view.runs.model.current().unwrap();
+            assert_eq!(run.id, id);
+            assert_eq!(run.identity, Identity::Saved("build".into()));
+        });
+        cx.quit();
+        job.assert_stopped();
+    }
+
+    #[gpui::test]
+    fn the_selector_scene_arranges_once_in_both_themes(cx: &mut TestAppContext) {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let f = Fixture::new(cx, true);
+            cx.update(|app| app.set_global(ThemeAdapter::new(appearance)));
+            cx.run_until_parked();
+            let owner = f.view(cx);
+            for _ in 0..2 {
+                f.window
+                    .update(cx, |_, window, cx| {
+                        owner.update(cx, |view, cx| {
+                            assert!(view.arrange_run_scene(Step::RunSelectorMenu, window, cx));
+                            assert_eq!(view.run_configs.saved.len(), 1);
+                            assert_eq!(view.run_configs.temporary.len(), 1);
+                            assert!(view.runs.model.entries().is_empty());
+                        })
+                    })
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            let mut visual = VisualTestContext::from_window(f.window.into(), cx);
+            assert!(visual.debug_bounds("menu-annotation-0-1").is_some());
+            assert!(!f.project.join(tempest_run::CONFIG_PATH).exists());
+        }
+    }
+}

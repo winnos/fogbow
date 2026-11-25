@@ -10,6 +10,7 @@ use crate::{
     state::{
         actions::{ActionContext, ActionId},
         dock::ToolWindowId,
+        run_configs::Selection,
         runs::{Run, State},
         tooltip::Content,
     },
@@ -20,6 +21,12 @@ impl Foundation {
     pub(crate) fn run_action_context(&self, context: &mut ActionContext) {
         let current = self.runs.model.current();
         context.run_can_stop = current.is_some_and(|run| run.state.can_stop());
+        context.can_run_selected = self.can_start_run()
+            && self.run_config_error.is_none()
+            && self.run_configs.selected().is_some();
+        context.temporary_selected =
+            matches!(self.run_configs.selected, Some(Selection::Temporary(_)))
+                && self.run_configs.selected().is_some();
         context.run_can_rerun = current.is_some_and(|run| run.state != State::Stopping)
             && (self.can_start_run() || self.runs.scene.is_some());
     }
@@ -30,7 +37,35 @@ impl Foundation {
         context: &ActionContext,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        node.when(ActionId::Stop.spec().enabled(context, true), |node| {
+        node.when(
+            ActionId::RunConfigurations
+                .spec()
+                .enabled(context, self.can_edit_configurations()),
+            |node| {
+                node.on_action(cx.listener(|this, _: &actions::RunConfigurations, _, cx| {
+                    this.toggle_run_menu(cx);
+                }))
+            },
+        )
+        .when(
+            ActionId::RunSelected.spec().enabled(context, true),
+            |node| {
+                node.on_action(cx.listener(|this, _: &actions::RunSelected, window, cx| {
+                    this.run_selected(window, cx);
+                }))
+            },
+        )
+        .when(
+            ActionId::SaveConfiguration
+                .spec()
+                .enabled(context, self.can_edit_configurations()),
+            |node| {
+                node.on_action(cx.listener(|this, _: &actions::SaveConfiguration, _, cx| {
+                    this.save_selected_configuration(cx);
+                }))
+            },
+        )
+        .when(ActionId::Stop.spec().enabled(context, true), |node| {
             node.on_action(cx.listener(|this, _: &actions::Stop, _, cx| {
                 if let Some(run) = this.runs.model.current() {
                     this.stop_run(run.id, cx);

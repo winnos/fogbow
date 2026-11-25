@@ -132,6 +132,18 @@ impl Runs {
         id
     }
 
+    pub(crate) fn promote_script(&mut self, target: &Target, name: &str) {
+        let saved = Identity::Saved(name.to_owned());
+        if self.entries.iter().any(|run| run.identity == saved) {
+            return;
+        }
+        let old = Identity::from(target);
+        if let Some(run) = self.entries.iter_mut().find(|run| run.identity == old) {
+            run.identity = saved;
+            run.label = label::single_line(name);
+        }
+    }
+
     pub(crate) fn entries(&self) -> &[Run] {
         &self.entries
     }

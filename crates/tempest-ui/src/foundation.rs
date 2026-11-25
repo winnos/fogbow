@@ -103,6 +103,8 @@ pub struct Foundation {
     editor_font: Option<(SharedString, f32, f32)>,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
     pub(crate) run_configs: crate::state::run_configs::Configs,
+    pub(crate) run_config_error: Option<crate::state::run_configs::Invalid>,
+    pub(crate) run_selector_scene: bool,
     pub(crate) run_config_packages: Vec<tempest_run::Package>,
     pub(crate) run_config_load: Option<Task<()>>,
     pub(crate) run_dialog: Option<crate::run_dialog::Form>,
@@ -184,6 +186,8 @@ pub struct Foundation {
     pub(crate) tab_menu_target: Option<crate::state::documents::DocumentId>,
     pub(crate) menu_generation: usize,
     pub(crate) project_menu_target: bool,
+    pub(crate) run_menu_target: bool,
+    pub(crate) run_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) panel: ProjectPanel,
     pub(crate) dock: Dock,
@@ -273,6 +277,8 @@ impl Foundation {
             document_scene_ready: false,
             dialog: None,
             run_configs: Default::default(),
+            run_config_error: None,
+            run_selector_scene: false,
             run_config_packages: Vec::new(),
             run_config_load: None,
             run_dialog: None,
@@ -336,6 +342,8 @@ impl Foundation {
             tab_bounds: Default::default(),
             menu_generation: 0,
             project_menu_target: false,
+            run_menu_target: false,
+            run_widget_bounds: Default::default(),
             project_widget_bounds: Default::default(),
             panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
             dock: Dock::new(
@@ -2411,7 +2419,7 @@ impl Render for Foundation {
             .children(hover_panel)
             .children(self.render_popup(a, window, cx))
             .children(self.render_run_dialog(a, cx))
-            .children(self.render_menu(a, cx))
+            .children(self.render_menu(a, window, cx))
             .when_some(
                 self.tooltips.render(a, &actions::effective_keymap(cx)),
                 |el, tooltip| el.child(tooltip),

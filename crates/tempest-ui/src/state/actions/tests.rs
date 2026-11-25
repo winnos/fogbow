@@ -367,6 +367,7 @@ fn enabled_rule_table() {
         NewTerminalSession,
         NpmScripts,
         EditConfigurations,
+        RunConfigurations,
     ]
     .into_iter()
     .collect();
@@ -400,6 +401,7 @@ fn enabled_rule_table() {
         NewTerminalSession,
         NpmScripts,
         EditConfigurations,
+        RunConfigurations,
     ]
     .into_iter()
     .collect();
@@ -691,6 +693,8 @@ fn enabled_rule_table() {
             PreviousDockTab,
             Stop,
             Rerun,
+            RunSelected,
+            SaveConfiguration,
         ]))
         .copied()
         .collect()
@@ -757,7 +761,7 @@ fn tooltip_lines_for_live_and_future_actions() {
     );
     assert_eq!(
         ActionId::RunConfigurations.spec().tooltip_lines(),
-        ["Run configurations", "Coming in milestone 4"]
+        ["Run configurations (⌃⌥R)"]
     );
     assert_eq!(ActionId::About.spec().tooltip_lines(), ["About Tempest"]);
 }
@@ -912,6 +916,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         Rerun,
         NpmScripts,
         EditConfigurations,
+        SaveConfiguration,
     ]
     .into_iter()
     .collect();

@@ -50,6 +50,7 @@ pub(crate) fn owns(step: Step) -> bool {
             | Step::RunDialogScript
             | Step::RunDialogCommandInvalid
             | Step::RunDialogTelex
+            | Step::RunSelectorMenu
     )
 }
 
@@ -106,6 +107,7 @@ impl Foundation {
             Step::RunDialogScript | Step::RunDialogCommandInvalid | Step::RunDialogTelex => {
                 return self.arrange_run_dialog_scene(step, window, cx);
             }
+            Step::RunSelectorMenu => return self.arrange_run_selector_scene(cx),
             _ => return false,
         };
         if !self.dock.visible || self.dock.active != tool {
@@ -128,6 +130,51 @@ impl Foundation {
             }
         }
         self.dock.visible && self.dock.active == tool
+    }
+
+    fn arrange_run_selector_scene(&mut self, cx: &mut Context<Self>) -> bool {
+        use tempest_run::{Package, RunConfiguration, Script};
+
+        if !self.can_edit_configurations()
+            || self.dialog.is_some()
+            || self.run_widget_bounds.get().width <= 0.
+        {
+            return false;
+        }
+        if !self.run_selector_scene {
+            let root = self.canonical_file_operation_root.clone().unwrap();
+            self.run_config_packages = vec![Package {
+                dir: root.clone(),
+                name: Some("ts-sample".into()),
+                scripts: vec![
+                    Script {
+                        name: "build".into(),
+                        command: "vite build".into(),
+                    },
+                    Script {
+                        name: "dev".into(),
+                        command: "vite".into(),
+                    },
+                ],
+            }];
+            self.run_configs.saved = vec![RunConfiguration {
+                name: "build".into(),
+                target: Target::Script {
+                    package_dir: root.clone(),
+                    script: "build".into(),
+                },
+            }];
+            self.run_configs.record_script(Target::Script {
+                package_dir: root,
+                script: "dev".into(),
+            });
+            self.recheck_run_selection();
+            self.run_selector_scene = true;
+        }
+        if !self.run_menu_target {
+            self.toggle_run_menu(cx);
+        }
+        self.run_menu_target && self.menu.is_some()
     }
 
     fn seed_run_scene(&mut self, step: Step, cx: &mut Context<Self>) {

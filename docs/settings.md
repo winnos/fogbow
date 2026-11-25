@@ -300,7 +300,7 @@ expanded when recent projects are available.
 | `PreviousProblem` | Previous Problem | `shift-f8` | Built |
 | `KeyboardShortcuts` | Keyboard Shortcuts | `Unbound` | Built |
 | `ProjectMenu` | Project menu | `Unbound` | Built |
-| `RunConfigurations` | Run configurations | `Unbound` | Not built |
+| `RunConfigurations` | Run configurations | `ctrl-alt-r` | Built |
 | `Open` | Open | `Unbound` | Built |
 | `Expand` | Expand | `Unbound` | Built |
 | `Collapse` | Collapse | `Unbound` | Built |
@@ -316,7 +316,7 @@ expanded when recent projects are available.
 | `CloseOthers` | Close Others | `Unbound` | Built |
 | `CloseAll` | Close All | `Unbound` | Built |
 | `HideToolWindow` | Hide Tool Window | `shift-escape` | Built |
-| `RunSelected` | Run Configuration | `shift-f10` | Not built |
+| `RunSelected` | Run Configuration | `shift-f10` | Built |
 | `NewTerminalSession` | New Terminal Session | `Unbound` | Built |
 | `CloseTerminalSession` | Close Terminal Session | `Unbound` | Built |
 | `ClearTerminal` | Clear Terminal | `Unbound` | Built |
@@ -329,6 +329,7 @@ expanded when recent projects are available.
 | `Rerun` | Rerun | `cmd-r` | Built |
 | `NpmScripts` | npm Scripts | `Unbound` | Built |
 | `EditConfigurations` | Edit Configurations… | `Unbound` | Built |
+| `SaveConfiguration` | Save Configuration | `Unbound` | Built |
 
 <!-- /actions -->
 

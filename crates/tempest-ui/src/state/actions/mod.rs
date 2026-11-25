@@ -114,6 +114,8 @@ pub struct ActionContext {
     pub run_can_stop: bool,
     pub run_can_rerun: bool,
     pub run_dialog_text: bool,
+    pub can_run_selected: bool,
+    pub temporary_selected: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -347,4 +349,12 @@ fn run_stop(c: &ActionContext) -> bool {
 
 fn run_rerun(c: &ActionContext) -> bool {
     c.run_can_rerun
+}
+
+fn run_selected(c: &ActionContext) -> bool {
+    c.can_run_selected
+}
+
+fn temporary_selected(c: &ActionContext) -> bool {
+    c.temporary_selected
 }

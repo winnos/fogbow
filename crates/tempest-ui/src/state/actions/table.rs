@@ -111,7 +111,7 @@ macro_rules! action_table {
             PreviousProblem, "PreviousProblem", "Previous Problem", None, key("f8", SHIFT), 2, Some(problems), true;
             KeyboardShortcuts, "KeyboardShortcuts", "Keyboard Shortcuts", None, None, 2, Some(always), true;
             ProjectMenu, "ProjectMenu", "Project menu", None, None, 1, Some(always), false;
-            RunConfigurations, "RunConfigurations", "Run configurations", None, None, 4, None, false;
+            RunConfigurations, "RunConfigurations", "Run configurations", None, key("r", CTRL | ALT), 4, Some(always), false;
             Open, "Open", "Open", None, None, 1, Some(always), false;
             Expand, "Expand", "Expand", None, None, 1, Some(always), false;
             Collapse, "Collapse", "Collapse", None, None, 1, Some(always), false;
@@ -127,7 +127,7 @@ macro_rules! action_table {
             CloseOthers, "CloseOthers", "Close Others", None, None, 1, Some(others), true;
             CloseAll, "CloseAll", "Close All", None, None, 1, Some(tabs), true;
             HideToolWindow, "HideToolWindow", "Hide Tool Window", None, key("escape", SHIFT), 4, Some(dock_open), true;
-            RunSelected, "RunSelected", "Run Configuration", None, key("f10", SHIFT), 4, None, true;
+            RunSelected, "RunSelected", "Run Configuration", None, key("f10", SHIFT), 4, Some(run_selected), true;
             NewTerminalSession, "NewTerminalSession", "New Terminal Session", None, None, 4, Some(always), true;
             CloseTerminalSession, "CloseTerminalSession", "Close Terminal Session", None, None, 4, Some(terminal), false;
             ClearTerminal, "ClearTerminal", "Clear Terminal", None, None, 4, Some(terminal), false;
@@ -140,6 +140,7 @@ macro_rules! action_table {
             Rerun, "Rerun", "Rerun", None, key("r", CMD), 4, Some(run_rerun), true;
             NpmScripts, "NpmScripts", "npm Scripts", None, None, 4, Some(always), true;
             EditConfigurations, "EditConfigurations", "Edit Configurations…", None, None, 4, Some(always), true;
+            SaveConfiguration, "SaveConfiguration", "Save Configuration", None, None, 4, Some(temporary_selected), true;
         }
     };
 }

@@ -55,6 +55,8 @@ impl Form {
 impl Foundation {
     pub(crate) fn load_run_configurations(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.run_configs = Default::default();
+        self.run_config_error = None;
+        self.run_selector_scene = false;
         self.run_config_packages.clear();
         let job = cx.background_spawn(async move {
             (
@@ -78,6 +80,7 @@ impl Foundation {
                         this.run_configs.load_error = Some(single_line(&error.to_string()))
                     }
                 }
+                this.recheck_run_selection();
                 cx.notify();
             });
         }));
@@ -98,6 +101,9 @@ impl Foundation {
         if self.popup.is_some() {
             self.close_popup(window, cx);
         }
+        let add = self.run_menu_target
+            && self.run_configs.selected().is_none()
+            && self.run_configs.load_error.is_none();
         self.cancel_tree_edit(cx);
         self.commit_composition();
         self.clear_menu(cx);
@@ -117,6 +123,9 @@ impl Foundation {
             anchors: Rc::default(),
             scene: None,
         };
+        if add {
+            form.model.add(&self.run_config_packages, root);
+        }
         form.revalidate(&self.run_config_packages, root);
         self.run_dialog = Some(form);
         self.focus_region(FocusRegion::Query, window, cx);
@@ -307,6 +316,7 @@ impl Foundation {
                 self.run_configs.load_error = None;
                 form.save_error = None;
                 form.model.dirty = false;
+                self.recheck_run_selection();
                 if button == Button::Ok {
                     self.close_run_dialog(window, cx);
                 }

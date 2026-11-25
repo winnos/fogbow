@@ -213,6 +213,7 @@
     "run.header.height": 36,
     "run-dialog.width": 720,
     "run-dialog.height": 400,
-    "run-dialog.list.width": 212
+    "run-dialog.list.width": 212,
+    "toolbar.selector.max-width": 240
   }
 }

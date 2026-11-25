@@ -4,7 +4,10 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::ActionId,
+        label::single_line,
         menu::{Effect, MenuState, Row, place, relative_path},
+        run_configs::Selection,
+        toolbar::ADD_CONFIGURATION,
         tooltip::{Content, Rect},
     },
     theme_adapter::{ThemeAdapter, color, easing, fade, length, shadow, tabular_figures},
@@ -26,7 +29,18 @@ pub(crate) struct Session {
     started: Instant,
     closing: bool,
     bounds: RowBounds,
+    pub(crate) scroll: Option<ScrollHandle>,
 }
+impl Session {
+    fn scroll_to_highlight(&self) {
+        if let Some(scroll) = &self.scroll
+            && let Some(row) = self.state.levels[0].highlighted
+        {
+            scroll.scroll_to_item(row);
+        }
+    }
+}
+
 impl Foundation {
     pub fn request_tab_menu(
         &mut self,
@@ -54,6 +68,7 @@ impl Foundation {
             started: Instant::now(),
             closing: false,
             bounds: Rc::default(),
+            scroll: None,
         });
         cx.notify();
     }
@@ -133,6 +148,7 @@ impl Foundation {
             started: Instant::now(),
             closing: false,
             bounds: Rc::default(),
+            scroll: None,
         });
         cx.notify();
     }
@@ -185,6 +201,7 @@ impl Foundation {
             started: Instant::now(),
             closing: false,
             bounds: Rc::default(),
+            scroll: None,
         });
         self.menu_target = Some(request);
         self.tooltips.hide_on_input();
@@ -195,6 +212,7 @@ impl Foundation {
         self.menu_target = None;
         self.tab_menu_target = None;
         self.project_menu_target = false;
+        self.run_menu_target = false;
         self.tooltips.hide_on_input();
         if let Some(tree) = &self.project {
             tree.update(cx, |tree, cx| {
@@ -333,6 +351,7 @@ impl Foundation {
             started: Instant::now(),
             closing: false,
             bounds: Rc::default(),
+            scroll: None,
         });
         cx.notify();
     }
@@ -352,8 +371,75 @@ impl Foundation {
             started: Instant::now(),
             closing: false,
             bounds: Rc::default(),
+            scroll: Some(ScrollHandle::new()),
         });
         cx.notify();
+    }
+
+    pub(crate) fn toggle_run_menu(&mut self, cx: &mut Context<Self>) {
+        if self.run_menu_target && self.menu.as_ref().is_some_and(|menu| !menu.closing) {
+            self.dismiss_menu(cx);
+            return;
+        }
+        let context = self.action_context();
+        if !ActionId::RunConfigurations
+            .spec()
+            .enabled(&context, self.can_edit_configurations())
+        {
+            return;
+        }
+        self.recheck_run_selection();
+        let saved = &self.run_configs.saved;
+        let mut rows: Vec<_> = saved
+            .iter()
+            .chain(&self.run_configs.temporary)
+            .enumerate()
+            .map(|(index, entry)| {
+                let reason = if self.server_trust() != Some(true) {
+                    Some(crate::npm_scripts::TRUST_NOTICE)
+                } else {
+                    self.configuration_problem(entry)
+                        .map(|invalid| invalid.message())
+                };
+                Row::configuration(
+                    single_line(&entry.name),
+                    index,
+                    index >= saved.len(),
+                    reason,
+                )
+            })
+            .collect();
+        let mut edit = Row::action(ActionId::EditConfigurations, &context, true);
+        if rows.is_empty() {
+            edit.label = Some(ADD_CONFIGURATION.to_owned());
+        } else {
+            rows.push(Row::separator());
+        }
+        rows.push(edit);
+        rows.push(Row::action(ActionId::SaveConfiguration, &context, true));
+        let selected = self.run_configs.selected.map(|choice| match choice {
+            Selection::Saved(index) => index,
+            Selection::Temporary(index) => saved.len() + index,
+        });
+        self.open_choice_menu(rows, self.run_widget_bounds.get(), cx);
+        self.run_menu_target = true;
+        let menu = self.menu.as_mut().unwrap();
+        menu.state.hover(0, selected, 0);
+        menu.scroll_to_highlight();
+    }
+
+    fn select_run_configuration(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.run_menu_target || self.server_trust() != Some(true) {
+            return;
+        }
+        let saved_len = self.run_configs.saved.len();
+        if index < saved_len {
+            self.run_configs.selected = Some(Selection::Saved(index));
+        } else if index - saved_len < self.run_configs.temporary.len() {
+            self.run_configs.selected = Some(Selection::Temporary(index - saved_len));
+        }
+        self.recheck_run_selection();
+        self.clear_menu(cx);
     }
 
     pub(crate) fn expand_open_recent_menu(&mut self, cx: &mut Context<Self>) {
@@ -398,7 +484,13 @@ impl Foundation {
                 cx.notify();
             }
             Effect::Pick(index) => self.pick_run_dialog_choice(index, window, cx),
-            Effect::None => cx.notify(),
+            Effect::SelectConfiguration(index) => self.select_run_configuration(index, cx),
+            Effect::None => {
+                if let Some(menu) = &self.menu {
+                    menu.scroll_to_highlight();
+                }
+                cx.notify();
+            }
         }
     }
     fn hover_menu_row(&mut self, depth: usize, row: usize, cx: &mut Context<Self>) {
@@ -472,7 +564,12 @@ impl Foundation {
         })
         .detach();
     }
-    pub(crate) fn render_menu(&self, a: &ThemeAdapter, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_menu(
+        &self,
+        a: &ThemeAdapter,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let s = &a.scales;
         let mut overlay = div()
@@ -510,10 +607,21 @@ impl Foundation {
                 .shadow(shadow(a.theme.shadow.popover))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+            if let Some(scroll) = &menu.scroll {
+                let viewport: f32 = window.viewport_size().height.into();
+                let above = menu.anchor.y;
+                let below = viewport - menu.anchor.y - menu.anchor.height;
+                let height = (above.max(below) - s.space.step_2).max(s.metric.menu_row_height);
+                panel = panel
+                    .max_h(length(height))
+                    .overflow_y_scroll()
+                    .track_scroll(scroll);
+            }
             for (index, row) in level.rows.iter().enumerate() {
-                if row.action.is_none() && row.project_path.is_none() && row.choice.is_none() {
+                if row.is_separator() {
                     panel = panel.child(
                         div()
+                            .flex_shrink_0()
                             .my(length(s.metric.menu_separator_gap))
                             .mx(length(-s.border.hairline))
                             .h(length(s.border.hairline))
@@ -603,7 +711,7 @@ impl Foundation {
             .items_center()
             .justify_between()
             .gap(length(s.metric.menu_shortcut_gap))
-            .text_color(color(if row.enabled {
+            .text_color(color(if row.enabled && row.annotation.is_none() {
                 a.theme.color.text_primary
             } else {
                 a.theme.color.text_disabled
@@ -617,10 +725,19 @@ impl Foundation {
                 }
             }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(row.annotation.is_some(), |el| {
+                el.child(
+                    svg()
+                        .path("icons/circle.svg")
+                        .size(length(s.metric.icon_sm))
+                        .flex_shrink_0(),
+                )
+            })
             .child(
                 div()
                     .debug_selector(move || format!("menu-row-title-{depth}-{index}"))
                     .min_w(length(s.space.step_0))
+                    .when(row.annotation.is_some(), |el| el.flex_1())
                     .when(row.parent_label.is_some(), |el| {
                         el.flex_shrink_0().max_w(length(s.metric.menu_min_width))
                     })
@@ -648,6 +765,15 @@ impl Foundation {
             el = el.child(
                 recent_path_label(StyledText::new(parent.clone()), a)
                     .debug_selector(move || format!("recent-project-parent-{index}")),
+            );
+        }
+        if let Some(annotation) = row.annotation {
+            el = el.child(
+                div()
+                    .debug_selector(move || format!("menu-annotation-{depth}-{index}"))
+                    .flex_shrink_0()
+                    .text_size(length(s.typography.ui_sm.size))
+                    .child(annotation),
             );
         }
         if row.has_submenu() {
@@ -689,6 +815,11 @@ impl Foundation {
                     this.menu_effect(effect, window, cx);
                 }
             }));
+        } else if let Some(reason) = row.disabled_reason {
+            let id = format!("menu-{depth}-{index}");
+            el = self
+                .tooltips
+                .anchor(&id, Content::Text(reason.to_owned()), el, a);
         } else if let Some(id) = id
             && !id.spec().is_built()
         {

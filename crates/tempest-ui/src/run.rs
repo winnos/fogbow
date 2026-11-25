@@ -19,7 +19,7 @@ use futures::{
 use gpui::{AppContext, Context, Task, Window};
 use tempest_process::{Event, Killer, Running};
 use tempest_project::TrustStore;
-use tempest_run::{RunRequest, Target, run_script_with_env};
+use tempest_run::{RunConfiguration, RunRequest, Target, run_script_with_env, save_configurations};
 use tempest_runany::{EntryKind, ExecuteRequest, Source, Suggestion, execute_with_env};
 
 use crate::{
@@ -27,8 +27,12 @@ use crate::{
     grid::Grid,
     project_switch::{Shutdown, bounded_exit},
     state::{
+        actions::ActionId,
+        dialog::Dialog,
         dock::ToolWindowId,
         focus::FocusRegion,
+        label::single_line,
+        run_configs::{Invalid, Selection, validity},
         runs::{Identity, RunId, Runs, State},
         terminal::{self, Chunk, Emulator, Receive, Stream},
     },
@@ -131,6 +135,105 @@ impl Foundation {
             && self.runs.scene.is_none()
             && !self.quit_started
             && !self.project_switch_waiting
+    }
+
+    pub(crate) fn configuration_problem(&self, entry: &RunConfiguration) -> Option<Invalid> {
+        let Some(root) = self.canonical_file_operation_root.as_deref() else {
+            return Some(Invalid::WorkingDirectory);
+        };
+        validity(entry, &self.run_config_packages, root)
+            .err()
+            .or_else(|| {
+                matches!(&entry.target, Target::Command { cwd, .. } if !cwd.is_dir())
+                    .then_some(Invalid::WorkingDirectory)
+            })
+    }
+
+    pub(crate) fn recheck_run_selection(&mut self) {
+        self.run_config_error = self
+            .run_configs
+            .selected()
+            .and_then(|entry| self.configuration_problem(entry));
+    }
+
+    fn selected_run_identity(&self, entry: &RunConfiguration) -> Identity {
+        match self.run_configs.selected {
+            Some(Selection::Saved(_)) => Identity::Saved(entry.name.clone()),
+            _ => Identity::from(&entry.target),
+        }
+    }
+
+    pub(crate) fn run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_start_run()
+            || self.run_selector_scene
+            || !ActionId::RunSelected
+                .spec()
+                .enabled(&self.action_context(), true)
+        {
+            return;
+        }
+        self.recheck_run_selection();
+        if self.run_config_error.is_some() {
+            cx.notify();
+            return;
+        }
+        if let Some(entry) = self.run_configs.selected().cloned() {
+            self.clear_menu(cx);
+            self.start_run(
+                self.selected_run_identity(&entry),
+                &entry.name,
+                entry.target,
+                window,
+                cx,
+            );
+        }
+    }
+
+    pub(crate) fn run_script_from_list(
+        &mut self,
+        label: &str,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_configs.record_script(target.clone());
+        self.recheck_run_selection();
+        let (identity, label) = self.run_configs.selected().map_or_else(
+            || (Identity::from(&target), label),
+            |entry| (self.selected_run_identity(entry), entry.name.as_str()),
+        );
+        let label = label.to_owned();
+        self.start_run(identity, &label, target, window, cx);
+    }
+
+    pub(crate) fn save_selected_configuration(&mut self, cx: &mut Context<Self>) {
+        self.clear_menu(cx);
+        if !self.can_edit_configurations()
+            || !ActionId::SaveConfiguration
+                .spec()
+                .enabled(&self.action_context(), true)
+        {
+            return;
+        }
+        let root = self.canonical_file_operation_root.as_deref().unwrap();
+        let mut configs = self.run_configs.clone();
+        if configs.promote_selected().is_none() {
+            return;
+        }
+        match save_configurations(root, &configs.saved) {
+            Ok(()) => {
+                configs.load_error = None;
+                let entry = configs.selected().unwrap();
+                self.runs.model.promote_script(&entry.target, &entry.name);
+                self.run_configs = configs;
+                self.recheck_run_selection();
+            }
+            Err(error) => self.replace_dialog(Some(Dialog::notice(
+                "Could not save run configurations".into(),
+                single_line(&error.to_string()),
+            ))),
+        }
+        cx.notify();
     }
 
     pub(crate) fn start_run(
