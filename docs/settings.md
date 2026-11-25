@@ -53,12 +53,13 @@ use their defaults. For example:
 | `editor.autoClosingQuotes` | `true` | Boolean; automatically close typed quotes using line text rules |
 | `editor.autoSurround` | `true` | Boolean; wrap selected text with a typed bracket or quote |
 | `editor.autoIndent` | `true` | Boolean; keep and adjust indentation on Enter and typed closing brackets |
-| `typescript.tsdk` | `""` | Directory containing `tsserver.js`; an empty string selects TypeScript automatically |
+| `typescript.tsdk` | `""` | Directory containing `tsserver.js`. An empty string selects TypeScript automatically. A missing project-relative SDK uses Automatic and warns in the TypeScript status tooltip. |
 <!-- /settings -->
 
 Relative TypeScript SDK paths resolve inside the current project and require
 a trusted folder, as do absolute paths to a project-local SDK. **Select TypeScript Version…**
 updates `settings.json` and restarts the language server when the setting changes.
+The Project choice appears when the project has a usable `tsserver.js`.
 
 `theme` follows macOS appearance by default, including live appearance changes.
 `light` and `dark` select the corresponding Squall theme. The diagnostic

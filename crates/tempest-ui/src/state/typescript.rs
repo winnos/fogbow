@@ -54,7 +54,11 @@ pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &s
     add("Automatic".into(), String::new(), None);
     if let Some(root) = root.and_then(|root| root.canonicalize().ok()) {
         let project = root.join(PROJECT_TSDK);
-        if project.is_dir() {
+        if project
+            .join("tsserver.js")
+            .canonicalize()
+            .is_ok_and(|file| file.starts_with(&root) && file.is_file())
+        {
             let text = with_version("Project — node_modules/typescript", &project);
             add(
                 text,

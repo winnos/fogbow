@@ -211,13 +211,30 @@ fn untrusted_external_tsdk_becomes_the_forced_path() {
 }
 
 #[test]
-fn a_tsdk_without_tsserver_js_is_not_found_with_its_path() {
+fn missing_relative_tsdk_uses_automatic_discovery() {
+    let fixture = Fixture::new();
+    fixture.node();
+    let launcher = fixture.project_server();
+    let result = found(fixture.discover_with(true, Some(Path::new("missing"))));
+    assert_eq!(result.command, launcher);
+    assert_eq!(result.tsserver_path, None);
+    let (_, warning) = discover_with_tsdk_warning(
+        &fixture.project,
+        true,
+        fixture.bin.as_os_str(),
+        Some(Path::new("missing")),
+    );
+    assert!(warning.unwrap().contains("Using Automatic"));
+}
+
+#[test]
+fn an_absolute_tsdk_without_tsserver_js_is_not_found_with_its_path() {
     let fixture = Fixture::new();
     fixture.node();
     fixture.project_server();
     let missing = fixture.project.canonicalize().unwrap().join("missing");
     assert_eq!(
-        fixture.discover_with(true, Some(Path::new("missing"))),
+        fixture.discover_with(true, Some(&missing)),
         Discovery::NotFound(format!(
             "typescript.tsdk has no tsserver.js: {}",
             missing.join("tsserver.js").display()

@@ -445,6 +445,7 @@ pub enum Event {
         buffer: Buffer,
         encoding: Encoding,
     },
+    TsdkWarning(String),
     Error(String),
 }
 
@@ -576,8 +577,15 @@ async fn run(
             let _ = events.send(Event::Error(format!("trace log: {error}")));
         }
     }
-    let discovery =
-        tempest_lsp::discovery::discover(&root, trusted, &environment.path, tsdk.as_deref());
+    let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
+        &root,
+        trusted,
+        &environment.path,
+        tsdk.as_deref(),
+    );
+    if let Some(warning) = warning {
+        let _ = events.send(Event::TsdkWarning(warning));
+    }
     let (mut server, mut incoming) = Server::start(discovery, options);
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
@@ -1074,6 +1082,7 @@ pub struct Status {
     pub server: Option<ServerId>,
     pub connection: Option<Connection>,
     pub typescript: Option<(String, String)>,
+    pub tsdk_warning: Option<String>,
     progress: Vec<Progress>,
 }
 impl Status {
@@ -1101,6 +1110,7 @@ impl Status {
             } if self.server == Some(*server) => {
                 self.typescript = Some((version.clone(), source.clone()));
             }
+            Event::TsdkWarning(warning) => self.tsdk_warning = Some(warning.clone()),
             Event::Progress(progress) if self.server == Some(progress.server) => {
                 self.progress.retain(|p| p.token != progress.token);
                 if !progress.done {

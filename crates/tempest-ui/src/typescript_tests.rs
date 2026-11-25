@@ -74,6 +74,14 @@ fn the_project_row_writes_a_relative_tsdk() {
     assert!(Path::new(&rows[1].tsdk).is_relative());
 }
 
+#[test]
+fn the_picker_omits_project_typescript_without_a_server_entrypoint() {
+    let temp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(temp.path().join(PROJECT_TSDK)).unwrap();
+    let rows = typescript::rows(Some(temp.path()), true, "".as_ref(), "");
+    assert!(rows.iter().all(|row| row.tsdk != PROJECT_TSDK));
+}
+
 fn with_server(
     cx: &mut TestAppContext,
     fixture: &Fixture,
@@ -227,11 +235,12 @@ fn a_change_while_the_server_is_starting_restarts_when_it_is_ready(cx: &mut Test
 fn fixing_an_invalid_tsdk_restarts_the_server(cx: &mut TestAppContext) {
     let fixture = Fixture::new(false);
     install_tsdk(&fixture.root, "5.9.3");
+    let missing = fixture.temp.path().join("missing");
     with_server(cx, &fixture, |owner, visual| {
         wait(owner, visual, Foundation::language_server_ready);
         let old = owner.read_with(visual, |view, _| view.language_server_process_id().unwrap());
         owner.update(visual, |view, cx| {
-            apply_tsdk(view, "missing", cx);
+            apply_tsdk(view, missing.to_str().unwrap(), cx);
             assert!(view.lsp_restart_running);
             apply_tsdk(view, PROJECT_TSDK, cx);
             assert!(view.lsp_tsdk_restart_pending);
@@ -243,6 +252,22 @@ fn fixing_an_invalid_tsdk_restarts_the_server(cx: &mut TestAppContext) {
                 && !view.lsp_tsdk_restart_pending
         });
         assert_eq!(fixture.pids().len(), 2);
+    });
+}
+
+#[gpui::test]
+fn a_missing_relative_tsdk_keeps_the_server_running_with_a_warning(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(false);
+    with_server(cx, &fixture, |owner, visual| {
+        wait(owner, visual, Foundation::language_server_ready);
+        owner.update(visual, |view, cx| apply_tsdk(view, PROJECT_TSDK, cx));
+        wait(owner, visual, |view| {
+            view.language_server_ready()
+                && !view.lsp_restart_running
+                && view.typescript_status_tooltip().is_some_and(|tooltip| {
+                    tooltip.contains("has no tsserver.js") && tooltip.contains("Using Automatic")
+                })
+        });
     });
 }
 

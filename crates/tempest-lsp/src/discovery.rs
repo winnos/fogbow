@@ -17,21 +17,47 @@ pub enum Discovery {
 }
 
 pub fn discover(project: &Path, trusted: bool, path: &OsStr, tsdk: Option<&Path>) -> Discovery {
+    discover_with_tsdk_warning(project, trusted, path, tsdk).0
+}
+
+/// Returns discovery and any warning about a skipped TypeScript setting.
+pub fn discover_with_tsdk_warning(
+    project: &Path,
+    trusted: bool,
+    path: &OsStr,
+    tsdk: Option<&Path>,
+) -> (Discovery, Option<String>) {
     let Ok(root) = project.canonicalize() else {
-        return Discovery::NotFound("Project folder is unavailable".into());
+        return (
+            Discovery::NotFound("Project folder is unavailable".into()),
+            None,
+        );
     };
-    let mut tsserver_path = match tsdk
+    let mut warning = None;
+    let tsserver_path = match tsdk
         .filter(|path| !path.as_os_str().is_empty())
-        .map(|tsdk| resolve_tsdk(project, &root, trusted, tsdk))
+        .map(|tsdk| resolve_tsdk(project, &root, trusted, tsdk, &mut warning))
         .transpose()
     {
         Ok(path) => path.flatten(),
-        Err(reason) => return Discovery::NotFound(reason),
+        Err(reason) => return (Discovery::NotFound(reason), None),
     };
+    (
+        discover_launcher(&root, trusted, path, tsserver_path),
+        warning,
+    )
+}
+
+fn discover_launcher(
+    root: &Path,
+    trusted: bool,
+    path: &OsStr,
+    mut tsserver_path: Option<PathBuf>,
+) -> Discovery {
     let safe_path = if trusted {
         path.to_owned()
     } else {
-        external_path(&root, path)
+        external_path(root, path)
     };
     let directories: Vec<_> = std::env::split_paths(&safe_path)
         .filter(|path| trusted || path.is_absolute())
@@ -47,7 +73,7 @@ pub fn discover(project: &Path, trusted: bool, path: &OsStr, tsdk: Option<&Path>
         && !directories
             .iter()
             .any(|dir| executable(&dir.join("node")).is_some()))
-        || (!trusted && external_node(&root, &safe_path).is_none())
+        || (!trusted && external_node(root, &safe_path).is_none())
     {
         return Discovery::NotFound("Node.js is not on PATH".into());
     }
@@ -73,13 +99,13 @@ pub fn discover(project: &Path, trusted: bool, path: &OsStr, tsdk: Option<&Path>
                 forced_tsserver_path: None,
             });
         }
-        if command.starts_with(&root) {
+        if command.starts_with(root) {
             reason = "The PATH language server is inside the untrusted folder";
             continue;
         }
         if let Some(tsserver) = tsserver_path
             .take()
-            .or_else(|| adjacent_typescript(&command, Some(&root)))
+            .or_else(|| adjacent_typescript(&command, Some(root)))
         {
             return Discovery::Found(Found {
                 command,
@@ -107,6 +133,7 @@ fn resolve_tsdk(
     root: &Path,
     trusted: bool,
     tsdk: &Path,
+    warning: &mut Option<String>,
 ) -> Result<Option<PathBuf>, String> {
     let relative = tsdk.is_relative();
     if !trusted
@@ -118,11 +145,14 @@ fn resolve_tsdk(
         return Ok(None);
     }
     let path = root.join(tsdk).join("tsserver.js");
-    let canonical = path
-        .canonicalize()
-        .ok()
-        .filter(|path| path.is_file())
-        .ok_or_else(|| format!("typescript.tsdk has no tsserver.js: {}", path.display()))?;
+    let Some(canonical) = path.canonicalize().ok().filter(|path| path.is_file()) else {
+        let reason = format!("typescript.tsdk has no tsserver.js: {}", path.display());
+        if relative {
+            *warning = Some(format!("{reason} · Using Automatic"));
+            return Ok(None);
+        }
+        return Err(reason);
+    };
     if !trusted && canonical.starts_with(root) {
         return Ok(None);
     }

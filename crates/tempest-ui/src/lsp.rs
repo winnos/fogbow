@@ -305,13 +305,25 @@ impl Foundation {
             .typescript
             .as_ref()
             .map(|(_, source)| format!("TypeScript source: {source}"));
-        if self.server_trust() == Some(false) && !self.settings.typescript_tsdk.is_empty() {
-            let trust = "Project-local TypeScript requires a trusted folder";
-            return Some(
-                source.map_or_else(|| trust.into(), |source| format!("{source} · {trust}")),
-            );
+        let warning = self.lsp_status.tsdk_warning.as_deref().or_else(|| {
+            let tsdk = crate::state::typescript::expand_tsdk(&self.settings.typescript_tsdk)?;
+            (self.server_trust() == Some(false)
+                && (tsdk.is_relative()
+                    || self
+                        .project_root
+                        .as_ref()
+                        .is_some_and(|root| tsdk.starts_with(root))
+                    || self
+                        .canonical_file_operation_root
+                        .as_ref()
+                        .is_some_and(|root| tsdk.starts_with(root))))
+            .then_some("Project-local TypeScript requires a trusted folder")
+        });
+        match (source, warning) {
+            (Some(source), Some(warning)) => Some(format!("{source} · {warning}")),
+            (source, None) => source,
+            (None, Some(warning)) => Some(warning.into()),
         }
-        source
     }
 }
 
