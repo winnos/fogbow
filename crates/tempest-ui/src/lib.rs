@@ -107,6 +107,7 @@ mod dock_panels;
 #[cfg(test)]
 mod dock_tests;
 mod grid;
+mod run_environment;
 mod run_scenes;
 mod terminal;
 mod terminal_input;

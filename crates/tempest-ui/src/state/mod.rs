@@ -71,5 +71,6 @@ pub mod symbols;
 pub mod dock;
 
 pub mod label;
+pub(crate) mod run_environment;
 pub mod terminal;
 pub mod terminal_keys;
