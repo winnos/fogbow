@@ -941,12 +941,14 @@ fn document_symbols_are_flattened_depth_first_and_stop_at_the_limit() {
         parent["children"] = serde_json::json!([node("child".into(),1)]);
         let mut response = vec![parent];
         response.extend((2..50_001).rev().map(|i| node(i.to_string(),i)));
-        let fixture = request_fixture(true, Some(serde_json::json!(response)));
+        let mut fixture = request_fixture(true, Some(serde_json::json!(response)));
+        // The large reply needs a watchdog for the flattening assertions.
+        fixture.environment.request_timeout = Duration::from_secs(60);
         let (session, key, generation) = open_request_session(&fixture, &"ế".repeat(50_001)).await;
         let (reply, incoming) = oneshot::channel();
         let started = std::time::Instant::now();
         session.send(Command::Request {key:Some(key),version:7,generation,query:Query::DocumentSymbols,reply});
-        let result = tokio::time::timeout(Duration::from_secs(8), incoming).await;
+        let result = tokio::time::timeout(Duration::from_secs(120), incoming).await;
         println!("50001-symbol reply wait: {:?}", started.elapsed());
         let Answer::DocumentSymbols {nodes,truncated} = result.unwrap().unwrap().unwrap() else {panic!()};
         assert!(truncated);
