@@ -183,7 +183,7 @@ Five gpui-free crates provide the M4 backend services.
 
 - `tempest-process` runs commands and hosts Unix terminal sessions. [Process runner and PTY core](docs/process-and-pty.md)
 - `tempest-diff` computes, parses and emits line hunks.
-- `tempest-git` provides trusted local Git operations. [Git core](docs/git-core.md)
+- `tempest-git` provides trusted worktree operations, remote sync and local-history rollback. [Git core](docs/git-core.md)
 - `tempest-history` stores, compares and restores file revisions. [Local history core](docs/local-history.md)
 - `tempest-run` discovers and runs project scripts. [Project script core](docs/run-scripts.md)
 
@@ -206,6 +206,8 @@ stashes and an operations API to `tempest-git`. It adds Mocha, Playwright
 and coverage to `tempest-test`. [Git core](docs/git-core.md) · [Test-runner core](docs/test-runner.md)
 
 Post-M6 adds Karma and Cypress to `tempest-test`. [Test-runner core](docs/test-runner.md)
+
+Post-M6 adds cancellable push, fetch, pull and project update, plus file and hunk rollback to `tempest-git`. [Git core](docs/git-core.md)
 
 Post-M6 adds named lists and per-branch sets to `tempest-bookmarks`. [Bookmarks core](docs/bookmarks.md)
 
