@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use tempest_json::{Mappings, Mode, Resolver, SchemaSource, complete, parse, validate};
+use tempest_json::{
+    CompletionKind, Mappings, Mode, Resolver, SchemaSource, complete, parse, validate,
+};
 
 #[test]
 fn tsconfig_completion_and_validation_share_the_resolved_catalogue_schema() {
@@ -74,4 +76,96 @@ fn package_eslint_and_prettier_have_the_expected_offline_diagnostics() {
             assert!(diagnostics.is_empty(), "{filename}: {diagnostics:?}");
         }
     }
+}
+
+#[test]
+fn package_json_completion_offers_documented_keys_and_enum_values() {
+    let project = Path::new("/project");
+    let mut resolver = Resolver::new();
+    let marked = "{\n  \"name\": \"widget\",\n  |\n}";
+    let offset = marked.find('|').unwrap();
+    let source = marked.replacen('|', "", 1);
+    let document = parse(&source, Mode::Json);
+    let resolved = resolver.resolve(
+        Path::new("package.json"),
+        project,
+        &document,
+        &Mappings::default(),
+    );
+    assert_eq!(resolved.source, Some(SchemaSource::Catalogue));
+    let id = resolved.schema.unwrap();
+    let items = complete(resolver.schemas(), id, &document, offset);
+    assert!(items.iter().all(|item| item.label != "name"));
+    for key in ["version", "scripts", "dependencies", "type"] {
+        let item = items
+            .iter()
+            .find(|item| item.label == key)
+            .unwrap_or_else(|| panic!("missing {key}"));
+        assert_eq!(item.kind, CompletionKind::Property);
+        assert!(
+            item.documentation
+                .as_ref()
+                .is_some_and(|doc| !doc.text.is_empty()),
+            "{key} has no documentation"
+        );
+    }
+
+    let marked = r#"{"name": "widget", "type": "c|"}"#;
+    let offset = marked.find('|').unwrap();
+    let source = marked.replacen('|', "", 1);
+    let document = parse(&source, Mode::Json);
+    let items = complete(resolver.schemas(), id, &document, offset);
+    let module = items.iter().find(|item| item.label == "\"module\"");
+    let module = module.unwrap_or_else(|| panic!("{items:?}"));
+    assert_eq!(module.kind, CompletionKind::Value);
+    assert_eq!(module.insert_text, r#""module""#);
+    assert_eq!(&source[module.replace.clone()], r#""c""#);
+    assert!(items.iter().any(|item| item.label == "\"commonjs\""));
+}
+
+#[test]
+fn commented_tsconfig_with_trailing_commas_validates_cleanly_and_completes_enum_values() {
+    let project = Path::new("/project");
+    let mut resolver = Resolver::new();
+    let marked = "{\n  // Shared settings\n  \"compilerOptions\": {\n    /* language level */\n    \"target\": \"es|2022\",\n    \"strict\": true, // always\n  },\n  \"include\": [\"src/**/*\",],\n}\n";
+    let offset = marked.find('|').unwrap();
+    let source = marked.replacen('|', "", 1);
+    let document = parse(&source, Mode::Jsonc);
+    assert!(
+        document.diagnostics().is_empty(),
+        "{:?}",
+        document.diagnostics()
+    );
+    let resolved = resolver.resolve(
+        Path::new("tsconfig.json"),
+        project,
+        &document,
+        &Mappings::default(),
+    );
+    assert_eq!(resolved.source, Some(SchemaSource::Catalogue));
+    let id = resolved.schema.unwrap();
+    let diagnostics = validate(resolver.schemas(), id, &document);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let items = complete(resolver.schemas(), id, &document, offset);
+    let labels: Vec<_> = items.iter().map(|item| item.label.as_str()).collect();
+    for value in ["\"es2022\"", "\"esnext\""] {
+        assert!(labels.contains(&value), "missing {value} in {labels:?}");
+    }
+    let es2022 = items
+        .iter()
+        .find(|item| item.label == "\"es2022\"")
+        .unwrap();
+    assert_eq!(es2022.kind, CompletionKind::Value);
+    assert_eq!(&source[es2022.replace.clone()], r#""es2022""#);
+
+    let target = source.find("\"target\"").unwrap();
+    let key_items = complete(resolver.schemas(), id, &document, target + 1);
+    assert!(
+        key_items
+            .iter()
+            .any(|item| item.label == "target" && item.documentation.is_some()),
+        "{:?}",
+        key_items.iter().map(|item| &item.label).collect::<Vec<_>>()
+    );
 }
