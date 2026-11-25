@@ -154,7 +154,7 @@ mod tests {
             )
             .unwrap();
 
-        // W03b keeps the document's version and installs fresh syntax for its new path.
+        // Renaming keeps the document version and installs syntax for the new path.
         syntax = DocumentSyntax::default();
         let fresh = syntax.request(tsx, buffer, 0, Vec::new()).unwrap();
         syntax.finish(fresh.run(), 0);

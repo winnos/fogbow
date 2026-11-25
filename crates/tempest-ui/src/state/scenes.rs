@@ -830,7 +830,7 @@ mod tests {
     }
 
     #[test]
-    fn every_pr8_scene_is_registered_once() {
+    fn every_workbench_scene_is_registered_once() {
         let registered = names();
         for name in [
             "tree-new-file",
