@@ -2,12 +2,13 @@ use std::{
     collections::{HashSet, VecDeque},
     ffi::OsString,
     fmt, io,
+    path::PathBuf,
 };
 
 use tempest_process::{Collected, Event, ExitStatus, ProcessError, Stream};
 
 use crate::{
-    Cancel, GitError, Progress, Repository,
+    Cancel, Entry, GitError, MergeMode, Progress, Repository, Sequence, SequenceOutcome,
     invoke::Mode,
     log::valid_oid,
     progress::{Lines, parse, redact},
@@ -126,6 +127,42 @@ pub enum Reject {
 pub struct RemoteFetch {
     pub remote: String,
     pub error: Option<SyncError>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Integrate {
+    Merge,
+    Rebase,
+}
+
+#[derive(Debug)]
+pub enum UpdateOutcome {
+    UpToDate,
+    Integrated {
+        head: String,
+        before: Option<String>,
+        after: String,
+    },
+    Stopped(Sequence),
+    Blocked {
+        reason: BlockReason,
+    },
+    FetchFailed {
+        remote: String,
+        error: SyncError,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BlockReason {
+    LocalChanges(Vec<PathBuf>),
+    Untracked(Vec<PathBuf>),
+}
+
+struct IntegrationTarget {
+    upstream: Upstream,
+    before: Option<String>,
+    fork_point: Option<String>,
 }
 
 impl Repository {
@@ -431,6 +468,161 @@ impl Repository {
             }
         }
         Ok(skipped)
+    }
+
+    /// Fetch the current branch's remote, then integrate its updated upstream.
+    pub fn pull(
+        &self,
+        integrate: Integrate,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &Cancel,
+    ) -> Result<UpdateOutcome, SyncError> {
+        let target = self.prepare_integration(integrate)?;
+        let remote = &target.upstream.remote;
+        match self.fetch(remote, progress, cancel) {
+            Ok(()) => self.integrate_upstream(target, integrate, cancel),
+            Err(SyncError::Cancelled) => Err(SyncError::Cancelled),
+            Err(error) => Ok(UpdateOutcome::FetchFailed {
+                remote: redact(remote),
+                error,
+            }),
+        }
+    }
+
+    fn prepare_integration(&self, integrate: Integrate) -> Result<IntegrationTarget, SyncError> {
+        let branch = self.current_branch()?;
+        self.require_no_sequence()?;
+        let upstream = self
+            .branch_upstream(&format!("refs/heads/{branch}"))?
+            .ok_or(SyncError::NoUpstream)?;
+        let before = self.resolve_commit(&upstream.tracking_ref)?;
+        let fork_point = if integrate == Integrate::Rebase && before.is_some() {
+            self.fork_point(&upstream.tracking_ref)?
+        } else {
+            None
+        };
+        Ok(IntegrationTarget {
+            upstream,
+            before,
+            fork_point,
+        })
+    }
+
+    fn fork_point(&self, tracking_ref: &str) -> Result<Option<String>, GitError> {
+        let args = ["merge-base", "--fork-point", "--", tracking_ref, "HEAD"].map(OsString::from);
+        let output = self.git.invoke_raw(&args, &[], Mode::Read, None)?;
+        if output.code == Some(1) && output.stderr.is_empty() {
+            return Ok(None);
+        }
+        let text = read_result(output)?;
+        let oid = text.trim_end();
+        if !valid_oid(oid) {
+            return Err(GitError::Parse("invalid fork point commit ID".into()));
+        }
+        Ok(Some(oid.to_owned()))
+    }
+
+    fn integrate_upstream(
+        &self,
+        target: IntegrationTarget,
+        integrate: Integrate,
+        cancel: &Cancel,
+    ) -> Result<UpdateOutcome, SyncError> {
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
+        let after = self
+            .resolve_commit(&target.upstream.tracking_ref)?
+            .ok_or(SyncError::NoUpstream)?;
+        if self.is_ancestor(&after, "HEAD")? {
+            return Ok(UpdateOutcome::UpToDate);
+        }
+        if let Some(reason) = self.integration_block(integrate)? {
+            return Ok(UpdateOutcome::Blocked { reason });
+        }
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
+        let outcome = match (integrate, target.fork_point.as_deref()) {
+            (Integrate::Merge, _) => self.merge(&after, MergeMode::Default, None),
+            (Integrate::Rebase, Some(base)) => self.rebase(base, Some(&after), None),
+            (Integrate::Rebase, None) => self.rebase(&after, None, None),
+        };
+        match outcome {
+            SequenceOutcome::Completed { head } => Ok(UpdateOutcome::Integrated {
+                head,
+                before: target.before,
+                after,
+            }),
+            SequenceOutcome::Stopped(sequence) => Ok(UpdateOutcome::Stopped(sequence)),
+            SequenceOutcome::Failed(GitError::Dirty) => {
+                let reason = self
+                    .integration_block(integrate)?
+                    .unwrap_or_else(|| BlockReason::LocalChanges(Vec::new()));
+                Ok(UpdateOutcome::Blocked { reason })
+            }
+            SequenceOutcome::Failed(error) => {
+                if integrate == Integrate::Merge
+                    && let GitError::Failed { stderr, .. } = &error
+                    && let Some(reason) = self.merge_untracked_block(stderr)?
+                {
+                    return Ok(UpdateOutcome::Blocked { reason });
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    fn integration_block(&self, integrate: Integrate) -> Result<Option<BlockReason>, GitError> {
+        let mut tracked = Vec::new();
+        let mut untracked = Vec::new();
+        for entry in self.status_for(None)?.entries {
+            match entry {
+                Entry::Tracked { path, .. } | Entry::Conflicted { path, .. } => tracked.push(path),
+                Entry::Untracked { path } => untracked.push(path),
+            }
+        }
+        if !tracked.is_empty() {
+            Ok(Some(BlockReason::LocalChanges(tracked)))
+        } else if integrate == Integrate::Rebase && !untracked.is_empty() {
+            Ok(Some(BlockReason::Untracked(untracked)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn merge_untracked_block(&self, stderr: &str) -> Result<Option<BlockReason>, GitError> {
+        const OVERWRITTEN: &str =
+            "error: The following untracked working tree files would be overwritten by merge:\n";
+        const LOST: &str =
+            "error: Updating the following directories would lose untracked files in them:\n";
+        let Some((diagnostic, _)) =
+            stderr.split_once("\nPlease move or remove them before you merge.")
+        else {
+            return Ok(None);
+        };
+        if !diagnostic.contains(OVERWRITTEN) && !diagnostic.contains(LOST) {
+            return Ok(None);
+        }
+        // Match Git's diagnostic against the actual untracked paths, including
+        // files inside a directory that Git would have to replace.
+        let diagnostic = format!("\n{diagnostic}\n");
+        let paths: Vec<_> = self
+            .status_for(None)?
+            .entries
+            .into_iter()
+            .filter_map(|entry| match entry {
+                Entry::Untracked { path }
+                    if path.ancestors().any(|candidate| {
+                        diagnostic.contains(&format!("\n\t{}\n", candidate.to_string_lossy()))
+                    }) =>
+                {
+                    Some(path)
+                }
+                _ => None,
+            })
+            .collect();
+        Ok((!paths.is_empty()).then_some(BlockReason::Untracked(paths)))
     }
 }
 

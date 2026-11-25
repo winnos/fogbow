@@ -45,6 +45,8 @@ mod status;
 mod support;
 #[path = "git/sync_fetch.rs"]
 mod sync_fetch;
+#[path = "git/sync_pull.rs"]
+mod sync_pull;
 #[path = "git/sync_push.rs"]
 mod sync_push;
 #[path = "git/sync_push_force.rs"]
