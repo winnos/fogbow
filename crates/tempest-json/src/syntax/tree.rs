@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
 
@@ -105,13 +106,105 @@ impl<'s> Document<'s> {
     }
 
     fn node(&self, id: usize) -> Node<'_> {
-        Node { document: self, id }
+        Node {
+            source: self.source,
+            nodes: &self.nodes,
+            id,
+        }
+    }
+}
+
+/// An owned copy of the syntax nodes used by the schema compiler to resolve
+/// pointers to arbitrary locations without reparsing or retaining trivia.
+pub(crate) struct RetainedTree {
+    source: Box<str>,
+    nodes: Vec<Entry<'static>>,
+    wide_objects: HashMap<usize, HashMap<String, usize>>,
+}
+
+impl RetainedTree {
+    pub(crate) fn new(document: Document<'_>) -> Self {
+        let mut wide_objects = HashMap::new();
+        let nodes = document
+            .nodes
+            .into_iter()
+            .enumerate()
+            .map(|(id, entry)| {
+                let data = match entry.data {
+                    Data::Object(members) => {
+                        // A definitions table can have thousands of pointer targets.
+                        if members.len() >= 32 {
+                            let index = members
+                                .iter()
+                                .filter_map(|member| match member {
+                                    Member::Property { key, value, .. } => {
+                                        Some((key.to_string(), *value))
+                                    }
+                                    Member::Error => None,
+                                })
+                                .collect();
+                            wide_objects.insert(id, index);
+                        }
+                        Data::Object(
+                            members
+                                .into_iter()
+                                .map(|member| match member {
+                                    Member::Property {
+                                        key,
+                                        key_range,
+                                        value,
+                                    } => Member::Property {
+                                        key: Cow::Owned(key.into_owned()),
+                                        key_range,
+                                        value,
+                                    },
+                                    Member::Error => Member::Error,
+                                })
+                                .collect(),
+                        )
+                    }
+                    Data::Array(items) => Data::Array(items),
+                    Data::String(value) => Data::String(Cow::Owned(value.into_owned())),
+                    Data::Number(value) => Data::Number(value),
+                    Data::Bool(value) => Data::Bool(value),
+                    Data::Null => Data::Null,
+                    Data::Missing => Data::Missing,
+                    Data::Error => Data::Error,
+                };
+                Entry {
+                    data,
+                    range: entry.range,
+                    parent: entry.parent,
+                }
+            })
+            .collect();
+        Self {
+            source: document.source.into(),
+            nodes,
+            wide_objects,
+        }
+    }
+
+    pub(crate) fn node(&self, id: usize) -> Node<'_> {
+        Node {
+            source: &self.source,
+            nodes: &self.nodes,
+            id,
+        }
+    }
+
+    pub(crate) fn property<'a>(&'a self, node: Node<'a>, key: &str) -> Option<Node<'a>> {
+        match self.wide_objects.get(&node.id) {
+            Some(index) => index.get(key).map(|&id| self.node(id)),
+            None => node.get(key).map(|property| property.value()),
+        }
     }
 }
 
 #[derive(Clone, Copy)]
 pub struct Node<'d> {
-    document: &'d Document<'d>,
+    source: &'d str,
+    nodes: &'d [Entry<'d>],
     id: usize,
 }
 
@@ -143,15 +236,15 @@ impl<'d> Node<'d> {
     }
 
     pub fn parent(&self) -> Option<Node<'d>> {
-        self.entry().parent.map(|id| self.document.node(id))
+        self.entry().parent.map(|id| self.node(id))
     }
 
-    pub fn properties(&self) -> impl DoubleEndedIterator<Item = Property<'d>> {
+    pub fn properties(&self) -> impl DoubleEndedIterator<Item = Property<'d>> + use<'d> {
         let members = match &self.entry().data {
             Data::Object(members) => members.as_slice(),
             _ => &[],
         };
-        let document = self.document;
+        let node = *self;
         members.iter().filter_map(move |member| match member {
             Member::Property {
                 key,
@@ -160,7 +253,7 @@ impl<'d> Node<'d> {
             } => Some(Property {
                 key,
                 key_range,
-                value: document.node(*value),
+                value: node.node(*value),
             }),
             Member::Error => None,
         })
@@ -171,13 +264,13 @@ impl<'d> Node<'d> {
         self.properties().rev().find(|property| property.key == key)
     }
 
-    pub fn items(&self) -> impl ExactSizeIterator<Item = Node<'d>> + DoubleEndedIterator {
+    pub fn items(&self) -> impl ExactSizeIterator<Item = Node<'d>> + DoubleEndedIterator + use<'d> {
         let items = match &self.entry().data {
             Data::Array(items) => items.as_slice(),
             _ => &[],
         };
-        let document = self.document;
-        items.iter().map(move |id| document.node(*id))
+        let node = *self;
+        items.iter().map(move |id| node.node(*id))
     }
 
     pub fn string(&self) -> Option<Cow<'d, str>> {
@@ -195,7 +288,7 @@ impl<'d> Node<'d> {
     }
 
     pub fn number_text(&self) -> Option<&'d str> {
-        (self.kind() == NodeKind::Number).then(|| &self.document.source[self.range()])
+        (self.kind() == NodeKind::Number).then(|| &self.source[self.range()])
     }
 
     pub fn boolean(&self) -> Option<bool> {
@@ -214,7 +307,7 @@ impl<'d> Node<'d> {
                         let Member::Property { key, value, .. } = member else {
                             return None;
                         };
-                        Some((key.to_string(), self.document.node(*value).to_value()?))
+                        Some((key.to_string(), self.node(*value).to_value()?))
                     })
                     .collect::<Option<_>>()?,
             ),
@@ -232,7 +325,15 @@ impl<'d> Node<'d> {
     }
 
     fn entry(&self) -> &'d Entry<'d> {
-        &self.document.nodes[self.id]
+        &self.nodes[self.id]
+    }
+
+    pub(crate) fn id(&self) -> usize {
+        self.id
+    }
+
+    fn node(&self, id: usize) -> Node<'d> {
+        Node { id, ..*self }
     }
 }
 

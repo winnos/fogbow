@@ -1,3 +1,5 @@
+#[path = "json/compile.rs"]
+mod compile;
 #[path = "json/differential.rs"]
 mod differential;
 #[path = "json/lexer.rs"]
