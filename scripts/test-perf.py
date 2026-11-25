@@ -815,6 +815,38 @@ class GuardTests(unittest.TestCase):
         return {'hid_idle_ns': idle, 'frontmost_pid': front, 'onscreen': onscreen,
                 'higher_window_bounds_overlap_percent': overlap}
 
+    def test_preflight_samples_hid_sources_together_after_slow_metadata(self):
+        from unittest.mock import MagicMock, patch
+
+        now = 70_000_000_000
+        last_input = 15_000_000_000
+        probe = str(perf.ROOT / 'target/perf-window-state')
+
+        def command(*args):
+            nonlocal now
+            if args == ('/usr/sbin/system_profiler', 'SPDisplaysDataType', '-json'):
+                now += 2_500_000_000
+                return display_snapshot('Main Display', 1, '1920 x 1080 @ 100Hz')
+            if args == ('/usr/sbin/ioreg', '-c', 'IOHIDSystem'):
+                return f'"HIDIdleTime" = {now - last_input}'
+            if args == (probe, '--preflight'):
+                now += 25_000_000
+                return json.dumps(self.tick(idle=now - last_input))
+            return {('/usr/bin/pmset', '-g', 'therm'): 'nominal',
+                    ('/bin/df', '-h', '/'): 'adequate',
+                    ('/usr/sbin/sysctl', '-n', 'vm.loadavg'): '{ 20 20 20 }'}[args]
+
+        window = MagicMock()
+        with patch.object(perf, 'command', side_effect=command), \
+                patch.object(perf.time, 'time_ns', side_effect=lambda: now):
+            try:
+                state = perf.preflight(window, {'attempt': 'tree'})
+            except perf.NotRun as error:
+                self.fail(f'slow metadata skewed the HID comparison: {error}')
+        self.assertEqual(state['monitor']['hid_idle_ns'] - state['hid_idle_ns'], 25_000_000)
+        self.assertEqual(state['hid_at_ns'] - state['hid_idle_ns'], last_input)
+        window.wait.assert_not_called()
+
     def observed_launches(self, exits, *, front=42):
         import io
         from unittest.mock import MagicMock

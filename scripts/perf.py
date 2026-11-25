@@ -187,11 +187,11 @@ def hid_idle_ns():
 
 
 def launch_snapshot():
-    idle = hid_idle_ns()
-    hid_at_ns = time.time_ns()
     displays = command('/usr/sbin/system_profiler', 'SPDisplaysDataType', '-json')
     thermal = command('/usr/bin/pmset', '-g', 'therm')
     disk = command('/bin/df', '-h', '/')
+    idle = hid_idle_ns()
+    hid_at_ns = time.time_ns()
     monitor = window_state('--preflight')
     load1, load = load_average()
     return {'at_ns': time.time_ns(), 'load1': load1, 'load': load,
