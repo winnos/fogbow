@@ -1,16 +1,17 @@
 use std::{
     collections::BTreeSet,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fmt, fs,
     io::{self, Read},
     path::{Component, Path, PathBuf},
 };
 
 use sha2::{Digest, Sha256};
-use tempest_diff::FileChange;
+use tempest_diff::{FileChange, FileDiff, PatchBase, emit_hunks};
 use tempest_history::{HistoryError, HistoryStore, Revision};
+use tempest_project::atomic;
 
-use crate::{Change, DiffTarget, Entry, GitError, Repository, invoke::Mode};
+use crate::{Change, DiffTarget, Entry, GitError, Repository, invoke::Mode, path_from_bytes};
 
 const HISTORY_LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -27,6 +28,7 @@ pub enum RollbackAction {
     Unstaged,
     Deleted,
     Skipped,
+    HunksReverted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,6 +99,230 @@ struct Pending {
 }
 
 impl Repository {
+    /// Reverse selected zero-based hunks from the displayed worktree-versus-HEAD diff.
+    pub fn rollback_hunks(
+        &self,
+        history: &HistoryStore,
+        file: &FileDiff,
+        hunks: &[usize],
+    ) -> Result<RolledBack, RollbackError> {
+        let path = file
+            .new_path
+            .as_ref()
+            .or(file.old_path.as_ref())
+            .ok_or_else(|| unsupported(Path::new(""), "missing diff path"))?;
+        let path =
+            path_from_bytes(path.clone()).map_err(|error| GitError::Parse(error.to_string()))?;
+        validate_path(&path)?;
+        if file.old_path != file.new_path
+            || file.change != FileChange::Modified
+            || file.binary
+            || file.mode_changed
+            || file
+                .header
+                .split(|&byte| byte == b'\n')
+                .any(|line| line.starts_with(b"index ") && line.ends_with(b" 120000"))
+        {
+            return Err(unsupported(
+                &path,
+                "requires a modified regular text file with unchanged mode",
+            ));
+        }
+        let patch = emit_hunks(file, hunks, PatchBase::New)
+            .ok_or_else(|| unsupported(&path, "invalid hunk selection"))?;
+        let metadata = self.regular_file(&path)?.ok_or(GitError::StalePatch)?;
+        let status = self.status_for(Some(&self.worktree.join(&path)))?;
+        if status.head.oid.is_none() {
+            return Err(unsupported(&path, "repository has no commit at HEAD"));
+        }
+        let staged = match status.entries.as_slice() {
+            [
+                Entry::Tracked {
+                    index: Change::Unmodified,
+                    worktree: Change::Modified,
+                    ..
+                },
+            ] => false,
+            [
+                Entry::Tracked {
+                    index: Change::Modified,
+                    worktree: Change::Unmodified,
+                    ..
+                },
+            ] => true,
+            [
+                Entry::Tracked {
+                    index: Change::Modified,
+                    worktree: Change::Modified,
+                    ..
+                },
+            ] => {
+                return Err(unsupported(&path, "staged and unstaged changes differ"));
+            }
+            [Entry::Conflicted { .. }] => {
+                return Err(GitError::UnresolvedConflicts { paths: vec![path] }.into());
+            }
+            _ => return Err(GitError::StalePatch.into()),
+        };
+        let index = self.index_blob(&path)?.ok_or(GitError::StalePatch)?;
+        if !index.is_regular() {
+            return Err(unsupported(&path, "requires a regular file in the index"));
+        }
+        let absolute = self.worktree.join(&path);
+        let before = self.worktree_bytes(&path)?.ok_or(GitError::StalePatch)?;
+        // Git may relocate a hunk if its context repeats elsewhere. Also check that
+        // the supplied diff still identifies the same change before applying it.
+        if self.diff(DiffTarget::WorktreeVsHead, Some(&path))? != std::slice::from_ref(file) {
+            return Err(GitError::StalePatch.into());
+        }
+        let revision = snapshot(history, &path, &absolute, &before)?;
+        let permissions = metadata.permissions();
+
+        let scratch = tempfile::Builder::new()
+            .prefix("tempest-rollback-")
+            .tempdir()
+            .map_err(HistoryError::from)?;
+        let scratch_root = scratch.path().canonicalize().map_err(HistoryError::from)?;
+        if scratch_root.starts_with(&self.worktree) {
+            return Err(unsupported(
+                &path,
+                "scratch directory must be outside the worktree",
+            ));
+        }
+        let scratch_worktree = scratch_root.join("worktree");
+        let scratch_file = scratch_worktree.join(&path);
+        fs::create_dir_all(scratch_file.parent().expect("file has a scratch parent"))
+            .and_then(|()| fs::write(&scratch_file, &before))
+            .and_then(|()| fs::set_permissions(&scratch_file, permissions.clone()))
+            .map_err(HistoryError::from)?;
+        let mut scratch_args = vec![
+            "-C".into(),
+            scratch_worktree.as_os_str().into(),
+            "--git-dir".into(),
+            self.git_dir()?.into_os_string(),
+            "--work-tree".into(),
+            scratch_worktree.into_os_string(),
+        ];
+        scratch_args.extend(reverse_patch_args(false));
+        let scratch_index = scratch_root.join("index");
+        self.apply_reverse_patch(
+            &scratch_args,
+            &patch,
+            Mode::Read,
+            &[("GIT_INDEX_FILE", scratch_index.as_os_str())],
+        )?;
+        let expected = fs::read(&scratch_file).map_err(HistoryError::from)?;
+        let expected_oid = if staged {
+            let mut filter_path = OsString::from("--path=");
+            filter_path.push(&path);
+            let output = self.git.invoke(
+                &["hash-object".into(), filter_path, "--stdin".into()],
+                &expected,
+                Mode::Read,
+                None,
+            )?;
+            String::from_utf8(output).map_err(|error| GitError::Parse(error.to_string()))?
+        } else {
+            index.oid.clone()
+        };
+        if self.index_blob(&path)?.as_ref() != Some(&index)
+            || self.worktree_bytes(&path)?.as_deref() != Some(&before)
+        {
+            return Err(GitError::StalePatch.into());
+        }
+
+        let applied =
+            self.apply_reverse_patch(&reverse_patch_args(staged), &patch, Mode::Write, &[]);
+        let after = self
+            .regular_file(&path)
+            .and_then(|metadata| match metadata {
+                Some(_) => read_bytes(&absolute, (before.len().max(expected.len()) as u64) + 1)
+                    .map(Some)
+                    .map_err(RollbackError::from),
+                None => Ok(None),
+            });
+        let after_index = self.index_blob(&path);
+        let verified = applied.map_err(RollbackError::from).and_then(|()| {
+            if after
+                .as_ref()
+                .is_ok_and(|bytes| bytes.as_deref() == Some(&expected))
+                && after_index.as_ref().is_ok_and(|blob| {
+                    blob.as_ref().is_some_and(|blob| {
+                        blob.oid == expected_oid.trim_end() && blob.mode == index.mode
+                    })
+                })
+            {
+                return Ok(());
+            }
+            Err(GitError::Failed {
+                code: None,
+                stderr: "reverse patch left unexpected worktree or index contents".into(),
+            }
+            .into())
+        });
+        if let Err(error) = verified {
+            let restored_file = if after
+                .as_ref()
+                .is_ok_and(|bytes| bytes.as_deref() == Some(&before))
+            {
+                Ok(())
+            } else {
+                self.regular_file(&path).and_then(|_| {
+                    atomic::write(&absolute, &before)
+                        .and_then(|()| fs::set_permissions(&absolute, permissions))
+                        .map_err(|error| HistoryError::from(error).into())
+                })
+            };
+            let restored_index = if after_index
+                .as_ref()
+                .is_ok_and(|blob| blob.as_ref() == Some(&index))
+            {
+                Ok(())
+            } else {
+                self.restore_index_blob(&path, &index)
+            };
+            if restored_file.is_ok() && restored_index.is_ok() {
+                return Err(error);
+            }
+            let failures = restored_file
+                .err()
+                .map(|error| error.to_string())
+                .into_iter()
+                .chain(restored_index.err().map(|error| error.to_string()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(GitError::Failed {
+                code: None,
+                stderr: format!("{error}; could not restore pre-apply state: {failures}"),
+            }
+            .into());
+        }
+        Ok(RolledBack {
+            path,
+            action: RollbackAction::HunksReverted,
+            snapshot: Some(revision),
+            index_snapshot: None,
+        })
+    }
+
+    fn apply_reverse_patch(
+        &self,
+        args: &[OsString],
+        patch: &[u8],
+        mode: Mode,
+        env: &[(&str, &OsStr)],
+    ) -> Result<(), GitError> {
+        match self.git.invoke_with_env(args, patch, mode, None, env) {
+            Err(GitError::Failed { stderr, .. })
+                if stderr.contains("patch does not apply")
+                    || stderr.contains("does not match index") =>
+            {
+                Err(GitError::StalePatch)
+            }
+            result => result.map(|_| ()),
+        }
+    }
+
     /// Roll back selected worktree-relative files, proving all necessary snapshots first.
     pub fn rollback(
         &self,
@@ -302,7 +528,9 @@ impl Repository {
                     remove()?;
                 }
             }
-            RollbackAction::Skipped => {}
+            RollbackAction::Skipped | RollbackAction::HunksReverted => {
+                unreachable!("whole-file rollback action")
+            }
         }
         Ok(())
     }
@@ -429,10 +657,7 @@ impl Repository {
         if self.regular_file(path)?.is_none() {
             return Ok(None);
         }
-        let mut bytes = Vec::new();
-        fs::File::open(self.worktree.join(path))
-            .and_then(|file| file.take(HISTORY_LIMIT + 1).read_to_end(&mut bytes))
-            .map_err(HistoryError::from)?;
+        let bytes = read_bytes(&self.worktree.join(path), HISTORY_LIMIT + 1)?;
         if bytes.len() as u64 > HISTORY_LIMIT {
             return Err(not_snapshotted(path));
         }
@@ -444,6 +669,23 @@ impl Repository {
             .worktree_bytes(path)?
             .map(|bytes| Sha256::digest(bytes).into()))
     }
+}
+
+fn reverse_patch_args(staged: bool) -> Vec<OsString> {
+    let mut args = ["apply", "--reverse", "--whitespace=nowarn"]
+        .map(OsString::from)
+        .to_vec();
+    if staged {
+        args.push("--index".into());
+    }
+    args.push("-".into());
+    args
+}
+
+fn read_bytes(path: &Path, limit: u64) -> Result<Vec<u8>, HistoryError> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 impl Blob {
