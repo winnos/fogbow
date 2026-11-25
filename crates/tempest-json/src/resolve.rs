@@ -240,7 +240,7 @@ impl Resolver {
             let uri = reference
                 .split_once('#')
                 .map_or(reference.as_str(), |(uri, _)| uri);
-            if uri.starts_with("file://")
+            if uri.starts_with("file:/")
                 && (self.local.contains_key(uri) || self.schemas.lookup(uri).is_none())
                 && files.len() <= MAX_LOCAL_REFERENCE_FILES
                 && files.insert(uri.to_owned())
@@ -320,14 +320,20 @@ fn diagnostic(severity: Severity, range: Range<usize>, message: String) -> Diagn
 }
 
 fn local_target(target: &str, base: Option<&Path>) -> Result<PathBuf, String> {
-    let path = if let Some(path) = target.strip_prefix("file://") {
-        let path = path
-            .strip_prefix("localhost/")
-            .map_or_else(|| path.to_owned(), |path| format!("/{path}"));
+    let path = if let Some(path) = target
+        .strip_prefix("file:")
+        .filter(|path| path.starts_with('/'))
+    {
+        let path = path.strip_prefix("//").map_or(path, |authority_and_path| {
+            authority_and_path
+                .strip_prefix("localhost")
+                .filter(|path| path.starts_with('/'))
+                .unwrap_or(authority_and_path)
+        });
         if !path.starts_with('/') || path.contains(['#', '?']) {
             return Err("expected an absolute local file URI".into());
         }
-        PathBuf::from(decode_uri_path(&path).ok_or("invalid percent encoding in file URI")?)
+        PathBuf::from(decode_uri_path(path).ok_or("invalid percent encoding in file URI")?)
     } else {
         PathBuf::from(target)
     };

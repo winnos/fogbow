@@ -399,6 +399,14 @@ fn regression_local_schema_loads_file_uri_with_fragment() {
     );
 }
 
+#[test]
+fn regression_local_schema_loads_authority_free_file_uri() {
+    assert_local_reference(
+        |path| format!("file:{}#/$defs/part", path.display()),
+        r#"{"$defs":{"part":{"type":"integer"}}}"#,
+    );
+}
+
 fn assert_local_reference(reference: impl FnOnce(&Path) -> String, part: &str) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -424,6 +432,7 @@ fn assert_local_reference(reference: impl FnOnce(&Path) -> String, part: &str) {
         Some("type"),
         "{diagnostics:?}"
     );
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
 }
 
 #[test]
