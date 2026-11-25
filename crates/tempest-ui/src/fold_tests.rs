@@ -397,7 +397,38 @@ fn placeholder_shows_the_closer_token_when_the_end_row_is_hidden(cx: &mut TestAp
     visual.simulate_keystrokes(FOLD);
     visual.run_until_parked();
     draw(&mut visual);
-    assert!(placeholder(&mut visual).is_some());
+    visual.update(|window, app| {
+        let ink = color(
+            app.global::<ThemeAdapter>()
+                .theme
+                .color
+                .editor_fold_placeholder,
+        );
+        let capsule = window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.background == ink.into())
+            .expect("painted capsule");
+        let half_size = capsule
+            .bounds
+            .size
+            .width
+            .as_f32()
+            .min(capsule.bounds.size.height.as_f32())
+            / 2.;
+        let corners = capsule.corner_radii;
+        for corner in [
+            corners.top_left,
+            corners.top_right,
+            corners.bottom_left,
+            corners.bottom_right,
+        ] {
+            assert!(
+                (corner.as_f32() - half_size).abs() <= 1.,
+                "corner radius {corner:?} must fit the capsule's smaller dimension"
+            );
+        }
+    });
     let start = text.find("</div>").unwrap();
     assert_eq!(
         inspect(&owner, &visual, |doc| doc

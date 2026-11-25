@@ -907,9 +907,10 @@ impl HeaderLayout {
         let zoom = fold_zoom(a);
         let mut bounds = self.placeholder;
         bounds.origin += origin;
+        // The native quad renderer takes literal radii, including for pills.
+        let radius = length(s.radius.full).min(bounds.size.width.min(bounds.size.height) / 2.);
         window.paint_quad(
-            fill(bounds, color(a.theme.color.editor_fold_placeholder))
-                .corner_radii(length(s.radius.full)),
+            fill(bounds, color(a.theme.color.editor_fold_placeholder)).corner_radii(radius),
         );
         let ellipsis = point(
             bounds.origin.x + length(s.metric.fold_placeholder_pad_x * zoom),
