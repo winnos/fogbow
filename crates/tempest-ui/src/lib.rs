@@ -119,3 +119,6 @@ mod hunk_popup_tests;
 mod git_scenes;
 #[doc(hidden)]
 pub use tempest_git::fixture as git_fixture_commands;
+
+#[cfg(test)]
+mod git_view_tests;

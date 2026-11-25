@@ -62,6 +62,7 @@ pub struct Document {
     pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
     pub(crate) editorconfig: Option<EditorConfig>,
     pub changes: super::git_markers::Markers,
+    pub view: Option<super::git_view::GitView>,
 }
 pub struct Indentation {
     pub size: usize,
@@ -102,11 +103,25 @@ impl Document {
         self.canonical.as_ref()
     }
     pub fn name(&self) -> String {
-        self.path
+        let name = self
+            .path
             .file_name()
             .unwrap_or(self.path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
+            .to_string_lossy();
+        self.tab_label(&name)
+    }
+    pub(crate) fn tab_label(&self, label: &str) -> String {
+        if self.is_diff() {
+            format!("{label} (Diff)")
+        } else {
+            label.to_owned()
+        }
+    }
+    pub(crate) fn is_diff(&self) -> bool {
+        matches!(self.view, Some(super::git_view::GitView::Diff(_)))
+    }
+    pub(crate) fn matches_file_path(&self, path: &std::path::Path) -> bool {
+        !self.is_diff() && (self.path == path || self.key().is_some_and(|key| key.path() == path))
     }
     /// All text changes, including replay and composition commits, enter here.
     pub fn apply<'a>(
@@ -299,23 +314,38 @@ impl Documents {
         path: PathBuf,
         read_only_reason: Option<String>,
     ) -> Option<OpenRequest> {
-        if let Some(doc) = self
-            .tabs
-            .iter_mut()
-            .find(|d| d.path == path || d.key().is_some_and(|key| key.path() == path))
-        {
+        if let Some(doc) = self.tabs.iter_mut().find(|d| d.matches_file_path(&path)) {
             let id = doc.id;
             let retry = doc.buffer.is_none() && doc.error.take().is_some();
             self.switch(id);
             return retry.then_some(OpenRequest { id, path });
         }
+        let id = self.push_tab(path.clone(), read_only_reason, None);
+        Some(OpenRequest { id, path })
+    }
+    pub fn open_view(&mut self, path: PathBuf, view: super::git_view::GitView) -> DocumentId {
+        if let Some(id) = self.tabs.iter().find_map(|doc| {
+            (doc.path == path && doc.view.as_ref().is_some_and(|open| open.same_key(&view)))
+                .then_some(doc.id)
+        }) {
+            self.switch(id);
+            return id;
+        }
+        self.push_tab(path, None, Some(view))
+    }
+    fn push_tab(
+        &mut self,
+        path: PathBuf,
+        read_only_reason: Option<String>,
+        view: Option<super::git_view::GitView>,
+    ) -> DocumentId {
         self.next += 1;
         let id = self.next;
         self.tabs.push(Document {
             history_edits: self.history_edits.clone(),
             id,
             last_activation: 0,
-            path: path.clone(),
+            path,
             file: None,
             canonical: None,
             buffer: None,
@@ -341,16 +371,17 @@ impl Documents {
             lsp_edits: None,
             editorconfig: None,
             changes: Default::default(),
+            view,
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);
-        Some(OpenRequest { id, path })
+        id
     }
     pub fn complete_open(&mut self, id: DocumentId, result: Result<OpenedFile, String>) {
         let Some(index) = self.tabs.iter().position(|d| d.id == id) else {
             return;
         };
-        if self.tabs[index].buffer.is_some() {
+        if self.tabs[index].is_diff() || self.tabs[index].buffer.is_some() {
             return;
         }
         match result {
@@ -441,8 +472,9 @@ impl Documents {
         let activation = self.activation;
         let doc = self.get_mut(id).unwrap();
         doc.last_activation = activation;
-        let key = doc.key().cloned();
-        if let Some(key) = key {
+        if !doc.is_diff()
+            && let Some(key) = doc.key().cloned()
+        {
             self.recent.record(key, activation);
         }
     }
@@ -450,7 +482,7 @@ impl Documents {
         self.prepare_all();
         self.tabs
             .iter()
-            .filter(|doc| doc.dirty)
+            .filter(|doc| !doc.is_diff() && doc.dirty)
             .map(|doc| doc.id)
             .collect()
     }
@@ -542,6 +574,9 @@ impl Documents {
     ) -> Result<(), String> {
         self.prepare_document(id);
         let doc = self.get_mut(id).ok_or("The document was closed")?;
+        if doc.is_diff() {
+            return Ok(());
+        }
         if doc.version != version {
             return Err("The document changed while reloading".into());
         }

@@ -266,12 +266,12 @@ impl Foundation {
         let items = documents
             .iter()
             .map(|doc| Item {
-                text: doc
-                    .path
-                    .strip_prefix(root)
-                    .unwrap_or(&doc.path)
-                    .to_string_lossy()
-                    .into_owned(),
+                text: doc.tab_label(
+                    &doc.path
+                        .strip_prefix(root)
+                        .unwrap_or(&doc.path)
+                        .to_string_lossy(),
+                ),
                 enabled: true,
             })
             .collect();

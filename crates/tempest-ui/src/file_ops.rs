@@ -529,7 +529,8 @@ impl Foundation {
             })
             .collect();
         if self.documents.tabs.iter().any(|doc| {
-            (doc.path.starts_with(&new) || doc.path.starts_with(&canonical_new))
+            !doc.is_diff()
+                && (doc.path.starts_with(&new) || doc.path.starts_with(&canonical_new))
                 && !ids.contains(&doc.id)
         }) {
             self.file_operation = false;
@@ -735,7 +736,9 @@ impl Foundation {
             .documents
             .tabs
             .iter()
-            .filter(|doc| doc.path.starts_with(path) || doc.path.starts_with(canonical))
+            .filter(|doc| {
+                !doc.is_diff() && (doc.path.starts_with(path) || doc.path.starts_with(canonical))
+            })
             .map(|doc| doc.id)
             .collect();
         for &id in &ids {

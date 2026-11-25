@@ -71,3 +71,5 @@ pub mod symbols;
 
 pub mod git;
 pub mod git_markers;
+
+pub mod git_view;

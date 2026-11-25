@@ -125,7 +125,7 @@ impl Foundation {
         if self
             .documents
             .active()
-            .is_some_and(|doc| doc.path == path || doc.key().is_some_and(|key| key.path() == path))
+            .is_some_and(|doc| doc.matches_file_path(&path))
         {
             self.flush_pending_command(cx);
         }
@@ -321,7 +321,7 @@ impl Foundation {
         let Some(doc) = self.documents.get_mut(id) else {
             return false;
         };
-        if doc.read_only_reason.is_some() || doc.file.is_none() {
+        if doc.is_diff() || doc.read_only_reason.is_some() || doc.file.is_none() {
             return false;
         }
         if hunk.as_ref().is_some_and(|request| !request.matches(doc)) {
@@ -458,6 +458,9 @@ impl Foundation {
         let Some(doc) = self.documents.get_mut(id) else {
             return;
         };
+        if doc.is_diff() {
+            return;
+        }
         let Some(disk) = doc.file.take() else {
             return;
         };
