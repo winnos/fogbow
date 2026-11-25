@@ -409,3 +409,37 @@ fn untrusted_empty_path_cannot_search_the_launch_directory() {
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+#[test]
+fn a_relative_tsdk_with_parent_components_cannot_leave_the_trusted_root() {
+    let fixture = Fixture::new();
+    fixture.node();
+    fixture.project_server();
+    let external = fixture._temp.path().join("external/lib");
+    fs::create_dir_all(&external).unwrap();
+    fs::write(external.join("tsserver.js"), "").unwrap();
+    assert!(matches!(
+        fixture.discover_with(true, Some(Path::new("../external/lib"))),
+        Discovery::NotFound(reason) if reason.contains("resolves outside the project folder")
+    ));
+    // The same folder named by an absolute path is an explicit external choice.
+    assert_eq!(
+        found(fixture.discover_with(true, Some(&external))).tsserver_path,
+        Some(external.join("tsserver.js").canonicalize().unwrap())
+    );
+}
+
+#[test]
+fn an_untrusted_absolute_tsdk_through_an_alias_of_the_root_is_ignored() {
+    let fixture = Fixture::new();
+    fixture.node();
+    fixture.path_server();
+    fixture.typescript(false);
+    fixture.project_typescript();
+    let alias = fixture._temp.path().join("project-alias");
+    symlink(&fixture.project, &alias).unwrap();
+    assert_eq!(
+        fixture.discover_with(false, Some(&alias.join("node_modules/typescript/lib"))),
+        fixture.discover(false)
+    );
+}

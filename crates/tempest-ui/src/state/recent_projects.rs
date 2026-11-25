@@ -116,6 +116,22 @@ mod tests {
     }
 
     #[test]
+    fn an_oversized_file_with_duplicates_loads_capped_and_unique() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut entries = vec![PathBuf::from("/folder-0")];
+        entries.extend((0..12).map(|i| PathBuf::from(format!("/folder-{i}"))));
+        fs::write(
+            directory.path().join(FILE),
+            serde_json::to_vec(&entries).unwrap(),
+        )
+        .unwrap();
+        let expected: Vec<_> = (0..10)
+            .map(|i| PathBuf::from(format!("/folder-{i}")))
+            .collect();
+        assert_eq!(Store::load(directory.path().into()).paths(), expected);
+    }
+
+    #[test]
     fn relative_entries_are_dropped_on_load() {
         let directory = tempfile::tempdir().unwrap();
         fs::write(directory.path().join(FILE), br#"["relative", "/absolute"]"#).unwrap();

@@ -909,3 +909,246 @@ fn changing_the_extension_attaches_or_detaches_the_document(cx: &mut TestAppCont
         work.read(|view, _| assert!(view.active_syntax_ready()));
     });
 }
+
+#[gpui::test]
+fn a_failed_trash_keeps_the_dirty_tab_and_lets_it_save(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("dirty.ts");
+    fs::write(&file, "disk").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let trash = work.redirect_trash();
+    // An item with the same name already in the redirected Trash makes the move fail.
+    fs::write(trash.path().join("dirty.ts"), "older").unwrap();
+    let id = work.open(&file);
+    work.dirty();
+    work.tree_menu(&file, "up enter");
+    work.keys("tab enter");
+    work.read(|view, _| {
+        assert_eq!(
+            view.dialog.as_ref().unwrap().title,
+            "Could not move item to Trash"
+        );
+        assert!(!view.file_operation);
+        let doc = view.documents.get(id).unwrap();
+        assert!(doc.dirty && doc.file.is_some());
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "edited disk");
+    });
+    assert_eq!(fs::read_to_string(&file).unwrap(), "disk");
+    assert_eq!(
+        fs::read_to_string(trash.path().join("dirty.ts")).unwrap(),
+        "older"
+    );
+    work.keys("enter");
+    work.update(|view, _, cx| view.save_document(id, cx));
+    work.settle();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "edited disk");
+    work.read(|view, _| assert!(!view.documents.get(id).unwrap().dirty));
+}
+
+#[gpui::test]
+fn an_item_deleted_before_the_trash_is_confirmed_keeps_the_unsaved_tab(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("dirty.ts");
+    fs::write(&file, "disk").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let trash = work.redirect_trash();
+    let id = work.open(&file);
+    work.dirty();
+    work.tree_menu(&file, "up enter");
+    work.read(|view, _| assert!(view.pending_trash.is_some()));
+    fs::remove_file(&file).unwrap();
+    work.keys("tab enter");
+    work.read(|view, _| {
+        assert_eq!(
+            view.dialog.as_ref().unwrap().title,
+            "Could not move item to Trash"
+        );
+        assert_eq!(view.documents.tabs.len(), 1);
+        let doc = view.documents.get(id).unwrap();
+        assert!(doc.dirty && doc.file.is_some());
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "edited disk");
+    });
+    assert_eq!(fs::read_dir(trash.path()).unwrap().count(), 0);
+}
+
+#[gpui::test]
+fn renaming_a_folder_keeps_the_ids_and_unsaved_text_of_open_descendants(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    fs::create_dir_all(old.join("nested")).unwrap();
+    for name in ["a.ts", "nested/b.ts"] {
+        fs::write(old.join(name), "text").unwrap();
+    }
+    let mut work = Workbench::new(temp.path(), cx);
+    let a = work.open(&old.join("a.ts"));
+    work.dirty();
+    let b = work.open(&old.join("nested/b.ts"));
+    work.rename(&old, &new);
+    assert!(!old.exists());
+    work.read(|view, _| {
+        assert!(view.dialog.is_none());
+        assert_eq!(
+            view.documents
+                .tabs
+                .iter()
+                .map(|doc| doc.id)
+                .collect::<Vec<_>>(),
+            [a, b]
+        );
+        let doc = view.documents.get(a).unwrap();
+        assert_eq!(doc.path, fs::canonicalize(new.join("a.ts")).unwrap());
+        assert!(doc.dirty);
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "edited text");
+        assert!(!view.documents.get(b).unwrap().dirty);
+    });
+    work.update(|view, _, cx| view.save_document(a, cx));
+    work.settle();
+    assert_eq!(fs::read_to_string(new.join("a.ts")).unwrap(), "edited text");
+    assert!(!old.exists());
+}
+
+#[gpui::test]
+fn a_folder_rename_is_refused_when_an_open_descendant_changed_on_disk(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    fs::create_dir_all(old.join("nested")).unwrap();
+    for name in ["a.ts", "nested/b.ts"] {
+        fs::write(old.join(name), "text").unwrap();
+    }
+    let mut work = Workbench::new(temp.path(), cx);
+    let a = work.open(&old.join("a.ts"));
+    let b = work.open(&old.join("nested/b.ts"));
+    let file = fs::File::options()
+        .write(true)
+        .open(old.join("nested/b.ts"))
+        .unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(123))
+        .unwrap();
+    work.rename(&old, &new);
+    assert!(old.join("a.ts").exists() && !new.exists());
+    let canonical_old = fs::canonicalize(&old).unwrap();
+    work.read(|view, _| {
+        assert!(
+            view.dialog
+                .as_ref()
+                .unwrap()
+                .body
+                .contains("changed on disk")
+        );
+        for id in [a, b] {
+            let doc = view.documents.get(id).unwrap();
+            assert!(doc.file.is_some());
+            assert!(doc.path.starts_with(&canonical_old));
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_case_only_rename_of_an_open_dirty_file_keeps_its_document(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    if !file_ops::case_insensitive(temp.path()) {
+        eprintln!("Case-only rename requires a case-insensitive volume");
+        return;
+    }
+    let old = temp.path().join("foo.ts");
+    let new = temp.path().join("Foo.ts");
+    fs::write(&old, "text").unwrap();
+    let names = || {
+        fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>()
+    };
+    let mut work = Workbench::new(temp.path(), cx);
+    let id = work.open(&old);
+    work.dirty();
+    work.rename(&old, &new);
+    assert_eq!(names(), ["Foo.ts"]);
+    work.read(|view, _| {
+        assert!(
+            view.dialog.is_none(),
+            "{:?}",
+            view.dialog.as_ref().map(|d| &d.body)
+        );
+        assert_eq!(view.documents.tabs.len(), 1);
+        let doc = view.documents.get(id).unwrap();
+        assert_eq!(doc.path.file_name().unwrap(), "Foo.ts");
+        assert_eq!(doc.key().unwrap().path().file_name().unwrap(), "Foo.ts");
+        assert!(doc.dirty);
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "edited text");
+    });
+    work.update(|view, _, cx| view.save_document(id, cx));
+    work.settle();
+    assert_eq!(names(), ["Foo.ts"]);
+    assert_eq!(fs::read_to_string(&new).unwrap(), "edited text");
+}
+
+#[gpui::test]
+fn the_rename_row_commits_marked_text_before_renaming_and_escape_keeps_the_name(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("old.ts");
+    let renamed = temp.path().join("tên.ts");
+    fs::write(&file, "text").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.tree_menu(&file, "down down down down down down enter");
+    work.mark("tên");
+    work.keys("escape");
+    work.read(|view, _| {
+        assert!(
+            view.tree_edit.is_none() && view.line_input.is_none() && view.composition().is_none()
+        )
+    });
+    assert!(file.exists() && !renamed.exists());
+
+    work.tree_menu(&file, "down down down down down down enter");
+    work.mark("tên");
+    work.keys("enter");
+    assert!(file.exists() && !renamed.exists());
+    work.read(|view, _| {
+        assert!(view.tree_edit.is_some());
+        let input = view.line_input.as_ref().unwrap();
+        assert!(input.composition().is_none());
+        assert_eq!(input.text(), "tên.ts");
+    });
+    work.keys("enter");
+    assert!(!file.exists());
+    assert_eq!(fs::read_to_string(&renamed).unwrap(), "text");
+}
+
+#[gpui::test]
+fn clicking_away_from_the_rename_row_while_composing_renames_with_the_mark(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("old.ts");
+    let renamed = temp.path().join("tên.ts");
+    fs::write(&file, "text").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.tree_menu(&file, "down down down down down down enter");
+    work.mark("tên");
+    work.click_editor();
+    assert!(!file.exists());
+    assert_eq!(fs::read_to_string(&renamed).unwrap(), "text");
+    work.read(|view, _| assert!(view.line_input.is_none() && view.composition().is_none()));
+}
+
+#[gpui::test]
+fn opening_the_palette_while_composing_drops_the_mark_and_creates_nothing(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.new_file();
+    work.mark("tiếng");
+    work.keys("cmd-shift-p");
+    work.read(|view, _| {
+        assert!(view.tree_edit.is_none() && view.popup.is_some());
+        assert!(view.composition().is_none());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "");
+    });
+    work.keys("escape");
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+}

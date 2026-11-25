@@ -140,6 +140,28 @@ fn switching_replaces_the_root_and_drops_the_old_foundation(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn switching_drops_the_old_project_tree_and_its_watcher(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let view = workbench.foundation(cx);
+    let old_tree = view.read_with(cx, |view, _| view.project.as_ref().unwrap().downgrade());
+    drop(view);
+
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    workbench.draw(cx);
+    cx.run_until_parked();
+    workbench.assert_project(&workbench.new, cx);
+    // The tree owns the project watcher; tree_refresh_tests proves a dropped tree stops it.
+    assert!(
+        old_tree.upgrade().is_none(),
+        "the old project tree survived the switch"
+    );
+    workbench.foundation(cx).read_with(cx, |view, _| {
+        assert_ne!(view.project.as_ref().unwrap().downgrade(), old_tree);
+    });
+}
+
+#[gpui::test]
 fn the_recent_project_action_is_available_and_reaches_the_window(cx: &mut TestAppContext) {
     let workbench = Workbench::new(cx);
     let MenuItem::Action { action, .. } = MenuItem::action(
