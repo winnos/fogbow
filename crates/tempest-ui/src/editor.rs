@@ -7,7 +7,7 @@ use crate::state::editor::{
 use crate::{
     foundation::Foundation,
     state::{
-        diagnostics::Diagnostics,
+        diagnostics::{Diagnostics, Severity, hidden_severity},
         documents::DocumentId,
         editor::{Viewport, gutter_width, visible_lines},
         folds::{DisplayMap, Fold, FoldReveal, Folds},
@@ -234,6 +234,7 @@ struct DisplayRow {
     display: usize,
     row: Row,
     header: Option<HeaderLayout>,
+    hidden_severity: Option<Severity>,
     chevron: Option<Chevron>,
 }
 impl std::ops::Deref for DisplayRow {
@@ -928,16 +929,25 @@ fn folded_header_layout(
 }
 
 impl HeaderLayout {
-    fn paint(&self, origin: Point<Pixels>, a: &ThemeAdapter, window: &mut Window, cx: &mut App) {
+    fn paint(
+        &self,
+        origin: Point<Pixels>,
+        severity: Option<Severity>,
+        a: &ThemeAdapter,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         let s = &a.scales;
         let zoom = fold_zoom(a);
         let mut bounds = self.placeholder;
         bounds.origin += origin;
         // The native quad renderer takes literal radii, including for pills.
         let radius = length(s.radius.full).min(bounds.size.width.min(bounds.size.height) / 2.);
-        window.paint_quad(
-            fill(bounds, color(a.theme.color.editor_fold_placeholder)).corner_radii(radius),
-        );
+        let colors = &a.theme.color;
+        let background = severity.map_or(colors.editor_fold_placeholder, |severity| {
+            colors.fold_placeholder_tinted(severity.color(colors))
+        });
+        window.paint_quad(fill(bounds, color(background)).corner_radii(radius));
         let ellipsis = point(
             bounds.origin.x + length(s.metric.fold_placeholder_pad_x * zoom),
             origin.y,
@@ -1589,7 +1599,18 @@ impl Element for EditorElement {
                         width,
                     )
                 };
-                let header = map.as_ref().and_then(|map| map.header(index)).map(|fold| {
+                let fold = map.as_ref().and_then(|map| map.header(index));
+                let hidden_severity = fold.and_then(|fold| {
+                    let first = self.buffer.line_to_byte(index + 1);
+                    let after = self.buffer.byte_to_line(fold.end) + 1;
+                    let end = if after == self.buffer.line_count() {
+                        self.buffer.len_bytes() + 1
+                    } else {
+                        self.buffer.line_to_byte(after)
+                    };
+                    hidden_severity(&self.diagnostics.entries, &row_diagnostics, first..end)
+                });
+                let header = fold.map(|fold| {
                     let text_right = parts
                         .last()
                         .filter(|part| part.source.end == len)
@@ -1613,6 +1634,7 @@ impl Element for EditorElement {
                 DisplayRow {
                     display,
                     header,
+                    hidden_severity,
                     chevron,
                     row: Row {
                         diagnostics: row_diagnostics,
@@ -1994,7 +2016,7 @@ impl Element for EditorElement {
                                     .expect("editor glyph paint");
                             }
                             if let Some(header) = &row.header {
-                                header.paint(point(x, y), a, window, cx);
+                                header.paint(point(x, y), row.hidden_severity, a, window, cx);
                             }
                             diagnostic_targets.extend(diagnostics::paint_row(
                                 row,
@@ -2063,9 +2085,13 @@ impl Element for EditorElement {
                 for row in &layout.rows {
                     let y = origin.y
                         + length(layout.top + row.display as f32 * layout.line_height - scroll_y);
-                    if let Some(severity) = row.diagnostics.iter().map(|d| d.severity).min() {
-                        diagnostics::paint_marker(severity, point(origin.x, y), a, window);
-                    }
+                    diagnostics::paint_marker(
+                        &row.diagnostics,
+                        row.hidden_severity,
+                        point(origin.x, y),
+                        a,
+                        window,
+                    );
                     row.number
                         .paint(
                             point(

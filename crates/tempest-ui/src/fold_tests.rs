@@ -645,6 +645,279 @@ mod line_units {
     }
 }
 
+mod folded_diagnostics {
+    use super::*;
+    use crate::state::{
+        diagnostics::{Diagnostics, HIDDEN_SEVERITY_VISITS},
+        problems::{Cache, Mark},
+    };
+
+    fn diagnostics(entries: impl IntoIterator<Item = (Range<usize>, Severity)>) -> Diagnostics {
+        let mut entries: Vec<_> = entries
+            .into_iter()
+            .map(|(range, severity)| Diagnostic {
+                server: tempest_lsp::lifecycle::ServerId(1),
+                range,
+                severity,
+                unnecessary: false,
+                deprecated: false,
+                source: None,
+                code: None,
+                message: "Problem".into(),
+            })
+            .collect();
+        entries.sort_by_key(|entry| entry.range.start);
+        Diagnostics {
+            entries: Arc::new(entries),
+            revision: 1,
+        }
+    }
+
+    fn publish(
+        owner: &Entity<Foundation>,
+        visual: &mut VisualTestContext,
+        entries: impl IntoIterator<Item = (Range<usize>, Severity)>,
+    ) {
+        owner.update(visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            let mut next = diagnostics(entries);
+            next.revision += doc.diagnostics.revision;
+            doc.diagnostics = next;
+            cx.notify();
+        });
+    }
+
+    fn painted_capsules(visual: &mut VisualTestContext, severity: Severity) -> usize {
+        visual.update(|window, cx| {
+            let colors = &cx.global::<ThemeAdapter>().theme.color;
+            let tint = color(colors.fold_placeholder_tinted(severity.color(colors)));
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background == tint.into())
+                .count()
+        })
+    }
+
+    fn painted_marks(visual: &mut VisualTestContext, severity: Severity) -> (usize, usize) {
+        visual.update(|window, cx| {
+            let a = cx.global::<ThemeAdapter>();
+            let ink = color(severity.color(&a.theme.color));
+            let scale = window.scale_factor();
+            let dot = a.scales.metric.gutter_marker_dot * scale;
+            let mark_width = a.scales.metric.scrollbar_mark_width * scale;
+            let mark_height = a.scales.metric.scrollbar_mark_height * scale;
+            let mut gutter = 0;
+            let mut scrollbar = 0;
+            for quad in window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background == ink.into())
+            {
+                let width = quad.bounds.size.width.as_f32();
+                let height = quad.bounds.size.height.as_f32();
+                gutter += usize::from(width == dot && height == dot);
+                scrollbar += usize::from(width == mark_width && height == mark_height);
+            }
+            (gutter, scrollbar)
+        })
+    }
+
+    #[gpui::test]
+    fn placeholder_takes_the_worst_hidden_severity(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        let body = SOURCE.find("body").unwrap();
+        publish(
+            &owner,
+            &mut visual,
+            [
+                (0..8, Severity::Error),
+                (body..body + 2, Severity::Info),
+                (body + 2..body + 4, Severity::Warning),
+            ],
+        );
+        for appearance in [
+            crate::state::theme::Appearance::Dark,
+            crate::state::theme::Appearance::Light,
+        ] {
+            visual.update(|_, cx| cx.set_global(ThemeAdapter::new(appearance)));
+            draw(&mut visual);
+            assert_eq!(painted_capsules(&mut visual, Severity::Warning), 1);
+            assert_eq!(painted_capsules(&mut visual, Severity::Error), 0);
+            assert_eq!(painted_capsules(&mut visual, Severity::Info), 0);
+        }
+    }
+
+    #[gpui::test]
+    fn header_marker_aggregates_hidden_rows(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        let body = SOURCE.find("body").unwrap();
+        publish(
+            &owner,
+            &mut visual,
+            [(0..2, Severity::Info), (body..body + 4, Severity::Error)],
+        );
+        draw(&mut visual);
+        assert_eq!(painted_marks(&mut visual, Severity::Error), (1, 1));
+        assert_eq!(painted_marks(&mut visual, Severity::Info), (0, 0));
+    }
+
+    #[gpui::test]
+    fn a_diagnostic_crossing_into_a_fold_tints_and_marks_once(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        let body = SOURCE.find("body").unwrap();
+        publish(&owner, &mut visual, [(3..body + 4, Severity::Error)]);
+        draw(&mut visual);
+        assert_eq!(painted_capsules(&mut visual, Severity::Error), 1);
+        assert_eq!(painted_marks(&mut visual, Severity::Error), (1, 1));
+    }
+
+    #[gpui::test]
+    fn several_folded_headers_aggregate_without_a_full_list_query_each(cx: &mut TestAppContext) {
+        let folds = 8;
+        let text = format!("{}{}", "head\nbody\n".repeat(folds), "far\n".repeat(4_000));
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        owner.update(&mut visual, |view, _| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            let buffer = doc.buffer.as_ref().unwrap();
+            let mut entries = Vec::new();
+            for index in 0..folds {
+                add_fold(buffer, &mut doc.folds, index * 2, index * 2 + 1);
+                let at = buffer.line_to_byte(index * 2 + 1);
+                entries.push((at..at + 4, Severity::Warning));
+            }
+            entries.extend((2 * folds..buffer.line_count() - 1).map(|row| {
+                let at = buffer.line_to_byte(row);
+                (at..at + 3, Severity::Info)
+            }));
+            doc.diagnostics = diagnostics(entries);
+        });
+        HIDDEN_SEVERITY_VISITS.set(0);
+        draw(&mut visual);
+        assert_eq!(painted_capsules(&mut visual, Severity::Warning), folds);
+        assert!(
+            HIDDEN_SEVERITY_VISITS.get() <= folds * 16,
+            "{} visits",
+            HIDDEN_SEVERITY_VISITS.get()
+        );
+    }
+
+    #[test]
+    fn scrollbar_marks_use_display_rows_and_rekey_on_fold() {
+        let buffer = Buffer::new("header\nline\nline\ntarget\nheader\nline\nline\ntail\n");
+        let target = buffer.line_to_byte(3);
+        let diagnostics = diagnostics([(target..target + 6, Severity::Error)]);
+        let mut cache = Cache::default();
+        let mut folds = Folds::default();
+        add_fold(&buffer, &mut folds, 0, 2);
+        assert_eq!(
+            cache.display_marks(
+                1,
+                &diagnostics,
+                &buffer,
+                folds.map(),
+                (0, 0, folds.generation),
+                70.,
+                1.
+            ),
+            [Mark {
+                y: 10.,
+                severity: Severity::Error
+            }],
+        );
+        assert!(folds.remove(0));
+        add_fold(&buffer, &mut folds, 4, 6);
+        assert_eq!(
+            cache.display_marks(
+                1,
+                &diagnostics,
+                &buffer,
+                folds.map(),
+                (0, 0, folds.generation),
+                70.,
+                1.
+            ),
+            [Mark {
+                y: 30.,
+                severity: Severity::Error
+            }],
+        );
+        assert_eq!(cache.marks_computations, 2);
+    }
+
+    #[test]
+    fn scrollbar_mark_steps_stay_bounded_by_pixel_height() {
+        let hidden = 50_000;
+        let buffer = Buffer::new(&"line\n".repeat(hidden + 1));
+        let diagnostics = diagnostics([(
+            buffer.line_to_byte(1)..buffer.line_to_byte(hidden + 1),
+            Severity::Error,
+        )]);
+        let mut folds = Folds::default();
+        add_fold(&buffer, &mut folds, 0, hidden);
+        let mut cache = Cache::default();
+        let marks = cache
+            .display_marks(
+                1,
+                &diagnostics,
+                &buffer,
+                folds.map(),
+                (0, 0, folds.generation),
+                64.,
+                3.,
+            )
+            .to_vec();
+        assert!(cache.mark_steps <= 62, "{} steps", cache.mark_steps);
+        assert_eq!(
+            marks,
+            [Mark {
+                y: 0.,
+                severity: Severity::Error
+            }]
+        );
+    }
+
+    #[gpui::test]
+    fn marks_are_not_recomputed_while_scrolling_with_folds(cx: &mut TestAppContext) {
+        let text = format!("{SOURCE}{}", "visible();\n".repeat(200));
+        let (_temp, owner, mut visual) = open_folded_text(cx, &text);
+        let body = text.find("body").unwrap();
+        publish(&owner, &mut visual, [(body..body + 4, Severity::Error)]);
+        draw(&mut visual);
+        let count = |visual: &VisualTestContext| {
+            owner.read_with(visual, |view, _| view.problems.borrow().marks_computations)
+        };
+        let before = count(&visual);
+        assert_eq!(painted_marks(&mut visual, Severity::Error).1, 1);
+        for _ in 0..5 {
+            owner.update(&mut visual, |view, cx| view.scroll_editor(0., 96., cx));
+            draw(&mut visual);
+        }
+        assert!(inspect(&owner, &visual, |doc| doc.viewport.borrow().y) > 0.);
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        assert_eq!(count(&visual), before);
+    }
+
+    #[gpui::test]
+    fn diagnostic_jump_into_a_fold_unfolds_it(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = open_folded(cx);
+        let body = SOURCE.find("body").unwrap();
+        publish(&owner, &mut visual, [(body..body + 4, Severity::Warning)]);
+        draw(&mut visual);
+        assert_eq!(painted_capsules(&mut visual, Severity::Warning), 1);
+        visual.simulate_keystrokes("f8");
+        finish_draw(&owner, &mut visual, Selection::caret(body));
+        assert_eq!(painted_capsules(&mut visual, Severity::Warning), 0);
+        assert_eq!(painted_marks(&mut visual, Severity::Warning), (1, 1));
+    }
+}
+
 #[gpui::test]
 fn alt_cmd_bracket_folds_the_function_at_the_caret(cx: &mut TestAppContext) {
     let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());

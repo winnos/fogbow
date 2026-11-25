@@ -169,6 +169,11 @@ impl Diagnostics {
             }
         }
         if changed {
+            // A zero-width diagnostic at the insertion point can stay put
+            // while a diagnostic starting at the same byte shifts forward.
+            if !entries.is_sorted_by_key(|diagnostic| diagnostic.range.start) {
+                entries.sort_by_key(|diagnostic| diagnostic.range.start);
+            }
             self.revision = self.revision.wrapping_add(1);
         }
     }
@@ -399,6 +404,37 @@ thread_local! {
     static ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static DIAGNOSTIC_ENTRY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static DIAGNOSTIC_ROW_INTERSECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static HIDDEN_SEVERITY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn visit_hidden_severity() {
+    #[cfg(test)]
+    HIDDEN_SEVERITY_VISITS.set(HIDDEN_SEVERITY_VISITS.get() + 1);
+}
+
+pub(crate) fn hidden_severity(
+    entries: &[Diagnostic],
+    header: &[Diagnostic],
+    hidden: Range<usize>,
+) -> Option<Severity> {
+    // Any range that starts before the hidden bytes and reaches them also
+    // intersects the visible header. Reuse its already-collected entries.
+    let crossing = header.iter().filter_map(|diagnostic| {
+        visit_hidden_severity();
+        (diagnostic.range.end > hidden.start).then_some(diagnostic.severity)
+    });
+    let first = entries.partition_point(|diagnostic| {
+        visit_hidden_severity();
+        diagnostic.range.start < hidden.start
+    });
+    let inside = entries[first..]
+        .iter()
+        .take_while(|diagnostic| {
+            visit_hidden_severity();
+            diagnostic.range.start < hidden.end
+        })
+        .map(|diagnostic| diagnostic.severity);
+    crossing.chain(inside).min()
 }
 
 /// Collect intersecting decorations for one contiguous viewport.
