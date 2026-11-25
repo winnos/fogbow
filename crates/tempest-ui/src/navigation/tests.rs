@@ -324,9 +324,10 @@ fn definition_completes_a_loading_tree_target_without_changing_policy_or_replayi
             .navigation
             .request(&view.documents, generation)
             .unwrap();
-        let opened = tempest_project::open_file(&path).unwrap();
+        let opened =
+            crate::document_view::read_document(path.clone(), Some(fixture.root.clone())).unwrap();
         let target = DefinitionTarget {
-            key: opened.disk.key().clone(),
+            key: opened.0.disk.key().clone(),
             position: tempest_lsp::sync::Position {
                 line: 0,
                 character: 6,

@@ -1410,6 +1410,95 @@ fn retarget_refuses_a_key_held_by_another_tab() {
 }
 
 #[gpui::test]
+fn deferred_definition_keeps_the_targets_editorconfig(cx: &mut TestAppContext) {
+    with_server(cx, |work, _| {
+        use crate::state::lsp::DefinitionTarget;
+        use tempest_lsp::{lifecycle::Encoding, sync::Position};
+        use tempest_project::editorconfig::IndentSize;
+
+        let old = work.root.join("old");
+        let new = work.root.join("new");
+        let origin = work.root.join("origin.ts");
+        let target = new.join("target.ts");
+        fs::create_dir(&old).unwrap();
+        fs::write(&origin, "export const origin = 1;").unwrap();
+        fs::write(old.join("target.ts"), "export const target = 1;   \n").unwrap();
+        fs::write(
+            old.join(".editorconfig"),
+            "root = true\n[*.ts]\nindent_style = space\nindent_size = 7\ntrim_trailing_whitespace = true\n",
+        )
+        .unwrap();
+        let origin = work.open(&origin);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !work.read(|view, _| view.language_server_ready()) {
+            assert!(
+                Instant::now() < deadline,
+                "language server startup timed out"
+            );
+            work.settle();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let (release, gate) = futures::channel::oneshot::channel();
+        work.update(|view, _, cx| {
+            view.test_rename_gate = Some(gate);
+            view.prepare_rename(old, new, cx);
+        });
+        work.settle();
+        assert!(target.is_file());
+        work.update(|view, _, cx| {
+            let generation = view.lsp_status.connection.as_ref().unwrap().generation;
+            let request = view
+                .navigation
+                .request(&view.documents, generation)
+                .unwrap();
+            view.navigate_symbol_target(
+                request,
+                DefinitionTarget {
+                    key: tempest_project::open_file(&target)
+                        .unwrap()
+                        .disk
+                        .key()
+                        .clone(),
+                    position: Position {
+                        line: 0,
+                        character: 0,
+                    },
+                    encoding: Encoding::Utf16,
+                },
+                cx,
+            );
+        });
+        work.settle();
+        work.read(|view, _| {
+            assert!(!view.definition_pending());
+            assert_eq!(view.open_document_ids(), [origin]);
+        });
+        release.send(()).unwrap();
+        work.settle();
+        let id = work.read(|view, _| {
+            let doc = view.documents.active().unwrap();
+            assert_eq!(doc.path, target.canonicalize().unwrap());
+            assert_eq!(
+                doc.editorconfig
+                    .as_ref()
+                    .and_then(|config| config.indent_size),
+                Some(IndentSize::Columns(7)),
+                "deferred definition lost the target's EditorConfig"
+            );
+            doc.id
+        });
+        work.dirty();
+        work.update(|view, _, cx| view.save_document(id, cx));
+        work.settle();
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "edited export const target = 1;\n"
+        );
+    });
+}
+
+#[gpui::test]
 fn open_error_cancels_the_replaced_close_prompt(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("dirty.txt");

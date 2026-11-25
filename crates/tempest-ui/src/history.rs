@@ -1,5 +1,6 @@
 //! Back and Forward replay canonical locations without involving a server.
 use crate::{
+    document_view::ConfiguredOpen,
     foundation::Foundation,
     state::{
         actions::ActionId,
@@ -85,10 +86,8 @@ impl Foundation {
                     return;
                 }
                 match result {
-                    Ok((opened, config)) => {
-                        let key = opened.disk.key().clone();
+                    Ok(opened) => {
                         this.finish_history(direction, request, current, target, Some(opened), cx);
-                        this.documents.configure_open(&key, config);
                     }
                     Err(error) => {
                         this.dialog = Some(crate::state::dialog::Dialog::notice(
@@ -109,7 +108,7 @@ impl Foundation {
         request: Request,
         current: Option<Location>,
         target: Location,
-        opened: Option<tempest_project::OpenedFile>,
+        opened: Option<ConfiguredOpen>,
         cx: &mut Context<Self>,
     ) {
         let direction = direction.into();
@@ -122,7 +121,7 @@ impl Foundation {
             });
             return;
         }
-        let Some(id) = self.documents.activate_navigation(&target.key, opened) else {
+        let Some(id) = self.activate_configured_navigation(&target.key, opened) else {
             return;
         };
         if let Some(direction) = direction {

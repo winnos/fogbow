@@ -86,17 +86,16 @@ fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> 
     Some(Transaction::new(changes, doc.selections.clone(), after))
 }
 
+pub(crate) type ConfiguredOpen = (
+    tempest_project::OpenedFile,
+    tempest_project::editorconfig::EditorConfig,
+);
+
 /// Blocking reads share the same configuration boundary on every opening route.
 pub(crate) fn read_document(
     path: PathBuf,
     project_root: Option<PathBuf>,
-) -> Result<
-    (
-        tempest_project::OpenedFile,
-        tempest_project::editorconfig::EditorConfig,
-    ),
-    tempest_project::OpenError,
-> {
+) -> Result<ConfiguredOpen, tempest_project::OpenError> {
     let opened = tempest_project::open_file_with_limit(
         &path,
         crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
