@@ -138,6 +138,7 @@ tokens!(TypeScale {
     code_sm: TypeStyle => "code.sm",
     ui_xs_strong: TypeStyle => "ui.xs.strong",
     ui_sm_strong: TypeStyle => "ui.sm.strong",
+    ui_md_medium: TypeStyle => "ui.md.medium",
 });
 
 #[derive(Debug, Deserialize)]
@@ -306,6 +307,7 @@ tokens!(Metric {
     run_dialog_list_width: f32 => "run-dialog.list.width",
     toolbar_selector_max_width: f32 => "toolbar.selector.max-width",
     services_list_width: f32 => "services.list.width",
+    toolbar_selector_min_width: f32 => "toolbar.selector.min-width",
 
 });
 

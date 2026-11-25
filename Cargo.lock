@@ -7338,6 +7338,7 @@ dependencies = [
  "fuzzy-matcher",
  "gpui-component",
  "gpui-pre",
+ "gpui-pre-apple",
  "libc",
  "log",
  "markdown",

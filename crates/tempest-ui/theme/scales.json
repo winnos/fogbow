@@ -66,6 +66,11 @@
       "size": 12,
       "line": 16,
       "weight": 600
+    },
+    "ui.md.medium": {
+      "size": 13,
+      "line": 18,
+      "weight": 500
     }
   },
   "space": {
@@ -219,6 +224,7 @@
     "run-dialog.height": 400,
     "run-dialog.list.width": 212,
     "toolbar.selector.max-width": 240,
-    "services.list.width": 336
+    "services.list.width": 336,
+    "toolbar.selector.min-width": 56
   }
 }

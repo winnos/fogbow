@@ -5,12 +5,27 @@ use crate::{
     state::{
         actions::ActionId,
         label::single_line,
+        theme::TypeStyle,
         toolbar::{ADD_CONFIGURATION, CONTROLS, Title, title_budget},
         tooltip::{Content, Rect},
     },
     theme_adapter::{ThemeAdapter, color, length, weight},
 };
 use gpui::{prelude::*, *};
+
+fn run_selector_text(text: StyledText, a: &ThemeAdapter) -> Div {
+    let s = &a.scales;
+    let style = &s.typography.ui_md_medium;
+    div()
+        .min_w(length(s.space.step_0))
+        .flex_1()
+        .truncate()
+        .text_size(length(style.size))
+        .line_height(length(style.line))
+        .font_weight(weight(style))
+        .child(text)
+}
+
 impl Foundation {
     pub(crate) fn run_selector_label(&self) -> String {
         self.run_configs.selected().map_or_else(
@@ -21,12 +36,7 @@ impl Foundation {
 
     pub(crate) fn toolbar(&self, a: &ThemeAdapter, window: &Window) -> AnyElement {
         let s = &a.scales;
-        let measure = |text: &str, strong: bool| -> f32 {
-            let style = if strong {
-                &s.typography.ui_md_strong
-            } else {
-                &s.typography.ui_md
-            };
+        let measure_style = |text: &str, style: &TypeStyle| -> f32 {
             window
                 .text_system()
                 .shape_line(
@@ -44,6 +54,16 @@ impl Foundation {
                 )
                 .width
                 .into()
+        };
+        let measure = |text: &str, strong: bool| {
+            measure_style(
+                text,
+                if strong {
+                    &s.typography.ui_md_strong
+                } else {
+                    &s.typography.ui_md
+                },
+            )
         };
         let folder = self
             .project_root
@@ -64,11 +84,14 @@ impl Foundation {
         let left_fixed =
             left_origin + s.metric.toolbar_button_width * 2. + s.space.step_0_5 + s.space.step_2;
         let config_label = self.run_selector_label();
-        let config_width = (measure(&config_label, false)
+        let config_width = (measure_style(&config_label, &s.typography.ui_md_medium).ceil()
             + s.metric.menu_chevron_size
             + s.space.step_1_5
             + s.space.step_2 * 2.)
-            .min(s.metric.toolbar_selector_max_width);
+            .clamp(
+                s.metric.toolbar_selector_min_width,
+                s.metric.toolbar_selector_max_width,
+            );
         let right_width = config_width
             + s.space.step_1
             + s.metric.toolbar_button_width * 3.
@@ -241,10 +264,8 @@ impl Foundation {
                     .px(length(s.space.step_2))
                     .gap(length(s.space.step_1_5))
                     .child(
-                        div()
-                            .min_w(length(s.space.step_0))
-                            .text_ellipsis()
-                            .child(config_label.clone()),
+                        run_selector_text(StyledText::new(config_label.clone()), a)
+                            .debug_selector(|| "toolbar-configuration-label".into()),
                     )
                     .child(
                         svg()
@@ -509,6 +530,87 @@ mod tests {
         visual.run_until_parked();
         shell.read_with(&visual, |shell, _| assert!(shell.dialog.is_none()));
     }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_run_selector_label_is_one_line_at_toolbar_metrics() {
+        use crate::state::{run_configs::Selection, toolbar::ADD_CONFIGURATION};
+        use crate::theme_adapter::length;
+        use gpui::{AvailableSpace, Styled, StyledText};
+
+        // The default test text system uses fixed-width synthetic glyphs.
+        let mut cx = TestAppContext::build_with_text_system(
+            gpui::TestDispatcher::new(0),
+            None,
+            std::sync::Arc::new(gpui_apple::AppleTextSystem::new()),
+        );
+        let cx = &mut cx;
+        init(cx);
+        let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+        let shell = window.root(cx).unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_scale_factor_change(1.);
+        visual.simulate_window_resize(window.into(), gpui::size(length(1440.), length(900.)));
+        let long = "Cấu hình kiểm thử rất dài cho nút chọn ".repeat(8);
+        let (line, min_width, max_width) = visual.update(|_, cx| {
+            let s = &cx.global::<ThemeAdapter>().scales;
+            (
+                length(s.typography.ui_md.line),
+                length(s.metric.toolbar_selector_min_width),
+                length(s.metric.toolbar_selector_max_width),
+            )
+        });
+        let mut heights = Vec::new();
+        let mut displayed = Vec::new();
+        for name in [Some("dev"), None, Some(long.as_str())] {
+            shell.update(&mut visual, |view, cx| {
+                view.run_configs.saved = name
+                    .map(|name| tempest_run::RunConfiguration {
+                        name: name.to_owned(),
+                        target: tempest_run::Target::Command {
+                            cwd: std::path::PathBuf::new(),
+                            line: "exit 0".into(),
+                        },
+                    })
+                    .into_iter()
+                    .collect();
+                view.run_configs.selected = name.map(|_| Selection::Saved(0));
+                cx.notify();
+            });
+            visual.run_until_parked();
+            let label = visual.debug_bounds("toolbar-configuration-label").unwrap();
+            let chip = visual.debug_bounds("toolbar-configurations").unwrap();
+            heights.push(label.size.height);
+            assert!(label.left() >= chip.left() && label.right() <= chip.right());
+            assert!((min_width..=max_width).contains(&chip.size.width));
+            if name == Some(long.as_str()) {
+                assert_eq!(chip.size.width, max_width);
+                assert!(label.size.width < max_width);
+            }
+            let text = StyledText::new(name.unwrap_or(ADD_CONFIGURATION).to_owned());
+            let layout = text.layout().clone();
+            visual.draw(
+                label.origin,
+                label.size.map(AvailableSpace::Definite),
+                |_, app| {
+                    let a = app.global::<ThemeAdapter>();
+                    super::run_selector_text(text, a)
+                        .w(label.size.width)
+                        .font_family(a.ui_family())
+                },
+            );
+            displayed.push(layout.text());
+        }
+        assert_eq!(
+            heights,
+            vec![line; 3],
+            "label heights for dev, {ADD_CONFIGURATION}, and a long name"
+        );
+        assert_eq!(displayed[0], "dev");
+        assert_eq!(displayed[1], ADD_CONFIGURATION);
+        let prefix = displayed[2].strip_suffix('…').unwrap();
+        assert!(!prefix.is_empty() && prefix.len() < long.len() && long.starts_with(prefix));
+    }
+
     #[gpui::test]
     fn the_title_keeps_its_budget_beside_a_long_selector(cx: &mut TestAppContext) {
         let temp = tempfile::Builder::new()
