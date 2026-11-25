@@ -821,6 +821,29 @@ class GuardTests(unittest.TestCase):
             self.assertTrue((retry / 'tree-1.record.json').is_file())
             self.assertTrue((retry / 'tree-2.record.json').is_file())
 
+    def test_startup_crash_is_a_failure_before_window_activation(self):
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        panic = "thread 'main' panicked at startup\n"
+        exits = iter([(101, panic), (0, '')])
+        state = {'hid_at_ns': 0, 'hid_idle_ns': 50_000_000_000, 'monitor': self.tick(front=7)}
+        window = MagicMock()
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True), \
+                patch.object(perf, 'preflight', return_value=state), \
+                patch.object(perf, 'launch_snapshot', return_value=state), \
+                patch.object(perf.subprocess, 'Popen', side_effect=self.observed_launches(exits, front=7)), \
+                patch.object(perf, 'terminate_group'):
+            log = Path(root) / 'tree.log'
+            with self.assertRaisesRegex(RuntimeError, r'exit=101\n.*panicked at startup'):
+                perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=window)
+            machine = json.loads(log.with_suffix('.machine.json').read_text())
+            self.assertIn('exit=101', machine['status'])
+            self.assertEqual(log.with_suffix('.stderr').read_text(), panic)
+            with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(monitor\)'):
+                perf.run('perf-tree', root, Path(root) / 'no-window.log', {'binary': '/tempest'}, window=window)
+
     def test_postflight_rejects_hid_input_after_the_final_active_tick(self):
         import io
         import json

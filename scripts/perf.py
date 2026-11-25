@@ -659,6 +659,7 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 check_display(display, before['display'])
             settings['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
             context['process_start_ns'] = int(settings['TEMPEST_PROCESS_START_NS'])
+            interruption = None
             with out_path.open('xb') as out, err_path.open('xb') as err:
                 process = subprocess.Popen([identity['binary'], str(fixture)],
                                            env={**os.environ, **settings}, stdout=out, stderr=err,
@@ -666,9 +667,15 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                 context['pid'] = process.pid
                 try:
                     timeout = process_limit(scenario, snippet) + (60 * len(diagnostic.pause) if pauses else 0)
-                    guarded_wait(process, log, before, window, timeout, pauses)
+                    try:
+                        guarded_wait(process, log, before, window, timeout, pauses)
+                    except Interrupted as error:
+                        if process.poll() is None:
+                            raise
+                        # Classify the natural exit before a guard trip can mask a crash.
+                        interruption = error
                     context['process_end_ns'] = time.time_ns()
-                    if pauses:
+                    if pauses and not process.returncode and interruption is None:
                         pauses.finish(process.pid, window)
                 finally:
                     terminate_group(process)
@@ -693,6 +700,8 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                     raise NotRun('server readiness', f'phase readiness/adoption: see {log}')
             if process.returncode or 'panicked at' in stderr or 'tempest-perf-failed' in stderr:
                 raise RuntimeError(f'{scenario}: exit={process.returncode}\n{stderr}')
+            if interruption is not None:
+                raise interruption
             if 'postflight_error' in context:
                 raise Interrupted('monitor')
             postflight = context['postflight']
