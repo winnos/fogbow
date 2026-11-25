@@ -1,0 +1,353 @@
+use std::{
+    collections::HashMap,
+    fmt::Write as _,
+    fs::{File, Metadata},
+    io::{self, Read},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+    time::SystemTime,
+};
+
+use globset::{GlobBuilder, GlobMatcher};
+
+use crate::schema::{decode_uri_path, is_meta_schema};
+use crate::{
+    BundledSchema, Diagnostic, Document, Property, SchemaError, SchemaId, SchemaSet, Severity,
+    bundled, bundled_for_uri,
+};
+
+const MAX_LOCAL_SCHEMA_BYTES: u64 = 8 * 1024 * 1024;
+
+static CATALOGUE_PATTERNS: LazyLock<Vec<(GlobMatcher, &'static BundledSchema)>> =
+    LazyLock::new(|| {
+        bundled()
+            .iter()
+            .flat_map(|schema| {
+                schema.file_patterns.iter().map(move |pattern| {
+                    (matcher(pattern).expect("bundled globs are valid"), schema)
+                })
+            })
+            .collect()
+    });
+
+#[derive(Clone, Debug)]
+pub struct Mapping {
+    pub pattern: String,
+    pub schema: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Mappings {
+    pub project: Vec<Mapping>,
+    pub user: Vec<Mapping>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchemaSource {
+    Document,
+    ProjectMapping,
+    UserMapping,
+    Catalogue,
+}
+
+#[derive(Debug, Default)]
+pub struct Resolved {
+    pub schema: Option<SchemaId>,
+    pub source: Option<SchemaSource>,
+    /// The selected URL or path as written by the document, mapping or catalogue.
+    pub uri: Option<String>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Resolves document schemas using the bundle, explicit registrations, and local files.
+#[derive(Default)]
+pub struct Resolver {
+    schemas: SchemaSet,
+    bundle_registered: bool,
+    local: HashMap<PathBuf, LocalSchema>,
+}
+
+impl Resolver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn schemas(&self) -> &SchemaSet {
+        &self.schemas
+    }
+
+    /// Registers text provided by the caller at its retrieval URI.
+    pub fn add_schema(&mut self, uri: &str, text: &str) -> Result<SchemaId, SchemaError> {
+        self.register_bundle();
+        self.schemas.add(uri, text)
+    }
+
+    /// Resolves a document given an absolute path or a path relative to `project_root`.
+    pub fn resolve(
+        &mut self,
+        path: &Path,
+        project_root: &Path,
+        document: &Document<'_>,
+        mappings: &Mappings,
+    ) -> Resolved {
+        let path = project_root.join(path);
+        let mut resolved = Resolved::default();
+        let explicit = document
+            .root()
+            .and_then(|root| root.get("$schema"))
+            .filter(Property::has_complete_name)
+            .and_then(|property| {
+                let node = property.value();
+                Some((node.string()?.into_owned(), node.range()))
+            });
+        let name = path.file_name().map(Path::new);
+        let relative = path.strip_prefix(project_root).ok();
+        let (uri, source, range) = if let Some((uri, range)) = explicit {
+            (uri, SchemaSource::Document, range)
+        } else if let Some(uri) =
+            mapping_target(&mappings.project, name, relative, &mut resolved.diagnostics)
+        {
+            (uri.to_owned(), SchemaSource::ProjectMapping, 0..0)
+        } else if let Some(uri) =
+            mapping_target(&mappings.user, name, relative, &mut resolved.diagnostics)
+        {
+            (uri.to_owned(), SchemaSource::UserMapping, 0..0)
+        } else if let Some(schema) = name.and_then(|name| {
+            CATALOGUE_PATTERNS
+                .iter()
+                .find(|(pattern, _)| pattern.is_match(name))
+                .map(|(_, schema)| *schema)
+        }) {
+            (schema.uri.to_owned(), SchemaSource::Catalogue, 0..0)
+        } else {
+            return resolved;
+        };
+
+        self.register_bundle();
+        resolved.source = Some(source);
+        resolved.schema = if uri.starts_with("http://") || uri.starts_with("https://") {
+            let key = bundled_for_uri(&uri).map_or(uri.as_str(), |schema| schema.uri);
+            let schema = self.schemas.lookup(key);
+            if schema.is_none() && !is_meta_schema(&uri) {
+                resolved.diagnostics.push(diagnostic(
+                    Severity::Info,
+                    range,
+                    format!("schema not available offline: {uri}"),
+                ));
+            }
+            schema
+        } else {
+            let base = match source {
+                SchemaSource::Document => path.parent(),
+                SchemaSource::ProjectMapping => Some(project_root),
+                SchemaSource::UserMapping | SchemaSource::Catalogue => None,
+            };
+            match local_target(&uri, base).and_then(|path| self.load_local(&path)) {
+                Ok(schema) => Some(schema),
+                Err(error) => {
+                    resolved.diagnostics.push(diagnostic(
+                        Severity::Warning,
+                        range,
+                        format!("Cannot load schema {uri:?}: {error}"),
+                    ));
+                    None
+                }
+            }
+        };
+        resolved.uri = Some(uri);
+        resolved
+    }
+
+    fn register_bundle(&mut self) {
+        if !self.bundle_registered {
+            for schema in bundled() {
+                self.schemas
+                    .add(schema.uri, schema.text)
+                    .expect("bundled schema compiles");
+            }
+            self.bundle_registered = true;
+        }
+    }
+
+    fn load_local(&mut self, path: &Path) -> Result<SchemaId, String> {
+        let canonical = path.canonicalize().map_err(|error| error.to_string())?;
+        let metadata = canonical.metadata().map_err(|error| error.to_string())?;
+        let stamp = FileStamp::new(&metadata).map_err(|error| error.to_string())?;
+        if let Some(cached) = self.local.get(&canonical)
+            && cached.stamp == stamp
+            && !cached
+                .schema
+                .as_ref()
+                .is_ok_and(|id| self.schemas.schema(*id).is_none())
+        {
+            return cached.schema.clone();
+        }
+        let (bytes, stamp) = read_local_schema(&canonical).map_err(|error| error.to_string())?;
+        let uri = file_uri(&canonical);
+        let schema = String::from_utf8(bytes)
+            .map_err(|error| error.utf8_error().to_string())
+            .and_then(|text| self.schemas.add(&uri, &text).map_err(|error| error.message));
+        self.local.insert(
+            canonical,
+            LocalSchema {
+                stamp,
+                schema: schema.clone(),
+            },
+        );
+        schema
+    }
+}
+
+fn matcher(pattern: &str) -> Result<GlobMatcher, globset::Error> {
+    GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+        .map(|glob| glob.compile_matcher())
+}
+
+fn mapping_target<'a>(
+    mappings: &'a [Mapping],
+    name: Option<&Path>,
+    relative: Option<&Path>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<&'a str> {
+    let mut selected: Option<&str> = None;
+    let mut reported_conflict = false;
+    for mapping in mappings {
+        let matcher = match matcher(&mapping.pattern) {
+            Ok(matcher) => matcher,
+            Err(error) => {
+                diagnostics.push(diagnostic(Severity::Warning, 0..0, error.to_string()));
+                continue;
+            }
+        };
+        let path = if mapping.pattern.contains('/') {
+            relative
+        } else {
+            name
+        };
+        if !path.is_some_and(|path| matcher.is_match(path)) {
+            continue;
+        }
+        let target = mapping.schema.as_str();
+        if let Some(first) = selected {
+            if first != target && !reported_conflict {
+                diagnostics.push(diagnostic(
+                    Severity::Warning,
+                    0..0,
+                    format!("Two schema mappings match this file: {first:?} and {target:?}"),
+                ));
+                reported_conflict = true;
+            }
+        } else {
+            selected = Some(target);
+        }
+    }
+    selected
+}
+
+fn diagnostic(severity: Severity, range: Range<usize>, message: String) -> Diagnostic {
+    Diagnostic {
+        range,
+        severity,
+        message,
+        keyword: None,
+        schema_path: None,
+    }
+}
+
+fn local_target(target: &str, base: Option<&Path>) -> Result<PathBuf, String> {
+    let path = if let Some(path) = target.strip_prefix("file://") {
+        let path = path
+            .strip_prefix("localhost/")
+            .map_or_else(|| path.to_owned(), |path| format!("/{path}"));
+        if !path.starts_with('/') || path.contains(['#', '?']) {
+            return Err("expected an absolute local file URI".into());
+        }
+        PathBuf::from(decode_uri_path(&path).ok_or("invalid percent encoding in file URI")?)
+    } else {
+        PathBuf::from(target)
+    };
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    base.map(|base| base.join(path))
+        .ok_or_else(|| "expected an absolute schema path".into())
+}
+
+fn file_uri(path: &Path) -> String {
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~') {
+            uri.push(char::from(byte));
+        } else {
+            write!(uri, "%{byte:02X}").expect("writing to a string is infallible");
+        }
+    }
+    uri
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    length: u64,
+    modified: SystemTime,
+}
+
+impl FileStamp {
+    fn new(metadata: &Metadata) -> io::Result<Self> {
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "schema path is not a regular file",
+            ));
+        }
+        let length = metadata.len();
+        if length > MAX_LOCAL_SCHEMA_BYTES {
+            return Err(file_too_large());
+        }
+        Ok(Self {
+            length,
+            modified: metadata.modified()?,
+        })
+    }
+}
+
+struct LocalSchema {
+    stamp: FileStamp,
+    schema: Result<SchemaId, String>,
+}
+
+fn read_local_schema(path: &Path) -> io::Result<(Vec<u8>, FileStamp)> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        // The path may have changed since the first metadata check.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path)?;
+    let stamp = FileStamp::new(&file.metadata()?)?;
+    let mut bytes = Vec::new();
+    (&file)
+        .take(MAX_LOCAL_SCHEMA_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_LOCAL_SCHEMA_BYTES {
+        return Err(file_too_large());
+    }
+    if FileStamp::new(&file.metadata()?)? != stamp || bytes.len() as u64 != stamp.length {
+        return Err(io::Error::other(
+            "schema file changed while it was being read",
+        ));
+    }
+    Ok((bytes, stamp))
+}
+
+fn file_too_large() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "schema exceeds the 8 MiB size limit",
+    )
+}

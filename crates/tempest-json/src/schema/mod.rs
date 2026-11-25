@@ -13,6 +13,15 @@ pub(crate) use compile::{Assertions, InstanceType, Items, Schema};
 use compile::{Cache, Context, Dialect, compile_subtree};
 use refs::{decode_fragment, resolve, split_fragment};
 
+pub(crate) fn is_meta_schema(uri: &str) -> bool {
+    let (base, fragment) = split_fragment(uri);
+    matches!(fragment, None | Some("")) && Dialect::from_uri(base).is_some()
+}
+
+pub(crate) fn decode_uri_path(path: &str) -> Option<String> {
+    decode_fragment(path)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Draft {
     Draft7,

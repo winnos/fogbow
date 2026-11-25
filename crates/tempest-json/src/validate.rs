@@ -73,6 +73,7 @@ impl Instance<'_> {
 struct Outcome {
     diagnostics: Vec<Diagnostic>,
     failed: bool,
+    uses_pattern_fallback: bool,
     // Only locations directly under the instance being evaluated belong here.
     evaluated: HashSet<usize>,
 }
@@ -80,15 +81,15 @@ struct Outcome {
 impl Outcome {
     fn merge_child(&mut self, child: Self) {
         self.failed |= child.failed;
+        self.uses_pattern_fallback |= child.uses_pattern_fallback;
         self.diagnostics.extend(child.diagnostics);
     }
 
-    fn merge_same_instance(&mut self, branch: Self) {
+    fn merge_same_instance(&mut self, mut branch: Self) {
         if !branch.failed {
-            self.evaluated.extend(branch.evaluated);
+            self.evaluated.extend(std::mem::take(&mut branch.evaluated));
         }
-        self.failed |= branch.failed;
-        self.diagnostics.extend(branch.diagnostics);
+        self.merge_child(branch);
     }
 }
 
@@ -244,17 +245,41 @@ impl Evaluator<'_> {
             if schemas.is_empty() {
                 continue;
             }
+            let exact = keyword == "oneOf";
             let mut matches = 0;
+            let mut definite = 0;
+            let range = frame.instance.range();
+            let mut nested_errors = 0;
+            let mut nested_range = range.clone();
             let mut accepted = Outcome::default();
             for &id in schemas {
                 let branch = self.branch(frame, id);
-                if !branch.failed {
+                if branch.failed {
+                    // When one alternative identifies a particular bad value,
+                    // keep the single applicator diagnostic on that value.
+                    let mut errors = branch
+                        .diagnostics
+                        .iter()
+                        .filter(|d| d.severity == Severity::Error);
+                    if let Some(error) = errors.next()
+                        && errors.next().is_none()
+                        && range.start <= error.range.start
+                        && error.range.end <= range.end
+                        && error.range != range
+                    {
+                        nested_errors += 1;
+                        nested_range = error.range.clone();
+                    }
+                } else {
                     matches += 1;
+                    definite += usize::from(!branch.uses_pattern_fallback);
                     accepted.merge_same_instance(branch);
                 }
             }
-            if matches == 0 || (keyword == "oneOf" && matches != 1) {
-                let message = if keyword == "oneOf" {
+            // An unsupported patternProperties entry covers keys without
+            // proving its branch, so it cannot create a oneOf conflict.
+            if matches == 0 || (exact && definite > 1) {
+                let message = if exact {
                     "Value must match exactly one alternative"
                 } else {
                     "Value must match at least one alternative"
@@ -263,10 +288,19 @@ impl Evaluator<'_> {
                     result,
                     frame,
                     Some(keyword),
-                    frame.instance.range(),
+                    if matches == 0 && nested_errors == 1 {
+                        nested_range
+                    } else {
+                        range
+                    },
                     message,
                 );
             } else {
+                accepted.uses_pattern_fallback = if exact {
+                    definite != matches
+                } else {
+                    definite == 0
+                };
                 result.merge_same_instance(accepted);
             }
         }
@@ -393,6 +427,8 @@ impl Evaluator<'_> {
                 covered = true;
                 if let Some(id) = id {
                     result.merge_child(self.evaluate(id, instance, frame.depth + 1));
+                } else {
+                    result.uses_pattern_fallback = true;
                 }
             }
         }

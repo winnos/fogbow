@@ -6,6 +6,8 @@ mod compile;
 mod complete;
 #[path = "json/differential.rs"]
 mod differential;
+#[path = "json/end_to_end.rs"]
+mod end_to_end;
 #[path = "json/lexer.rs"]
 mod lexer;
 #[path = "json/line_index.rs"]
@@ -14,6 +16,8 @@ mod line_index;
 mod parser;
 #[path = "json/recovery.rs"]
 mod recovery;
+#[path = "json/resolve.rs"]
+mod resolve;
 #[path = "json/suite.rs"]
 mod suite;
 #[path = "json/validate.rs"]

@@ -7031,10 +7031,13 @@ dependencies = [
 name = "tempest-json"
 version = "0.1.0"
 dependencies = [
+ "globset",
  "jsonc-parser",
+ "libc",
  "regex",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
