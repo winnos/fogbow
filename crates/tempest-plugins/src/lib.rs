@@ -15,7 +15,8 @@ mod version;
 pub use archive::{ArchiveLimits, InstallError};
 #[cfg(unix)]
 pub use host::{
-    Crash, HostError, HostEvent, HostOptions, Level, PluginHost, PluginState, Refusal, Timeouts,
+    Crash, HostError, HostEvent, HostOptions, Level, PluginHost, PluginState, Refusal,
+    RestartPolicy, Timeouts,
 };
 pub use id::PluginId;
 pub use manifest::{

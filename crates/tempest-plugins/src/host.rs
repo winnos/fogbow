@@ -1,7 +1,10 @@
 use std::{
     collections::HashMap,
     fmt,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -9,7 +12,7 @@ use serde_json::{Value, json};
 use tempest_lsp::rpc::{self, Router};
 use tokio::{
     runtime::Handle,
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, watch},
     task::AbortHandle,
     time::timeout,
 };
@@ -40,6 +43,24 @@ impl Default for Timeouts {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HostOptions {
     pub timeouts: Timeouts,
+    pub restart: RestartPolicy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RestartPolicy {
+    pub max_crashes: u32,
+    pub window: Duration,
+    pub base_delay: Duration,
+}
+
+impl Default for RestartPolicy {
+    fn default() -> Self {
+        Self {
+            max_crashes: 3,
+            window: Duration::from_secs(5 * 60),
+            base_delay: Duration::from_secs(1),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,6 +89,8 @@ pub enum PluginState {
     Running,
     Refused(Refusal),
     Crashed { reason: Crash, stderr: String },
+    Restarting { delay: Duration },
+    CrashDisabled,
     Stopped,
     Failed(String),
 }
@@ -133,12 +156,12 @@ pub struct PluginHost {
 
 struct Shared {
     slots: Mutex<Slots>,
+    closing: AtomicBool,
     events: mpsc::UnboundedSender<HostEvent>,
 }
 
 #[derive(Default)]
 struct Slots {
-    closing: bool,
     plugins: HashMap<PluginId, Slot>,
 }
 
@@ -150,11 +173,10 @@ struct Slot {
 }
 
 struct Supervisor {
-    quit: Option<oneshot::Sender<()>>,
+    quit: Option<watch::Sender<()>>,
     abort: Option<AbortHandle>,
     done: watch::Receiver<()>,
-    router: Option<Router>,
-    commands: Vec<String>,
+    connection: Option<(Router, Vec<String>)>,
 }
 
 impl Supervisor {
@@ -171,16 +193,26 @@ impl Shared {
         self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn update(&self, id: &PluginId, state: PluginState, finished: bool, router: Option<Router>) {
-        let mut slots = self.lock();
-        if slots.closing {
+    fn stopping(&self, quit: &watch::Receiver<()>) -> bool {
+        self.closing.load(Ordering::Acquire) || quit.has_changed().unwrap_or(true)
+    }
+
+    fn update(
+        &self,
+        slots: &mut Slots,
+        id: &PluginId,
+        state: PluginState,
+        finished: bool,
+        connection: Option<(Router, Vec<String>)>,
+    ) {
+        if self.closing.load(Ordering::Acquire) && state != PluginState::Stopped {
             return;
         }
         let slot = slots.plugins.get_mut(id).expect("reserved plugin slot");
         if finished {
             slot.supervisor = None;
         } else if let Some(supervisor) = &mut slot.supervisor {
-            supervisor.router = router;
+            supervisor.connection = connection;
         }
         slot.state = Some(state.clone());
         let _ = self.events.send(HostEvent::State {
@@ -200,6 +232,7 @@ impl PluginHost {
             runtime: Handle::current(),
             shared: Arc::new(Shared {
                 slots: Mutex::default(),
+                closing: AtomicBool::new(false),
                 events,
             }),
         };
@@ -224,41 +257,33 @@ impl PluginHost {
         if plugin.enablement != Enablement::Enabled {
             return Err(HostError::NotEnabled);
         }
-        let main = plugin.manifest.main.as_ref().ok_or(HostError::NoMain)?;
+        let launch = supervisor::Launch::from_plugin(plugin).ok_or(HostError::NoMain)?;
         let id = &plugin.manifest.id;
         let mut slots = self.shared.lock();
+        if self.shared.closing.load(Ordering::Acquire) {
+            return Err(HostError::Closed);
+        }
         let slot = slots.plugins.entry(id.clone()).or_default();
         if slot.supervisor.is_some() {
             return Err(HostError::AlreadyRunning);
         }
 
         // Claim the slot before the task can launch. Starting is published once it has a PID.
-        let (quit_tx, quit) = oneshot::channel();
+        let (quit_tx, quit) = watch::channel(());
         let (done_tx, done) = watch::channel(());
         slot.state = None;
         let supervisor = slot.supervisor.insert(Supervisor {
             quit: Some(quit_tx),
             abort: None,
             done,
-            router: None,
-            commands: plugin
-                .manifest
-                .contributes
-                .commands
-                .iter()
-                .map(|command| command.id.clone())
-                .collect(),
+            connection: None,
         });
         let task = self.runtime.spawn(supervisor::run(
             self.shared.clone(),
             id.clone(),
-            supervisor::Launch {
-                main: main.clone(),
-                root: plugin.root.clone(),
-                host_version: self.store.engine().clone(),
-                effective: plugin.granted.clone(),
-            },
-            self.options.timeouts,
+            launch,
+            self.store.clone(),
+            self.options,
             quit,
         ));
         supervisor.abort = Some(task.abort_handle());
@@ -271,7 +296,7 @@ impl PluginHost {
                 Ok(Err(error)) => PluginState::Failed(error.to_string()),
                 Err(error) => PluginState::Failed(format!("Plugin supervisor: {error}")),
             };
-            shared.update(&id, state, true, None);
+            shared.update(&mut shared.lock(), &id, state, true, None);
             drop(done_tx);
         });
         Ok(())
@@ -295,12 +320,11 @@ impl PluginHost {
                 .get(id)
                 .and_then(|slot| slot.supervisor.as_ref())
                 .ok_or(HostError::NotRunning)?;
-            let router = supervisor.router.as_ref().ok_or(HostError::NotRunning)?;
-            if !supervisor
-                .commands
-                .iter()
-                .any(|declared| declared == command)
-            {
+            let (router, commands) = supervisor
+                .connection
+                .as_ref()
+                .ok_or(HostError::NotRunning)?;
+            if !commands.iter().any(|declared| declared == command) {
                 return Err(HostError::UndeclaredCommand);
             }
             router.clone()
@@ -336,15 +360,36 @@ impl PluginHost {
         }
     }
 
+    pub async fn enable(&self, id: &PluginId) -> Result<(), HostError> {
+        self.stop(id).await;
+        self.store.enable(id).map_err(HostError::Store)?;
+        match self.start(id) {
+            Err(HostError::NoMain) => Ok(()),
+            result => result,
+        }
+    }
+
+    pub async fn disable(&self, id: &PluginId) -> Result<(), HostError> {
+        self.stop(id).await;
+        self.store.disable(id).map_err(HostError::Store)
+    }
+
+    pub async fn uninstall(&self, id: &PluginId) -> Result<(), HostError> {
+        self.stop(id).await;
+        self.store.uninstall(id).map_err(HostError::Store)
+    }
+
     pub async fn shutdown(self) {
-        let done: Vec<_> = self
-            .shared
-            .lock()
-            .plugins
-            .values_mut()
-            .filter_map(|slot| slot.supervisor.as_mut())
-            .map(Supervisor::stop)
-            .collect();
+        let done: Vec<_> = {
+            let mut slots = self.shared.lock();
+            self.shared.closing.store(true, Ordering::Release);
+            slots
+                .plugins
+                .values_mut()
+                .filter_map(|slot| slot.supervisor.as_mut())
+                .map(Supervisor::stop)
+                .collect()
+        };
         // Signal every supervisor before waiting for any of them.
         for mut done in done {
             let _ = done.changed().await;
@@ -354,9 +399,9 @@ impl PluginHost {
 
 impl Drop for PluginHost {
     fn drop(&mut self) {
-        let mut slots = self.shared.lock();
+        let slots = self.shared.lock();
         // The same lock covers spawn and registration so neither can race past this sweep.
-        slots.closing = true;
+        self.shared.closing.store(true, Ordering::Release);
         for pgid in slots.plugins.values().filter_map(|slot| slot.pgid) {
             supervisor::kill_group(pgid);
         }

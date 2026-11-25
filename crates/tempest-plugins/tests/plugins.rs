@@ -17,6 +17,9 @@ mod grants;
 mod manifest;
 #[path = "plugins/required.rs"]
 mod required;
+#[cfg(unix)]
+#[path = "plugins/restart.rs"]
+mod restart;
 #[path = "plugins/state.rs"]
 mod state;
 mod support;

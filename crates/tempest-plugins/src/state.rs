@@ -65,14 +65,40 @@ impl State {
 }
 
 pub(crate) fn lock(directory: &Path) -> io::Result<File> {
+    let lock = open_lock(directory)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn open_lock(directory: &Path) -> io::Result<File> {
     fs::create_dir_all(directory)?;
-    let lock = OpenOptions::new()
+    OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(directory.join(LOCK_FILE))?;
-    lock.lock()?;
-    Ok(lock)
+        .open(directory.join(LOCK_FILE))
+}
+
+#[cfg(unix)]
+pub(crate) fn lock_until_cancelled(
+    directory: &Path,
+    cancelled: impl Fn() -> bool,
+) -> io::Result<Option<File>> {
+    if cancelled() {
+        return Ok(None);
+    }
+    let lock = open_lock(directory)?;
+    while !cancelled() {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) => {
+                // A stopped supervisor must not leave a blocking task waiting for an installer.
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+    }
+    Ok(None)
 }
 
 pub(crate) fn try_lock(directory: &Path) -> Option<File> {

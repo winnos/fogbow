@@ -5,6 +5,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     thread,
+    time::{Duration, Instant},
 };
 
 use futures_util::{
@@ -17,14 +18,14 @@ use tempest_process::{ChildPid, PipedChild, SpawnStdin, Spec, spawn_clean};
 use tokio::{
     io::AsyncReadExt,
     net::unix::pipe::{Receiver, Sender},
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
-    time::timeout,
+    time::{sleep, timeout},
 };
 
-use super::{Crash, HostEvent, Level, PluginState, Refusal, Shared, Timeouts};
+use super::{Crash, HostEvent, HostOptions, Level, PluginState, Refusal, Shared, Timeouts};
 use crate::{
-    Capability, Main, PluginId, Version,
+    Capability, Enablement, Main, Plugin, PluginId, Store, Version,
     protocol::{
         CAPABILITY_DENIED, EXIT, INITIALIZE, INITIALIZED, PROTOCOL_VERSION, SHOW_NOTIFICATION,
         SHUTDOWN,
@@ -32,12 +33,32 @@ use crate::{
 };
 
 const HOST_METHODS: [(&str, Capability); 1] = [(SHOW_NOTIFICATION, Capability::Notifications)];
+const MAX_RESTART_DELAY: Duration = Duration::from_secs(30);
 
 pub(super) struct Launch {
-    pub main: Main,
-    pub root: PathBuf,
-    pub host_version: Version,
-    pub effective: BTreeSet<Capability>,
+    main: Main,
+    root: PathBuf,
+    version: Version,
+    effective: BTreeSet<Capability>,
+    commands: Vec<String>,
+}
+
+impl Launch {
+    pub(super) fn from_plugin(plugin: &Plugin) -> Option<Self> {
+        Some(Self {
+            main: plugin.manifest.main.clone()?,
+            root: plugin.root.clone(),
+            version: plugin.manifest.version.clone(),
+            effective: plugin.granted.clone(),
+            commands: plugin
+                .manifest
+                .contributes
+                .commands
+                .iter()
+                .map(|command| command.id.clone())
+                .collect(),
+        })
+    }
 }
 
 fn initialize_params(
@@ -57,23 +78,142 @@ fn initialize_params(
 pub(super) async fn run(
     shared: Arc<Shared>,
     id: PluginId,
-    launch: Launch,
+    mut launch: Launch,
+    store: Store,
+    options: HostOptions,
+    mut quit: watch::Receiver<()>,
+) -> io::Result<PluginState> {
+    let policy = options.restart;
+    let mut crashes = VecDeque::new();
+    loop {
+        let state = run_once(
+            &shared,
+            &id,
+            &launch,
+            store.engine(),
+            options.timeouts,
+            &mut quit,
+        )
+        .await?;
+        let delay = {
+            let mut slots = shared.lock();
+            if shared.stopping(&quit) {
+                return Ok(PluginState::Stopped);
+            }
+            if !matches!(state, PluginState::Crashed { .. }) {
+                return Ok(state);
+            }
+
+            let now = Instant::now();
+            while crashes
+                .front()
+                .is_some_and(|time| now.duration_since(*time) > policy.window)
+            {
+                crashes.pop_front();
+            }
+            crashes.push_back(now);
+            let count = crashes.len();
+            shared.update(&mut slots, &id, state, false, None);
+            if count >= policy.max_crashes as usize {
+                None
+            } else {
+                let mut delay = policy.base_delay.min(MAX_RESTART_DELAY);
+                for _ in 1..count {
+                    if delay.is_zero() || delay == MAX_RESTART_DELAY {
+                        break;
+                    }
+                    delay = delay.saturating_mul(2).min(MAX_RESTART_DELAY);
+                }
+                shared.update(
+                    &mut slots,
+                    &id,
+                    PluginState::Restarting { delay },
+                    false,
+                    None,
+                );
+                Some(delay)
+            }
+        };
+
+        let Some(delay) = delay else {
+            let shared = shared.clone();
+            let cancelled = quit.clone();
+            let persist = tokio::task::spawn_blocking(move || {
+                store.mark_crash_disabled(&id, &launch.version, || {
+                    let slots = shared.lock();
+                    (!shared.stopping(&cancelled)).then_some(slots)
+                })
+            });
+            let persisted = until_stopped(&mut quit, persist).await?.transpose()?;
+            return Ok(if persisted == Some(true) {
+                PluginState::CrashDisabled
+            } else {
+                PluginState::Stopped
+            });
+        };
+
+        if matches!(
+            select(Box::pin(quit.changed()), Box::pin(sleep(delay))).await,
+            Either::Left(_)
+        ) || shared.stopping(&quit)
+        {
+            return Ok(PluginState::Stopped);
+        }
+        let discovery = tokio::task::spawn_blocking({
+            let store = store.clone();
+            let id = id.clone();
+            move || {
+                let registry = store.discover();
+                registry
+                    .get(&id)
+                    .filter(|plugin| plugin.enablement == Enablement::Enabled)
+                    .and_then(Launch::from_plugin)
+            }
+        });
+        let Some(next) = until_stopped(&mut quit, discovery).await?.flatten() else {
+            return Ok(PluginState::Stopped);
+        };
+        if launch.version != next.version {
+            crashes.clear();
+        }
+        launch = next;
+    }
+}
+
+async fn until_stopped<T>(
+    quit: &mut watch::Receiver<()>,
+    task: JoinHandle<T>,
+) -> io::Result<Option<T>> {
+    match select(Box::pin(quit.changed()), task).await {
+        Either::Left((_, task)) => {
+            task.abort();
+            Ok(None)
+        }
+        Either::Right((result, _)) => result.map(Some).map_err(io::Error::other),
+    }
+}
+
+async fn run_once(
+    shared: &Shared,
+    id: &PluginId,
+    launch: &Launch,
+    host_version: &Version,
     timeouts: Timeouts,
-    mut quit: oneshot::Receiver<()>,
+    quit: &mut watch::Receiver<()>,
 ) -> io::Result<PluginState> {
     let spec = Spec {
-        program: launch.main.command,
-        args: launch.main.args.into_iter().map(Into::into).collect(),
-        cwd: launch.root,
+        program: launch.main.command.clone(),
+        args: launch.main.args.iter().map(Into::into).collect(),
+        cwd: launch.root.clone(),
         env: vec![],
         env_remove: vec![],
     };
     let (mut process, stdin, stdout, stderr) = {
         let mut slots = shared.lock();
-        if slots.closing || !matches!(quit.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+        if shared.stopping(quit) {
             return Ok(PluginState::Stopped);
         }
-        let slot = slots.plugins.get_mut(&id).expect("reserved plugin slot");
+        let slot = slots.plugins.get_mut(id).expect("reserved plugin slot");
         let PipedChild {
             pid,
             stdin,
@@ -85,8 +225,8 @@ pub(super) async fn run(
         (
             RegisteredLeader {
                 leader: Some(leader),
-                shared: &shared,
-                id: &id,
+                shared,
+                id,
             },
             stdin,
             stdout,
@@ -99,34 +239,57 @@ pub(super) async fn run(
     let stderr = Receiver::from_owned_fd(stderr)?;
     let pid = process.leader.as_ref().expect("live leader").pgid;
     let exited = observe_exit(pid)?;
-    shared.update(&id, PluginState::Starting { pid }, false, None);
+    shared.update(
+        &mut shared.lock(),
+        id,
+        PluginState::Starting { pid },
+        false,
+        None,
+    );
     let tail = Arc::new(Mutex::new(VecDeque::new()));
     let stderr = tokio::spawn(read_stderr_tail(stderr, tail.clone()));
     let (router, mut events) = Router::start(stdout, stdin, None);
-    register_host_handlers(&router, &id, &launch.effective, &shared.events);
+    register_host_handlers(&router, id, &launch.effective, &shared.events);
     let mut transport = Transport { router, stderr };
     let router = &transport.router;
 
     let initialized = async {
-        let initialize = initialize_params(&id, &launch.host_version, &launch.effective);
+        let initialize = initialize_params(id, host_version, &launch.effective);
         timeout(timeouts.handshake, handshake(router, initialize))
             .await
             .unwrap_or(Err(End::HandshakeTimeout))
     };
-    let end = match phase(&mut quit, exited.clone(), initialized).await {
-        Ok(Ok(())) => {
-            shared.update(&id, PluginState::Running, false, Some(router.clone()));
-            match phase(&mut quit, exited.clone(), transport_closed(&mut events)).await {
+    let end = match phase(quit, exited.clone(), initialized).await {
+        Ok(Ok(())) if !shared.stopping(quit) => {
+            shared.update(
+                &mut shared.lock(),
+                id,
+                PluginState::Running,
+                false,
+                Some((router.clone(), launch.commands.clone())),
+            );
+            match phase(quit, exited.clone(), transport_closed(&mut events)).await {
                 Ok(()) => End::Transport,
                 Err(end) => end,
             }
         }
+        Ok(Ok(())) => End::Stop,
         Ok(Err(end)) | Err(end) => end,
+    };
+    let end = if shared.stopping(quit) {
+        End::Stop
+    } else {
+        end
     };
     let end = match end {
         End::Transport => {
             // EOF can be visible before waitid can observe the exiting leader.
-            match select(&mut quit, Box::pin(timeout(timeouts.exit, exited.clone()))).await {
+            match select(
+                Box::pin(quit.changed()),
+                Box::pin(timeout(timeouts.exit, exited.clone())),
+            )
+            .await
+            {
                 Either::Left(_) => End::Stop,
                 Either::Right((Ok(result), _)) => End::from_exit(result),
                 Either::Right((Err(_), _)) => End::Transport,
@@ -146,6 +309,9 @@ pub(super) async fn run(
     router.close();
     process.release(exited.await.is_ok());
 
+    if shared.stopping(quit) {
+        return Ok(PluginState::Stopped);
+    }
     let reason = match end {
         End::Stop => return Ok(PluginState::Stopped),
         End::Refused => return Ok(PluginState::Refused(Refusal::IncompatibleProtocol)),
@@ -156,7 +322,14 @@ pub(super) async fn run(
     };
     // Drain diagnostics written just before exit. An escaped descendant holding
     // stderr open must not prevent a crash report.
-    let _ = timeout(timeouts.exit, &mut transport.stderr).await;
+    let _ = select(
+        Box::pin(quit.changed()),
+        Box::pin(timeout(timeouts.exit, &mut transport.stderr)),
+    )
+    .await;
+    if shared.stopping(quit) {
+        return Ok(PluginState::Stopped);
+    }
     let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
     let stderr = String::from_utf8_lossy(tail.make_contiguous()).into_owned();
     Ok(PluginState::Crashed { reason, stderr })
@@ -225,11 +398,16 @@ impl End {
 }
 
 async fn phase<T>(
-    quit: &mut oneshot::Receiver<()>,
+    quit: &mut watch::Receiver<()>,
     exited: impl Future<Output = Result<(), String>>,
     action: impl Future<Output = T>,
 ) -> Result<T, End> {
-    match select(quit, select(Box::pin(exited), Box::pin(action))).await {
+    match select(
+        Box::pin(quit.changed()),
+        select(Box::pin(exited), Box::pin(action)),
+    )
+    .await
+    {
         Either::Left(_) => Err(End::Stop),
         Either::Right((Either::Left((exit, _)), _)) => Err(End::from_exit(exit)),
         Either::Right((Either::Right((result, _)), _)) => Ok(result),

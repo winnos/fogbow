@@ -1,7 +1,9 @@
 use std::{fs, time::Duration};
 
 use serde_json::{Value, json};
-use tempest_plugins::{Crash, HostEvent, HostOptions, PluginHost, PluginId, PluginState, Timeouts};
+use tempest_plugins::{
+    Crash, HostEvent, HostOptions, PluginHost, PluginId, PluginState, RestartPolicy, Timeouts,
+};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::support::{PluginDirs, children::Children, fake::install, run, wait_for_state};
@@ -32,7 +34,6 @@ async fn crashed(
     reason: Crash,
 ) -> String {
     let state = wait_for_state(events, id, |s| matches!(s, PluginState::Crashed { .. })).await;
-    assert_eq!(host.state(id), Some(state.clone()));
     let PluginState::Crashed {
         reason: actual,
         stderr,
@@ -41,6 +42,8 @@ async fn crashed(
         unreachable!();
     };
     assert_eq!(actual, reason);
+    wait_for_state(events, id, |s| *s == PluginState::CrashDisabled).await;
+    assert_eq!(host.state(id), Some(PluginState::CrashDisabled));
     stderr
 }
 
@@ -49,6 +52,10 @@ fn options(handshake: Duration) -> HostOptions {
         timeouts: Timeouts {
             handshake,
             ..Timeouts::default()
+        },
+        restart: RestartPolicy {
+            max_crashes: 1,
+            ..RestartPolicy::default()
         },
     }
 }

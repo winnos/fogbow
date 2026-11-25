@@ -152,6 +152,30 @@ impl Store {
         self.set_enabled(id, false)
     }
 
+    #[cfg(unix)]
+    pub(crate) fn mark_crash_disabled<G>(
+        &self,
+        id: &PluginId,
+        version: &Version,
+        running_guard: impl Fn() -> Option<G>,
+    ) -> io::Result<bool> {
+        let Some(_lock) =
+            state::lock_until_cancelled(&self.directory, || running_guard().is_none())?
+        else {
+            return Ok(false);
+        };
+        let mut state = state::State::load(&self.directory);
+        let entry = state.plugins.entry(id.as_str().to_owned()).or_default();
+        entry.crash_disabled = Some(version.as_str().to_owned());
+        // Stop and host closure share this guard with the write, so neither can
+        // be overtaken by a crash-disable write waiting for the file lock.
+        let Some(_running) = running_guard() else {
+            return Ok(false);
+        };
+        state.write(&self.directory)?;
+        Ok(true)
+    }
+
     pub fn grant(&self, id: &PluginId, capabilities: &[Capability]) -> Result<(), StoreError> {
         self.update_grants(id, capabilities, true)
     }

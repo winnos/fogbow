@@ -58,6 +58,7 @@ impl Fixture {
                     request,
                     ..Timeouts::default()
                 },
+                ..HostOptions::default()
             },
         )
     }

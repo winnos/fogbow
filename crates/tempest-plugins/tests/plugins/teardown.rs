@@ -86,6 +86,7 @@ fn options() -> HostOptions {
             handshake: READY,
             ..Timeouts::default()
         },
+        ..HostOptions::default()
     }
 }
 

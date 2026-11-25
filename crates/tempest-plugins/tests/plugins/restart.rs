@@ -1,0 +1,418 @@
+use std::{fs, path::PathBuf, time::Duration};
+
+use serde_json::{Value, json};
+use tempest_plugins::{
+    Capability, Crash, Enablement, HostError, HostEvent, HostOptions, Notice, PluginHost, PluginId,
+    PluginState, REQUIRED_FILE, Refusal, RestartPolicy, Timeouts, suggestions,
+};
+use tempest_project::TrustStore;
+use tokio::{
+    sync::mpsc::UnboundedReceiver,
+    time::{sleep, timeout},
+};
+
+use crate::support::{PluginDirs, children::Children, fake::install, run, wait_for_state};
+
+const ID: &str = "acme.restart";
+const COMMAND: &str = "acme.restart.run";
+const BASE: Duration = Duration::from_millis(50);
+
+fn policy() -> RestartPolicy {
+    RestartPolicy {
+        window: Duration::from_secs(120),
+        base_delay: BASE,
+        ..RestartPolicy::default()
+    }
+}
+
+fn options(restart: RestartPolicy) -> HostOptions {
+    HostOptions {
+        timeouts: Timeouts {
+            handshake: Duration::from_secs(30),
+            ..Timeouts::default()
+        },
+        restart,
+    }
+}
+
+struct Fixture {
+    dirs: PluginDirs,
+    id: PluginId,
+    root: PathBuf,
+}
+
+impl Fixture {
+    fn new(scenario: Value) -> Self {
+        let dirs = PluginDirs::new();
+        let root = install(&dirs.installed(), ID, json!({}), scenario);
+        let id = PluginId::parse(ID).unwrap();
+        dirs.store().enable(&id).unwrap();
+        Self { dirs, id, root }
+    }
+
+    fn start(&self, restart: RestartPolicy) -> (PluginHost, UnboundedReceiver<HostEvent>) {
+        let (host, events) = PluginHost::new(self.dirs.store(), options(restart));
+        host.start(&self.id).unwrap();
+        (host, events)
+    }
+
+    fn children(&self, launches: usize) -> Children {
+        let mut children = Children::new(launches, 0);
+        children.record_pid_file(self.root.join("pids"));
+        children
+    }
+
+    fn launches(&self) -> usize {
+        fs::read_to_string(self.root.join("launches"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    fn enablement(&self) -> Enablement {
+        self.dirs
+            .store()
+            .discover()
+            .get(&self.id)
+            .unwrap()
+            .enablement
+    }
+
+    async fn running(&self, events: &mut UnboundedReceiver<HostEvent>, children: &mut Children) {
+        starting(events, &self.id, children).await;
+        wait_for_state(events, &self.id, |state| *state == PluginState::Running).await;
+    }
+
+    async fn crashed(&self, events: &mut UnboundedReceiver<HostEvent>, children: &mut Children) {
+        self.running(events, children).await;
+        wait_for_state(events, &self.id, |state| {
+            matches!(
+                state,
+                PluginState::Crashed {
+                    reason: Crash::Exited,
+                    ..
+                }
+            )
+        })
+        .await;
+    }
+
+    async fn restarting(&self, events: &mut UnboundedReceiver<HostEvent>, delay: Duration) {
+        wait_for_state(events, &self.id, |state| {
+            *state == PluginState::Restarting { delay }
+        })
+        .await;
+    }
+
+    async fn crash_loop(&self, events: &mut UnboundedReceiver<HostEvent>, children: &mut Children) {
+        for delay in [BASE, BASE * 2] {
+            self.crashed(events, children).await;
+            self.restarting(events, delay).await;
+        }
+        self.crashed(events, children).await;
+        wait_for_state(events, &self.id, |state| {
+            *state == PluginState::CrashDisabled
+        })
+        .await;
+    }
+
+    async fn execute(&self, host: &PluginHost) {
+        assert_eq!(
+            host.execute_command(&self.id, COMMAND, Value::Null)
+                .await
+                .unwrap(),
+            json!({"call": "pending"})
+        );
+    }
+}
+
+async fn starting(
+    events: &mut UnboundedReceiver<HostEvent>,
+    id: &PluginId,
+    children: &mut Children,
+) {
+    let PluginState::Starting { pid } = wait_for_state(events, id, |state| {
+        matches!(state, PluginState::Starting { .. })
+    })
+    .await
+    else {
+        unreachable!();
+    };
+    children.record_leader(pid);
+}
+
+#[test]
+fn crash_loop_ends_crash_disabled_and_persists_the_flag() {
+    run(async {
+        let fixture = Fixture::new(json!({"crash_first": 5}));
+        let mut children = fixture.children(3);
+        let (host, mut events) = fixture.start(policy());
+        fixture.crash_loop(&mut events, &mut children).await;
+        assert_eq!(host.state(&fixture.id), Some(PluginState::CrashDisabled));
+        assert_eq!(fixture.enablement(), Enablement::CrashDisabled);
+        assert!(matches!(
+            host.start(&fixture.id),
+            Err(HostError::NotEnabled)
+        ));
+        assert_eq!(fixture.launches(), 3);
+        children.assert_gone().await;
+        host.shutdown().await;
+    });
+}
+
+#[test]
+fn crash_then_healthy_restarts_and_runs() {
+    run(async {
+        let fixture = Fixture::new(json!({"crash_first": 1}));
+        let mut children = fixture.children(2);
+        let (host, mut events) = fixture.start(policy());
+        fixture.crashed(&mut events, &mut children).await;
+        fixture.restarting(&mut events, BASE).await;
+        fixture.running(&mut events, &mut children).await;
+        fixture.execute(&host).await;
+        assert_eq!(fixture.launches(), 2);
+        host.shutdown().await;
+        children.assert_gone().await;
+    });
+}
+
+#[test]
+fn crashes_outside_the_window_do_not_accumulate() {
+    run(async {
+        let fixture = Fixture::new(json!({"crash_first": 4}));
+        let mut children = fixture.children(5);
+        let (host, mut events) = fixture.start(RestartPolicy {
+            window: Duration::from_millis(10),
+            ..policy()
+        });
+        for _ in 0..4 {
+            fixture.crashed(&mut events, &mut children).await;
+            fixture.restarting(&mut events, BASE).await;
+        }
+        fixture.running(&mut events, &mut children).await;
+        fixture.execute(&host).await;
+        assert_eq!(fixture.enablement(), Enablement::Enabled);
+        host.shutdown().await;
+        children.assert_gone().await;
+    });
+}
+
+#[test]
+fn enable_clears_the_crash_flag_and_restarts() {
+    run(async {
+        let fixture = Fixture::new(json!({"crash_first": 3}));
+        let mut children = fixture.children(4);
+        let (host, mut events) = fixture.start(policy());
+        fixture.crash_loop(&mut events, &mut children).await;
+        assert_eq!(fixture.enablement(), Enablement::CrashDisabled);
+
+        host.enable(&fixture.id).await.unwrap();
+        fixture.running(&mut events, &mut children).await;
+        fixture.execute(&host).await;
+        assert_eq!(fixture.enablement(), Enablement::Enabled);
+        host.shutdown().await;
+        children.assert_gone().await;
+    });
+}
+
+#[test]
+fn disable_and_uninstall_stop_a_running_plugin() {
+    run(async {
+        let fixture = Fixture::new(json!({}));
+        let mut first = fixture.children(1);
+        // Uninstall removes the PID log, so track this instance using Starting.
+        let mut last = Children::new(1, 0);
+        let (host, mut events) = fixture.start(policy());
+        fixture.running(&mut events, &mut first).await;
+        host.disable(&fixture.id).await.unwrap();
+        wait_for_state(&mut events, &fixture.id, |state| {
+            *state == PluginState::Stopped
+        })
+        .await;
+        first.assert_gone().await;
+        assert_eq!(fixture.enablement(), Enablement::Disabled);
+
+        host.enable(&fixture.id).await.unwrap();
+        fixture.running(&mut events, &mut last).await;
+        host.uninstall(&fixture.id).await.unwrap();
+        wait_for_state(&mut events, &fixture.id, |state| {
+            *state == PluginState::Stopped
+        })
+        .await;
+        last.assert_gone().await;
+        assert!(!fixture.root.exists());
+        assert!(fixture.dirs.store().discover().get(&fixture.id).is_none());
+        host.shutdown().await;
+    });
+}
+
+#[test]
+fn refused_plugin_is_not_restarted() {
+    run(async {
+        let fixture = Fixture::new(json!({"handshake": "wrong_version"}));
+        let mut children = fixture.children(1);
+        let (host, mut events) = fixture.start(policy());
+        starting(&mut events, &fixture.id, &mut children).await;
+        wait_for_state(&mut events, &fixture.id, |state| {
+            *state == PluginState::Refused(Refusal::IncompatibleProtocol)
+        })
+        .await;
+        assert!(timeout(BASE * 4, events.recv()).await.is_err());
+        assert_eq!(fixture.launches(), 1);
+        assert_eq!(fixture.enablement(), Enablement::Enabled);
+        host.shutdown().await;
+        children.assert_gone().await;
+    });
+}
+
+#[test]
+fn default_restart_policy_matches_the_documented_values() {
+    assert_eq!(
+        HostOptions::default().restart,
+        RestartPolicy {
+            max_crashes: 3,
+            window: Duration::from_secs(300),
+            base_delay: Duration::from_secs(1),
+        }
+    );
+}
+
+#[test]
+fn dropping_the_host_during_restart_backoff_spawns_nothing() {
+    run(async {
+        let fixture = Fixture::new(json!({"crash_first": 5}));
+        let delay = Duration::from_secs(2);
+        let mut children = fixture.children(1);
+        let (host, mut events) = fixture.start(RestartPolicy {
+            base_delay: delay,
+            ..policy()
+        });
+        fixture.crashed(&mut events, &mut children).await;
+        fixture.restarting(&mut events, delay).await;
+        drop(host);
+        sleep(delay + BASE).await;
+        assert_eq!(fixture.launches(), 1);
+        assert_eq!(fixture.enablement(), Enablement::Enabled);
+        children.assert_gone().await;
+    });
+}
+
+#[test]
+fn enable_during_restarting_wins_over_the_crash_loop() {
+    run(async {
+        let fixture = Fixture::new(json!({"crash_first": 2}));
+        let mut children = fixture.children(3);
+        let (host, mut events) = fixture.start(RestartPolicy {
+            max_crashes: 2,
+            ..policy()
+        });
+        fixture.crashed(&mut events, &mut children).await;
+        fixture.restarting(&mut events, BASE).await;
+        host.enable(&fixture.id).await.unwrap();
+        wait_for_state(&mut events, &fixture.id, |state| {
+            *state == PluginState::Stopped
+        })
+        .await;
+        fixture.crashed(&mut events, &mut children).await;
+        fixture.restarting(&mut events, BASE).await;
+        fixture.running(&mut events, &mut children).await;
+        fixture.execute(&host).await;
+        assert_eq!(fixture.enablement(), Enablement::Enabled);
+        host.shutdown().await;
+        children.assert_gone().await;
+    });
+}
+
+#[test]
+fn stop_interrupts_crash_disable_waiting_for_the_state_lock() {
+    let fixture = Fixture::new(json!({"crash_first": 1}));
+    run(async {
+        let store = fixture.dirs.store();
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .open(store.plugins_dir().join("state.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let mut children = fixture.children(1);
+        let (host, mut events) = fixture.start(RestartPolicy {
+            max_crashes: 1,
+            ..policy()
+        });
+        fixture.crashed(&mut events, &mut children).await;
+        assert!(timeout(BASE * 2, events.recv()).await.is_err());
+        timeout(Duration::from_secs(2), host.stop(&fixture.id))
+            .await
+            .unwrap();
+        wait_for_state(&mut events, &fixture.id, |state| {
+            *state == PluginState::Stopped
+        })
+        .await;
+        drop(lock);
+        host.shutdown().await;
+        children.assert_gone().await;
+    });
+    // Runtime teardown has joined any persistence task.
+    assert_eq!(fixture.enablement(), Enablement::Enabled);
+}
+
+#[test]
+fn plugin_directory_inside_a_project_is_never_discovered_or_run() {
+    run(async {
+        let dirs = PluginDirs::new();
+        let trusted = tempfile::tempdir().unwrap();
+        let untrusted = tempfile::tempdir().unwrap();
+        let trust_dir = tempfile::tempdir().unwrap();
+        let mut trust = TrustStore::load(trust_dir.path());
+        trust.trust(trusted.path()).unwrap();
+        assert!(trust.is_trusted(trusted.path()));
+        assert!(!trust.is_trusted(untrusted.path()));
+
+        let store = dirs.store();
+        let mut children = Children::new(2, 0);
+        let (host, mut events) = PluginHost::new(store.clone(), options(policy()));
+        for (project, name) in [
+            (trusted.path(), "acme.trusted"),
+            (untrusted.path(), "acme.untrusted"),
+        ] {
+            let id = PluginId::parse(name).unwrap();
+            let root = install(
+                &project.join(".tempest/plugins/installed"),
+                name,
+                json!({"capabilities": ["notifications"]}),
+                json!({}),
+            );
+            children.record_pid_file(root.join("pids"));
+            fs::write(
+                project.join(REQUIRED_FILE),
+                json!({"required": [name]}).to_string(),
+            )
+            .unwrap();
+            let registry = host.start_enabled();
+            assert!(registry.get(&id).is_none());
+            assert_eq!(
+                suggestions(project, &registry),
+                (vec![Notice::NotInstalled { id: id.clone() }], vec![])
+            );
+            assert!(!root.join("pids").exists());
+
+            let installed = dirs.installed().join(name);
+            fs::create_dir_all(installed.join("bin")).unwrap();
+            fs::hard_link(root.join("bin/plugin"), installed.join("bin/plugin")).unwrap();
+            for file in ["tempest-plugin.json", "scenario.json"] {
+                fs::copy(root.join(file), installed.join(file)).unwrap();
+            }
+            children.record_pid_file(installed.join("pids"));
+            store.enable(&id).unwrap();
+            store.grant(&id, &[Capability::Notifications]).unwrap();
+            let registry = host.start_enabled();
+            assert_eq!(suggestions(project, &registry), (vec![], vec![]));
+            starting(&mut events, &id, &mut children).await;
+            wait_for_state(&mut events, &id, |state| *state == PluginState::Running).await;
+            assert!(installed.join("pids").is_file());
+            assert!(!root.join("pids").exists());
+        }
+        host.shutdown().await;
+        children.assert_gone().await;
+    });
+}
