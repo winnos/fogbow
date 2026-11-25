@@ -250,7 +250,7 @@ pub(crate) mod apple {
             .map(c_string)
             .collect::<io::Result<Vec<_>>>()?;
         let cwd = c_string(spec.cwd.as_os_str())?;
-        let env = exec_environment(spec, RemovalKeys::Validate)?;
+        let env = exec_environment(spec, EnvironmentMode::SpawnClean)?;
         let argv_ptrs = pointers(&argv);
         let envp_ptrs = pointers(&env.entries);
 
@@ -359,9 +359,9 @@ pub(crate) mod apple {
         io::Error::new(io::ErrorKind::InvalidInput, error)
     }
 
-    pub(crate) enum RemovalKeys {
-        Validate,
-        IgnoreNul,
+    pub(crate) enum EnvironmentMode {
+        SpawnClean,
+        Pty,
     }
 
     pub(crate) struct ExecEnvironment {
@@ -371,20 +371,24 @@ pub(crate) mod apple {
 
     pub(crate) fn exec_environment(
         spec: &Spec,
-        removals: RemovalKeys,
+        mode: EnvironmentMode,
     ) -> io::Result<ExecEnvironment> {
         let mut env = env::vars_os().collect::<BTreeMap<_, _>>();
+        let validate_changes = matches!(mode, EnvironmentMode::SpawnClean);
         for (key, value) in &spec.env {
-            validate(key.as_bytes())?;
-            validate(value.as_bytes())?;
+            if validate_changes {
+                validate(key.as_bytes())?;
+                validate(value.as_bytes())?;
+            }
             env.insert(key.clone(), value.clone());
         }
         for key in &spec.env_remove {
-            if matches!(removals, RemovalKeys::Validate) {
+            if validate_changes {
                 validate(key.as_bytes())?;
             }
             env.remove(key);
         }
+        // CString validates the merged environment for the PTY path, as std does.
         let entries = env
             .iter()
             .map(|(key, value)| {

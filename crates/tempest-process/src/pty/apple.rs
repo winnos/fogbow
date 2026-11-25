@@ -19,7 +19,7 @@ use std::{
 use crate::{
     ProcessError, Spec,
     spawn::{
-        apple::{RemovalKeys, c_string, exec_environment, invalid_input, pointers},
+        apple::{EnvironmentMode, c_string, exec_environment, invalid_input, pointers},
         wait_pid,
     },
     unix::close_inherited_fds,
@@ -113,7 +113,7 @@ impl Exec {
             .collect::<io::Result<Vec<_>>>()?;
         let cwd = c_string(spec.cwd.as_os_str())?;
         let argv = pointers(&args);
-        let env = exec_environment(spec, RemovalKeys::IgnoreNul)?;
+        let env = exec_environment(spec, EnvironmentMode::Pty)?;
         let search_path = !program.is_empty() && !program.as_bytes().contains(&b'/');
         let candidates = if search_path {
             env::split_paths(&env.path)
