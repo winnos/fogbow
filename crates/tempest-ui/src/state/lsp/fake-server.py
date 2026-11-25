@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 import json, os, sys
+import time as launch_clock
 log = LOG_PATH
 silent = SILENT_MODE
-with open(log + '.pids', 'a') as out: out.write(str(os.getpid()) + '\n')
+with open(f'{log}.pids/{launch_clock.monotonic_ns():020d}-{os.getpid()}.pid', 'x'): pass
 
 def take_exit_request(message):
     if 'method' not in message or 'id' not in message:

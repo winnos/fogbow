@@ -2,6 +2,12 @@ use super::*;
 use std::time::Duration;
 use tempest_lsp::progress::Token;
 
+#[path = "../../../tests/support/process_groups.rs"]
+mod process_groups;
+pub(crate) use process_groups::{
+    assert_process_groups_stopped, process_group_alive, recorded_pids,
+};
+
 pub(crate) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -85,6 +91,7 @@ impl Fixture {
         let bin = root.join("node_modules/.bin");
         std::fs::create_dir_all(&bin).unwrap();
         let log = temp.path().join("messages.jsonl");
+        std::fs::create_dir(log.with_extension("jsonl.pids")).unwrap();
         let script = include_str!("fake-server.py")
             .replace("LOG_PATH", &serde_json::to_string(&log).unwrap())
             .replace("SILENT_MODE", if silent { "True" } else { "False" });
@@ -123,11 +130,7 @@ impl Fixture {
         .unwrap();
     }
     pub(crate) fn pids(&self) -> Vec<libc::pid_t> {
-        std::fs::read_to_string(self.log.with_extension("jsonl.pids"))
-            .unwrap_or_default()
-            .lines()
-            .map(|pid| pid.parse().unwrap())
-            .collect()
+        recorded_pids(&self.log.with_extension("jsonl.pids"))
     }
 }
 async fn next(rx: &mut mpsc::UnboundedReceiver<Event>) -> Event {
@@ -180,9 +183,6 @@ fn the_version_event_reaches_the_status_and_a_restart_clears_it() {
     assert!(status.typescript.is_none());
 }
 
-pub(crate) fn process_group_alive(pid: libc::pid_t) -> bool {
-    unsafe { libc::killpg(pid, 0) == 0 }
-}
 #[test]
 fn fake_servers_share_one_privately_staged_and_warmed_launcher() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};

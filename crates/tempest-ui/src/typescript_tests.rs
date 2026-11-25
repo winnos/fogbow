@@ -2,7 +2,7 @@ use crate::{
     foundation::{Foundation, read_settings},
     input::tests::setup,
     state::{
-        lsp::tests::{Fixture, process_group_alive, runtime},
+        lsp::tests::{Fixture, assert_process_groups_stopped, process_group_alive, runtime},
         settings::Settings,
         typescript,
     },
@@ -86,43 +86,32 @@ fn with_server(
         .trust(&fixture.root)
         .unwrap();
     let trust = crate::state::trust::FolderTrust::load(fixture.root.clone(), trust_dir);
-    owner.update(&mut visual, |view, cx| {
-        view.config_directory = Some(fixture.temp.path().to_owned());
-        view.lsp_environment = fixture.environment.clone();
-        view.open_project(fixture.root.clone(), cx);
-        view.folder_trust = Some(trust);
-        view.sync_language_server(cx);
-        cx.notify();
-    });
-    let result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&owner, &mut visual)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        owner.update(&mut visual, |view, cx| {
+            view.config_directory = Some(fixture.temp.path().to_owned());
+            view.lsp_environment = fixture.environment.clone();
+            view.open_project(fixture.root.clone(), cx);
+            view.folder_trust = Some(trust);
+            view.sync_language_server(cx);
+            cx.notify();
+        });
+        run(&owner, &mut visual);
+    }));
     if let Some(session) = owner.update(&mut visual, |view, _| {
         view.take_language_server_for_shutdown()
     }) {
         runtime().block_on(session.shutdown());
     }
-    let deadline = Instant::now() + Duration::from_secs(8);
-    loop {
-        visual.run_until_parked();
-        let survivors: Vec<_> = fixture
-            .pids()
-            .into_iter()
-            .filter(|&pid| process_group_alive(pid))
-            .collect();
-        if survivors.is_empty() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            for &pid in &survivors {
-                unsafe { libc::killpg(pid, libc::SIGKILL) };
-            }
-            panic!("language server process groups survived shutdown: {survivors:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    visual.run_until_parked();
+    let pids = fixture.pids();
+    assert_process_groups_stopped(&pids);
     if let Err(panic) = result {
         std::panic::resume_unwind(panic);
     }
+    assert!(
+        !pids.is_empty(),
+        "the fixture did not record a server launch"
+    );
 }
 
 fn wait(

@@ -2,7 +2,7 @@ use super::{PendingTrash, TRASH_BUTTON, TrashIdentity, file_ops};
 use crate::state::{
     dialog::{Choice, Dialog},
     documents::{DocumentId, Documents},
-    lsp::tests::{Fixture, runtime},
+    lsp::tests::{Fixture, assert_process_groups_stopped, runtime},
     navigation::{Direction, Location},
     theme::Appearance,
 };
@@ -796,44 +796,31 @@ fn wait_for_messages(
 fn with_server(cx: &mut TestAppContext, test: impl FnOnce(&mut Workbench, &Fixture)) {
     cx.executor().allow_parking();
     let fixture = Fixture::new(false);
-    let pid_file = fixture.temp.path().join("server.pid");
-    let script = fs::read_to_string(&fixture.server).unwrap().replacen(
-        "silent = False",
-        &format!(
-            "silent = False
-with open({}, 'w') as out: out.write(str(os.getpid()))",
-            serde_json::to_string(&pid_file).unwrap(),
-        ),
-        1,
-    );
-    fs::write(&fixture.server, script).unwrap();
     let mut work = Workbench::new(&fixture.root, cx);
-    work.update(|view, _, cx| {
-        view.lsp_environment = fixture.environment.clone();
-        view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
-    });
-    work.settle();
-    work.update(|view, _, cx| view.respond_dialog(Choice::Trust, cx));
-    work.settle();
-    let result =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&mut work, &fixture)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        work.update(|view, _, cx| {
+            view.lsp_environment = fixture.environment.clone();
+            view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
+        });
+        work.settle();
+        work.update(|view, _, cx| view.respond_dialog(Choice::Trust, cx));
+        work.settle();
+        test(&mut work, &fixture);
+    }));
     let mut session = None;
     work.update(|view, _, _| session = view.take_language_server_for_shutdown());
     if let Some(session) = session {
         runtime().block_on(session.shutdown());
     }
-    if let Ok(pid) = fs::read_to_string(pid_file) {
-        let pid: libc::pid_t = pid.parse().unwrap();
-        // SAFETY: signal zero only checks whether the fixture PID still exists.
-        assert_ne!(
-            unsafe { libc::kill(pid, 0) },
-            0,
-            "language server survived shutdown"
-        );
-    }
+    let pids = fixture.pids();
+    assert_process_groups_stopped(&pids);
     if let Err(failure) = result {
         std::panic::resume_unwind(failure);
     }
+    assert!(
+        !pids.is_empty(),
+        "the fixture did not record a server launch"
+    );
 }
 
 #[gpui::test]
