@@ -8,6 +8,9 @@ mod discovery;
 #[cfg(unix)]
 #[path = "plugins/fake.rs"]
 mod fake;
+#[cfg(unix)]
+#[path = "plugins/gating.rs"]
+mod gating;
 #[path = "plugins/grants.rs"]
 mod grants;
 #[path = "plugins/manifest.rs"]

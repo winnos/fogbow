@@ -24,3 +24,5 @@ The fixture writes the launch count to `launches` and the last initialize
 params to `initialize.json`. It flushes every `leader <pid> <pgid>` and
 `child <pid>` line in `pids` before continuing. The `notifications` file
 contains one JSON object with `method` and `params` per received notification.
+The `commands` file records the `id` and `params` of every `command/execute`
+request, including those left unanswered.

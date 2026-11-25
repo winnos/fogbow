@@ -124,6 +124,10 @@ def serve(root):
                         break
                     queued.append(response)
         elif method == "command/execute":
+            append_line(root / "commands", json.dumps({
+                "id": message["id"],
+                "params": message.get("params"),
+            }))
             if on_execute == "crash":
                 crash("crash during command/execute")
             if on_execute == "hang" or (on_execute == "hang_once" and not hung_requests):

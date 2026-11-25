@@ -5,13 +5,16 @@ use std::{
     time::Duration,
 };
 
+use serde_json::{Value, json};
+use tempest_lsp::rpc::{self, Router};
 use tokio::{
     runtime::Handle,
     sync::{mpsc, oneshot, watch},
     task::AbortHandle,
+    time::timeout,
 };
 
-use crate::{Enablement, Plugin, PluginId, Registry, Store, StoreError};
+use crate::{Enablement, Plugin, PluginId, Registry, Store, StoreError, protocol::EXECUTE_COMMAND};
 
 mod supervisor;
 
@@ -45,6 +48,18 @@ pub enum HostEvent {
         plugin: PluginId,
         state: PluginState,
     },
+    Notification {
+        plugin: PluginId,
+        level: Level,
+        message: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Warning,
+    Error,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +91,10 @@ pub enum HostError {
     NoMain,
     AlreadyRunning,
     NotRunning,
+    UndeclaredCommand,
+    Timeout,
+    Plugin { code: i64, message: String },
+    Closed,
     Store(StoreError),
 }
 
@@ -87,6 +106,10 @@ impl fmt::Display for HostError {
             Self::NoMain => f.write_str("Plugin has no executable entry point"),
             Self::AlreadyRunning => f.write_str("Plugin is already running"),
             Self::NotRunning => f.write_str("Plugin is not running"),
+            Self::UndeclaredCommand => f.write_str("Command is not declared by the plugin"),
+            Self::Timeout => f.write_str("Plugin request timed out"),
+            Self::Plugin { code, message } => write!(f, "Plugin error {code}: {message}"),
+            Self::Closed => f.write_str("Plugin transport is closed"),
             Self::Store(error) => error.fmt(f),
         }
     }
@@ -130,6 +153,8 @@ struct Supervisor {
     quit: Option<oneshot::Sender<()>>,
     abort: Option<AbortHandle>,
     done: watch::Receiver<()>,
+    router: Option<Router>,
+    commands: Vec<String>,
 }
 
 impl Supervisor {
@@ -146,7 +171,7 @@ impl Shared {
         self.slots.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn update(&self, id: &PluginId, state: PluginState, finished: bool) {
+    fn update(&self, id: &PluginId, state: PluginState, finished: bool, router: Option<Router>) {
         let mut slots = self.lock();
         if slots.closing {
             return;
@@ -154,6 +179,8 @@ impl Shared {
         let slot = slots.plugins.get_mut(id).expect("reserved plugin slot");
         if finished {
             slot.supervisor = None;
+        } else if let Some(supervisor) = &mut slot.supervisor {
+            supervisor.router = router;
         }
         slot.state = Some(state.clone());
         let _ = self.events.send(HostEvent::State {
@@ -213,13 +240,24 @@ impl PluginHost {
             quit: Some(quit_tx),
             abort: None,
             done,
+            router: None,
+            commands: plugin
+                .manifest
+                .contributes
+                .commands
+                .iter()
+                .map(|command| command.id.clone())
+                .collect(),
         });
         let task = self.runtime.spawn(supervisor::run(
             self.shared.clone(),
             id.clone(),
-            main.clone(),
-            plugin.root.clone(),
-            supervisor::initialize_params(plugin, self.store.engine()),
+            supervisor::Launch {
+                main: main.clone(),
+                root: plugin.root.clone(),
+                host_version: self.store.engine().clone(),
+                effective: plugin.granted.clone(),
+            },
             self.options.timeouts,
             quit,
         ));
@@ -233,7 +271,7 @@ impl PluginHost {
                 Ok(Err(error)) => PluginState::Failed(error.to_string()),
                 Err(error) => PluginState::Failed(format!("Plugin supervisor: {error}")),
             };
-            shared.update(&id, state, true);
+            shared.update(&id, state, true, None);
             drop(done_tx);
         });
         Ok(())
@@ -242,6 +280,46 @@ impl PluginHost {
     pub fn state(&self, id: &PluginId) -> Option<PluginState> {
         let slots = self.shared.lock();
         slots.plugins.get(id)?.state.clone()
+    }
+
+    pub async fn execute_command(
+        &self,
+        id: &PluginId,
+        command: &str,
+        args: Value,
+    ) -> Result<Value, HostError> {
+        let router = {
+            let slots = self.shared.lock();
+            let supervisor = slots
+                .plugins
+                .get(id)
+                .and_then(|slot| slot.supervisor.as_ref())
+                .ok_or(HostError::NotRunning)?;
+            let router = supervisor.router.as_ref().ok_or(HostError::NotRunning)?;
+            if !supervisor
+                .commands
+                .iter()
+                .any(|declared| declared == command)
+            {
+                return Err(HostError::UndeclaredCommand);
+            }
+            router.clone()
+        };
+
+        let params = json!({ "command": command, "args": args });
+        timeout(
+            self.options.timeouts.request,
+            router.request(EXECUTE_COMMAND, params),
+        )
+        .await
+        .map_err(|_| HostError::Timeout)?
+        .map_err(|error| match error {
+            rpc::Error::Remote(error) => HostError::Plugin {
+                code: error.code,
+                message: error.message,
+            },
+            _ => HostError::Closed,
+        })
     }
 
     pub async fn stop(&self, id: &PluginId) {

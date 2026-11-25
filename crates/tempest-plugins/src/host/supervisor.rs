@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     future::Future,
     io, mem,
     path::PathBuf,
@@ -22,18 +22,34 @@ use tokio::{
     time::timeout,
 };
 
-use super::{Crash, PluginState, Refusal, Shared, Timeouts};
+use super::{Crash, HostEvent, Level, PluginState, Refusal, Shared, Timeouts};
 use crate::{
-    Main, Plugin, PluginId, Version,
-    protocol::{EXIT, INITIALIZE, INITIALIZED, PROTOCOL_VERSION, SHUTDOWN},
+    Capability, Main, PluginId, Version,
+    protocol::{
+        CAPABILITY_DENIED, EXIT, INITIALIZE, INITIALIZED, PROTOCOL_VERSION, SHOW_NOTIFICATION,
+        SHUTDOWN,
+    },
 };
 
-pub(super) fn initialize_params(plugin: &Plugin, host_version: &Version) -> Value {
-    let granted: Vec<_> = plugin.granted.iter().map(|cap| cap.as_str()).collect();
+const HOST_METHODS: [(&str, Capability); 1] = [(SHOW_NOTIFICATION, Capability::Notifications)];
+
+pub(super) struct Launch {
+    pub main: Main,
+    pub root: PathBuf,
+    pub host_version: Version,
+    pub effective: BTreeSet<Capability>,
+}
+
+fn initialize_params(
+    id: &PluginId,
+    host_version: &Version,
+    effective: &BTreeSet<Capability>,
+) -> Value {
+    let granted: Vec<_> = effective.iter().map(|cap| cap.as_str()).collect();
     json!({
         "protocolVersions": [PROTOCOL_VERSION],
         "hostVersion": host_version.as_str(),
-        "pluginId": plugin.manifest.id.as_str(),
+        "pluginId": id.as_str(),
         "grantedCapabilities": granted,
     })
 }
@@ -41,16 +57,14 @@ pub(super) fn initialize_params(plugin: &Plugin, host_version: &Version) -> Valu
 pub(super) async fn run(
     shared: Arc<Shared>,
     id: PluginId,
-    main: Main,
-    root: PathBuf,
-    initialize: Value,
+    launch: Launch,
     timeouts: Timeouts,
     mut quit: oneshot::Receiver<()>,
 ) -> io::Result<PluginState> {
     let spec = Spec {
-        program: main.command,
-        args: main.args.into_iter().map(Into::into).collect(),
-        cwd: root,
+        program: launch.main.command,
+        args: launch.main.args.into_iter().map(Into::into).collect(),
+        cwd: launch.root,
         env: vec![],
         env_remove: vec![],
     };
@@ -85,22 +99,23 @@ pub(super) async fn run(
     let stderr = Receiver::from_owned_fd(stderr)?;
     let pid = process.leader.as_ref().expect("live leader").pgid;
     let exited = observe_exit(pid)?;
-    shared.update(&id, PluginState::Starting { pid }, false);
+    shared.update(&id, PluginState::Starting { pid }, false, None);
     let tail = Arc::new(Mutex::new(VecDeque::new()));
     let stderr = tokio::spawn(read_stderr_tail(stderr, tail.clone()));
     let (router, mut events) = Router::start(stdout, stdin, None);
-    // Register any host request handlers here, before awaiting initialize.
+    register_host_handlers(&router, &id, &launch.effective, &shared.events);
     let mut transport = Transport { router, stderr };
     let router = &transport.router;
 
     let initialized = async {
+        let initialize = initialize_params(&id, &launch.host_version, &launch.effective);
         timeout(timeouts.handshake, handshake(router, initialize))
             .await
             .unwrap_or(Err(End::HandshakeTimeout))
     };
     let end = match phase(&mut quit, exited.clone(), initialized).await {
         Ok(Ok(())) => {
-            shared.update(&id, PluginState::Running, false);
+            shared.update(&id, PluginState::Running, false, Some(router.clone()));
             match phase(&mut quit, exited.clone(), transport_closed(&mut events)).await {
                 Ok(()) => End::Transport,
                 Err(end) => end,
@@ -145,6 +160,50 @@ pub(super) async fn run(
     let mut tail = tail.lock().unwrap_or_else(PoisonError::into_inner);
     let stderr = String::from_utf8_lossy(tail.make_contiguous()).into_owned();
     Ok(PluginState::Crashed { reason, stderr })
+}
+
+fn register_host_handlers(
+    router: &Router,
+    id: &PluginId,
+    effective: &BTreeSet<Capability>,
+    events: &mpsc::UnboundedSender<HostEvent>,
+) {
+    for (method, capability) in HOST_METHODS {
+        let allowed = effective.contains(&capability);
+        let plugin = id.clone();
+        let events = events.clone();
+        router.register_request_handler(method, move |params| {
+            if !allowed {
+                return Err(rpc::ResponseError {
+                    code: CAPABILITY_DENIED,
+                    message: "capability denied".into(),
+                    data: Some(json!({"capability": capability.as_str(), "method": method})),
+                });
+            }
+
+            let invalid = || rpc::ResponseError {
+                code: -32602,
+                message: "Invalid params".into(),
+                data: None,
+            };
+            let level = match params.get("level").and_then(Value::as_str) {
+                Some("info") => Level::Info,
+                Some("warning") => Level::Warning,
+                Some("error") => Level::Error,
+                _ => return Err(invalid()),
+            };
+            let message = params
+                .get("message")
+                .and_then(Value::as_str)
+                .ok_or_else(invalid)?;
+            let _ = events.send(HostEvent::Notification {
+                plugin: plugin.clone(),
+                level,
+                message: message.into(),
+            });
+            Ok(Value::Null)
+        });
+    }
 }
 
 enum End {

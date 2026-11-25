@@ -15,7 +15,7 @@ mod version;
 pub use archive::{ArchiveLimits, InstallError};
 #[cfg(unix)]
 pub use host::{
-    Crash, HostError, HostEvent, HostOptions, PluginHost, PluginState, Refusal, Timeouts,
+    Crash, HostError, HostEvent, HostOptions, Level, PluginHost, PluginState, Refusal, Timeouts,
 };
 pub use id::PluginId;
 pub use manifest::{
@@ -23,7 +23,7 @@ pub use manifest::{
     Main, Manifest, ManifestError, Source, Theme,
 };
 #[cfg(unix)]
-pub use protocol::PROTOCOL_VERSION;
+pub use protocol::{CAPABILITY_DENIED, PROTOCOL_VERSION};
 pub use required::{DisabledReason, Notice, REQUIRED_FILE, RequiredError, suggestions};
 pub use store::{DiscoveryError, Enablement, Plugin, Registry, Store, StoreError};
 pub use version::Version;
