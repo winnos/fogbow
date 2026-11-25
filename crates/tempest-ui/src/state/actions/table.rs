@@ -122,6 +122,7 @@ macro_rules! action_table {
             RevealInFinder, "RevealInFinder", "Reveal in Finder", None, None, 1, Some(always), false;
             Rename, "Rename", "Rename…", None, None, 2, None, false;
             MoveToTrash, "MoveToTrash", "Move to Trash", None, None, 2, None, false;
+            RevealInProjectTree, "RevealInProjectTree", "Reveal in Project Tree", None, key("f1", ALT), 2, Some(reveal), true;
             CloseOthers, "CloseOthers", "Close Others", None, None, 1, Some(others), true;
             CloseAll, "CloseAll", "Close All", None, None, 1, Some(tabs), true;
         }

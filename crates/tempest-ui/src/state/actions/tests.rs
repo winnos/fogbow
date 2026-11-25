@@ -643,9 +643,13 @@ fn enabled_rule_table() {
             .filter(|spec| spec.is_built())
             .map(|spec| spec.id)
             .collect::<HashSet<_>>(),
-        live.union(&HashSet::from([ShowHover, SignatureHelp]))
-            .copied()
-            .collect()
+        live.union(&HashSet::from([
+            ShowHover,
+            SignatureHelp,
+            RevealInProjectTree
+        ]))
+        .copied()
+        .collect()
     );
     for (context, expected) in cases {
         for spec in ACTIONS {
@@ -838,6 +842,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RevealInFinder,
         Rename,
         MoveToTrash,
+        RevealInProjectTree,
         CloseOthers,
         CloseAll,
     ]
@@ -851,6 +856,21 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
     assert_eq!(NewFile.spec().context_title, Some("File…"));
     assert_eq!(NewFolder.spec().context_title, Some("Folder…"));
     assert_eq!(Find.spec().context_title, Some("Find"));
+}
+
+#[test]
+fn reveal_is_built_listed_and_bound_to_option_f1() {
+    let spec = ActionId::RevealInProjectTree.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert_eq!(spec.shortcut.unwrap().text(), "⌥F1");
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    assert!(spec.enabled(
+        &ActionContext {
+            can_reveal: true,
+            ..Default::default()
+        },
+        true
+    ));
 }
 
 #[test]

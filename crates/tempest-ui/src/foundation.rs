@@ -12,7 +12,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// Startup and live reload use the same whole-file validation path.
 pub fn read_settings(
@@ -132,6 +132,11 @@ pub struct Foundation {
     pub(crate) project_root: Option<PathBuf>,
     pub(crate) tooltips: TooltipHost,
     pub(crate) project: Option<Entity<ProjectTree>>,
+    project_ignore: Option<Arc<tempest_project::IgnoreMatcher>>,
+    reveal_candidate: Option<(crate::state::documents::DocumentId, PathBuf)>,
+    reveal_rules_changed: bool,
+    can_reveal: bool,
+    active_reveal: Option<u64>,
     pub(crate) menu: Option<crate::menu::Session>,
     pub(crate) popup: Option<crate::popup::Session>,
     pub(crate) popup_action: Option<ActionId>,
@@ -223,6 +228,11 @@ impl Foundation {
             tab_scroll: ScrollHandle::new(),
             project_root: None,
             project: None,
+            project_ignore: None,
+            reveal_candidate: None,
+            reveal_rules_changed: false,
+            can_reveal: false,
+            active_reveal: None,
             menu: None,
             popup: None,
             popup_action: None,
@@ -542,6 +552,24 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.project_root = Some(root);
+        if let Some(generation) = self.active_reveal.take()
+            && let Some(old) = &self.project
+        {
+            old.update(cx, |tree, _| tree.cancel_reveal(generation));
+        }
+        self.project_ignore = project.read(cx).ignore_matcher();
+        self.reveal_rules_changed = true;
+        cx.subscribe(
+            &project,
+            |this, project, matcher: &Arc<tempest_project::IgnoreMatcher>, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.project_ignore = Some(matcher.clone());
+                    this.reveal_rules_changed = true;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         cx.subscribe(&project, |this, _, request: &OpenFileRequest, cx| {
             this.open_document(request.0.clone(), cx);
         })
@@ -895,6 +923,52 @@ impl Foundation {
         cx.notify();
     }
 
+    fn sync_reveal(&mut self, cx: &mut Context<Self>) {
+        let doc = self.documents.active().filter(|doc| doc.key().is_some());
+        let cached = self
+            .reveal_candidate
+            .as_ref()
+            .map(|(id, path)| (*id, path.as_path()));
+        let changed = doc.map(|doc| (doc.id, doc.path.as_path())) != cached;
+        if changed || std::mem::take(&mut self.reveal_rules_changed) {
+            self.reveal_rules_changed = false;
+            self.reveal_candidate = doc.map(|doc| (doc.id, doc.path.clone()));
+            self.can_reveal = doc
+                .zip(self.project_root.as_ref())
+                .zip(self.project_ignore.as_ref())
+                .is_some_and(|((doc, root), matcher)| {
+                    doc.path.strip_prefix(root).is_ok_and(|path| {
+                        !path.as_os_str().is_empty() && !matcher.is_ignored(path, false)
+                    })
+                });
+            if (changed || !self.can_reveal)
+                && let Some(generation) = self.active_reveal.take()
+                && let Some(project) = &self.project
+            {
+                project.update(cx, |tree, _| tree.cancel_reveal(generation));
+            }
+        }
+    }
+
+    pub(crate) fn reveal_active_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_reveal(cx);
+        if !self.can_reveal {
+            return;
+        }
+        let Some((id, path)) = self.reveal_candidate.clone() else {
+            return;
+        };
+        if !self.panel.visible {
+            self.toggle_project(window, cx);
+        }
+        if let Some(project) = &self.project {
+            let owner = cx.entity().downgrade();
+            self.active_reveal =
+                Some(project.update(cx, |tree, cx| tree.reveal(path, owner, id, cx)));
+            self.focus_region(FocusRegion::Tree, window, cx);
+        }
+    }
+
     fn stripe_button(&mut self, button: &Button, a: &ThemeAdapter) -> AnyElement {
         let live = button.action == ActionId::Project;
         let open = live && self.panel.visible;
@@ -1039,6 +1113,7 @@ impl Foundation {
                 .is_some_and(|doc| !doc.mode.language_features_enabled()),
             tab_count: self.documents.tabs.len(),
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
+            can_reveal: self.can_reveal,
             ..Default::default()
         };
         if let Some(connection) = &self.lsp_status.connection {
@@ -1127,6 +1202,7 @@ impl Render for Foundation {
             }
         }
         self.sync_navigation_history();
+        self.sync_reveal(cx);
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
         self.sync_language_features(window, cx);
@@ -1311,6 +1387,16 @@ impl Render for Foundation {
                     this.toggle_project(window, cx)
                 }))
             })
+            .when(
+                ActionId::RevealInProjectTree.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::RevealInProjectTree, window, cx| {
+                            this.reveal_active_file(window, cx);
+                        },
+                    ))
+                },
+            )
             .when(ActionId::About.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::About, _, cx| this.request_about(cx)))
             })

@@ -302,6 +302,7 @@ closed with Escape or a selection.
 | `RevealInFinder` | Reveal in Finder | `Unbound` | Built |
 | `Rename` | Rename… | `Unbound` | Not built |
 | `MoveToTrash` | Move to Trash | `Unbound` | Not built |
+| `RevealInProjectTree` | Reveal in Project Tree | `alt-f1` | Built |
 | `CloseOthers` | Close Others | `Unbound` | Built |
 | `CloseAll` | Close All | `Unbound` | Built |
 

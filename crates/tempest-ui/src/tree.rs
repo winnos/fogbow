@@ -1,17 +1,25 @@
 //! Virtualised, token-styled project rows. Blocking directory reads run only on
 //! the background executor and arrive as one shared directory vector.
-use crate::state::tooltip::Rect;
 use crate::{
+    foundation::Foundation,
     state::tree::{
         FileTint, KeyRemap, ListingCompletion, ListingRequest, NodeKey, PARALLEL_FILTER_THRESHOLD,
         TreeState, file_glyph, filter_entries,
     },
+    state::{documents::DocumentId, tooltip::Rect},
     theme_adapter::{ThemeAdapter, color, length, no_fill, rotation, weight},
 };
 use futures::StreamExt;
 use gpui::{prelude::*, *};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
-use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 use tempest_project::{IgnoreMatcher, ProjectEvent, ProjectWatcher, WatchError};
 
 #[derive(Clone)]
@@ -41,6 +49,11 @@ struct RowText {
     #[cfg(test)]
     layouts: usize,
 }
+struct RevealTarget {
+    path: PathBuf,
+    owner: WeakEntity<Foundation>,
+    document: DocumentId,
+}
 pub struct ProjectTree {
     pub state: TreeState,
     root: PathBuf,
@@ -54,6 +67,8 @@ pub struct ProjectTree {
     frame: u64,
     matcher: Option<Arc<IgnoreMatcher>>,
     matcher_generation: u64,
+    reveal_generation: u64,
+    reveal_target: Option<RevealTarget>,
     rescan_pending: bool,
     watcher: Option<ProjectWatcher>,
     _watch_task: Option<Task<()>>,
@@ -64,6 +79,7 @@ pub struct ProjectTree {
 }
 impl EventEmitter<OpenFileRequest> for ProjectTree {}
 impl EventEmitter<ContextMenuRequest> for ProjectTree {}
+impl EventEmitter<Arc<IgnoreMatcher>> for ProjectTree {}
 impl ProjectTree {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut tree = Self {
@@ -79,6 +95,8 @@ impl ProjectTree {
             frame: 0,
             matcher: None,
             matcher_generation: 0,
+            reveal_generation: 0,
+            reveal_target: None,
             rescan_pending: false,
             watcher: None,
             _watch_task: None,
@@ -162,6 +180,16 @@ impl ProjectTree {
                             this.prune(request.path, entries, cx);
                         }
                         this.advance_scene(cx);
+                        if this.reveal_target.as_ref().is_some_and(|target| {
+                            !target.owner.upgrade().is_some_and(|owner| {
+                                owner.read(cx).documents.active().is_some_and(|doc| {
+                                    doc.id == target.document && doc.path == target.path
+                                })
+                            })
+                        }) {
+                            this.reveal_target = None;
+                        }
+                        this.advance_reveal(cx);
                         cx.notify();
                     }
                     ListingCompletion::Retry(request) => this.load(request, measured, cx),
@@ -187,7 +215,9 @@ impl ProjectTree {
                 }
                 let rebuilt = match result {
                     Ok(matcher) => {
-                        this.matcher = Some(Arc::new(matcher));
+                        let matcher = Arc::new(matcher);
+                        this.matcher = Some(matcher.clone());
+                        cx.emit(matcher);
                         true
                     }
                     Err(error) => {
@@ -326,6 +356,95 @@ impl ProjectTree {
         self.focused = focused;
         cx.notify();
     }
+    pub(crate) fn ignore_matcher(&self) -> Option<Arc<IgnoreMatcher>> {
+        self.matcher.clone()
+    }
+
+    pub(crate) fn reveal(
+        &mut self,
+        path: PathBuf,
+        owner: WeakEntity<Foundation>,
+        document: DocumentId,
+        cx: &mut Context<Self>,
+    ) -> u64 {
+        self.reveal_generation += 1;
+        self.reveal_target = Some(RevealTarget {
+            path,
+            owner,
+            document,
+        });
+        self.advance_reveal(cx);
+        cx.notify();
+        self.reveal_generation
+    }
+
+    pub(crate) fn cancel_reveal(&mut self, generation: u64) {
+        if self.reveal_generation == generation {
+            self.reveal_target = None;
+        }
+    }
+
+    fn advance_reveal(&mut self, cx: &mut Context<Self>) {
+        if !self.state.root_loaded() && self.state.root_error().is_none() {
+            return;
+        }
+        let Some(target) = self.reveal_target.take() else {
+            return;
+        };
+        let Ok(relative) = target.path.strip_prefix(&self.root) else {
+            return;
+        };
+        if self
+            .matcher
+            .as_ref()
+            .is_none_or(|matcher| matcher.is_ignored(relative, false))
+        {
+            return;
+        }
+        let mut ancestors: Vec<&Path> = relative
+            .ancestors()
+            .skip(1)
+            .filter(|path| !path.as_os_str().is_empty())
+            .collect();
+        while let Some(parent) = ancestors.pop() {
+            let Some(key) = self.state.key_for_path(&self.root.join(parent)) else {
+                return;
+            };
+            if !self
+                .state
+                .row_for_key(&key)
+                .is_some_and(|entry| entry.is_dir)
+            {
+                return;
+            }
+            if !self.state.is_expanded(&key)
+                && let Some(request) = self.state.toggle(&key)
+            {
+                self.load(request, true, cx);
+            }
+            if !self.state.is_loaded(&key) {
+                self.reveal_target = Some(target);
+                return;
+            }
+        }
+        if let Some(key) = self.state.key_for_path(&target.path)
+            && let Some(index) = self.state.index_for_key(&key)
+        {
+            self.state.select(key);
+            self.scroll.scroll_to_item(index, ScrollStrategy::Top);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    #[cfg(test)]
+    pub(crate) fn label_bounds(&self, key: &[usize]) -> Option<Rect> {
+        self.labels.borrow().get(key).copied()
+    }
+
     pub fn activate(&mut self, key: NodeKey, cx: &mut Context<Self>) {
         let Some(entry) = self.state.row_for_key(&key) else {
             return;

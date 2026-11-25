@@ -15,6 +15,8 @@ pub mod theme_adapter;
 
 pub mod tooltip;
 
+#[cfg(test)]
+mod reveal_tests;
 pub mod tree;
 #[cfg(test)]
 mod tree_refresh_tests;
