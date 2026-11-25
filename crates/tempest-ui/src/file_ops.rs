@@ -220,6 +220,18 @@ impl Foundation {
             ActionId::Rename => EditKind::Rename,
             _ => return,
         };
+        let project_tree = tree.read(cx);
+        let source = target
+            .as_ref()
+            .map(|target| (target.path.as_path(), target.folder))
+            .or_else(|| {
+                let state = &project_tree.state;
+                let entry = state.row_for_key(state.selected()?)?;
+                Some((entry.path.as_path(), entry.is_dir))
+            });
+        if source.is_some_and(|(path, is_dir)| project_tree.is_ignored(path, is_dir)) {
+            return;
+        }
         let is_folder = kind == EditKind::NewFolder
             || (kind == EditKind::Rename && target.as_ref().is_some_and(|target| target.folder));
         let original = if kind == EditKind::Rename {
@@ -312,6 +324,14 @@ impl Foundation {
         let kind = edit.kind;
         let parent = edit.parent.clone();
         let original = edit.original.clone();
+        if tree.read(cx).is_ignored(&parent, true)
+            || original
+                .as_ref()
+                .is_some_and(|path| tree.read(cx).is_ignored(path, edit.is_folder))
+        {
+            self.cancel_tree_edit(cx);
+            return;
+        }
         let generation = self.tree_edit_generation;
         if click_away {
             self.cancel_tree_edit(cx);

@@ -348,6 +348,7 @@ impl ProjectTree {
     ) {
         match event {
             Ok(ProjectEvent::Changes(changes)) if changes.is_empty() => {
+                self.refresh(self.state.tracked_directories(), cx);
                 #[cfg(test)]
                 {
                     self.watcher_ready = true;
@@ -452,10 +453,7 @@ impl ProjectTree {
         else {
             return;
         };
-        if self.matcher.as_ref().is_some_and(|matcher| {
-            path.strip_prefix(&self.root)
-                .is_ok_and(|relative| matcher.is_ignored(relative, expand))
-        }) {
+        if self.is_ignored(&path, expand) {
             return;
         }
         let Some(key) = self.state.key_for_path(&path) else {
@@ -474,6 +472,13 @@ impl ProjectTree {
         self.focused = focused;
         cx.notify();
     }
+    pub(crate) fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
+        self.matcher.as_ref().is_some_and(|matcher| {
+            path.strip_prefix(&self.root)
+                .is_ok_and(|relative| matcher.is_ignored(relative, is_dir))
+        })
+    }
+
     pub(crate) fn ignore_matcher(&self) -> Option<Arc<IgnoreMatcher>> {
         self.matcher.clone()
     }
@@ -569,6 +574,9 @@ impl ProjectTree {
         };
         let path = entry.path.clone();
         let is_dir = entry.is_dir;
+        if self.is_ignored(&path, is_dir) {
+            return;
+        }
         self.state.select(key.clone());
         if is_dir {
             if let Some(request) = self.state.toggle(&key) {
@@ -580,6 +588,13 @@ impl ProjectTree {
         cx.notify();
     }
     pub fn toggle_target(&mut self, key: &[usize], cx: &mut Context<Self>) {
+        if self
+            .state
+            .row_for_key(key)
+            .is_some_and(|entry| self.is_ignored(&entry.path, entry.is_dir))
+        {
+            return;
+        }
         if let Some(request) = self.state.toggle(key) {
             self.load(request, true, cx);
         }
@@ -589,6 +604,9 @@ impl ProjectTree {
         let Some(entry) = self.state.row_for_key(&key) else {
             return false;
         };
+        if self.is_ignored(&entry.path, entry.is_dir) {
+            return false;
+        }
         let Some(label) = self.labels.borrow().get(&key).copied() else {
             return false;
         };
@@ -1106,6 +1124,68 @@ mod tests {
     use super::{ProjectTree, ThemeAdapter, length};
     use crate::{foundation::Foundation, state::theme::Appearance};
     use gpui::{TestAppContext, VisualTestContext, size};
+
+    #[gpui::test]
+    fn watcher_readiness_reconciles_changes_after_the_initial_listing(cx: &mut TestAppContext) {
+        let fixture = tempfile::tempdir().unwrap();
+        let _measurements = crate::measurement::tests::SessionGuard::new();
+        let tree = cx.update(|app| {
+            use gpui::AppContext;
+            app.new(|cx| ProjectTree::new(fixture.path().into(), cx))
+        });
+        cx.run_until_parked();
+        let new = fixture.path().join("new.ts");
+        std::fs::write(&new, "").unwrap();
+        tree.update(cx, |tree, cx| {
+            assert!(tree.state.root_loaded());
+            assert!(tree.state.key_for_path(&new).is_none());
+            tree.handle_watch_event(Ok(super::ProjectEvent::Changes(Vec::new())), cx);
+        });
+        cx.run_until_parked();
+        tree.read_with(cx, |tree, _| {
+            assert!(tree.state.key_for_path(&new).is_some())
+        });
+        assert_eq!(
+            crate::measurement::record(|m| (m.listings_requested, m.listings.len())),
+            Some((1, 1))
+        );
+    }
+
+    #[gpui::test]
+    fn an_ignored_row_cannot_be_activated_before_pruning(cx: &mut TestAppContext) {
+        let fixture = tempfile::tempdir().unwrap();
+        let hidden = fixture.path().join("hidden");
+        std::fs::create_dir(&hidden).unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.open_project(fixture.path().into(), cx);
+            shell
+        });
+        let shell = window.root(cx).unwrap();
+        cx.run_until_parked();
+        std::fs::write(fixture.path().join(".gitignore"), "hidden/\n").unwrap();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.project.as_ref().unwrap().update(cx, |tree, cx| {
+                    let key = tree.state.key_for_path(&hidden).unwrap();
+                    tree.state.select(key.clone());
+                    tree.matcher = Some(super::Arc::new(
+                        super::IgnoreMatcher::new(&tree.root, false).unwrap(),
+                    ));
+                    tree.activate(key.clone(), cx);
+                    assert!(!tree.state.is_expanded(&key));
+                    assert!(!tree.request_context_path(&hidden, cx));
+                });
+                shell.start_tree_edit(crate::state::actions::ActionId::NewFile, None, window, cx);
+                assert!(shell.tree_edit.is_none());
+            });
+        });
+    }
 
     #[gpui::test]
     fn tree_label_includes_padding_and_chevron_gap(cx: &mut TestAppContext) {

@@ -257,6 +257,13 @@ impl Foundation {
         };
         let root = self.project_root.clone();
         self.clear_menu(cx);
+        if target.as_ref().is_some_and(|target| {
+            self.project
+                .as_ref()
+                .is_some_and(|tree| tree.read(cx).is_ignored(&target.path, target.folder))
+        }) {
+            return;
+        }
         if matches!(
             id,
             ActionId::NewFile | ActionId::NewFolder | ActionId::Rename
