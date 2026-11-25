@@ -32,6 +32,7 @@ members = [
     "crates/tempest-runany",
     "crates/tempest-db",
     "crates/tempest-plugins",
+    "crates/tempest-json",
 ]
 resolver = "3"
 
