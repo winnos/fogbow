@@ -5,7 +5,9 @@ use std::{
     time::Duration,
 };
 
-use tempest_process::{Collected, Limits, ProcessError, Spec, Termination, collect};
+use tempest_process::{
+    Collected, Limits, ProcessError, Running, Spec, Termination, collect, spawn,
+};
 use tempest_project::TrustStore;
 
 use crate::GitError;
@@ -108,15 +110,7 @@ impl Git {
     ) -> Result<Collected, GitError> {
         let spec = self.spec(args, mode, extra);
         let (default_timeout, termination) = mode.policy();
-        let trust = TrustStore::load(&self.trust_directory);
-        if !trust.is_trusted(&self.project_root) {
-            return Err(GitError::Untrusted);
-        }
-        for root in [&self.cwd, &self.worktree] {
-            if !trust.is_trusted(root) {
-                return Err(GitError::UntrustedWorktree(root.clone()));
-            }
-        }
+        self.preflight()?;
         let output = collect(
             &spec,
             stdin,
@@ -134,6 +128,28 @@ impl Git {
             return Err(GitError::UnsafeDirectory);
         }
         Ok(output)
+    }
+
+    pub(crate) fn stream(
+        &self,
+        args: &[OsString],
+        extra: &[(&str, &OsStr)],
+    ) -> Result<Running, GitError> {
+        self.preflight()?;
+        spawn(&self.spec(args, Mode::Write, extra)).map_err(GitError::Process)
+    }
+
+    fn preflight(&self) -> Result<(), GitError> {
+        let trust = TrustStore::load(&self.trust_directory);
+        if !trust.is_trusted(&self.project_root) {
+            return Err(GitError::Untrusted);
+        }
+        for root in [&self.cwd, &self.worktree] {
+            if !trust.is_trusted(root) {
+                return Err(GitError::UntrustedWorktree(root.clone()));
+            }
+        }
+        Ok(())
     }
 
     fn spec(&self, args: &[OsString], mode: Mode, extra: &[(&str, &OsStr)]) -> Spec {

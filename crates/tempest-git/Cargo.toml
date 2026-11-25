@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 tempest-process = { path = "../tempest-process" }
 tempest-diff = { path = "../tempest-diff" }
+tempest-history = { path = "../tempest-history" }
 tempest-project = { path = "../tempest-project" }
 tempfile.workspace = true
 serde.workspace = true

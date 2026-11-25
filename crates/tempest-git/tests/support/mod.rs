@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tempest_git::{Repository, discover};
+use tempest_git::{Cancel, Repository, discover};
 use tempest_process::find_executable;
 use tempest_project::TrustStore;
 
@@ -24,6 +24,11 @@ pub struct Fixture {
     pub marker: PathBuf,
     pub path_env: OsString,
     git: PathBuf,
+}
+
+pub enum RemoteUrl {
+    File,
+    Path,
 }
 
 impl Fixture {
@@ -95,6 +100,70 @@ impl Fixture {
         self.git(&["commit", "-m", message]);
     }
 
+    pub fn commit_file(&self, path: &str, text: &str, message: &str) -> String {
+        fs::write(self.root.join(path), text).unwrap();
+        self.commit_all(message);
+        self.git_text(&["rev-parse", "HEAD"])
+    }
+
+    pub fn git_text(&self, args: &[&str]) -> String {
+        String::from_utf8(self.git(args)).unwrap().trim_end().into()
+    }
+
+    pub fn bare_remote(&self, name: &str, url: RemoteUrl) -> PathBuf {
+        let bare = tempfile::tempdir_in(self.root.parent().unwrap())
+            .unwrap()
+            .keep();
+        let path = bare.to_str().unwrap();
+        self.git(&["init", "--bare", "-b", "main", path]);
+        self.git(&["-C", path, "config", "receive.autogc", "false"]);
+        self.git(&["-C", path, "config", "gc.auto", "0"]);
+        self.git(&["config", "gc.auto", "0"]);
+        self.git(&["config", "maintenance.auto", "false"]);
+        let url = match url {
+            RemoteUrl::File => format!("file://{path}"),
+            RemoteUrl::Path => path.to_owned(),
+        };
+        self.git(&["remote", "add", name, &url]);
+        bare
+    }
+
+    pub fn remote_commit(&self, bare: &Path, branch: &str, file: &str, content: &str) -> String {
+        let clone = tempfile::tempdir_in(self.root.parent().unwrap()).unwrap();
+        let path = clone.path().to_str().unwrap();
+        self.git(&[
+            "clone",
+            "-c",
+            "user.name=Tempest Test",
+            "-c",
+            "user.email=tempest@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+            "-b",
+            branch,
+            bare.to_str().unwrap(),
+            path,
+        ]);
+        fs::write(clone.path().join(file), content).unwrap();
+        self.git(&["-C", path, "add", "--", file]);
+        self.git(&["-C", path, "commit", "-m", "remote change"]);
+        self.git(&[
+            "-C",
+            path,
+            "push",
+            "origin",
+            &format!("refs/heads/{branch}"),
+        ]);
+        String::from_utf8(self.git(&["-C", path, "rev-parse", "HEAD"]))
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    }
+
     pub fn commit_at(&self, message: &str, unix_time: i64) {
         self.git(&["add", "-A"]);
         let timestamp = format!("@{unix_time} +0000");
@@ -113,6 +182,12 @@ impl Fixture {
 
     pub fn hook(&self, name: &str, body: &str) {
         install_script(&self.root.join(".git/hooks").join(name), body);
+    }
+
+    pub fn script(&self, name: &str, body: &str) -> PathBuf {
+        let path = self.root.parent().unwrap().join("bin").join(name);
+        install_script(&path, body);
+        path
     }
 
     pub fn git_output(&self, args: &[impl AsRef<OsStr>]) -> Output {
@@ -234,7 +309,7 @@ fn terminate_survivor(target: libc::pid_t, name: &str, reap: impl FnMut()) {
 
 /// Install `body` as an executable shell script at `path`. The file is a hard
 /// link to one shared, already executed dispatcher that runs `body` with `/bin/sh`.
-fn install_script(path: &Path, body: &str) {
+pub fn install_script(path: &Path, body: &str) {
     let mut body_path = path.as_os_str().to_owned();
     body_path.push(".body");
     fs::write(body_path, format!("{body}\n")).unwrap();
@@ -290,16 +365,46 @@ pub struct SleepingHook {
 }
 
 impl SleepingHook {
+    pub fn watch_pid(pid_file: PathBuf) -> Self {
+        Self { pid_file }
+    }
+
     pub fn install(fixture: &Fixture, name: &str, before_sleep: &str) -> Self {
-        let pid_file = fixture.root.join(".git").join(format!("{name}.pid"));
-        fixture.hook(
-            name,
+        Self::install_in(&fixture.root.join(".git/hooks"), name, before_sleep)
+    }
+
+    pub fn install_in(dir: &Path, name: &str, before_sleep: &str) -> Self {
+        let pid_file = dir.join(format!("{name}.pid"));
+        install_script(
+            &dir.join(name),
             &format!(
                 "{before_sleep}\nprintf '%s\\n' \"$$\" > {}\nexec /bin/sleep 60",
                 quote(&pid_file)
             ),
         );
         Self { pid_file }
+    }
+
+    pub fn has_started(&self) -> bool {
+        self.pid().is_some()
+    }
+
+    pub fn cancel_while_running<T: Send>(
+        &self,
+        cancel: &Cancel,
+        work: impl FnOnce() -> T + Send,
+    ) -> T {
+        let result = thread::scope(|scope| {
+            let work = scope.spawn(work);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !self.has_started() && !work.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            cancel.cancel();
+            work.join().unwrap()
+        });
+        self.assert_gone();
+        result
     }
 
     fn pid(&self) -> Option<libc::pid_t> {

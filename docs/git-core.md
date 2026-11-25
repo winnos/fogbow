@@ -1,6 +1,6 @@
 # Git core
 
-`tempest-git` provides synchronous Git services for a background executor. It uses the system Git CLI for reads and writes. This reuses Git's index, hooks, filters and ownership checks and avoids a native Git library or a large new dependency tree. The read API could move selected operations to gix later. The core supports local worktrees, local branch operations and reads across local branches, remote-tracking refs and tags. Submodule operations are outside its scope. [Public exports](../crates/tempest-git/src/lib.rs)
+`tempest-git` provides synchronous Git services for a background executor. It uses the system Git CLI for reads and writes, including worktree and branch operations, remote sync and local-history rollback. This reuses Git's index, hooks, filters and ownership checks and avoids a native Git library or a large new dependency tree. The read API could move selected operations to gix later. The core reads across local branches, remote-tracking refs and tags. Submodule operations are outside its scope. [Public exports](../crates/tempest-git/src/lib.rs)
 
 ## Opening and trust
 
@@ -10,7 +10,7 @@ Every Git spawn reloads the persisted project and worktree approvals. Git owners
 
 - Git receives literal pathspecs, the supplied `PATH`, the C locale, disabled terminal prompts, and `cat` as its pager.
 - Inherited `GIT_*` variables are removed except `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM` and the `GIT_AUTHOR_*` and `GIT_COMMITTER_*` families.
-- Read commands disable optional locks and have a 30-second timeout. Writes, including `commit`, have 120 seconds. On a write timeout the runner sends SIGTERM to the process group and allows two seconds for cleanup before SIGKILL.
+- Local read commands disable optional locks and have a 30-second timeout. Local writes, including `commit`, have 120 seconds. On a write timeout the runner sends SIGTERM to the process group and allows two seconds for cleanup before SIGKILL.
 - The runner cleans up the process group after the Git leader exits. Background work left in that group by hooks or fsmonitor can be terminated when the command returns. [Process runner](../crates/tempest-process/src/collect.rs)
 
 ## Status, diffs and staging
@@ -44,6 +44,81 @@ A squash merge with unmerged entries reports `Sequence::SquashMerge` and can be 
 Both rebase entry points return `GitError::IgnoredCheckout` when the checkout of the target tree would overwrite an ignored local path.
 
 If an interactive rebase times out mid-plan and Git still has rebase state, the call returns the stopped sequence. Refresh `sequence()`, then use `sequence_abort` to ask Git to restore the original state. A remaining `index.lock` produces `GitError::Locked` with the lock path. Verify that the process owning the lock has exited before clearing a stale lock and retrying abort. [Rebase API](../crates/tempest-git/src/rebase.rs)
+
+## Sync
+
+Use `remotes()` for configured remote names and `upstream()` for the current branch's `Upstream`, which carries the remote name, its branch and the local tracking ref. Pass a configured name to sync. Raw URLs and option-like names are refused as `SyncError::UnknownRemote`. A detached HEAD gives `SyncError::DetachedHead` for branch-based commands. A missing upstream gives `None` from `upstream()` and `SyncError::NoUpstream` for integration or a push with no remote selected. [Sync API](../crates/tempest-git/src/sync.rs)
+
+Pass a fresh `Cancel` and a mutable callback to each sync call. The callback runs on the calling thread as Git produces `Progress::Phase` (remote, phase, current, optional total and done) and `Progress::Message` (remote and message text). Keep it lightweight and forward events to the UI. A cloned token can call `cancel()` from another thread. `is_cancelled()` reports the token state. The network step runs without a wall-clock timeout and cancellation kills its Git process group. The token also gates the local integration step before it starts. Once integration starts, the normal local Git write timeout applies.
+
+Git uses its configured credential helpers and SSH configuration. Tempest disables terminal credential prompts, keeps credentials in Git's hands and redacts recognized credential material in progress and sync errors. Prompt the user to fix Git authentication when you receive `SyncError::AuthRequired { remote }`. Other Git and process failures surface as `SyncError::Git`. An SSH passphrase prompt can still wait for cancellation in a terminal-launched build. Tempest scrubs inherited `GIT_SSH_COMMAND`. Configure an SSH command through Git's `core.sshCommand`. [Progress and redaction](../crates/tempest-git/src/progress.rs)
+
+### Push
+
+Call `push(&PushOptions, progress, cancel)` on the branch to publish. An omitted remote uses the configured upstream. A push to the upstream remote targets its configured branch. A push to a different named remote targets the current branch name there. Git is asked to set upstream when `set_upstream` is enabled or when the branch has no upstream. `PushReport` returns the remote, local branch, whether upstream was set and the `PushedRef` entries. Each entry contains a source ref when present, a destination ref and its `RefStatus`.
+
+| Result | Meaning |
+| --- | --- |
+| `FastForward`, `Forced`, `New`, `Deleted`, `UpToDate` | Git reports the outcome for that ref. |
+| `Rejected(Reject::NonFastForward { fetch_first })` | The update would overwrite divergent history. The flag records Git's request to fetch first. |
+| `Rejected(Reject::StaleLease)` | The remote tip differs from the expected lease. |
+| `Rejected(Reject::NotIntegrated)` | The lease names a commit unreachable from HEAD and the local branch's reflog tips. Tempest returns before sending any refs or tags. |
+| `Rejected(Reject::AlreadyExists)`, `Rejected(Reject::Other(_))` | Git rejected this ref because it exists or for another reported reason. |
+| `RemoteRejected(_)` | The remote rejected the update and supplied a reason. |
+
+Force-with-lease is explicit in `PushOptions::force_with_lease`. Tempest reads the expected OID from the matching local tracking ref and gives Git that exact lease. An empty lease expects a new remote branch. For a lease with an OID, Tempest requires it to be an ancestor of HEAD or of a tip in the local branch's reflog. A fetch alone can advance the tracking ref and still produce `NotIntegrated`. The reflog check allows a rewrite such as rebasing a previously pushed branch. Git checks the same lease against the current remote tip when the push reaches it.
+
+`Tags::None` is the default and overrides `push.followTags`. `Tags::All` sends all local tags. `Tags::CurrentBranch` follows missing annotated tags reachable from the pushed branch and excludes lightweight tags.
+
+### Fetch, pull and update
+
+`fetch(name, progress, cancel)` fetches one configured remote and updates its tracking refs according to the refspec. `fetch_all(progress, cancel)` walks eligible remotes in Git's order, honors `skipFetchAll` and `skipDefaultUpdate`, and collects a `RemoteFetch` with an optional `SyncError` for each. It continues across individual fetch failures. Cancellation stops the walk. Tracking ref updates from successful fetches persist if a later fetch fails or the operation is cancelled.
+
+`pull(Integrate, progress, cancel)` fetches the current branch's upstream remote, then integrates the updated tip. `update_project` fetches the upstream remote and all eligible remotes. It integrates only if each fetch succeeds. Set `Integrate::Merge` to merge with Git's default fast-forward behavior or `Integrate::Rebase` to replay local work, using the pre-fetch fork point when available. The calls require a current branch, a remote upstream and a worktree free of any active sequence. If the fetch prunes the upstream tracking ref, integration reports `SyncError::NoUpstream`.
+
+| `UpdateOutcome` | Caller action |
+| --- | --- |
+| `UpToDate` | The upstream tip is already reachable from HEAD. Refresh tracking information. |
+| `Integrated { head, before, after }` | Refresh the branch and worktree. `head` is the resulting local tip. `before` and `after` identify the upstream tip around the fetch, with `None` possible for the earlier tip. |
+| `Stopped(sequence)` | Present the existing sequence and conflict controls. Re-read `sequence()` and `status()`, then pass each conflicted entry to `conflict_three_way`. Stage resolved paths before `sequence_continue`, or use `sequence_abort` to abandon the integration. |
+| `Blocked { reason }` | Show paths from `BlockReason::LocalChanges` or `BlockReason::Untracked`. Merge may be blocked by an untracked overwrite. Rebase requires the untracked files to be handled before integration. The fetch has already run. |
+| `FetchFailed { remote, error }` | Show the fetch error and refresh tracking information. Integration never started. Update prefers an upstream failure and otherwise reports the first failure in Git order. |
+
+An ignored file that would be overwritten produces `SyncError::Git(GitError::IgnoredCheckout { path })`.
+
+Cancellation can be reported after the remote has accepted a push. Repeating the same push can then return `UpToDate` for the refs Git already accepted. Cancellation terminates every process in the operation's process group, with SIGTERM first and a two-second grace period. A SIGKILL fallback can leave an `objects/incoming-*` quarantine directory in a bare repository. Git manages its detached `credential-cache` daemon, which intentionally persists outside that group. Remote maintenance and an SSH `ControlPersist` master can also outlive the process group. [Process runner](../crates/tempest-process/src/stream.rs)
+
+The sync outcome enums are exhaustive. Branch on the typed variants and reserve diagnostic strings for display.
+
+## Rollback
+
+Pass a `HistoryStore`, literal worktree-relative file paths and `RollbackOptions` to `rollback`. The operation reads status once and classifies the selection, including both sides of a staged rename. It proves all required local-history snapshots before touching the worktree or index. A refusal during that phase leaves the files and index intact, and any history already recorded is available. The mutation phase rechecks each path's index entry and the bytes to be overwritten or removed. A later failure can leave earlier paths rolled back.
+
+| Selected state | `RollbackAction` and history |
+| --- | --- |
+| Modified tracked file | `Restored` returns the index and file to HEAD. Records the worktree bytes and any distinct staged bytes that differ from HEAD. |
+| Deleted tracked file | `Recreated` restores HEAD to the index and worktree. History holds the staged bytes if they differ from HEAD. A deletion with no staged edits needs no snapshot. |
+| Staged addition | `Unstaged` by default, after snapshotting staged bytes if the worktree file is absent or differs. With `delete_added`, it is `Deleted` after also snapshotting any worktree bytes. |
+| Staged rename | The original path is restored from HEAD. The new path follows the staged addition policy. |
+| Untracked file | `Skipped` by default. With `delete_untracked`, it is snapshotted and then `Deleted`. |
+| Clean or absent path | `Skipped`. |
+
+File deletion preserves parent directories. `RolledBack` names the path and action. Its `snapshot` identifies the worktree revision and `index_snapshot` identifies a separate staged revision. When both are needed, the staged bytes are recorded first and the worktree bytes are recorded last. A byte-for-byte match with the latest history revision can reuse that revision.
+
+`RollbackError::NotSnapshotted` stops the operation if bytes changed or a required snapshot could not be proved, including content over 8 MiB. `RollbackError::History` reports failures from the history store or filesystem. A selected conflict returns `RollbackError::Git(GitError::UnresolvedConflicts { paths })`. `RollbackError::Unsupported` covers invalid paths, symlinks, submodules, type changes, mode-only changes and unborn HEAD.
+
+For a partial rollback, pass the displayed `WorktreeVsHead` `FileDiff` to `rollback_hunks` with zero-based hunk indices. It accepts a modified regular text file with unchanged mode. A fully staged file is updated in the index and on disk. An unstaged file is updated on disk alone. Mixed staged and unstaged edits, additions, deletions, renames, binary files and symlinks require a different selection. Refresh the diff and prompt for reselection on `RollbackError::Git(GitError::StalePatch)`.
+
+Hunk rollback snapshots the full working file, reverse-applies the selected patch in an isolated scratch worktree and checks the actual worktree and index against the expected result. A mismatch attempts to restore both to their pre-apply state. Unexpected working bytes are saved first. If Git rejected a stale patch and recovery succeeded, the call returns `StalePatch`. Use `HistoryStore::revisions` to find any saved edit for the file, with the newest revision first. Other recovery errors name the Local History revision when one was saved. If the bytes cannot be saved or change again during recovery, the worktree is left as found. On success the action is `HunksReverted`.
+
+Call `history.restore(&repository.worktree().join(path), revision.id)` on the `HistoryStore` using the appropriate reported revision. History uses the existing parent directory to identify the file. Recovery is bounded by local-history retention. Restoring bytes writes the worktree. Stage the recovered file explicitly if it should go back into the index. [Rollback API](../crates/tempest-git/src/rollback.rs) · [Local history core](local-history.md)
+
+## Calling from the UI
+
+1. Open a trusted `Repository` and run its commands on a background executor. Serialize checkout, sync, rollback and other writes for the worktree. Save pending editor buffers and hold autosave for selected rollback paths until the result is known. Git and external tools can still race separate checks and writes.
+2. Use `remotes()` and `upstream()` to populate sync choices. Use a fresh `Cancel` for each operation, forward `Progress`, and refresh status and refs on completion, refusal or cancellation.
+3. For park, update and unpark, open a `ParkStore` and save the selected tracked changes with `ParkStore::save`. Keep its entry ID while running `update_project`. Resolve and continue any stopped sequence or abort it before calling `ParkStore::restore`. Set `remove_when_clean` if the entry should be removed on clean restoration. Use the existing conflict model if unpark returns `RestoreOutcome::Conflicted`. Keep the saved entry available when update is blocked or fetching fails.
+4. For destructive rollback, confirm the selected files or displayed hunks. Treat deletion of added or untracked files as separate opt-in actions. Reload affected buffers and status after the call and make the reported revision IDs available for undo.
 
 ## Conflict views
 
