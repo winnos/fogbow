@@ -83,6 +83,36 @@ fn the_picker_omits_project_typescript_without_a_server_entrypoint() {
     assert!(rows.iter().all(|row| row.tsdk != PROJECT_TSDK));
 }
 
+#[gpui::test]
+fn the_status_tooltip_distinguishes_relative_and_external_tsdk(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, b"const n = 1;");
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("root");
+    fs::create_dir(&root).unwrap();
+    let external = install_tsdk(temp.path(), "5.9.3");
+    let local = install_tsdk(&root, "5.9.3");
+    owner.update(&mut visual, |view, _| {
+        view.project_root = Some(root.clone());
+        let mut trust = crate::state::trust::FolderTrust::load(root, temp.path().join("trust"));
+        trust.dont_trust();
+        view.folder_trust = Some(trust);
+        view.settings.typescript_tsdk = external.display().to_string();
+        assert_eq!(view.typescript_status_tooltip(), None);
+        view.settings.typescript_tsdk = local.display().to_string();
+        assert!(
+            view.typescript_status_tooltip()
+                .unwrap()
+                .contains("trusted folder")
+        );
+        view.settings.typescript_tsdk = PROJECT_TSDK.into();
+        assert!(
+            view.typescript_status_tooltip()
+                .unwrap()
+                .contains("trusted folder")
+        );
+    });
+}
+
 fn with_server(
     cx: &mut TestAppContext,
     fixture: &Fixture,

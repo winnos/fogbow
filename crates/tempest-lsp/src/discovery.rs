@@ -135,6 +135,7 @@ fn resolve_tsdk(
     tsdk: &Path,
     warning: &mut Option<String>,
 ) -> Result<Option<PathBuf>, String> {
+    const TRUST_REQUIRED: &str = "Project-local TypeScript requires a trusted folder";
     let relative = tsdk.is_relative();
     if !trusted
         && (relative
@@ -142,6 +143,7 @@ fn resolve_tsdk(
             || tsdk.starts_with(project)
             || tsdk.canonicalize().is_ok_and(|dir| dir.starts_with(root)))
     {
+        *warning = Some(TRUST_REQUIRED.into());
         return Ok(None);
     }
     let path = root.join(tsdk).join("tsserver.js");
@@ -154,6 +156,7 @@ fn resolve_tsdk(
         return Err(reason);
     };
     if !trusted && canonical.starts_with(root) {
+        *warning = Some(TRUST_REQUIRED.into());
         return Ok(None);
     }
     if relative && !canonical.starts_with(root) {
