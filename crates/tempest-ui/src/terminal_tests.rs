@@ -188,16 +188,17 @@ impl Fixture {
 
     fn quit(&self, cx: &TestAppContext) {
         cx.quit();
-        assert!(
-            self.markers
-                .iter()
-                .all(|marker| read_pid(marker, "shell").is_none_or(|pid| !alive(pid)))
-        );
+        for marker in &self.markers {
+            let pid = read_pid(marker, "shell")
+                .unwrap_or_else(|| panic!("missing shell PID marker for {}", marker.display()));
+            assert!(!alive(pid), "shell {pid} survived quit");
+        }
     }
 }
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        let mut killed = Vec::new();
         for marker in &self.markers {
             for extension in ["shell", "job"] {
                 if let Some(pid) = read_pid(marker, extension)
@@ -205,8 +206,19 @@ impl Drop for Fixture {
                 {
                     // The PTY owner reaps the leader. This also covers test unwinding.
                     unsafe { libc::kill(pid, libc::SIGKILL) };
+                    killed.push(pid);
                 }
             }
+        }
+        let deadline = Instant::now() + project_switch::EXIT_LIMIT;
+        while killed.iter().copied().any(alive) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for pid in killed {
+            assert!(
+                !alive(pid),
+                "terminal fixture fallback kill left PID {pid} alive"
+            );
         }
     }
 }
@@ -269,6 +281,14 @@ fn wait(cx: &mut TestAppContext, mut check: impl FnMut(&mut TestAppContext) -> b
         assert!(Instant::now() < deadline, "terminal did not settle");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[gpui::test]
+#[should_panic(expected = "missing shell PID marker")]
+fn quit_oracle_rejects_a_missing_shell_pid_marker(cx: &mut TestAppContext) {
+    let mut f = Fixture::new(cx, true);
+    f.inject(":", cx);
+    f.quit(cx);
 }
 
 #[gpui::test]
@@ -467,6 +487,9 @@ fn a_restored_dock_on_terminal_starts_no_shell_after_a_project_switch(cx: &mut T
     });
     assert_eq!(f.session_count(cx), 0);
     assert!(!destination.exists());
+    assert!(!destination.with_extension("shell").exists());
+    // This environment was configured for a session that must never start.
+    assert_eq!(f.markers.pop().as_ref(), Some(&destination));
     f.quit(cx);
 }
 
