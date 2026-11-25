@@ -61,7 +61,9 @@ pub use repo::Repository;
 pub use sequence::{Sequence, SequenceOutcome, StopReason, TodoLine};
 pub use stash::{ApplyOutcome, PopOutcome, Stash, StashDropError};
 pub use status::{Change, ConflictKind, Entry, Head, Status};
-pub use sync::{RemoteFetch, SyncError, Upstream};
+pub use sync::{
+    PushOptions, PushReport, PushedRef, RefStatus, Reject, RemoteFetch, SyncError, Upstream,
+};
 use tempest_process::ProcessError;
 
 #[derive(Debug)]

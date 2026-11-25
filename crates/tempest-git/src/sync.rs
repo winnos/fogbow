@@ -70,6 +70,46 @@ pub struct Upstream {
     pub tracking_ref: String,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct PushOptions {
+    pub remote: Option<String>,
+    pub set_upstream: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PushReport {
+    pub remote: String,
+    pub branch: String,
+    pub refs: Vec<PushedRef>,
+    pub upstream_set: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PushedRef {
+    pub source: Option<String>,
+    pub destination: String,
+    pub status: RefStatus,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RefStatus {
+    FastForward,
+    Forced,
+    New,
+    Deleted,
+    UpToDate,
+    Rejected(Reject),
+    RemoteRejected(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reject {
+    NonFastForward { fetch_first: bool },
+    StaleLease,
+    AlreadyExists,
+    Other(String),
+}
+
 #[derive(Debug)]
 pub struct RemoteFetch {
     pub remote: String,
@@ -88,10 +128,14 @@ impl Repository {
     /// Return the current branch's tracked remote branch, if configured.
     pub fn upstream(&self) -> Result<Option<Upstream>, SyncError> {
         let reference = format!("refs/heads/{}", self.current_branch()?);
+        Ok(self.branch_upstream(&reference)?)
+    }
+
+    fn branch_upstream(&self, reference: &str) -> Result<Option<Upstream>, GitError> {
         let args = [
             "for-each-ref",
             "--format=%(refname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
-            &reference,
+            reference,
         ]
         .map(OsString::from);
         let text = read_result(self.git.invoke_raw(&args, &[], Mode::Read, None)?)?;
@@ -100,10 +144,10 @@ impl Repository {
             return Ok(None);
         };
         let Some((remote, refs)) = record.split_once('\0') else {
-            return Err(GitError::Parse("invalid upstream record".into()).into());
+            return Err(GitError::Parse("invalid upstream record".into()));
         };
         let Some((remote_ref, tracking_ref)) = refs.split_once('\0') else {
-            return Err(GitError::Parse("invalid upstream record".into()).into());
+            return Err(GitError::Parse("invalid upstream record".into()));
         };
         if matches!(remote, "" | ".") || tracking_ref.is_empty() {
             return Ok(None);
@@ -140,6 +184,60 @@ impl Repository {
             return Err(SyncError::UnknownRemote(redact(name)));
         }
         Ok(())
+    }
+
+    /// Push the current branch. Git's per-ref rejections are part of the report.
+    pub fn push(
+        &self,
+        options: &PushOptions,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &Cancel,
+    ) -> Result<PushReport, SyncError> {
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
+        let branch = self.current_branch()?;
+        let source = format!("refs/heads/{branch}");
+        if let Some(remote) = &options.remote {
+            self.checked_remote(remote)?;
+        }
+        let upstream = self.branch_upstream(&source)?;
+        let remote = match &options.remote {
+            Some(remote) => remote.as_str(),
+            None => {
+                let upstream = upstream.as_ref().ok_or(SyncError::NoUpstream)?;
+                self.checked_remote(&upstream.remote)?;
+                &upstream.remote
+            }
+        };
+        let remote_branch = upstream
+            .as_ref()
+            .filter(|upstream| upstream.remote == remote)
+            .map_or(branch.as_str(), |upstream| upstream.branch.as_str());
+        let destination = format!("refs/heads/{remote_branch}");
+        let set_upstream = options.set_upstream || upstream.is_none();
+        let refspec = format!("{source}:{destination}");
+        let mut args = vec!["push", "--porcelain", "--progress"];
+        if set_upstream {
+            args.push("-u");
+        }
+        args.extend([remote, &refspec]);
+        let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+        let output = self.run_streamed(remote, &args, progress, cancel)?;
+        let refs = parse_push(&String::from_utf8_lossy(&output.stdout));
+        if refs.is_empty() {
+            return Err(failure(remote, &output));
+        }
+        let upstream_set = set_upstream
+            && self.branch_upstream(&source)?.is_some_and(|upstream| {
+                upstream.remote == remote && upstream.branch == remote_branch
+            });
+        Ok(PushReport {
+            remote: redact(remote),
+            branch,
+            refs,
+            upstream_set,
+        })
     }
 
     /// Fetch the configured remote, streaming progress until Git exits.
@@ -228,6 +326,49 @@ impl Repository {
         }
         Ok(skipped)
     }
+}
+
+fn parse_push(output: &str) -> Vec<PushedRef> {
+    output.lines().filter_map(parse_push_line).collect()
+}
+
+fn parse_push_line(line: &str) -> Option<PushedRef> {
+    let mut fields = line.split('\t');
+    let (flag, refs, text) = (fields.next()?, fields.next()?, fields.next()?);
+    if flag.chars().count() != 1 || fields.next().is_some() {
+        return None;
+    }
+    let (source, destination) = refs.split_once(':')?;
+    let status = match flag {
+        " " => RefStatus::FastForward,
+        "+" => RefStatus::Forced,
+        "*" => RefStatus::New,
+        "-" => RefStatus::Deleted,
+        "=" => RefStatus::UpToDate,
+        "!" => parse_push_rejection(text),
+        _ => RefStatus::Rejected(Reject::Other(redact(line))),
+    };
+    Some(PushedRef {
+        source: (!source.is_empty()).then(|| redact(source)),
+        destination: redact(destination),
+        status,
+    })
+}
+
+fn parse_push_rejection(text: &str) -> RefStatus {
+    if let Some(reason) = text
+        .strip_prefix("[remote rejected] (")
+        .and_then(|reason| reason.strip_suffix(')'))
+    {
+        return RefStatus::RemoteRejected(redact(reason));
+    }
+    RefStatus::Rejected(match text.rsplit_once(" (").map(|(_, reason)| reason) {
+        Some("non-fast-forward)") => Reject::NonFastForward { fetch_first: false },
+        Some("fetch first)") => Reject::NonFastForward { fetch_first: true },
+        Some("stale info)") => Reject::StaleLease,
+        Some("already exists)") => Reject::AlreadyExists,
+        _ => Reject::Other(redact(text)),
+    })
 }
 
 fn read_result(output: Collected) -> Result<String, GitError> {
@@ -343,6 +484,38 @@ mod tests {
         lock_hook_fixture,
         test_support::{Fixture, SleepingHook},
     };
+
+    #[test]
+    fn parses_only_push_status_records_and_redacts_their_diagnostics() {
+        let refs = parse_push(concat!(
+            "To https://user:SECRET@host/repo\n",
+            "*\trefs/heads/main:refs/heads/main\t[new branch]\n",
+            "branch 'main' set up to track 'origin/main'.\n",
+            "-\t:refs/heads/dead\t[deleted]\n",
+            "!\trefs/tags/v1:refs/tags/v1\t[rejected] (already exists)\n",
+            "!\trefs/heads/main:refs/heads/main\t[remote rejected] (policy at https://u:SECRET@h/r)\n",
+            "?\trefs/heads/main:refs/heads/main\tsee https://u:SECRET@h/r\n",
+            "!\trefs/heads/main:refs/heads/main\tunknown https://u:SECRET@h/r\n",
+            "*\trefs/heads/main:refs/heads/main\t[new branch]\textra\n",
+            "Done\n",
+        ));
+        assert_eq!(refs.len(), 6);
+        assert_eq!(refs[0].status, RefStatus::New);
+        assert_eq!(refs[1].source, None);
+        assert_eq!(refs[1].status, RefStatus::Deleted);
+        assert_eq!(refs[2].status, RefStatus::Rejected(Reject::AlreadyExists));
+        assert_eq!(
+            refs[3].status,
+            RefStatus::RemoteRejected("policy at https://***@h/r".into()),
+        );
+        for entry in &refs[4..] {
+            assert!(matches!(
+                &entry.status,
+                RefStatus::Rejected(Reject::Other(_))
+            ));
+        }
+        assert!(!format!("{refs:?}").contains("SECRET"));
+    }
 
     #[test]
     fn checked_remote_refuses_options_transports_and_unconfigured_names() {

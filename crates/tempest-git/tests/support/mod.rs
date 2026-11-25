@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tempest_git::{Repository, discover};
+use tempest_git::{Cancel, Repository, discover};
 use tempest_process::find_executable;
 use tempest_project::TrustStore;
 
@@ -98,6 +98,16 @@ impl Fixture {
     pub fn commit_all(&self, message: &str) {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-m", message]);
+    }
+
+    pub fn commit_file(&self, path: &str, text: &str, message: &str) -> String {
+        fs::write(self.root.join(path), text).unwrap();
+        self.commit_all(message);
+        self.git_text(&["rev-parse", "HEAD"])
+    }
+
+    pub fn git_text(&self, args: &[&str]) -> String {
+        String::from_utf8(self.git(args)).unwrap().trim_end().into()
     }
 
     pub fn bare_remote(&self, name: &str, url: RemoteUrl) -> PathBuf {
@@ -299,7 +309,7 @@ fn terminate_survivor(target: libc::pid_t, name: &str, reap: impl FnMut()) {
 
 /// Install `body` as an executable shell script at `path`. The file is a hard
 /// link to one shared, already executed dispatcher that runs `body` with `/bin/sh`.
-fn install_script(path: &Path, body: &str) {
+pub fn install_script(path: &Path, body: &str) {
     let mut body_path = path.as_os_str().to_owned();
     body_path.push(".body");
     fs::write(body_path, format!("{body}\n")).unwrap();
@@ -373,6 +383,24 @@ impl SleepingHook {
 
     pub fn has_started(&self) -> bool {
         self.pid().is_some()
+    }
+
+    pub fn cancel_while_running<T: Send>(
+        &self,
+        cancel: &Cancel,
+        work: impl FnOnce() -> T + Send,
+    ) -> T {
+        let result = thread::scope(|scope| {
+            let work = scope.spawn(work);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !self.has_started() && !work.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(10));
+            }
+            cancel.cancel();
+            work.join().unwrap()
+        });
+        self.assert_gone();
+        result
     }
 
     fn pid(&self) -> Option<libc::pid_t> {
