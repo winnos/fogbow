@@ -37,7 +37,10 @@ pub enum Reply {
 }
 
 #[derive(Clone, Default)]
-struct Listener(Arc<Mutex<Vec<Reply>>>);
+struct Listener {
+    replies: Arc<Mutex<Vec<Reply>>>,
+    title: Arc<Mutex<Option<String>>>,
+}
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
@@ -45,10 +48,18 @@ impl EventListener for Listener {
             Event::PtyWrite(text) => Reply::Write(text),
             Event::ColorRequest(index, format) => Reply::Color(index, format),
             Event::TextAreaSizeRequest(format) => Reply::Size(format),
+            Event::Title(title) => {
+                *self.title.lock().unwrap() = Some(super::label::single_line(&title));
+                return;
+            }
+            Event::ResetTitle => {
+                *self.title.lock().unwrap() = None;
+                return;
+            }
             // OSC 52 is disabled in the terminal and never reaches the OS clipboard.
             _ => return,
         };
-        self.0.lock().unwrap().push(reply);
+        self.replies.lock().unwrap().push(reply);
     }
 }
 
@@ -118,7 +129,7 @@ impl Emulator {
             Cow::Borrowed(bytes)
         };
         self.processors[index].advance(&mut self.term, &bytes);
-        let replies = std::mem::take(&mut *self.listener.0.lock().unwrap());
+        let replies = std::mem::take(&mut *self.listener.replies.lock().unwrap());
         if stream == Stream::Pty {
             replies
         } else {
@@ -175,6 +186,10 @@ impl Emulator {
 
     pub fn history_len(&self) -> usize {
         self.term.history_size()
+    }
+
+    pub(crate) fn title(&self) -> Arc<Mutex<Option<String>>> {
+        self.listener.title.clone()
     }
 
     pub fn snapshot(&self) -> Snapshot {

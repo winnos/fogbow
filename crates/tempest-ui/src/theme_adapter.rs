@@ -90,6 +90,7 @@ pub fn color(value: Color) -> Hsla {
     rgba(u32::from_be_bytes(value.0)).into()
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct TerminalPalette {
     ansi: [Color; 16],
     pub foreground: Color,
@@ -195,11 +196,17 @@ pub fn resolve_terminal_reply(
     colors: &Colors,
     metrics: WindowSize,
 ) -> Option<String> {
+    resolve_terminal_display_reply(reply, &TerminalPalette::new(colors), metrics)
+}
+
+pub(crate) fn resolve_terminal_display_reply(
+    reply: Reply,
+    palette: &TerminalPalette,
+    metrics: WindowSize,
+) -> Option<String> {
     match reply {
         Reply::Write(text) => Some(text),
-        Reply::Color(index, format) => TerminalPalette::new(colors)
-            .query_color(index)
-            .map(|rgb| format(rgb)),
+        Reply::Color(index, format) => palette.query_color(index).map(|rgb| format(rgb)),
         Reply::Size(format) => Some(format(metrics)),
     }
 }

@@ -11,11 +11,15 @@ use crate::{
 };
 use futures::{
     FutureExt,
-    future::{BoxFuture, Shared, join_all},
+    channel::oneshot,
+    future::{BoxFuture, Shared, join_all, select},
 };
 use gpui::{Action, App, AppContext, Context, Entity, PathPromptOptions, Window};
 use gpui_component::Root;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tempest_project::jsonc::ConfigError;
 
 #[derive(Clone, PartialEq, Action)]
@@ -24,7 +28,8 @@ pub struct OpenRecentProject {
     pub path: PathBuf,
 }
 
-type Shutdown = Shared<BoxFuture<'static, ()>>;
+pub(crate) type Shutdown = Shared<BoxFuture<'static, ()>>;
+pub(crate) const EXIT_LIMIT: Duration = Duration::from_secs(3);
 
 struct ProjectSwitch {
     recent: Store,
@@ -48,7 +53,7 @@ pub fn install(directory: PathBuf, project: &Path, refresh_menus: fn(&mut App), 
         // GPUI only polls returned quit futures for 200 ms. A server can take
         // longer to exit. These sessions run on their own threads and can be
         // reaped here without driving GPUI's event loop.
-        futures::executor::block_on(join_all(shutdowns));
+        block_on_exits(shutdowns, EXIT_LIMIT);
         async {}
     })
     .detach();
@@ -86,6 +91,14 @@ pub fn build_root(
 
 pub(crate) fn track_shutdown(session: Session, cx: &mut App) -> Shutdown {
     let shutdown = session.shutdown().boxed().shared();
+    track(shutdown, cx)
+}
+
+pub(crate) fn track_exit(exit: BoxFuture<'static, ()>, cx: &mut App) -> Shutdown {
+    track(bounded_exit(exit), cx)
+}
+
+fn track(shutdown: Shutdown, cx: &mut App) -> Shutdown {
     if cx.has_global::<ProjectSwitch>() {
         let state = cx.global_mut::<ProjectSwitch>();
         state.shutdowns.retain(|task| task.peek().is_none());
@@ -94,11 +107,40 @@ pub(crate) fn track_shutdown(session: Session, cx: &mut App) -> Shutdown {
     shutdown
 }
 
+fn deadline(limit: Duration) -> oneshot::Receiver<()> {
+    let (send, receive) = oneshot::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(limit);
+        let _ = send.send(());
+    });
+    receive
+}
+
+pub(crate) fn bounded_exit(exit: BoxFuture<'static, ()>) -> Shutdown {
+    let timeout = deadline(EXIT_LIMIT);
+    async move { drop(select(exit, timeout).await) }
+        .boxed()
+        .shared()
+}
+
+pub(crate) fn block_on_exits<F: Future<Output = ()>>(
+    exits: impl IntoIterator<Item = F>,
+    limit: Duration,
+) {
+    let mut exits = exits.into_iter().peekable();
+    if exits.peek().is_some() {
+        futures::executor::block_on(async move {
+            drop(select(std::pin::pin!(join_all(exits)), deadline(limit)).await);
+        });
+    }
+}
+
 impl Foundation {
     pub(crate) fn can_switch_project(&self, spec: &ActionSpec, cx: &App) -> bool {
         cx.has_global::<ProjectSwitch>()
             && !self.file_operation
             && self.pending_project.is_none()
+            && !self.project_switch_waiting
             && !self.project_prompt_open
             && self.dialog.is_none()
             && self.save_batch.is_none()
@@ -200,7 +242,8 @@ impl Foundation {
             cx.background_spawn(shutdown).detach();
         }
         let dock_layout = self.dock.layout();
-        window.defer(cx, move |window, cx| {
+        let environment = self.terminal_environment.clone();
+        let replace = move |window: &mut Window, cx: &mut App| {
             let state = cx.global_mut::<ProjectSwitch>();
             if let Err(error) = state.recent.record(&project) {
                 eprintln!("Could not record recent project: {error}");
@@ -210,11 +253,33 @@ impl Foundation {
             let settings = read_settings(&directory);
             let title = window_title(&project);
             let view = build_root(window, cx, project, None, directory, settings);
-            view.update(cx, |view, _| view.dock.restore(dock_layout));
+            view.update(cx, |view, _| {
+                view.dock.restore(dock_layout);
+                view.terminal_environment = environment;
+            });
             window.replace_root(cx, |window, cx| Root::new(view, window, cx));
             window.set_window_title(&title);
             refresh_menus(cx);
-        });
+        };
+        let exits: Vec<_> = self
+            .kill_child_processes(cx)
+            .into_iter()
+            .map(|exit| track_exit(exit, cx))
+            .collect();
+        if exits.is_empty() {
+            window.defer(cx, replace);
+        } else {
+            self.project_switch_waiting = true;
+            cx.spawn_in(window, async move |this, cx| {
+                join_all(exits).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if !this.quit_started {
+                        window.defer(cx, replace);
+                    }
+                });
+            })
+            .detach();
+        }
     }
 }
 

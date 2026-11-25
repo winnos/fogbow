@@ -70,4 +70,5 @@ pub mod symbols;
 
 pub mod dock;
 
+pub mod label;
 pub mod terminal;

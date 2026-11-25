@@ -110,6 +110,10 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let active = self.dock.active;
+        let panel = match active {
+            ToolWindowId::Terminal => self.terminal_view(a, cx),
+            ToolWindowId::Run => crate::dock_panels::empty_panel(active, a),
+        };
         let weak = cx.weak_entity();
         let handle = div()
             .id("dock-resize-handle")
@@ -176,6 +180,9 @@ impl Foundation {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.dock.active = id;
                     this.focus_dock(window, cx);
+                    if id == ToolWindowId::Terminal {
+                        this.ensure_shell_session(cx);
+                    }
                 }))
         });
         let hide = div()
@@ -241,11 +248,7 @@ impl Foundation {
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.focus_dock(window, cx)),
                         )
-                        .child(crate::dock_panels::panel(
-                            active,
-                            self.terminal_scene.as_ref(),
-                            a,
-                        )),
+                        .child(panel),
                 )
                 .into_any_element(),
         )

@@ -1,10 +1,9 @@
 use crate::{
     foundation::Foundation,
-    grid::Grid,
     state::{dock::ToolWindowId, scenes::Step, terminal::Emulator},
+    terminal::Session,
 };
 use gpui::{Context, Window};
-use std::sync::Arc;
 
 const TERMINAL_TRANSCRIPT: &str = concat!(
     "\x1b[32mts-sample \x1b[36m❯\x1b[0m ls -G\r\n",
@@ -15,11 +14,6 @@ const TERMINAL_TRANSCRIPT: &str = concat!(
     "\x1b[94mbright-blue \x1b[95mbright-magenta \x1b[96mbright-cyan \x1b[97mbright-white\x1b[0m\r\n\r\n",
     "\x1b[32mts-sample \x1b[36m❯ \x1b[0m",
 );
-
-pub(crate) struct SceneTerminal {
-    pub(crate) grid: Arc<Grid>,
-    pub(crate) untrusted: bool,
-}
 
 pub(crate) fn owns(step: Step) -> bool {
     matches!(
@@ -38,17 +32,14 @@ impl Foundation {
         let tool = match step {
             Step::DockEmpty => ToolWindowId::Run,
             Step::DockTerminal | Step::DockTerminalUntrusted => {
-                let untrusted = step == Step::DockTerminalUntrusted;
-                if self
-                    .terminal_scene
-                    .as_ref()
-                    .is_none_or(|scene| scene.untrusted != untrusted)
-                {
+                if self.terminal_scene != Some(step) {
                     let mut emulator = Emulator::new(10, 108, false);
                     emulator.feed_scene_once(TERMINAL_TRANSCRIPT.as_bytes());
-                    self.terminal_scene = Some(SceneTerminal {
-                        grid: Grid::new(emulator),
-                        untrusted,
+                    self.terminal_scene = Some(step);
+                    self.terminal_panel(cx).update(cx, |panel, cx| {
+                        panel.sessions = vec![Session::scene("zsh", emulator)];
+                        panel.active = 0;
+                        cx.notify();
                     });
                     cx.notify();
                 }
@@ -71,6 +62,7 @@ mod tests {
         theme_adapter::{ThemeAdapter, register_fonts},
     };
     use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
+    use std::sync::Arc;
 
     #[gpui::test]
     fn both_terminal_scenes_render_fixed_ansi_output_and_only_one_shows_the_notice(
@@ -94,7 +86,9 @@ mod tests {
                 window
                     .update(cx, |view, window, cx| {
                         assert!(view.arrange_run_scene(step, window, cx));
-                        view.terminal_scene.as_ref().unwrap().grid.clone()
+                        view.terminal.as_ref().unwrap().read(cx).sessions[0]
+                            .grid
+                            .clone()
                     })
                     .unwrap()
             };

@@ -183,7 +183,11 @@ pub struct Foundation {
     pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) panel: ProjectPanel,
     pub(crate) dock: Dock,
-    pub(crate) terminal_scene: Option<crate::run_scenes::SceneTerminal>,
+    pub(crate) terminal: Option<Entity<crate::terminal::TerminalPanel>>,
+    pub(crate) terminal_environment: crate::terminal::Environment,
+    pub(crate) terminal_scene: Option<crate::state::scenes::Step>,
+    pub(crate) project_switch_waiting: bool,
+    pub(crate) child_exits: Vec<futures::future::BoxFuture<'static, ()>>,
     pub(crate) document_scene: Option<bool>,
     pub(crate) document_scene_ready: bool,
 }
@@ -192,7 +196,10 @@ impl Foundation {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        let app_quit = cx.on_app_quit(|this, _| {
+        let app_quit = cx.on_app_quit(|this, cx| {
+            let mut exits = std::mem::take(&mut this.child_exits);
+            exits.extend(this.kill_child_processes(cx));
+            crate::project_switch::block_on_exits(exits, crate::project_switch::EXIT_LIMIT);
             let session = this.take_language_server_for_shutdown();
             async move {
                 if let Some(session) = session {
@@ -309,7 +316,11 @@ impl Foundation {
                     .metric
                     .dock_height_default,
             ),
+            terminal: None,
+            terminal_environment: Default::default(),
             terminal_scene: None,
+            project_switch_waiting: false,
+            child_exits: Vec::new(),
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
         };
         let weak = cx.weak_entity();
@@ -1575,6 +1586,9 @@ impl Render for Foundation {
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
         }
         let _span = crate::measurement::WorkSpan::new("shell.build");
+        if self.dock.visible && self.dock.active == ToolWindowId::Terminal {
+            self.terminal_panel(cx);
+        }
         let a = cx.global::<ThemeAdapter>();
         if self.specimen {
             if !self.font_sample_recorded {
@@ -1907,7 +1921,10 @@ impl Render for Foundation {
             )
             .when(ActionId::Terminal.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Terminal, window, cx| {
-                    this.toggle_tool_window(ToolWindowId::Terminal, window, cx)
+                    this.toggle_tool_window(ToolWindowId::Terminal, window, cx);
+                    if this.dock.visible {
+                        this.ensure_shell_session(cx);
+                    }
                 }))
             })
             .when(ActionId::Run.spec().enabled(&context, true), |el| {

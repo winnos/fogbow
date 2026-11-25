@@ -1,4 +1,4 @@
-//! Quit and Save All share the document save flow and never wait on the UI thread.
+//! Quit and Save All share the document save flow.
 use crate::{
     foundation::Foundation,
     state::{
@@ -112,6 +112,7 @@ impl Foundation {
             return;
         }
         self.quit_started = true;
+        self.child_exits = self.kill_child_processes(cx);
         let session = self.take_language_server_for_shutdown();
         cx.spawn(async move |this, cx| {
             if let Some(session) = session {

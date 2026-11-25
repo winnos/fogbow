@@ -108,3 +108,6 @@ mod dock_panels;
 mod dock_tests;
 mod grid;
 mod run_scenes;
+mod terminal;
+#[cfg(test)]
+mod terminal_tests;
