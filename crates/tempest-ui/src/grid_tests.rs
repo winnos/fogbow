@@ -102,14 +102,14 @@ fn four_mebibytes_through_the_drain_path_keep_wakes_bounded_by_frames(cx: &mut T
         drain(
             |receive| {
                 if matches!(receive, Receive::Ready) {
-                    return None;
+                    return Err(mpsc::RecvTimeoutError::Timeout);
                 }
                 if started {
                     progress.send(()).unwrap();
                 }
-                let bytes = output.recv_timeout(TIMEOUT).ok()?;
+                let bytes = output.recv_timeout(TIMEOUT)?;
                 started = true;
-                Some(Chunk::<()>::Output(Stream::Stdout, bytes))
+                Ok(Chunk::<()>::Output(Stream::Stdout, bytes))
             },
             &worker_grid.emulator,
             &worker_grid.dirty,
@@ -162,14 +162,14 @@ fn the_painter_gets_the_lock_within_one_chunk_while_draining_a_flood(_: &mut Tes
                         );
                         thread::yield_now();
                     }
-                    return None;
+                    return Err(mpsc::RecvTimeoutError::Timeout);
                 }
                 count += 1;
-                match count {
-                    1 => Some(Chunk::Output(Stream::Pty, b"\x1b[H1".to_vec())),
-                    2..=32 => Some(Chunk::Output(Stream::Pty, b"\x1b[H2".repeat(16 * 1024))),
-                    _ => Some(Chunk::Exited(())),
-                }
+                Ok(match count {
+                    1 => Chunk::Output(Stream::Pty, b"\x1b[H1".to_vec()),
+                    2..=32 => Chunk::Output(Stream::Pty, b"\x1b[H2".repeat(16 * 1024)),
+                    _ => Chunk::Exited(()),
+                })
             },
             &worker_grid.emulator,
             &worker_grid.dirty,

@@ -16,7 +16,9 @@ use std::{
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, TryRecvError},
     },
+    time::Instant,
 };
 
 pub const SCROLLBACK_LINES: usize = 10_000;
@@ -131,12 +133,41 @@ impl Emulator {
             Cow::Borrowed(bytes)
         };
         self.processors[index].advance(&mut self.term, &bytes);
+        self.take_replies(stream)
+    }
+
+    fn take_replies(&self, stream: Stream) -> Vec<Reply> {
         let replies = std::mem::take(&mut *self.listener.replies.lock().unwrap());
         if stream == Stream::Pty {
             replies
         } else {
             Vec::new()
         }
+    }
+
+    fn sync_deadline(&self) -> Option<Instant> {
+        self.processors
+            .iter()
+            .filter_map(|parser| parser.sync_timeout().sync_timeout())
+            .min()
+    }
+
+    fn flush_sync(&mut self, through: Option<Instant>) -> (bool, Vec<Reply>) {
+        let mut flushed = false;
+        let mut replies = Vec::new();
+        for stream in [Stream::Pty, Stream::Stdout, Stream::Stderr] {
+            let parser = &mut self.processors[stream as usize];
+            if parser
+                .sync_timeout()
+                .sync_timeout()
+                .is_some_and(|deadline| through.is_none_or(|now| deadline <= now))
+            {
+                parser.stop_sync(&mut self.term);
+                replies.extend(self.take_replies(stream));
+                flushed = true;
+            }
+        }
+        (flushed, replies)
     }
 
     /// Apply the scene's transcript only once, even when its arrangement is polled.
@@ -503,8 +534,23 @@ pub enum Chunk<Status> {
 }
 
 pub enum Receive {
-    Wait,
+    Wait(Option<Instant>),
     Ready,
+}
+
+impl Receive {
+    pub fn read<T>(&self, receiver: &Receiver<T>) -> Result<T, RecvTimeoutError> {
+        match *self {
+            Self::Wait(Some(deadline)) => {
+                receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            }
+            Self::Wait(None) => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Self::Ready => receiver.try_recv().map_err(|error| match error {
+                TryRecvError::Empty => RecvTimeoutError::Timeout,
+                TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+            }),
+        }
+    }
 }
 
 pub struct SharedEmulator {
@@ -551,7 +597,7 @@ impl SharedEmulator {
 /// Give waiting painters priority over another batch.
 /// The reply sink runs outside the lock and feeds the session's input FIFO.
 pub fn drain<Status>(
-    mut source: impl FnMut(Receive) -> Option<Chunk<Status>>,
+    mut source: impl FnMut(Receive) -> Result<Chunk<Status>, RecvTimeoutError>,
     emulator: &SharedEmulator,
     dirty: &Coalescer,
     wake: impl Fn(),
@@ -560,12 +606,35 @@ pub fn drain<Status>(
 ) {
     let mut pending = None;
     let mut offset = 0;
-    while let Some(chunk) = pending.take().or_else(|| source(Receive::Wait)) {
-        let Chunk::Output(mut stream, mut bytes) = chunk else {
-            if let Chunk::Exited(status) = chunk {
-                on_exit(status);
-            }
-            return;
+    let mut sync_deadline = None;
+    let mut publish = |needs_wake, replies| {
+        if needs_wake {
+            wake();
+        }
+        for event in replies {
+            reply(event);
+        }
+    };
+    let flush = |through| {
+        let mut emulator = emulator.lock_for_drain();
+        let (flushed, replies) = emulator.flush_sync(through);
+        (flushed && dirty.mark(), replies, emulator.sync_deadline())
+    };
+    let status = loop {
+        let now = Instant::now();
+        if sync_deadline.is_some_and(|deadline| deadline <= now) {
+            let (needs_wake, replies, deadline) = flush(Some(now));
+            publish(needs_wake, replies);
+            sync_deadline = deadline;
+        }
+        let next = pending
+            .take()
+            .map_or_else(|| source(Receive::Wait(sync_deadline)), Ok);
+        let (mut stream, mut bytes) = match next {
+            Ok(Chunk::Output(stream, bytes)) => (stream, bytes),
+            Ok(Chunk::Exited(status)) => break Some(status),
+            Err(RecvTimeoutError::Disconnected) => break None,
+            Err(RecvTimeoutError::Timeout) => continue,
         };
         let mut replies = Vec::new();
         let needs_wake = {
@@ -586,24 +655,25 @@ pub fn drain<Status>(
                     break;
                 }
                 match source(Receive::Ready) {
-                    Some(Chunk::Output(next_stream, next_bytes)) => {
+                    Ok(Chunk::Output(next_stream, next_bytes)) => {
                         stream = next_stream;
                         bytes = next_bytes;
                     }
                     next => {
-                        pending = next;
+                        pending = next.ok();
                         break;
                     }
                 }
             }
+            sync_deadline = emulator.sync_deadline();
             dirty.mark()
         };
-        if needs_wake {
-            wake();
-        }
-        for event in replies {
-            reply(event);
-        }
+        publish(needs_wake, replies);
+    };
+    let (needs_wake, replies, _) = flush(None);
+    publish(needs_wake, replies);
+    if let Some(status) = status {
+        on_exit(status);
     }
 }
 

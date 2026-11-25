@@ -131,7 +131,7 @@ fn four_mebibytes_of_output_complete_with_capped_scrollback() {
         ]);
         let emulator = SharedEmulator::new(emulator);
         drain(
-            |_| chunks.next(),
+            |_| chunks.next().ok_or(RecvTimeoutError::Disconnected),
             &emulator,
             &Coalescer::default(),
             || {},
@@ -376,14 +376,16 @@ fn the_drain_loop_wakes_once_per_paint_not_per_chunk() {
             drain(
                 |receive| {
                     if matches!(receive, Receive::Ready) {
-                        return None;
+                        return Err(RecvTimeoutError::Timeout);
                     }
                     if chunks == 2 {
                         waiting.send(()).unwrap();
                         resume.recv_timeout(timeout).unwrap();
                     }
                     chunks += 1;
-                    (chunks <= 4).then(|| Chunk::<()>::Output(Stream::Pty, b"x".to_vec()))
+                    (chunks <= 4)
+                        .then(|| Chunk::<()>::Output(Stream::Pty, b"x".to_vec()))
+                        .ok_or(RecvTimeoutError::Disconnected)
                 },
                 emulator,
                 dirty,
@@ -413,7 +415,7 @@ fn the_drain_loop_reports_the_exit_status_last() {
     ]
     .into_iter();
     drain(
-        |_| chunks.next(),
+        |_| chunks.next().ok_or(RecvTimeoutError::Disconnected),
         &emulator,
         &dirty,
         || events.lock().unwrap().push("wake"),
@@ -428,4 +430,87 @@ fn the_drain_loop_reports_the_exit_status_last() {
         },
     );
     assert_eq!(events.into_inner().unwrap(), ["wake", "reply", "exit"]);
+}
+
+#[test]
+fn interrupted_sync_becomes_visible_while_the_source_is_idle() {
+    let emulator = SharedEmulator::new(Emulator::new(4, 16, false));
+    let dirty = Coalescer::default();
+    let (input, chunks) = mpsc::channel::<Chunk<()>>();
+    let (wake, wakes) = mpsc::channel();
+    input
+        .send(Chunk::Output(Stream::Pty, b"\x1b[?2026hsentinel".to_vec()))
+        .unwrap();
+    let visible = thread::scope(|scope| {
+        let emulator = &emulator;
+        let dirty = &dirty;
+        scope.spawn(move || {
+            drain(
+                |receive| receive.read(&chunks),
+                emulator,
+                dirty,
+                || {
+                    dirty.take();
+                    if row(&emulator.lock().snapshot(), 0).starts_with("sentinel") {
+                        let _ = wake.send(());
+                    }
+                },
+                |_| {},
+                |_| {},
+            );
+        });
+        let visible = wakes.recv_timeout(Duration::from_secs(2));
+        drop(input);
+        visible
+    });
+    assert_eq!(
+        visible,
+        Ok(()),
+        "idle sync deadline did not publish sentinel"
+    );
+}
+
+#[test]
+fn output_is_visible_before_reporting_exit_during_interrupted_sync() {
+    let emulator = SharedEmulator::new(Emulator::new(4, 16, true));
+    let mut chunks = [
+        Chunk::Output(Stream::Stdout, b"\x1b[?2026hfinal output".to_vec()),
+        Chunk::Exited(7),
+    ]
+    .into_iter();
+    drain(
+        |_| chunks.next().ok_or(RecvTimeoutError::Disconnected),
+        &emulator,
+        &Coalescer::default(),
+        || {},
+        |_| {},
+        |status| {
+            assert_eq!(status, 7);
+            assert_eq!(
+                row(&emulator.lock().snapshot(), 0).trim_end(),
+                "final output"
+            );
+        },
+    );
+}
+
+#[test]
+fn closed_source_flushes_interrupted_sync() {
+    let emulator = SharedEmulator::new(Emulator::new(4, 16, true));
+    let mut chunk = Some(Chunk::<()>::Output(
+        Stream::Stderr,
+        b"\x1b[?2026hfinal output".to_vec(),
+    ));
+    drain(
+        |_| chunk.take().ok_or(RecvTimeoutError::Disconnected),
+        &emulator,
+        &Coalescer::default(),
+        || {},
+        |_| {},
+        |_| panic!("source closed without an exit status"),
+    );
+    assert_eq!(
+        row(&emulator.lock().snapshot(), 0).trim_end(),
+        "final output"
+    );
 }

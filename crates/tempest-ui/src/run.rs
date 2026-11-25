@@ -34,7 +34,7 @@ use crate::{
         label::single_line,
         run_configs::{Invalid, Selection, validity},
         runs::{Identity, RunId, Runs, State},
-        terminal::{self, Chunk, Emulator, Receive, Stream},
+        terminal::{self, Chunk, Emulator, Stream},
         url_scan::{self, Scanner},
     },
 };
@@ -494,10 +494,7 @@ fn drain(
     let mut urls = RunUrls::default();
     terminal::drain(
         |receive| loop {
-            let event = match receive {
-                Receive::Wait => running.events().recv().ok()?,
-                Receive::Ready => running.events().try_recv().ok()?,
-            };
+            let event = receive.read(running.events())?;
             let (stream, bytes) = match event {
                 Event::Exited(status) => {
                     if !control.killed.load(Ordering::Acquire)
@@ -505,7 +502,7 @@ fn drain(
                     {
                         let _ = updates.unbounded_send(Update::Url(url));
                     }
-                    return Some(Chunk::Exited(status));
+                    return Ok(Chunk::Exited(status));
                 }
                 _ if control.killed.load(Ordering::Acquire) => continue,
                 Event::Stdout(bytes) => (Stream::Stdout, bytes),
@@ -514,7 +511,7 @@ fn drain(
             if let Some(url) = urls.feed(stream, &bytes) {
                 let _ = updates.unbounded_send(Update::Url(url));
             }
-            return Some(Chunk::Output(stream, bytes));
+            return Ok(Chunk::Output(stream, bytes));
         },
         &grid.emulator,
         &grid.dirty,

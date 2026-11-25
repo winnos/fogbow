@@ -8,7 +8,7 @@ use crate::{
         actions::{ActionContext, ActionId},
         dock::ToolWindowId,
         label,
-        terminal::{self, Chunk, Emulator, Receive, Stream, paste_bytes},
+        terminal::{self, Chunk, Emulator, Stream, paste_bytes},
     },
     terminal_input::{GridInput, MarkedText},
     theme_adapter::{TerminalPalette, ThemeAdapter, color, length, resolve_terminal_display_reply},
@@ -241,14 +241,11 @@ impl TerminalPanel {
         thread::spawn(move || {
             terminal::drain(
                 |receive| loop {
-                    let event = match receive {
-                        Receive::Wait => session.events().recv().ok()?,
-                        Receive::Ready => session.events().try_recv().ok()?,
-                    };
+                    let event = receive.read(session.events())?;
                     match event {
-                        pty::Event::Exited(status) => return Some(Chunk::Exited(status)),
+                        pty::Event::Exited(status) => return Ok(Chunk::Exited(status)),
                         pty::Event::Output(bytes) if !drain_killed.load(Ordering::Acquire) => {
-                            return Some(Chunk::Output(Stream::Pty, bytes));
+                            return Ok(Chunk::Output(Stream::Pty, bytes));
                         }
                         pty::Event::Output(_) => {}
                     }
