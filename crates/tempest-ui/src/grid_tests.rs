@@ -51,6 +51,32 @@ fn draw(cx: &mut TestAppContext, window: WindowHandle<GridView>) {
 }
 
 #[gpui::test]
+fn sgr_nine_paints_a_strikethrough(cx: &mut TestAppContext) {
+    cx.update(|app| {
+        register_fonts(app);
+        app.set_global(ThemeAdapter::new(Appearance::Dark));
+    });
+    let mut emulator = Emulator::new(2, 8, true);
+    emulator.advance(Stream::Stdout, b"\x1b[9mhit\x1b[29m plain");
+    let window = cx.add_window(|_, _| GridView {
+        grid: Grid::new(emulator),
+        paints: Rc::default(),
+        resizes: Rc::default(),
+    });
+    draw(cx, window);
+    window
+        .update(cx, |_, window, _| {
+            let lines = window.painted_underlines();
+            assert_eq!(
+                lines.len(),
+                1,
+                "SGR 9 must paint one strike across the styled span"
+            );
+        })
+        .unwrap();
+}
+
+#[gpui::test]
 fn four_mebibytes_through_the_drain_path_keep_wakes_bounded_by_frames(cx: &mut TestAppContext) {
     cx.update(|app| {
         register_fonts(app);

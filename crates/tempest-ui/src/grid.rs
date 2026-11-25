@@ -9,7 +9,7 @@ use crate::{
     terminal_input::{GridInput, MarkedText},
     theme_adapter::{TerminalPalette, ThemeAdapter, color, length, terminal_paint},
 };
-use alacritty_terminal::event::WindowSize;
+use alacritty_terminal::{event::WindowSize, vte::ansi::CursorShape};
 use gpui::{prelude::*, *};
 use std::{
     cell::Cell,
@@ -97,27 +97,30 @@ impl Grid {
                     move |bounds, (snapshot, layout, typography, input), window, cx| {
                         let cursor =
                             layout.cell_bounds(snapshot.cursor.unwrap_or((layout.rows - 1, 0)));
+                        let unfocused = input.as_ref().is_some_and(|input| {
+                            input.focus.is_none() || !window.is_window_active()
+                        });
+                        let mark = input.as_ref().and_then(|input| input.marked.as_ref());
+                        let caret =
+                            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                                paint_grid(snapshot, layout, &typography, unfocused, window, cx);
+                                mark.map_or(cursor, |mark| {
+                                    paint_mark(mark, cursor, bounds, &typography, window, cx)
+                                })
+                            });
                         #[cfg(test)]
                         {
                             *painted.painted_input.lock().unwrap() = input
                                 .as_ref()
                                 .filter(|input| input.focus.is_some())
-                                .map(|input| (cursor, input.marked.is_some()));
+                                .map(|_| (caret, mark.is_some()));
                         }
-                        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                            paint_grid(snapshot, layout, &typography, window, cx);
-                            if let Some(mark) =
-                                input.as_ref().and_then(|input| input.marked.as_ref())
-                            {
-                                paint_mark(mark, cursor, &typography, window, cx);
-                            }
-                        });
                         if let Some(input) = input
                             && let Some(focus) = input.focus
                         {
                             window.handle_input(
                                 &focus,
-                                ElementInputHandler::new(cursor, input.panel),
+                                ElementInputHandler::new(caret, input.panel),
                                 cx,
                             );
                         }
@@ -290,10 +293,11 @@ struct Typography {
 fn paint_mark(
     mark: &MarkedText,
     cursor: Bounds<Pixels>,
+    bounds: Bounds<Pixels>,
     typography: &Typography,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Bounds<Pixels> {
     let colors = &cx.global::<ThemeAdapter>().theme.color;
     let ink = color(colors.text_primary);
     let background = color(colors.surface_editor);
@@ -320,18 +324,36 @@ fn paint_mark(
         underline: None,
         strikethrough: None,
     };
-    let line = window
-        .text_system()
-        .shape_line(text.into(), typography.size, &[run], None);
+    let text = SharedString::from(text);
+    let text_system = window.text_system();
+    let mut line = text_system.shape_line(
+        text.clone(),
+        typography.size,
+        std::slice::from_ref(&run),
+        None,
+    );
+    let available = bounds.size.width - typography.hairline;
+    if line.width > available && available > Pixels::ZERO {
+        line = text_system.shape_line(
+            text,
+            typography.size * (available / line.width),
+            &[run],
+            None,
+        );
+    }
+    let width = (line.width + typography.hairline)
+        .max(cursor.size.width)
+        .min(bounds.size.width);
+    let origin = point(
+        cursor.left().min(bounds.right() - width).max(bounds.left()),
+        cursor.top(),
+    );
     window.paint_quad(fill(
-        Bounds::new(
-            cursor.origin,
-            size(line.width.max(cursor.size.width), cursor.size.height),
-        ),
+        Bounds::new(origin, size(width, cursor.size.height)),
         background,
     ));
     line.paint(
-        cursor.origin,
+        origin,
         typography.line_height,
         TextAlign::Left,
         None,
@@ -340,17 +362,21 @@ fn paint_mark(
     )
     .expect("terminal marked text paint");
     let rule = Bounds::new(
-        point(cursor.left(), cursor.bottom() - typography.hairline),
+        point(origin.x, cursor.bottom() - typography.hairline),
         size(line.width, typography.hairline),
     );
     window.paint_quad(fill(rule, ink));
-    window.paint_quad(fill(
-        Bounds::new(
-            point(cursor.left() + line.x_for_index(caret_index), cursor.top()),
-            size(typography.hairline, typography.line_height),
+    let caret_bounds = Bounds::new(
+        point(
+            (origin.x + line.x_for_index(caret_index))
+                .min(bounds.right() - typography.hairline)
+                .max(bounds.left()),
+            cursor.top(),
         ),
-        caret,
-    ));
+        size(typography.hairline, typography.line_height),
+    );
+    window.paint_quad(fill(caret_bounds, caret));
+    caret_bounds
 }
 
 impl Typography {
@@ -391,7 +417,10 @@ impl Typography {
                 color: None,
                 wavy: false,
             }),
-            strikethrough: None,
+            strikethrough: style.strikethrough.then_some(StrikethroughStyle {
+                thickness: self.hairline,
+                color: Some(ink),
+            }),
         };
         window
             .text_system()
@@ -403,6 +432,7 @@ fn paint_grid(
     snapshot: Snapshot,
     layout: GridLayout,
     typography: &Typography,
+    unfocused: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -444,7 +474,7 @@ fn paint_grid(
             ));
         }
         for mut run in text_runs(row) {
-            if !run.style.underline {
+            if !run.style.underline && !run.style.strikethrough {
                 run.text.truncate(run.text.trim_end_matches(' ').len());
             }
             if run.text.is_empty() {
@@ -474,11 +504,31 @@ fn paint_grid(
         let cell = &snapshot.rows[row][col];
         let origin = layout.cell_origin(row, col);
         let width = layout.cell_width * if cell.wide { 2. } else { 1. };
-        window.paint_quad(fill(
-            Bounds::new(origin, size(width, layout.line_height)),
-            color(palette.cursor),
-        ));
-        if cell.text != ' ' || cell.suffix.is_some() {
+        let bounds = Bounds::new(origin, size(width, layout.line_height));
+        let ink = color(palette.cursor);
+        let hairline = typography.hairline;
+        let shape = if unfocused {
+            CursorShape::HollowBlock
+        } else {
+            snapshot.cursor_shape
+        };
+        let cursor = match shape {
+            CursorShape::Block => fill(bounds, ink),
+            CursorShape::HollowBlock => {
+                outline(bounds, ink, BorderStyle::default()).border_widths(hairline)
+            }
+            CursorShape::Beam => fill(Bounds::new(origin, size(hairline, layout.line_height)), ink),
+            CursorShape::Underline => fill(
+                Bounds::new(
+                    point(origin.x, bounds.bottom() - hairline),
+                    size(width, hairline),
+                ),
+                ink,
+            ),
+            CursorShape::Hidden => return,
+        };
+        window.paint_quad(cursor);
+        if shape == CursorShape::Block && (cell.text != ' ' || cell.suffix.is_some()) {
             let mut text = String::from(cell.text);
             if let Some(suffix) = &cell.suffix {
                 text.extend(suffix.iter());
@@ -489,6 +539,7 @@ fn paint_grid(
                 bold: cell.bold,
                 italic: cell.italic,
                 underline: cell.underline,
+                strikethrough: cell.strikethrough,
                 dim: false,
             };
             typography

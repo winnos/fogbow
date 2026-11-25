@@ -16,6 +16,141 @@ use gpui::{
 };
 use std::{io, sync::mpsc};
 
+#[gpui::test]
+fn decscusr_shapes_and_unfocused_cursor_are_painted(cx: &mut TestAppContext) {
+    use alacritty_terminal::vte::ansi::CursorShape;
+
+    let f = TextFixture::new(cx);
+    let grid = f.workbench.grid(cx);
+    let top = grid.painted_input.lock().unwrap().unwrap().0.top();
+    let cursor = |cx: &mut TestAppContext| {
+        f.workbench
+            .window
+            .update(cx, |_, window, cx| {
+                let ink = crate::theme_adapter::color(
+                    cx.global::<ThemeAdapter>().theme.color.editor_caret,
+                );
+                window.painted_quads().into_iter().find(|quad| {
+                    quad.content_mask.bounds.top().as_f32()
+                        == f32::from(top) * window.scale_factor()
+                        && (quad.background == ink.into() || quad.border_color == ink)
+                })
+            })
+            .unwrap()
+    };
+    let block = cursor(cx).unwrap().bounds;
+    for (sequence, shape) in [
+        (b"\x1b[6 q", CursorShape::Beam),
+        (b"\x1b[4 q", CursorShape::Underline),
+    ] {
+        grid.emulator
+            .lock()
+            .advance(crate::state::terminal::Stream::Pty, sequence);
+        assert_eq!(grid.emulator.lock().snapshot().cursor_shape, shape);
+        f.workbench.draw(cx);
+        let cursor = cursor(cx).expect("visible DECSCUSR cursor").bounds;
+        if shape == CursorShape::Beam {
+            assert!(
+                cursor.size.width < block.size.width,
+                "DECSCUSR bar was painted as a block"
+            );
+            assert_eq!(cursor.size.height, block.size.height);
+        } else {
+            assert!(
+                cursor.size.height < block.size.height,
+                "DECSCUSR underline was painted as a block"
+            );
+            assert_eq!(cursor.bottom(), block.bottom());
+        }
+    }
+    grid.emulator
+        .lock()
+        .advance(crate::state::terminal::Stream::Pty, b"\x1b[?25l");
+    f.workbench.draw(cx);
+    assert!(cursor(cx).is_none());
+    grid.emulator
+        .lock()
+        .advance(crate::state::terminal::Stream::Pty, b"\x1b[?25h");
+    let owner = f.workbench.view(cx);
+    f.workbench
+        .window
+        .update(cx, |_, window, cx| {
+            owner.update(cx, |view, cx| view.focus_editor(window, cx));
+        })
+        .unwrap();
+    f.workbench.draw(cx);
+    let hollow = cursor(cx).expect("unfocused block cursor");
+    assert_eq!(hollow.bounds, block);
+    assert_ne!(hollow.border_color, gpui::Hsla::default());
+    assert_ne!(hollow.background, hollow.border_color.into());
+}
+
+#[gpui::test]
+fn a_long_mark_at_the_last_column_keeps_the_caret_and_candidate_inside_the_grid(
+    cx: &mut TestAppContext,
+) {
+    let f = TextFixture::new(cx);
+    let grid = f.workbench.grid(cx);
+    let columns = grid.emulator.lock().size().1;
+    grid.emulator.lock().advance(
+        crate::state::terminal::Stream::Pty,
+        format!("\x1b[{columns}G").as_bytes(),
+    );
+    f.workbench.draw(cx);
+    let unmarked = grid.painted_input.lock().unwrap().unwrap().0;
+    f.mark("tiếng Việt đang soạn", cx);
+    let (candidate, marked) = grid.painted_input.lock().unwrap().unwrap();
+    assert!(marked);
+    assert!(
+        candidate.size.width < unmarked.size.width,
+        "candidate anchor uses the last cell instead of the painted caret"
+    );
+    f.workbench
+        .window
+        .update(cx, |_, window, cx| {
+            let ink =
+                crate::theme_adapter::color(cx.global::<ThemeAdapter>().theme.color.editor_caret);
+            let scale = window.scale_factor();
+            let paper =
+                crate::theme_adapter::color(cx.global::<ThemeAdapter>().theme.color.surface_editor);
+            let mark = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    quad.background == paper.into()
+                        && (quad.bounds.top().as_f32() / scale - f32::from(unmarked.top())).abs()
+                            <= 1.
+                        && quad.bounds.size.width.as_f32() / scale > f32::from(unmarked.size.width)
+                        && quad.bounds.size.height.as_f32() / scale
+                            <= f32::from(unmarked.size.height) + 1.
+                })
+                .expect("marked-text background");
+            assert!(mark.bounds.left().as_f32() / scale < f32::from(unmarked.left()));
+            assert!(
+                mark.bounds.right() <= mark.content_mask.bounds.right(),
+                "marked text was clipped"
+            );
+            let caret = window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| quad.background == ink.into())
+                .min_by_key(|quad| quad.bounds.size.width.as_f32().to_bits())
+                .expect("marked-text caret");
+            assert!(
+                caret.bounds.right() <= caret.content_mask.bounds.right(),
+                "marked caret was clipped"
+            );
+            assert!(
+                (caret.bounds.left().as_f32() / window.scale_factor()
+                    - f32::from(candidate.left()))
+                .abs()
+                    <= 1.
+            );
+        })
+        .unwrap();
+    assert!(f.bytes().is_empty());
+}
+
 pub(super) struct TextFixture {
     pub(super) workbench: Fixture,
     pub(super) panel: Entity<TerminalPanel>,

@@ -262,7 +262,11 @@ impl Emulator {
             .flatten()
             .filter(|point| point.line < rows.len())
             .map(|point| (point.line, point.column.0));
-        Snapshot { rows, cursor }
+        Snapshot {
+            rows,
+            cursor,
+            cursor_shape: content.cursor.shape,
+        }
     }
 }
 
@@ -319,6 +323,7 @@ fn with_carriage_returns<'a>(bytes: &'a [u8], after_cr: &mut bool) -> Cow<'a, [u
 pub struct Snapshot {
     pub rows: Vec<Vec<Cell>>,
     pub cursor: Option<(usize, usize)>,
+    pub cursor_shape: CursorShape,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -350,6 +355,7 @@ pub struct Cell {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub strikethrough: bool,
     pub dim: bool,
     pub inverse: bool,
     pub wide: bool,
@@ -376,6 +382,7 @@ impl From<&term::cell::Cell> for Cell {
             bold: flags.contains(Flags::BOLD),
             italic: flags.contains(Flags::ITALIC),
             underline: flags.intersects(Flags::ALL_UNDERLINES),
+            strikethrough: flags.contains(Flags::STRIKEOUT),
             dim: flags.contains(Flags::DIM),
             inverse: flags.contains(Flags::INVERSE),
             wide: flags.contains(Flags::WIDE_CHAR),
@@ -392,6 +399,7 @@ pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+    pub strikethrough: bool,
     pub dim: bool,
 }
 
@@ -417,6 +425,7 @@ pub fn text_runs(cells: &[Cell]) -> Vec<Run> {
             bold: cell.bold,
             italic: cell.italic,
             underline: cell.underline,
+            strikethrough: cell.strikethrough,
             dim: cell.dim,
         };
         let standalone = cell.wide || cell.suffix.is_some();
