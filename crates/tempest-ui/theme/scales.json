@@ -209,6 +209,7 @@
     "dock.tab.padding-x": 12,
     "dock.resize.handle": 4,
     "terminal.padding-x": 12,
-    "terminal.padding-y": 8
+    "terminal.padding-y": 8,
+    "run.header.height": 36
   }
 }

@@ -1520,6 +1520,7 @@ impl Foundation {
             && !self.lsp_shutdown_started
             && self.lsp_session.is_some()
             && !self.lsp_restart_running;
+        self.run_action_context(&mut context);
         crate::state::find::line_action_context(&mut context, self.text_target());
         context
     }
@@ -1614,6 +1615,7 @@ impl Render for Foundation {
         if self.dock.visible && self.dock.active == ToolWindowId::Terminal {
             self.terminal_panel(cx);
         }
+        self.sync_run_header_timer(cx);
         let a = cx.global::<ThemeAdapter>();
         if self.specimen {
             if !self.font_sample_recorded {
@@ -1667,6 +1669,7 @@ impl Render for Foundation {
             .map(|el| crate::find::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .map(|el| self.register_terminal_actions(el, &context, cx))
+            .map(|el| self.register_run_actions(el, &context, cx))
             .when(
                 self.can_switch_project(ActionId::OpenFolder.spec(), cx),
                 |el| {

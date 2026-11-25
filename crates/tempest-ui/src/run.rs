@@ -16,7 +16,7 @@ use futures::{
     channel::{mpsc, oneshot},
     future::{BoxFuture, Either, select},
 };
-use gpui::{AppContext, Context, Window};
+use gpui::{AppContext, Context, Task, Window};
 use tempest_process::{Event, Killer, Running};
 use tempest_project::TrustStore;
 use tempest_run::{RunRequest, Target, run_script_with_env};
@@ -39,6 +39,8 @@ pub(crate) struct RunPanel {
     pub model: Runs,
     pub consoles: HashMap<RunId, Console>,
     closed: Vec<Shutdown>,
+    pub scene: Option<(crate::state::scenes::Step, Instant)>,
+    pub header_timer: Option<Task<()>>,
 }
 
 pub(crate) struct Console {
@@ -101,13 +103,14 @@ impl Drop for Process {
 
 enum Update {
     Path { used_fallback: bool },
-    Started(Instant),
+    Started,
     Output,
     Finished(State),
 }
 
 impl RunPanel {
     pub(crate) fn kill_all(&mut self) -> Vec<BoxFuture<'static, ()>> {
+        self.header_timer = None;
         self.model.clear();
         self.closed
             .drain(..)
@@ -125,6 +128,7 @@ impl Foundation {
     pub(crate) fn can_start_run(&self) -> bool {
         self.server_trust() == Some(true)
             && self.project_root.is_some()
+            && self.runs.scene.is_none()
             && !self.quit_started
             && !self.project_switch_waiting
     }
@@ -212,7 +216,11 @@ impl Foundation {
             .consoles
             .entry(id)
             .or_insert_with(|| Console::new(Emulator::new(24, 80, true)));
-        console.grid.emulator.lock().reset();
+        {
+            let mut emulator = console.grid.emulator.lock();
+            emulator.reset();
+            emulator.advance(Stream::Stdout, b"\x1b[?25l");
+        }
         console.grid.dirty.take();
         let grid = console.grid.clone();
 
@@ -267,8 +275,8 @@ impl Foundation {
         };
         match update {
             Update::Path { used_fallback } => run.used_fallback = used_fallback,
-            Update::Started(now) => {
-                run.started = now;
+            Update::Started => {
+                run.started = cx.background_executor().now();
                 if run.state == State::Starting {
                     run.state = State::Running;
                 }
@@ -350,7 +358,7 @@ fn drain(
         }
         *slot = Some(killer);
     }
-    let _ = updates.unbounded_send(Update::Started(Instant::now()));
+    let _ = updates.unbounded_send(Update::Started);
     let mut status = None;
     terminal::drain(
         |receive| loop {

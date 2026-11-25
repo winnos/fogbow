@@ -60,6 +60,8 @@ pub enum Step {
     DockTerminalUntrusted,
     DockTerminalTelex,
     DockTerminalSelection,
+    RunRunning,
+    RunFailed,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -826,6 +828,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::MainTree, Step::DockTerminalSelection],
     },
+    Scene {
+        name: "run-running",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunRunning],
+    },
+    Scene {
+        name: "run-failed",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::RunFailed],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -883,6 +897,8 @@ mod tests {
             "dock-terminal-untrusted",
             "dock-terminal-telex",
             "dock-terminal-selection",
+            "run-running",
+            "run-failed",
         ] {
             assert_eq!(find(name).unwrap().name, name);
             assert_eq!(registered.iter().filter(|&&entry| entry == name).count(), 1);

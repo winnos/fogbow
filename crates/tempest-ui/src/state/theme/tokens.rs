@@ -292,6 +292,7 @@ tokens!(Metric {
     dock_resize_handle: f32 => "dock.resize.handle",
     terminal_padding_x: f32 => "terminal.padding-x",
     terminal_padding_y: f32 => "terminal.padding-y",
+    run_header_height: f32 => "run.header.height",
 
 });
 

@@ -325,6 +325,8 @@ expanded when recent projects are available.
 | `TerminalSelectAll` | Select All in Terminal | `Unbound` | Built |
 | `NextDockTab` | Next Dock Tab | `Unbound` | Built |
 | `PreviousDockTab` | Previous Dock Tab | `Unbound` | Built |
+| `Stop` | Stop | `cmd-f2` | Built |
+| `Rerun` | Rerun | `cmd-r` | Built |
 
 <!-- /actions -->
 

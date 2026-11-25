@@ -422,3 +422,83 @@ fn a_missing_package_manager_shows_the_error_in_the_tab(cx: &mut TestAppContext)
     });
     assert!(f.leaders("build").is_empty());
 }
+
+#[gpui::test]
+fn stop_and_rerun_follow_the_current_run(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+
+    let f = Fixture::new(cx, true);
+    let enabled = |f: &Fixture, cx: &mut TestAppContext| {
+        f.view(cx).read_with(cx, |view, _| {
+            let context = view.action_context();
+            [ActionId::Stop, ActionId::Rerun].map(|id| id.spec().enabled(&context, true))
+        })
+    };
+    assert_eq!(enabled(&f, cx), [false, false]);
+    f.manager(JOB);
+    f.start("build", cx).unwrap();
+    let build = f.wait_for_job("build", 0, cx);
+    let test_id = f.start("test", cx).unwrap();
+    let test = f.wait_for_job("test", 0, cx);
+    assert_eq!(enabled(&f, cx), [true, true]);
+    cx.simulate_keystrokes(f.window.into(), "cmd-f2");
+    wait(cx, |cx| matches!(f.state(test_id, cx), State::Exited(_)));
+    test.assert_stopped();
+    assert!(!build.stopped());
+    assert_eq!(enabled(&f, cx), [false, true]);
+    cx.simulate_keystrokes(f.window.into(), "cmd-r");
+    let restarted = f.wait_for_job("test", 1, cx);
+    f.view(cx).read_with(cx, |view, _| {
+        assert_eq!(view.runs.model.entries().len(), 2);
+        assert_eq!(view.runs.model.current().unwrap().id, test_id);
+    });
+    cx.quit();
+    restarted.assert_stopped();
+    build.assert_stopped();
+}
+
+#[gpui::test]
+fn a_visible_running_header_refreshes_each_second(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    let id = f.start("build", cx).unwrap();
+    let job = f.wait_for_job("build", 0, cx);
+    wait(cx, |cx| f.state(id, cx) == State::Running);
+    let redraw = |cx: &mut TestAppContext| {
+        AnyWindowHandle::from(f.window)
+            .update(cx, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    redraw(cx);
+    let updates = Rc::new(Cell::new(0));
+    let view = f.view(cx);
+    let _subscription = cx.update(|cx| {
+        let count = updates.clone();
+        cx.observe(&view, move |_, _| count.set(count.get() + 1))
+    });
+    cx.executor().advance_clock(Duration::from_millis(999));
+    cx.run_until_parked();
+    assert_eq!(updates.get(), 0);
+    cx.executor().advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    assert_eq!(updates.get(), 1);
+    f.view(cx).read_with(cx, |view, cx| {
+        let run = view.runs.model.get(id).unwrap();
+        assert_eq!(
+            run.state.header(run.started, view.run_clock(cx)),
+            "Running · 00:01"
+        );
+    });
+    cx.simulate_keystrokes(f.window.into(), "shift-escape");
+    redraw(cx);
+    f.view(cx)
+        .read_with(cx, |view, _| assert!(view.runs.header_timer.is_none()));
+    cx.quit();
+    job.assert_stopped();
+}

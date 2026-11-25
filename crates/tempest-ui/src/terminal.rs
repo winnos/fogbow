@@ -462,6 +462,9 @@ impl Foundation {
     }
 
     fn cycle_dock_tab(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock.active == ToolWindowId::Run {
+            self.cycle_run_tab(next, cx);
+        }
         if self.dock.active == ToolWindowId::Terminal
             && let Some(panel) = &self.terminal
         {

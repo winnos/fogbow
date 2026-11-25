@@ -136,6 +136,8 @@ macro_rules! action_table {
             TerminalSelectAll, "TerminalSelectAll", "Select All in Terminal", None, None, 4, Some(terminal), false;
             NextDockTab, "NextDockTab", "Next Dock Tab", None, None, 4, Some(dock_focus), false;
             PreviousDockTab, "PreviousDockTab", "Previous Dock Tab", None, None, 4, Some(dock_focus), false;
+            Stop, "Stop", "Stop", None, key("f2", CMD), 4, Some(run_stop), true;
+            Rerun, "Rerun", "Rerun", None, key("r", CMD), 4, Some(run_rerun), true;
         }
     };
 }

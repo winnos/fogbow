@@ -4,6 +4,14 @@ use crate::{
     terminal::Session,
 };
 use gpui::{Context, EntityInputHandler, Window};
+use std::time::Duration;
+use tempest_process::ExitStatus;
+use tempest_run::Target;
+
+use crate::{
+    run::Console,
+    state::runs::{Identity, State},
+};
 
 const TERMINAL_TRANSCRIPT: &str = concat!(
     "\x1b[32mts-sample \x1b[36m❯\x1b[0m ls -G\r\n",
@@ -35,6 +43,8 @@ pub(crate) fn owns(step: Step) -> bool {
             | Step::DockTerminalUntrusted
             | Step::DockTerminalTelex
             | Step::DockTerminalSelection
+            | Step::RunRunning
+            | Step::RunFailed
     )
 }
 
@@ -80,6 +90,10 @@ impl Foundation {
                 }
                 ToolWindowId::Terminal
             }
+            Step::RunRunning | Step::RunFailed => {
+                self.seed_run_scene(step, cx);
+                ToolWindowId::Run
+            }
             _ => return false,
         };
         if !self.dock.visible || self.dock.active != tool {
@@ -102,6 +116,59 @@ impl Foundation {
             }
         }
         self.dock.visible && self.dock.active == tool
+    }
+
+    fn seed_run_scene(&mut self, step: Step, cx: &mut Context<Self>) {
+        if self.runs.scene.is_some_and(|(current, _)| current == step) {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let started = now - Duration::from_secs(12);
+        let package_dir = self.project_root.clone().unwrap_or_default();
+        self.runs = Default::default();
+        self.runs.scene = Some((step, now));
+        let mut add = |script: &str, state, transcript: &str| {
+            let target = Target::Script {
+                package_dir: package_dir.clone(),
+                script: script.into(),
+            };
+            let id = self
+                .runs
+                .model
+                .start(Identity::Saved(script.into()), script, target, started);
+            let mut emulator = Emulator::new(10, 108, true);
+            emulator.feed_scene_once(transcript.as_bytes());
+            self.runs.consoles.insert(id, Console::new(emulator));
+            self.runs.model.set_state(id, state);
+        };
+        if step == Step::RunRunning {
+            add(
+                "build",
+                State::Running,
+                concat!(
+                    "\x1b[?25l> ts-sample@1.0.0 build\r\n> vite build\r\n\r\n",
+                    "vite v7.2.2 building for production…\r\n",
+                    "\x1b[32m✓\x1b[0m 42 modules transformed.\r\nrendering chunks…\r\n",
+                ),
+            );
+        } else {
+            add(
+                "build",
+                State::Exited(ExitStatus::Code(0)),
+                "\x1b[?25l\x1b[32m✓\x1b[0m built in 1.2s\r\n",
+            );
+            add(
+                "test",
+                State::Exited(ExitStatus::Code(1)),
+                concat!(
+                    "\x1b[?25l> ts-sample@1.0.0 test\r\n> vitest run\r\n\r\n",
+                    " \x1b[31mFAIL\x1b[0m   src/session/store.test.ts > restores a saved session\r\n",
+                    "AssertionError: expected 1 to be 2\r\n\r\n",
+                    "Test Files  \x1b[31m1 failed\x1b[0m (1)\r\n",
+                ),
+            );
+        }
+        cx.notify();
     }
 }
 
@@ -216,6 +283,74 @@ mod tests {
                     assert_eq!(
                         grid.emulator.lock().selected_text().as_deref(),
                         Some("src/session/store.ts\n M src/view.tsx\n?? packages/demo/")
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod run_console_tests {
+    use super::*;
+    use crate::{
+        state::theme::Appearance,
+        theme_adapter::{ThemeAdapter, register_fonts},
+    };
+    use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
+    use std::sync::Arc;
+
+    #[gpui::test]
+    fn run_scenes_draw_once_and_freeze_the_elapsed_time_in_both_themes(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            register_fonts(app);
+        });
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            cx.update(|app| app.set_global(ThemeAdapter::new(appearance)));
+            for step in [Step::RunRunning, Step::RunFailed] {
+                let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+                let arrange = |cx: &mut TestAppContext| {
+                    window
+                        .update(cx, |view, window, cx| {
+                            assert!(view.arrange_run_scene(step, window, cx));
+                            let run = view.runs.model.current().unwrap();
+                            assert_eq!(
+                                view.runs.model.entries().len(),
+                                if step == Step::RunRunning { 1 } else { 2 }
+                            );
+                            assert!(view.runs.header_timer.is_none());
+                            (
+                                view.runs.consoles[&run.id].grid.clone(),
+                                run.state.header(run.started, view.run_clock(cx)),
+                            )
+                        })
+                        .unwrap()
+                };
+                let (grid, initial) = arrange(cx);
+                assert_eq!(
+                    initial,
+                    if step == Step::RunRunning {
+                        "Running · 00:12"
+                    } else {
+                        "Exited 1"
+                    }
+                );
+                cx.executor().advance_clock(Duration::from_secs(2));
+                let (same, after) = arrange(cx);
+                assert!(Arc::ptr_eq(&grid, &same));
+                assert_eq!(initial, after);
+                AnyWindowHandle::from(window)
+                    .update(cx, |_, window, cx| {
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+                let mut visual = VisualTestContext::from_window(window.into(), cx);
+                for selector in ["run-header", "run-stop", "run-rerun", "terminal-grid"] {
+                    assert!(
+                        visual.debug_bounds(selector).is_some(),
+                        "missing {selector}"
                     );
                 }
             }

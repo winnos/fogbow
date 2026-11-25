@@ -117,10 +117,7 @@ impl Foundation {
         let s = &a.scales;
         let c = &a.theme.color;
         let active = self.dock.active;
-        let panel = match active {
-            ToolWindowId::Terminal => self.terminal_view(a, cx),
-            ToolWindowId::Run => crate::dock_panels::empty_panel(active, a),
-        };
+        let panel = crate::dock_panels::panel(self, active, a, cx);
         let weak = cx.weak_entity();
         let handle = div()
             .id("dock-resize-handle")

@@ -111,6 +111,8 @@ pub struct ActionContext {
     pub dock_focused: bool,
     pub terminal_focused: bool,
     pub terminal_has_selection: bool,
+    pub run_can_stop: bool,
+    pub run_can_rerun: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -336,4 +338,12 @@ fn terminal_copy(c: &ActionContext) -> bool {
 
 fn dock_focus(c: &ActionContext) -> bool {
     c.dock_focused
+}
+
+fn run_stop(c: &ActionContext) -> bool {
+    c.run_can_stop
+}
+
+fn run_rerun(c: &ActionContext) -> bool {
+    c.run_can_rerun
 }

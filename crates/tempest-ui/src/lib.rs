@@ -109,6 +109,7 @@ mod dock_tests;
 mod grid;
 mod run;
 mod run_environment;
+mod run_panel;
 mod run_scenes;
 #[cfg(test)]
 mod run_tests;

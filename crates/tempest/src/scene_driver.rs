@@ -250,7 +250,9 @@ fn arrange(
             | Step::DockTerminal
             | Step::DockTerminalUntrusted
             | Step::DockTerminalTelex
-            | Step::DockTerminalSelection => {
+            | Step::DockTerminalSelection
+            | Step::RunRunning
+            | Step::RunFailed => {
                 view.start_workbench_scene(*step, crate::menus::refresh, window, cx)
             }
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
@@ -303,6 +305,8 @@ fn workbench_step(
                 | Step::DockTerminalUntrusted
                 | Step::DockTerminalTelex
                 | Step::DockTerminalSelection
+                | Step::RunRunning
+                | Step::RunFailed
         )
     })
 }
@@ -318,6 +322,8 @@ fn workbench_trusted(step: tempest_ui::state::scenes::Step) -> bool {
             | Step::DockTerminal
             | Step::DockTerminalTelex
             | Step::DockTerminalSelection
+            | Step::RunRunning
+            | Step::RunFailed
     )
 }
 

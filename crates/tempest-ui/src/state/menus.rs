@@ -177,6 +177,10 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
+        title: "Run",
+        rows: &[A(Stop), A(Rerun)],
+    },
+    Menu {
         title: "Window",
         rows: &[System(SystemItem::Minimize), System(SystemItem::Zoom)],
     },
@@ -198,11 +202,11 @@ mod tests {
         }
     }
     #[test]
-    fn menu_model_has_the_seven_menus_in_order() {
+    fn menu_model_has_the_eight_menus_in_order() {
         assert_eq!(
             MENUS.iter().map(|m| m.title).collect::<Vec<_>>(),
             [
-                "Tempest", "File", "Edit", "View", "Navigate", "Window", "Help"
+                "Tempest", "File", "Edit", "View", "Navigate", "Run", "Window", "Help"
             ]
         );
         assert!(matches!(
@@ -299,6 +303,8 @@ mod tests {
                 RecentFiles,
                 NextProblem,
                 PreviousProblem,
+                Stop,
+                Rerun,
                 KeyboardShortcuts
             ]
         );
