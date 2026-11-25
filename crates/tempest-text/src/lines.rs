@@ -1,4 +1,6 @@
 //! Whole-line edits build one ordered transaction for the selection set.
+use std::ops::RangeInclusive;
+
 use crate::{Buffer, Change, Selection, SelectionSet, TextError, Transaction};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -18,10 +20,15 @@ struct Block {
     indices: Vec<usize>,
 }
 
+fn single_row(row: usize) -> RangeInclusive<usize> {
+    row..=row
+}
+
 fn blocks(
     buffer: &Buffer,
     selections: &SelectionSet,
     adjacent: bool,
+    unit: &dyn Fn(usize) -> RangeInclusive<usize>,
 ) -> Result<Vec<Block>, TextError> {
     let mut blocks = Vec::<Block>::new();
     for (index, selection) in selections.in_document_order() {
@@ -32,6 +39,10 @@ fn blocks(
         if !range.is_empty() && range.end == buffer.line_to_byte(last) {
             last = last.saturating_sub(1);
         }
+        let first_unit = unit(first);
+        let last_unit = unit(last);
+        let first = *first_unit.start();
+        let last = *last_unit.end();
         if let Some(previous) = blocks.last_mut()
             && first <= previous.last + usize::from(adjacent)
         {
@@ -53,18 +64,36 @@ pub fn line_transaction(
     selections: &SelectionSet,
     command: LineCommand,
 ) -> Result<Transaction, TextError> {
+    let adjacent = matches!(
+        command,
+        LineCommand::Delete | LineCommand::MoveUp | LineCommand::MoveDown
+    );
+    line_transaction_for_units(buffer, selections, command, &single_row, adjacent)
+}
+
+/// Treat each endpoint and swap neighbour as one unit. Units partition the
+/// buffer rows, and each returned inclusive range contains its requested row.
+pub fn line_transaction_with(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    command: LineCommand,
+    unit: &dyn Fn(usize) -> RangeInclusive<usize>,
+) -> Result<Transaction, TextError> {
+    line_transaction_for_units(buffer, selections, command, unit, true)
+}
+
+fn line_transaction_for_units(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    command: LineCommand,
+    unit: &dyn Fn(usize) -> RangeInclusive<usize>,
+    adjacent: bool,
+) -> Result<Transaction, TextError> {
     let mut changes = Vec::new();
     let mut after = selections.clone();
     let mut delta = 0isize;
     let mut deleted = Vec::new();
-    for block in blocks(
-        buffer,
-        selections,
-        matches!(
-            command,
-            LineCommand::Delete | LineCommand::MoveUp | LineCommand::MoveDown
-        ),
-    )? {
+    for block in blocks(buffer, selections, adjacent, unit)? {
         let start = buffer.line_to_byte(block.first);
         let end = buffer.line_to_byte(block.last + 1);
         let source = buffer.slice(start..end)?.to_string();
@@ -124,14 +153,16 @@ pub fn line_transaction(
                 } else {
                     block.first - 1
                 };
-                let neighbour_start = buffer.line_to_byte(row);
-                let neighbour = buffer.line(row).unwrap().to_string();
+                let neighbour_rows = unit(row);
+                let neighbour_start = buffer.line_to_byte(*neighbour_rows.start());
+                let neighbour_end = buffer.line_to_byte(neighbour_rows.end() + 1);
+                let neighbour = buffer.slice(neighbour_start..neighbour_end)?.to_string();
                 let neighbour_body = neighbour.strip_suffix('\n').unwrap_or(&neighbour);
                 let source_body = source.strip_suffix('\n').unwrap_or(&source);
                 let (range, text, target, moved_len) = if down {
                     let suffix = if neighbour.ends_with('\n') { "\n" } else { "" };
                     (
-                        start..buffer.line_to_byte(row + 1),
+                        start..neighbour_end,
                         format!("{neighbour_body}\n{source_body}{suffix}"),
                         start + neighbour_body.len() + 1,
                         source_body.len() + suffix.len(),
@@ -282,7 +313,7 @@ pub fn toggle_line_comments(
 ) -> Result<Transaction, TextError> {
     let mut changes = Vec::new();
     let mut suffixes = std::collections::BTreeSet::new();
-    for block in blocks(buffer, selections, false)? {
+    for block in blocks(buffer, selections, false, &single_row)? {
         let lines: Vec<_> = (block.first..=block.last)
             .filter_map(|row| {
                 let line = buffer.line(row)?.to_string();
@@ -476,7 +507,7 @@ pub fn reindent_transaction(
         "\t".into()
     };
     let mut changes = Vec::new();
-    for block in blocks(buffer, selections, false)? {
+    for block in blocks(buffer, selections, false, &single_row)? {
         for row in block.first..=block.last {
             let line = buffer.line(row).unwrap().to_string();
             if line.trim().is_empty() {
@@ -500,4 +531,156 @@ pub fn reindent_transaction(
     }
     after.normalize();
     Ok(Transaction::new(changes, selections.clone(), after))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn apply(
+        source: &str,
+        selections: &[Selection],
+        command: LineCommand,
+        unit: &dyn Fn(usize) -> RangeInclusive<usize>,
+    ) -> (String, Transaction) {
+        let mut buffer = Buffer::new(source);
+        let mut selections = SelectionSet {
+            selections: selections.to_vec(),
+        };
+        let transaction = line_transaction_with(&buffer, &selections, command, unit).unwrap();
+        transaction.apply(&mut buffer, &mut selections).unwrap();
+        (buffer.to_string(), transaction)
+    }
+
+    #[test]
+    fn unit_widens_both_selection_endpoints() {
+        let source = "h1\nb1\nmid\nh2\nb2\nlast\n";
+        let buffer = Buffer::new(source);
+        let reversed = Selection {
+            anchor: buffer.line_to_byte(3) + 1,
+            head: buffer.line_to_byte(1),
+        };
+        let unit = |row| match row {
+            0..=1 => 0..=1,
+            3..=4 => 3..=4,
+            _ => row..=row,
+        };
+        let (text, transaction) = apply(source, &[reversed], LineCommand::Duplicate, &unit);
+        assert_eq!(text, "h1\nb1\nmid\nh2\nb2\nh1\nb1\nmid\nh2\nb2\nlast\n");
+        let copied = buffer.line_to_byte(5);
+        assert_eq!(
+            transaction.selections_after.selections,
+            [Selection {
+                anchor: copied + reversed.anchor,
+                head: copied + reversed.head
+            }]
+        );
+    }
+
+    #[test]
+    fn widened_blocks_coalesce_before_the_transaction() {
+        let unit = |row| match row {
+            0..=2 => 0..=2,
+            3..=4 => 3..=4,
+            _ => row..=row,
+        };
+        let carets = [
+            Selection::caret(0),
+            Selection::caret(4),
+            Selection::caret(8),
+        ];
+        let source = "a\nb\nc\nd\ne\nf\ng\n";
+        let (text, transaction) = apply(source, &carets, LineCommand::MoveDown, &unit);
+        assert_eq!(transaction.changes.len(), 1);
+        assert_eq!(text, "f\na\nb\nc\nd\ne\ng\n");
+        let (text, transaction) = apply(source, &carets, LineCommand::Duplicate, &unit);
+        assert_eq!(transaction.changes.len(), 1);
+        assert_eq!(text, "a\nb\nc\nd\ne\na\nb\nc\nd\ne\nf\ng\n");
+
+        let mut buffer = Buffer::new(source);
+        let mut selections = SelectionSet {
+            selections: vec![Selection::caret(0), Selection::caret(2)],
+        };
+        let transaction = line_transaction(&buffer, &selections, LineCommand::Duplicate).unwrap();
+        assert_eq!(transaction.changes.len(), 2);
+        transaction.apply(&mut buffer, &mut selections).unwrap();
+        assert_eq!(buffer.to_string(), "a\na\nb\nb\nc\nd\ne\nf\ng\n");
+    }
+
+    #[test]
+    fn move_swaps_with_a_whole_neighbouring_unit() {
+        let unit = |row| {
+            if (1..=3).contains(&row) {
+                1..=3
+            } else {
+                row..=row
+            }
+        };
+        let (text, down) = apply(
+            "a\nh\nb\nc\nz\n",
+            &[Selection::caret(0)],
+            LineCommand::MoveDown,
+            &unit,
+        );
+        assert_eq!(text, "h\nb\nc\na\nz\n");
+        assert_eq!(down.selections_after, SelectionSet::caret(6));
+        let (text, up) = apply(
+            "a\nh\nb\nc\nz\n",
+            &[Selection::caret(8)],
+            LineCommand::MoveUp,
+            &unit,
+        );
+        assert_eq!(text, "a\nz\nh\nb\nc\n");
+        assert_eq!(up.selections_after, SelectionSet::caret(2));
+    }
+
+    #[test]
+    fn adjacent_unit_swaps_in_one_command() {
+        let unit = |row| {
+            if row < 8 {
+                (row & !1)..=(row | 1)
+            } else {
+                row..=row
+            }
+        };
+        let (text, transaction) = apply(
+            "a\nb\nc\nd\ne\nf\ng\nh\ni",
+            &[Selection::caret(0), Selection::caret(10)],
+            LineCommand::MoveDown,
+            &unit,
+        );
+        assert_eq!(text, "c\nd\na\nb\ng\nh\ne\nf\ni");
+        let [left, right] = transaction.changes.as_slice() else {
+            panic!("two swaps expected")
+        };
+        assert_eq!(left.range.end, right.range.start);
+        assert_eq!(
+            transaction.selections_after.selections,
+            [Selection::caret(4), Selection::caret(14)]
+        );
+    }
+
+    #[test]
+    fn a_unit_ending_at_the_last_row_without_a_newline_swaps() {
+        let unit = |row| if row == 0 { 0..=0 } else { 1..=2 };
+        let (text, transaction) = apply(
+            "a\nhead\nbody",
+            &[Selection::caret(1)],
+            LineCommand::MoveDown,
+            &unit,
+        );
+        assert_eq!(text, "head\nbody\na");
+        assert_eq!(
+            transaction.selections_after,
+            SelectionSet::caret(text.len())
+        );
+        let (text, transaction) = apply(
+            "a\nhead\nbody",
+            &[Selection::caret(11)],
+            LineCommand::MoveUp,
+            &unit,
+        );
+        assert_eq!(text, "head\nbody\na");
+        assert_eq!(transaction.selections_after, SelectionSet::caret(9));
+    }
 }
