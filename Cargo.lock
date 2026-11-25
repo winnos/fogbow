@@ -7021,6 +7021,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tempest-process",
  "tempest-project",
  "tempest-text",
  "tempfile",

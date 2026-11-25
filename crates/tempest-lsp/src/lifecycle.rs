@@ -6,20 +6,29 @@ use crate::{
 };
 use futures::future::{Either, select};
 use serde_json::{Value, json};
+#[cfg(any(test, not(unix)))]
+use std::process::Stdio;
 use std::{
+    io,
     path::PathBuf,
-    process::Stdio,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
+#[cfg(unix)]
+use tempest_process::{ChildPid, PipedChild, SpawnStdin, Spec, spawn_clean};
 use tokio::{
     io::AsyncReadExt,
     process::Command,
     sync::{mpsc, oneshot},
     task::JoinHandle,
+};
+#[cfg(unix)]
+use tokio::{
+    net::unix::pipe::{Receiver, Sender},
+    signal::unix::{Signal, SignalKind, signal},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -201,15 +210,72 @@ impl Drop for Transport {
     }
 }
 #[cfg(unix)]
-struct ProcessGroup(u32);
+struct ServerChild {
+    pid: Option<ChildPid>,
+    exited: Signal,
+}
 #[cfg(unix)]
-impl Drop for ProcessGroup {
-    fn drop(&mut self) {
-        // The child starts a new group with its PID as PGID. Keep the guard
-        // through graceful exit too: descendants may outlive their leader.
-        unsafe {
-            libc::kill(-(self.0 as libc::pid_t), libc::SIGKILL);
+impl ServerChild {
+    fn id(&self) -> Option<u32> {
+        self.pid.as_ref().map(ChildPid::id)
+    }
+
+    fn kill_group(&self) {
+        if let Some(pid) = self.id() {
+            // Keep the leader unreaped while signaling its process group.
+            unsafe { libc::killpg(pid as libc::pid_t, libc::SIGKILL) };
         }
+    }
+
+    fn has_exited(pid: u32) -> io::Result<bool> {
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            // Observe exit without releasing the group ID. Descendants may
+            // still hold the protocol pipes open after their leader exits.
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+                )
+            };
+            if result == 0 {
+                return Ok(unsafe { info.si_pid() } != 0);
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+
+    async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        let pid = self.id().expect("running language server");
+        while !Self::has_exited(pid)? {
+            self.exited
+                .recv()
+                .await
+                .ok_or_else(|| io::Error::other("language-server exit listener closed"))?;
+        }
+        self.kill_group();
+        self.pid.take().unwrap().wait()
+    }
+
+    async fn kill(&mut self) -> io::Result<()> {
+        self.kill_group();
+        if let Some(pid) = self.pid.take() {
+            tokio::task::spawn_blocking(move || pid.wait())
+                .await
+                .map_err(io::Error::other)??;
+        }
+        Ok(())
+    }
+}
+#[cfg(unix)]
+impl Drop for ServerChild {
+    fn drop(&mut self) {
+        self.kill_group();
     }
 }
 enum End {
@@ -250,6 +316,64 @@ fn launch_command(
     Ok(command)
 }
 
+#[cfg(unix)]
+fn spawn_server(command: Command) -> io::Result<(ServerChild, Sender, Receiver, Receiver)> {
+    let command = command.as_std();
+    let mut spec = Spec {
+        program: command.get_program().into(),
+        args: command.get_args().map(Into::into).collect(),
+        cwd: command
+            .get_current_dir()
+            .expect("language-server cwd")
+            .into(),
+        env: Vec::new(),
+        env_remove: Vec::new(),
+    };
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            spec.env.push((name.into(), value.into()));
+        } else {
+            spec.env_remove.push(name.into());
+        }
+    }
+    let exited = signal(SignalKind::child())?;
+    let PipedChild {
+        pid,
+        stdin,
+        stdout,
+        stderr,
+    } = spawn_clean(&spec, SpawnStdin::Piped)?;
+    let child = ServerChild {
+        pid: Some(pid),
+        exited,
+    };
+    let stdin = Sender::from_owned_fd(stdin.expect("piped language-server stdin"))?;
+    let stdout = Receiver::from_owned_fd(stdout)?;
+    let stderr = Receiver::from_owned_fd(stderr)?;
+    Ok((child, stdin, stdout, stderr))
+}
+
+#[cfg(not(unix))]
+fn spawn_server(
+    mut command: Command,
+) -> io::Result<(
+    tokio::process::Child,
+    tokio::process::ChildStdin,
+    tokio::process::ChildStdout,
+    tokio::process::ChildStderr,
+)> {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let stdin = child.stdin.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    Ok((child, stdin, stdout, stderr))
+}
+
 async fn supervise(
     id: ServerId,
     discovery: Discovery,
@@ -269,39 +393,18 @@ async fn supervise(
     };
     for generation in 1..=2 {
         state(State::Starting);
-        let mut command = match launch_command(&found, &options.root, &options.path) {
-            Ok(command) => command,
-            Err(error) => {
-                state(State::Stopped(error.to_string()));
-                return;
-            }
-        };
-        #[cfg(unix)]
-        command.process_group(0);
-        let mut child = match command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(error) => {
-                state(State::Stopped(error.to_string()));
-                return;
-            }
-        };
+        let (mut child, stdin, stdout, mut stderr) =
+            match launch_command(&found, &options.root, &options.path).and_then(spawn_server) {
+                Ok(process) => process,
+                Err(error) => {
+                    state(State::Stopped(error.to_string()));
+                    return;
+                }
+            };
         let process_id = child.id().unwrap();
-        #[cfg(unix)]
-        let _group = ProcessGroup(process_id);
-        let (router, mut incoming) = Router::start(
-            child.stdout.take().unwrap(),
-            child.stdin.take().unwrap(),
-            options.trace.clone(),
-        );
+        let (router, mut incoming) = Router::start(stdout, stdin, options.trace.clone());
         let progress = crate::progress::Tracker::new(id);
         progress.register(&router);
-        let mut stderr = child.stderr.take().unwrap();
         let trace = options.trace.clone();
         let transport = Transport {
             router: router.clone(),

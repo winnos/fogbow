@@ -370,6 +370,56 @@ fn process_peer(root: &Path, encoding: &str, flood: bool) -> Found {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn language_server_does_not_inherit_a_foreign_descriptor() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let peer = process_peer(root.path(), "silent", false);
+        let script = process_peer_source(root.path());
+        let source = std::fs::read_to_string(&script).unwrap();
+        std::fs::write(
+            script,
+            format!(
+                "import os, json\nwith open('descriptors.json', 'w') as out:\n    json.dump(os.listdir('/dev/fd'), out)\n{source}"
+            ),
+        )
+        .unwrap();
+
+        let (reader, _writer) = std::io::pipe().unwrap();
+        // F_DUPFD leaves CLOEXEC clear. A high number keeps the peer's own
+        // descriptor operations away from this slot.
+        let raw = unsafe { libc::fcntl(reader.as_raw_fd(), libc::F_DUPFD, 64) };
+        assert!(
+            raw >= 0,
+            "duplicate foreign fd: {}",
+            std::io::Error::last_os_error()
+        );
+        let foreign = unsafe { OwnedFd::from_raw_fd(raw) };
+
+        let (mut server, mut events) = Server::start(Discovery::Found(peer), options(root.path()));
+        ready(&mut events, server.id(), 1).await;
+        let descriptors: Vec<String> =
+            serde_json::from_slice(&std::fs::read(root.path().join("descriptors.json")).unwrap())
+                .unwrap();
+        server.shutdown().await;
+
+        for expected in ["0", "1", "2"] {
+            assert!(
+                descriptors.iter().any(|fd| fd == expected),
+                "{descriptors:?}"
+            );
+        }
+        let number = foreign.as_raw_fd().to_string();
+        assert!(
+            !descriptors.contains(&number),
+            "language-server child inherited fd {number}: {descriptors:?}"
+        );
+    });
+}
+
 fn process_peer_launcher() -> PathBuf {
     use std::{io::Write, os::unix::fs::PermissionsExt, sync::OnceLock, time::Instant};
 
