@@ -9,14 +9,14 @@ use crate::{
     state::{
         documents::DocumentId,
         editor::{Viewport, gutter_width, visible_lines},
-        folds::DisplayMap,
+        folds::{DisplayMap, Folds},
         snippet::VisibleSnippet,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
-use tempest_text::{Buffer, SelectionSet};
+use tempest_text::{AppliedTransaction, Buffer, SelectionSet};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) struct EditorElement {
@@ -158,13 +158,13 @@ impl FindPaint {
         };
         let mut marks = crate::state::find::Marks {
             ranges: Arc::new(visible(&self.ranges)),
-            current: self.current.clone(),
             scope: visible(&self.scope),
             ..Default::default()
         };
         if let Some(record) = &self.preview {
             marks.edited(std::slice::from_ref(record));
         }
+        marks.current = self.current.clone();
         marks
     }
 }
@@ -351,33 +351,69 @@ thread_local! {
     static FIND_BOUNDS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+pub(crate) enum DisplayMapSnapshot<'a> {
+    Committed(&'a DisplayMap),
+    Preview(Rc<Folds>),
+}
+
+impl std::ops::Deref for DisplayMapSnapshot<'_> {
+    type Target = DisplayMap;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Committed(map) => map,
+            Self::Preview(folds) => folds.map(),
+        }
+    }
+}
+
 impl Foundation {
-    pub(crate) fn visible_display_map(&self) -> Option<&DisplayMap> {
-        Some(self.documents.active()?.folds.map())
+    pub(crate) fn editor_snapshot(
+        &self,
+    ) -> Option<(Buffer, SelectionSet, Option<AppliedTransaction>)> {
+        let doc = self.documents.active()?;
+        let mut buffer = doc.buffer.as_ref()?.snapshot();
+        let mut selections = doc.selections.clone();
+        let preview = self.composition().map(|composition| {
+            composition
+                .transaction()
+                .apply(&mut buffer, &mut selections)
+                .expect("validated composition preview")
+        });
+        Some((buffer, selections, preview))
+    }
+
+    pub(crate) fn visible_display_map(
+        &self,
+        preview: Option<&AppliedTransaction>,
+    ) -> Option<DisplayMapSnapshot<'_>> {
+        let doc = self.documents.active()?;
+        Some(match preview {
+            Some(record) if !doc.folds.is_empty() => {
+                DisplayMapSnapshot::Preview(doc.fold_cache.previewed(
+                    &doc.folds,
+                    doc.version,
+                    self.input.composition_generation,
+                    record,
+                ))
+            }
+            _ => DisplayMapSnapshot::Committed(doc.folds.map()),
+        })
     }
 
     pub(crate) fn editor(&self, focused: bool, cx: &Context<Self>) -> Option<EditorElement> {
         let doc = self.documents.active()?;
-        let (buffer, selections) = self.visible_snapshot()?;
+        let (buffer, selections, preview) = self.editor_snapshot()?;
         let mut syntax = doc.syntax.spans.clone();
         let mut diagnostics = doc.diagnostics.entries.clone();
-        let mut find_preview = None;
-        if let Some(composition) = self.composition() {
-            let mut original = doc.buffer.as_ref()?.snapshot();
-            let mut selections = doc.selections.clone();
-            if let Ok(record) = composition
-                .transaction()
-                .apply(&mut original, &mut selections)
-            {
-                tempest_syntax::shift_spans(Arc::make_mut(&mut syntax), &record);
-                find_preview = Some(record.clone());
-                let mut preview = crate::state::diagnostics::Diagnostics {
-                    entries: diagnostics,
-                    ..Default::default()
-                };
-                preview.edited(&[record]);
-                diagnostics = preview.entries;
-            }
+        if let Some(record) = &preview {
+            tempest_syntax::shift_spans(Arc::make_mut(&mut syntax), record);
+            let mut mapped = crate::state::diagnostics::Diagnostics {
+                entries: diagnostics,
+                ..Default::default()
+            };
+            mapped.edited(std::slice::from_ref(record));
+            diagnostics = mapped.entries;
         }
         Some(EditorElement {
             owner: cx.entity(),
@@ -404,14 +440,23 @@ impl Foundation {
                 } else {
                     Default::default()
                 },
-                preview: find_preview.clone(),
+                preview: preview.clone(),
             },
-            find: self.find_open().then(|| FindPaint {
-                ranges: doc.find.ranges.clone(),
-                current: doc.find.current.clone(),
-                scope: doc.find.scope.clone(),
-                preview: find_preview,
-                reveal: self.find.as_ref().unwrap().reveal_current.replace(false),
+            find: self.find_open().then(|| {
+                let mut current = crate::state::find::Marks {
+                    current: doc.find.current.clone(),
+                    ..Default::default()
+                };
+                if let Some(record) = &preview {
+                    current.edited(std::slice::from_ref(record));
+                }
+                FindPaint {
+                    ranges: doc.find.ranges.clone(),
+                    current: current.current,
+                    scope: doc.find.scope.clone(),
+                    preview,
+                    reveal: self.find.as_ref().unwrap().reveal_current.replace(false),
+                }
             }),
         })
     }
@@ -750,7 +795,8 @@ impl Foundation {
         cx: &App,
     ) -> Option<Bounds<Pixels>> {
         let doc = self.documents.active()?;
-        let (buffer, _) = self.visible_snapshot()?;
+        let (buffer, _, preview) = self.editor_snapshot()?;
+        let map = self.visible_display_map(preview.as_ref())?;
         let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
         let cell =
@@ -762,25 +808,44 @@ impl Foundation {
             s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
         );
         let start = buffer.utf16_offset_to_byte(range.start);
-        let row = buffer.byte_to_line(start);
-        let end = buffer
-            .utf16_offset_to_byte(range.end)
-            .min(if row + 1 < buffer.line_count() {
-                buffer.line_to_byte(row + 1) - 1
-            } else {
-                buffer.len_bytes()
-            })
-            .max(start);
+        let buffer_row = buffer.byte_to_line(start);
+        let display = map.to_display(buffer_row);
+        let row = map.outer_header(buffer_row).unwrap_or(buffer_row);
+        let row_end = if row + 1 < buffer.line_count() {
+            buffer.line_to_byte(row + 1) - 1
+        } else {
+            buffer.len_bytes()
+        };
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
-        let left = position_x(&buffer, start, cell, &mut v, a, window);
-        let right = position_x(&buffer, end, cell, &mut v, a, window);
+        let (left, right) = if row != buffer_row {
+            let header_end = position_x(&buffer, row_end, cell, &mut v, a, window);
+            static BASE_CODE_SIZE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+                crate::state::theme::Scales::load()
+                    .expect("embedded Squall scales")
+                    .typography
+                    .code_md
+                    .size
+            });
+            let zoom = s.typography.code_md.size / *BASE_CODE_SIZE;
+            let placeholder_start = header_end + s.metric.fold_placeholder_gap * zoom;
+            (placeholder_start, placeholder_start)
+        } else {
+            let end = buffer
+                .utf16_offset_to_byte(range.end)
+                .min(row_end)
+                .max(start);
+            (
+                position_x(&buffer, start, cell, &mut v, a, window),
+                position_x(&buffer, end, cell, &mut v, a, window),
+            )
+        };
         Some(Bounds::new(
             bounds.origin
                 + point(
                     length(gutter + left - v.x),
-                    length(s.space.step_1 + row as f32 * s.typography.code_md.line - v.y),
+                    length(s.space.step_1 + display as f32 * s.typography.code_md.line - v.y),
                 ),
             size(
                 length((right - left).max(s.border.hairline)),
@@ -799,7 +864,8 @@ impl Foundation {
         if document != doc.id {
             return None;
         }
-        let (buffer, _) = self.visible_snapshot()?;
+        let (buffer, _, preview) = self.editor_snapshot()?;
+        let map = self.visible_display_map(preview.as_ref())?;
         let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
         let cell =
@@ -817,7 +883,7 @@ impl Foundation {
         let row = ((f32::from(point.y - bounds.origin.y) - s.space.step_1 + v.y).max(0.)
             / s.typography.code_md.line)
             .floor() as usize;
-        let row = row.min(buffer.line_count() - 1);
+        let row = map.to_buffer(row.min(map.display_rows(buffer.line_count()) - 1));
         let start = buffer.line_to_byte(row);
         let byte = if let Some(index) = line_index(&buffer, row, cell, &mut v, a, window) {
             let parts = &index.parts[index.visible(x, 0.)];
@@ -931,11 +997,11 @@ impl Element for EditorElement {
             s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
         );
         let identity = DisplayMap::default();
-        let display_map = self
+        let map = self
             .owner
             .read(cx)
-            .visible_display_map()
-            .unwrap_or(&identity);
+            .visible_display_map(self.usages.preview.as_ref());
+        let display_map = map.as_deref().unwrap_or(&identity);
         let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
@@ -974,6 +1040,7 @@ impl Element for EditorElement {
         }
         v.visible = visible_lines(v.y, v.height, line_height, display_rows);
         let buffer_runs = display_map.runs(v.visible.clone()).collect::<Vec<_>>();
+        drop(map);
         let row_diagnostics = crate::state::diagnostics::visible_diagnostics_in_runs(
             &self.diagnostics,
             &self.buffer,
@@ -1621,7 +1688,7 @@ impl Element for EditorElement {
             let v = viewport.borrow();
             let y = f32::from(event.position.y - bounds.origin.y) - top + v.y;
             let row = (y.max(0.) / line_height).floor() as usize;
-            let Some(row) = rows.iter().min_by_key(|r| r.index.abs_diff(row)) else {
+            let Some(row) = rows.iter().min_by_key(|r| r.display.abs_diff(row)) else {
                 return;
             };
             let x = f32::from(event.position.x - bounds.origin.x) - gutter + v.x;
@@ -1686,7 +1753,10 @@ impl Element for EditorElement {
                     let v = viewport.borrow();
                     let y = f32::from(event.position.y - bounds.origin.y) - top + v.y;
                     let index = (y.max(0.) / line_height).floor() as usize;
-                    let row = rows.iter().min_by_key(|r| r.index.abs_diff(index)).unwrap();
+                    let row = rows
+                        .iter()
+                        .min_by_key(|r| r.display.abs_diff(index))
+                        .unwrap();
                     let x = f32::from(event.position.x - bounds.origin.x) - gutter + v.x;
                     let byte = row.hit_test(x);
                     drop(v);
@@ -3084,5 +3154,329 @@ mod display_tests {
                 .scale(window.scale_factor());
             assert_eq!(squiggles[0].bounds.right(), expected.right());
         });
+    }
+    mod input_routing {
+        use super::{block, draw, fold, prime_find, setup};
+        use crate::{
+            foundation::Foundation,
+            input::tests::state,
+            measurement::{HoverArrangement, HoverProbe},
+            theme_adapter::{ThemeAdapter, color, length},
+        };
+        use gpui::{
+            App, Entity, EntityInputHandler, Modifiers, MouseButton, Pixels, Point, TestAppContext,
+            VisualTestContext, point,
+        };
+        use std::{ops::Range, sync::Arc};
+        use tempest_text::Selection;
+
+        const TEXT: &str = "header\nbody\nbody\n}\nbelow";
+
+        fn row_top(view: &Foundation, display: usize, cx: &App) -> Pixels {
+            let area = view.input.bounds.unwrap().1;
+            let s = &cx.global::<ThemeAdapter>().scales;
+            let doc = view.documents.active().unwrap();
+            area.origin.y
+                + length(
+                    s.space.step_1 + display as f32 * s.typography.code_md.line
+                        - doc.viewport.borrow().y,
+                )
+        }
+
+        fn pointer(
+            owner: &Entity<Foundation>,
+            visual: &mut VisualTestContext,
+            display: usize,
+            column: f32,
+        ) -> Point<Pixels> {
+            visual.update(|window, cx| {
+                let view = owner.read(cx);
+                let area = view.input.bounds.unwrap().1;
+                let a = cx.global::<ThemeAdapter>();
+                let text_start = view
+                    .input_range_bounds(0..0, area, window, cx)
+                    .unwrap()
+                    .origin
+                    .x;
+                let cell =
+                    super::super::shape("0".into(), color(a.theme.color.text_primary), a, window)
+                        .width();
+                point(
+                    text_start + cell * column,
+                    row_top(view, display, cx) + length(a.scales.typography.code_md.line / 2.),
+                )
+            })
+        }
+
+        #[gpui::test]
+        fn click_below_a_fold_hits_the_row_on_screen(cx: &mut TestAppContext) {
+            let (_temp, owner, mut visual) = setup(cx, TEXT.as_bytes());
+            block(&owner, &mut visual, 3);
+            draw(&mut visual);
+            let at = pointer(&owner, &mut visual, 1, 2.);
+            visual.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+            assert_eq!(
+                state(&owner, &visual).1,
+                Selection::caret(TEXT.find("below").unwrap() + 2)
+            );
+        }
+
+        #[gpui::test]
+        fn drag_across_a_fold_extends_to_the_row_on_screen(cx: &mut TestAppContext) {
+            let (_temp, owner, mut visual) = setup(cx, TEXT.as_bytes());
+            block(&owner, &mut visual, 3);
+            draw(&mut visual);
+            let start = pointer(&owner, &mut visual, 0, 1.);
+            let end = pointer(&owner, &mut visual, 1, 2.);
+            visual.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+            visual.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+            visual.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+            assert_eq!(
+                state(&owner, &visual).1,
+                Selection {
+                    anchor: 1,
+                    head: TEXT.find("below").unwrap() + 2
+                },
+            );
+        }
+
+        #[gpui::test]
+        fn ime_bounds_use_the_display_row(cx: &mut TestAppContext) {
+            let (_temp, owner, mut visual) = setup(cx, TEXT.as_bytes());
+            block(&owner, &mut visual, 3);
+            draw(&mut visual);
+            let byte = TEXT.find("below").unwrap();
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    let area = view.input.bounds.unwrap().1;
+                    let bounds = view
+                        .bounds_for_range(byte..byte + 2, area, window, cx)
+                        .unwrap();
+                    assert_eq!(bounds.origin.y, row_top(view, 1, cx));
+                    assert!(
+                        bounds.size.width
+                            > length(cx.global::<ThemeAdapter>().scales.border.hairline)
+                    );
+                })
+            });
+        }
+
+        #[gpui::test]
+        fn ime_index_on_a_placeholder_is_the_header_end(cx: &mut TestAppContext) {
+            let text = "H\n😀\nbody\nnext\nbody\nbelow";
+            let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+            owner.update(&mut visual, |view, cx| {
+                let doc = view.documents.get_mut(1).unwrap();
+                fold(doc, 0, 2);
+                fold(doc, 3, 4);
+                cx.notify();
+            });
+            draw(&mut visual);
+            let mut at = pointer(&owner, &mut visual, 1, 4.);
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    let metric = &cx.global::<ThemeAdapter>().scales.metric;
+                    at.x += length(metric.fold_placeholder_gap + metric.fold_placeholder_pad_x);
+                    let prefix_end = text.find("next").unwrap() + "next".len();
+                    assert_eq!(
+                        view.character_index_for_point(at, window, cx),
+                        Some(text[..prefix_end].encode_utf16().count()),
+                    );
+                })
+            });
+        }
+
+        #[gpui::test]
+        fn caret_anchor_rect_below_a_fold_matches_the_painted_caret(cx: &mut TestAppContext) {
+            let (_temp, owner, mut visual) = setup(cx, TEXT.as_bytes());
+            block(&owner, &mut visual, 3);
+            let byte = TEXT.find("below").unwrap() + 1;
+            owner.update(&mut visual, |view, cx| {
+                view.select_at(byte, false, false, cx)
+            });
+            draw(&mut visual);
+            visual.update(|window, cx| {
+                let view = owner.read(cx);
+                let (anchor, _) = view.caret_anchor_rect(byte, window, cx).unwrap();
+                let a = cx.global::<ThemeAdapter>();
+                let y = f32::from(row_top(view, 1, cx));
+                assert_eq!(anchor.y, y);
+                let ink = color(a.theme.color.editor_caret);
+                let scale = window.scale_factor();
+                let quads = window.painted_quads();
+                let caret = quads
+                    .iter()
+                    .find(|quad| {
+                        quad.background == ink.into()
+                            && quad.bounds.size.height
+                                == (a.scales.typography.code_md.line * scale).into()
+                            && quad.bounds.size.width == (a.scales.border.indicator * scale).into()
+                    })
+                    .expect("painted editor caret");
+                assert_eq!(caret.bounds.origin.y.as_f32(), anchor.y * scale);
+                assert!((caret.bounds.origin.x.as_f32() - anchor.x * scale).abs() <= 0.5);
+            });
+        }
+
+        fn prove_platform_input(
+            owner: &Entity<Foundation>,
+            visual: &mut VisualTestContext,
+            original: &str,
+            at: usize,
+        ) {
+            owner.update(visual, |view, cx| view.select_at(at, false, false, cx));
+            visual.run_until_parked();
+            visual.simulate_input("x");
+            assert_eq!(
+                state(owner, visual).0,
+                format!("{}x{}", &original[..at], &original[at..]),
+            );
+            visual.simulate_keystrokes("cmd-z");
+            assert_eq!(state(owner, visual).0, original);
+        }
+
+        fn mark(owner: &Entity<Foundation>, visual: &mut VisualTestContext, marked: &str) {
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    view.replace_and_mark_text_in_range(None, marked, None, window, cx);
+                })
+            });
+        }
+
+        #[gpui::test]
+        fn composition_preview_maps_folds_without_mutating_them(cx: &mut TestAppContext) {
+            let text = "prefix\nheader\nbody\nbelow";
+            let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+            owner.update(&mut visual, |view, cx| {
+                fold(view.documents.get_mut(1).unwrap(), 1, 2);
+                cx.notify();
+            });
+            prove_platform_input(&owner, &mut visual, text, 0);
+            let committed = owner.read_with(&visual, |view, _| {
+                view.documents
+                    .active()
+                    .unwrap()
+                    .folds
+                    .header(1)
+                    .unwrap()
+                    .clone()
+            });
+            mark(&owner, &mut visual, "\n");
+            let (layout, _) = draw(&mut visual);
+            assert_eq!(
+                layout.rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+                [0, 1, 2, 4]
+            );
+            owner.read_with(&visual, |view, _| {
+                let doc = view.documents.active().unwrap();
+                assert_eq!(doc.folds.header(1), Some(&committed));
+                assert_eq!(doc.folds.map().to_buffer(2), 3);
+            });
+            assert_eq!(state(&owner, &visual).0, text);
+            visual.run_until_parked();
+            visual.simulate_keystrokes("cmd-z");
+            let (layout, _) = draw(&mut visual);
+            assert_eq!(
+                layout.rows.iter().map(|r| r.0).collect::<Vec<_>>(),
+                [0, 1, 3]
+            );
+        }
+
+        #[gpui::test]
+        fn preview_newline_above_the_current_match_keeps_the_match_row(cx: &mut TestAppContext) {
+            let text = "prefix\nheader\nbody\nmatch";
+            let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+            owner.update(&mut visual, |view, cx| {
+                fold(view.documents.get_mut(1).unwrap(), 1, 2);
+                cx.notify();
+            });
+            prove_platform_input(&owner, &mut visual, text, 0);
+            mark(&owner, &mut visual, "\n");
+            owner.update(&mut visual, |view, cx| {
+                prime_find(view);
+                view.find.as_ref().unwrap().reveal_current.set(true);
+                let doc = view.documents.get_mut(1).unwrap();
+                let start = text.find("match").unwrap();
+                let range = start..start + "m".len();
+                doc.find.ranges = Arc::new(vec![range.clone()]);
+                doc.find.current = Some(range);
+                cx.notify();
+            });
+            draw(&mut visual);
+            visual.update(|window, cx| {
+                let ink = color(
+                    cx.global::<ThemeAdapter>()
+                        .theme
+                        .color
+                        .editor_find_match_current,
+                );
+                let quads = window.painted_quads();
+                let quad = quads
+                    .iter()
+                    .find(|quad| quad.background == ink.into())
+                    .unwrap();
+                let expected = row_top(owner.read(cx), 3, cx) * window.scale_factor();
+                assert_eq!(quad.bounds.origin.y.as_f32(), f32::from(expected));
+            });
+        }
+
+        #[gpui::test]
+        fn hover_probe_walks_display_rows(cx: &mut TestAppContext) {
+            let (_temp, owner, mut visual) = setup(cx, b"h\nhidden\nabc");
+            block(&owner, &mut visual, 1);
+            draw(&mut visual);
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    let HoverArrangement::Pointer(at) =
+                        view.arrange_language_hover(HoverProbe::Pointer(1), window, cx)
+                    else {
+                        panic!("expected first character below the fold");
+                    };
+                    let line = cx.global::<ThemeAdapter>().scales.typography.code_md.line;
+                    assert_eq!(at.y, row_top(view, 1, cx) + length(line / 2.));
+                })
+            });
+        }
+
+        #[gpui::test]
+        fn telex_composition_on_a_row_below_a_fold_places_marked_text_and_bounds_on_that_row(
+            cx: &mut TestAppContext,
+        ) {
+            let (_temp, owner, mut visual) = setup(cx, TEXT.as_bytes());
+            block(&owner, &mut visual, 3);
+            let byte = TEXT.find("below").unwrap();
+            prove_platform_input(&owner, &mut visual, TEXT, byte);
+            mark(&owner, &mut visual, "tiế");
+            draw(&mut visual);
+            visual.update(|window, app| {
+                owner.update(app, |view, cx| {
+                    let range = byte..byte + "tiế".encode_utf16().count();
+                    assert_eq!(view.marked_text_range(window, cx), Some(range.clone()));
+                    let mut adjusted: Option<Range<usize>> = None;
+                    assert_eq!(
+                        view.text_for_range(range.clone(), &mut adjusted, window, cx)
+                            .as_deref(),
+                        Some("tiế")
+                    );
+                    let area = view.input.bounds.unwrap().1;
+                    let rect = view.bounds_for_range(range, area, window, cx).unwrap();
+                    assert_eq!(rect.origin.y, row_top(view, 1, cx));
+                    let a = cx.global::<ThemeAdapter>();
+                    let scale = window.scale_factor();
+                    let underline_y = (rect.bottom() - length(a.scales.border.hairline)) * scale;
+                    assert!(window.painted_quads().iter().any(|quad| {
+                        quad.background == color(a.theme.color.text_primary).into()
+                            && quad.bounds.origin.y.as_f32() == f32::from(underline_y)
+                    }));
+                })
+            });
+            assert_eq!(state(&owner, &visual).0, TEXT);
+            visual.simulate_keystrokes("t->tiếng");
+            assert_eq!(
+                state(&owner, &visual).0,
+                format!("{}tiếng{}", &TEXT[..byte], &TEXT[byte..])
+            );
+        }
     }
 }

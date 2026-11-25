@@ -758,11 +758,12 @@ impl Foundation {
         if let HoverProbe::Pointer(index) = probe {
             let point = (|| {
                 let doc = self.documents.active()?;
-                let buffer = doc.buffer.as_ref()?;
+                let (buffer, _, preview) = self.editor_snapshot()?;
+                let display_map = self.visible_display_map(preview.as_ref())?;
                 let visible = doc.viewport.borrow().visible.clone();
                 let (_, area) = self.input.bounds?;
                 let mut remaining = index;
-                for row in visible {
+                for row in display_map.runs(visible).flatten() {
                     let start = buffer.line_to_byte(row);
                     let text = buffer.line(row)?.to_string();
                     for (byte, c) in text.char_indices().filter(|(_, c)| !c.is_whitespace()) {
