@@ -126,8 +126,10 @@ A relative local target is based on the document's directory for `$schema`
 and on the project root for a project mapping. User mappings require an
 absolute path. Absolute local `file://` URLs can use percent escapes.
 The resolver reads regular files up to 8 MiB and caches their compiled result
-by canonical path, file length and modification time. Unreadable, invalid or
-oversized local files produce a warning.
+by retrieval URI, canonical path, file length and modification time. Unreadable,
+invalid or oversized root schemas produce a warning. For a local root schema,
+the resolver follows references to up to 32 additional local file URIs per
+resolution, including relative paths and file URIs with fragments.
 
 HTTP and HTTPS targets use embedded or explicitly registered schema text.
 `Resolver::add_schema(&mut self, uri: &str, text: &str)` returns a
@@ -139,8 +141,9 @@ the `SchemaSet`, and resolve again after a new edit or schema replacement.
 Unknown HTTP or HTTPS document schemas yield one info diagnostic on the
 `$schema` value or at the document start for mappings. Recognized
 draft meta-schema URIs resolve quietly when their text has not been supplied.
-Individual unresolved `$ref`s are permissive. An opt-in, trust-gated network
-fetch and cache is a follow-up that can supply its result through `add_schema`.
+Validation emits one info diagnostic per unresolved `$ref` target. URI userinfo
+is omitted from diagnostics and from the selected URI returned by the resolver.
+The resolver uses registered schema text for remote references.
 
 ## Bundled catalogue
 

@@ -365,6 +365,10 @@ pub struct SleepingHook {
 }
 
 impl SleepingHook {
+    pub fn watch_pid(pid_file: PathBuf) -> Self {
+        Self { pid_file }
+    }
+
     pub fn install(fixture: &Fixture, name: &str, before_sleep: &str) -> Self {
         Self::install_in(&fixture.root.join(".git/hooks"), name, before_sleep)
     }

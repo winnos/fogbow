@@ -196,3 +196,27 @@ fn cancelling_the_second_fetch_reaps_the_holder_and_leaves_head_unchanged() {
     assert_eq!(fixture.git_text(&["rev-parse", "second/main"]), base);
     assert_eq!(repo.sequence().unwrap(), Sequence::None);
 }
+
+#[test]
+fn regression_update_fetches_an_upstream_excluded_from_fetch_all() {
+    assert_excluded_upstream_is_fetched("skipFetchAll");
+}
+
+#[test]
+fn regression_update_fetches_an_upstream_excluded_from_default_update() {
+    assert_excluded_upstream_is_fetched("skipDefaultUpdate");
+}
+
+fn assert_excluded_upstream_is_fetched(exclusion: &str) {
+    let (fixture, bare, _) = seeded(RemoteUrl::Path);
+    let upstream = fixture.remote_commit(&bare, "main", "remote", "remote");
+    fixture.git(&["config", &format!("remote.origin.{exclusion}"), "true"]);
+    let repo = fixture.open(&fixture.root);
+    let outcome = repo
+        .update_project(Integrate::Merge, &mut |_| {}, &Cancel::new())
+        .unwrap();
+    assert!(
+        matches!(&outcome, UpdateOutcome::Integrated { head, .. } if head == &upstream),
+        "{exclusion}: {outcome:?}"
+    );
+}

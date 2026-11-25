@@ -4,7 +4,7 @@ use tempest_diff::FileDiff;
 use tempest_git::{DiffTarget, GitError, Repository, RollbackAction, RollbackError};
 use tempest_history::{HistoryStore, Retention};
 
-use crate::support::Fixture;
+use crate::support::{Fixture, SleepingHook};
 
 const FILE: &str = "file";
 
@@ -67,7 +67,7 @@ fn reverses_the_middle_of_three_fully_staged_hunks_on_both_sides() {
 }
 
 #[test]
-fn an_injected_post_apply_mismatch_restores_the_worktree_and_staged_diff() {
+fn regression_post_apply_mismatch_preserves_external_edit_and_restores_pre_state() {
     let (fixture, repo, history) = changed_file("\n", true);
     fixture.git(&["add", FILE]);
     let diff = file_diff(&repo);
@@ -99,23 +99,23 @@ fn an_injected_post_apply_mismatch_restores_the_worktree_and_staged_diff() {
          exec {real_git}"
         ),
     );
-    assert!(matches!(
-        repo.rollback_hunks(&history, &diff, &[1]),
-        Err(RollbackError::Git(GitError::Failed { stderr, .. }))
-            if stderr == "reverse patch left unexpected worktree or index contents"
-    ));
+    let launcher = SleepingHook::watch_pid(fixture.root.join(".git/injected-mismatch"));
+    let rollback = repo.rollback_hunks(&history, &diff, &[1]);
     assert!(fixture.root.join(".git/checked-scratch").exists());
-    let pid: libc::pid_t = fs::read_to_string(fixture.root.join(".git/injected-mismatch"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    // SAFETY: signal zero only checks whether the recorded launcher is still alive.
-    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-    assert_eq!(
-        std::io::Error::last_os_error().raw_os_error(),
-        Some(libc::ESRCH)
-    );
+    launcher.assert_gone();
     assert_eq!(fs::read_to_string(working).unwrap(), before);
+    let path = fixture.root.join(FILE);
+    let revisions = history.revisions(&path).unwrap();
+    let saved = revisions
+        .iter()
+        .find(|revision| history.content(&path, revision.id).unwrap() == b"injected mismatch")
+        .expect("unexpected worktree bytes must be recoverable from history");
+    assert!(matches!(
+        rollback,
+        Err(RollbackError::Git(GitError::Failed { stderr, .. }))
+            if stderr.starts_with("reverse patch left unexpected worktree or index contents")
+                && stderr.contains(&format!("Local History revision {}", saved.id))
+    ));
     assert_eq!(fixture.git(&["diff", "--cached", "--", FILE]), index);
     assert!(fixture.git(&["diff", "--", FILE]).is_empty());
 }

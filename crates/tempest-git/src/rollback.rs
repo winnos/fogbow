@@ -11,7 +11,9 @@ use tempest_diff::{FileChange, FileDiff, PatchBase, emit_hunks};
 use tempest_history::{HistoryError, HistoryStore, Revision};
 use tempest_project::atomic;
 
-use crate::{Change, DiffTarget, Entry, GitError, Repository, invoke::Mode, path_from_bytes};
+use crate::{
+    Change, DiffTarget, Entry, GitError, Repository, invoke::Mode, log::valid_oid, path_from_bytes,
+};
 
 const HISTORY_LIMIT: u64 = 8 * 1024 * 1024;
 
@@ -96,6 +98,7 @@ struct Pending {
     result: RolledBack,
     index: Option<Blob>,
     worktree_hash: Option<[u8; 32]>,
+    unstaged_worktree_oid: Option<String>,
 }
 
 impl Repository {
@@ -261,18 +264,24 @@ impl Repository {
             .into())
         });
         if let Err(error) = verified {
-            let restored_file = if after
-                .as_ref()
-                .is_ok_and(|bytes| bytes.as_deref() == Some(&before))
-            {
-                Ok(())
-            } else {
-                self.regular_file(&path).and_then(|_| {
-                    atomic::write(&absolute, &before)
-                        .and_then(|()| fs::set_permissions(&absolute, permissions))
-                        .map_err(|error| HistoryError::from(error).into())
-                })
-            };
+            let mut unexpected_revision = None;
+            let restored_file = (|| -> Result<(), RollbackError> {
+                let current = self.worktree_bytes(&path)?;
+                if current.as_deref() == Some(&before) {
+                    return Ok(());
+                }
+                if let Some(bytes) = &current
+                    && bytes != &expected
+                {
+                    unexpected_revision = Some(snapshot(history, &path, &absolute, bytes)?);
+                }
+                if self.worktree_bytes(&path)? != current {
+                    return Err(GitError::StalePatch.into());
+                }
+                atomic::write(&absolute, &before)
+                    .and_then(|()| fs::set_permissions(&absolute, permissions))
+                    .map_err(|error| HistoryError::from(error).into())
+            })();
             let restored_index = if after_index
                 .as_ref()
                 .is_ok_and(|blob| blob.as_ref() == Some(&index))
@@ -281,8 +290,21 @@ impl Repository {
             } else {
                 self.restore_index_blob(&path, &index)
             };
-            if restored_file.is_ok() && restored_index.is_ok() {
+            if restored_file.is_ok() && restored_index.is_ok() && unexpected_revision.is_none() {
                 return Err(error);
+            }
+            let (code, mut stderr) = match error {
+                RollbackError::Git(GitError::Failed { code, stderr }) => (code, stderr),
+                error => (None, error.to_string()),
+            };
+            if let Some(revision) = unexpected_revision {
+                use std::fmt::Write as _;
+                write!(
+                    stderr,
+                    "; unexpected worktree bytes saved to Local History revision {}",
+                    revision.id
+                )
+                .expect("writing to a string is infallible");
             }
             let failures = restored_file
                 .err()
@@ -291,11 +313,11 @@ impl Repository {
                 .chain(restored_index.err().map(|error| error.to_string()))
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(GitError::Failed {
-                code: None,
-                stderr: format!("{error}; could not restore pre-apply state: {failures}"),
+            if !failures.is_empty() {
+                stderr.push_str("; could not restore pre-apply state: ");
+                stderr.push_str(&failures);
             }
-            .into());
+            return Err(GitError::Failed { code, stderr }.into());
         }
         Ok(RolledBack {
             path,
@@ -427,10 +449,19 @@ impl Repository {
                 RollbackAction::Skipped
             };
             let mut worktree_hash = None;
-            if !matches!(
-                result.action,
-                RollbackAction::Skipped | RollbackAction::Unstaged
-            ) {
+            let mut unstaged_worktree_oid = None;
+            if result.action == RollbackAction::Unstaged {
+                let index = index.as_ref().expect("unstaging requires an index blob");
+                unstaged_worktree_oid = self.worktree_blob_oid(path)?;
+                if unstaged_worktree_oid.is_some() != present {
+                    return Err(not_snapshotted(path));
+                }
+                if unstaged_worktree_oid.as_deref() != Some(&index.oid) {
+                    let staged = self.index_bytes(path, index)?;
+                    result.index_snapshot =
+                        Some(snapshot(history, path, &self.worktree.join(path), &staged)?);
+                }
+            } else if result.action != RollbackAction::Skipped {
                 let bytes = self.worktree_bytes(path)?;
                 if bytes.is_some() != present {
                     return Err(not_snapshotted(path));
@@ -453,6 +484,7 @@ impl Repository {
                 result,
                 index,
                 worktree_hash,
+                unstaged_worktree_oid,
             });
         }
 
@@ -468,10 +500,15 @@ impl Repository {
         if action == RollbackAction::Skipped {
             return Ok(());
         }
-        if self.index_blob(path)? != item.index
-            || (action != RollbackAction::Unstaged
-                && self.worktree_hash(path)? != item.worktree_hash)
-        {
+        if self.index_blob(path)? != item.index {
+            return Err(not_snapshotted(path));
+        }
+        let worktree_matches = if action == RollbackAction::Unstaged {
+            self.worktree_blob_oid(path)? == item.unstaged_worktree_oid
+        } else {
+            self.worktree_hash(path)? == item.worktree_hash
+        };
+        if !worktree_matches {
             return Err(not_snapshotted(path));
         }
         match action {
@@ -662,6 +699,30 @@ impl Repository {
             return Err(not_snapshotted(path));
         }
         Ok(Some(bytes))
+    }
+
+    fn worktree_blob_oid(&self, path: &Path) -> Result<Option<String>, RollbackError> {
+        if self.regular_file(path)?.is_none() {
+            return Ok(None);
+        }
+        // Unstaging leaves the working file in place, even above the history limit.
+        let output = self.git.invoke(
+            &[
+                "hash-object".into(),
+                "--no-filters".into(),
+                "--".into(),
+                self.worktree.join(path).into_os_string(),
+            ],
+            &[],
+            Mode::Read,
+            None,
+        )?;
+        let text = String::from_utf8_lossy(&output);
+        let oid = text.trim_end_matches('\n');
+        if !valid_oid(oid) {
+            return Err(GitError::Parse("invalid worktree blob ID".into()).into());
+        }
+        Ok(Some(oid.to_owned()))
     }
 
     fn worktree_hash(&self, path: &Path) -> Result<Option<[u8; 32]>, RollbackError> {

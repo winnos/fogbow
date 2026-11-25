@@ -8,7 +8,7 @@ use std::{
 use tempest_process::{Collected, Event, ExitStatus, ProcessError, Stream};
 
 use crate::{
-    Cancel, Entry, GitError, MergeMode, Progress, Repository, Sequence, SequenceOutcome,
+    Cancel, Entry, GitError, Progress, Repository, Sequence, SequenceOutcome,
     invoke::Mode,
     log::valid_oid,
     progress::{Lines, parse, redact},
@@ -61,6 +61,13 @@ impl std::error::Error for SyncError {
 
 impl From<GitError> for SyncError {
     fn from(error: GitError) -> Self {
+        let error = match error {
+            GitError::Failed { code, stderr } => GitError::Failed {
+                code,
+                stderr: redact(&stderr),
+            },
+            error => error,
+        };
         Self::Git(error)
     }
 }
@@ -72,12 +79,23 @@ pub struct Upstream {
     pub tracking_ref: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct PushOptions {
     pub remote: Option<String>,
     pub set_upstream: bool,
     pub force_with_lease: bool,
     pub tags: Tags,
+}
+
+impl fmt::Debug for PushOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PushOptions")
+            .field("remote", &self.remote.as_deref().map(redact))
+            .field("set_upstream", &self.set_upstream)
+            .field("force_with_lease", &self.force_with_lease)
+            .field("tags", &self.tags)
+            .finish()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -409,21 +427,30 @@ impl Repository {
         progress: &mut dyn FnMut(Progress),
         cancel: &Cancel,
     ) -> Result<Vec<RemoteFetch>, SyncError> {
+        self.fetch_remotes(None, progress, cancel)
+    }
+
+    fn fetch_remotes(
+        &self,
+        upstream: Option<&str>,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &Cancel,
+    ) -> Result<Vec<RemoteFetch>, SyncError> {
         if cancel.is_cancelled() {
             return Err(SyncError::Cancelled);
         }
         let remotes = self.remotes()?;
         let skipped = self.fetch_all_exclusions()?;
         let mut fetched = Vec::new();
-        for remote in remotes.into_iter().filter(|name| !skipped.contains(name)) {
+        for remote in remotes
+            .into_iter()
+            .filter(|name| upstream == Some(name.as_str()) || !skipped.contains(name))
+        {
             let error = self.fetch(&remote, progress, cancel).err();
             if matches!(error, Some(SyncError::Cancelled)) {
                 return Err(SyncError::Cancelled);
             }
-            fetched.push(RemoteFetch {
-                remote: redact(&remote),
-                error,
-            });
+            fetched.push(RemoteFetch { remote, error });
         }
         if cancel.is_cancelled() {
             return Err(SyncError::Cancelled);
@@ -489,7 +516,7 @@ impl Repository {
         }
     }
 
-    /// Fetch all eligible remotes and integrate only if every fetch succeeds.
+    /// Fetch the upstream remote and all eligible remotes before integrating.
     pub fn update_project(
         &self,
         integrate: Integrate,
@@ -498,9 +525,11 @@ impl Repository {
     ) -> Result<UpdateOutcome, SyncError> {
         let target = self.prepare_integration(integrate)?;
         let mut first_failure = None;
-        for RemoteFetch { remote, error } in self.fetch_all(progress, cancel)? {
+        let upstream = &target.upstream.remote;
+        let fetched = self.fetch_remotes(Some(upstream), progress, cancel)?;
+        for RemoteFetch { remote, error } in fetched {
             if let Some(error) = error {
-                let is_upstream = remote == target.upstream.remote;
+                let is_upstream = remote == *upstream;
                 let outcome = UpdateOutcome::FetchFailed { remote, error };
                 if is_upstream {
                     return Ok(outcome);
@@ -569,7 +598,16 @@ impl Repository {
             return Err(SyncError::Cancelled);
         }
         let outcome = match (integrate, target.fork_point.as_deref()) {
-            (Integrate::Merge, _) => self.merge(&after, MergeMode::Default, None),
+            (Integrate::Merge, _) => {
+                self.protect_ignored_paths(&after, false)?;
+                let reference = &target.upstream.tracking_ref;
+                let short = reference
+                    .strip_prefix("refs/remotes/")
+                    .or_else(|| reference.strip_prefix("refs/heads/"))
+                    .unwrap_or(reference);
+                let message = format!("Merge remote-tracking branch '{short}'");
+                self.merge_upstream(&after, &message)
+            }
             (Integrate::Rebase, Some(base)) => self.rebase(base, Some(&after), None),
             (Integrate::Rebase, None) => self.rebase(&after, None, None),
         };
@@ -832,7 +870,7 @@ pub(crate) fn failure(remote: &str, output: &Streamed) -> SyncError {
     } else {
         GitError::Failed {
             code: output.code,
-            stderr: redact(&output.stderr),
+            stderr: output.stderr.clone(),
         }
         .into()
     }

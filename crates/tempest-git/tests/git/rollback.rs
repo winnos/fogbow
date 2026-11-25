@@ -368,3 +368,45 @@ fn delete_added() -> RollbackOptions {
         ..RollbackOptions::default()
     }
 }
+
+#[test]
+fn regression_unstaging_ad_preserves_index_bytes() {
+    assert_staged_addition_is_preserved(None);
+}
+
+#[test]
+fn regression_unstaging_am_preserves_index_bytes() {
+    assert_staged_addition_is_preserved(Some(b"working"));
+}
+
+#[test]
+fn regression_unstaging_keeps_a_worktree_file_above_the_history_limit() {
+    assert_staged_addition_is_preserved(Some(&vec![b'x'; 8 * 1024 * 1024 + 1]));
+}
+
+fn assert_staged_addition_is_preserved(working: Option<&[u8]>) {
+    let fixture = Fixture::new();
+    fixture.commit_file("base", "base", "base");
+    let path = fixture.root.join("file");
+    fs::write(&path, b"staged").unwrap();
+    fixture.git(&["add", "file"]);
+    if let Some(bytes) = working {
+        fs::write(&path, bytes).unwrap();
+    } else {
+        fs::remove_file(&path).unwrap();
+    }
+
+    let repo = fixture.open(&fixture.root);
+    let history = history(&fixture);
+    let rolled = &repo
+        .rollback(&history, &[Path::new("file")], RollbackOptions::default())
+        .unwrap()[0];
+    assert_eq!(rolled.action, RollbackAction::Unstaged);
+    assert!(fixture.git(&["ls-files", "--", "file"]).is_empty());
+    assert_eq!(fs::read(&path).ok().as_deref(), working);
+    let staged = rolled
+        .index_snapshot
+        .as_ref()
+        .expect("staged addition is recoverable");
+    assert_eq!(history.content(&path, staged.id).unwrap(), b"staged");
+}

@@ -1,6 +1,24 @@
 use tempest_json::{Draft, SchemaSet};
 
 #[test]
+fn regression_unused_title_annotation_does_not_affect_compilation() {
+    assert_ignored_annotation(r#"{"title":42}"#);
+}
+
+#[test]
+fn regression_unused_format_annotation_does_not_affect_compilation() {
+    assert_ignored_annotation(r#"{"format":42}"#);
+}
+
+fn assert_ignored_annotation(schema: &str) {
+    let mut set = SchemaSet::new();
+    assert!(
+        set.add("urn:annotations", schema).is_ok(),
+        "unused annotations should be ignored: {schema}"
+    );
+}
+
+#[test]
 fn draft_detection_and_boolean_roots() {
     for (schema, draft) in [
         (r#"{}"#, Draft::Draft7),

@@ -367,3 +367,144 @@ fn a_fifo_is_rejected_without_waiting_for_a_writer() {
     assert_eq!(result.diagnostics[0].severity, Severity::Warning);
     assert!(result.diagnostics[0].message.contains("not a regular file"));
 }
+
+#[test]
+fn regression_schema_uri_userinfo_is_absent_from_public_output() {
+    let uri = "https://user:FIXTURE-MARKER@x.invalid/s.json";
+    let source = format!(r#"{{"$schema":"{uri}"}}"#);
+    let mut resolver = Resolver::new();
+    let resolved = resolver.resolve(
+        Path::new("file.json"),
+        Path::new(ROOT),
+        &parse(&source, Mode::Json),
+        &Mappings::default(),
+    );
+    let error = resolver.add_schema(uri, "{").unwrap_err();
+    let compile_error = resolver.add_schema(uri, r#"{"type":42}"#).unwrap_err();
+    let observed = format!("{resolved:?} {error} {error:?} {compile_error} {compile_error:?}");
+    assert!(!observed.contains("FIXTURE-MARKER"), "{observed}");
+    assert_eq!(resolved.uri.as_deref(), Some("https://x.invalid/s.json"));
+}
+
+#[test]
+fn regression_local_schema_loads_sibling_reference() {
+    assert_local_reference(|_| "parts.json".into(), r#"{"type":"integer"}"#);
+}
+
+#[test]
+fn regression_local_schema_loads_file_uri_with_fragment() {
+    assert_local_reference(
+        |path| format!("file://{}#/$defs/part", path.display()),
+        r#"{"$defs":{"part":{"type":"integer"}}}"#,
+    );
+}
+
+fn assert_local_reference(reference: impl FnOnce(&Path) -> String, part: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let parts = root.join("parts.json");
+    fs::write(&parts, part).unwrap();
+    fs::write(
+        root.join("schema.json"),
+        format!(r#"{{"$ref":"{}"}}"#, reference(&parts)),
+    )
+    .unwrap();
+    let document = parse(r#"{"$schema":"schema.json"}"#, Mode::Json);
+    let mut resolver = Resolver::new();
+    let resolved = resolver.resolve(
+        Path::new("file.json"),
+        root,
+        &document,
+        &Mappings::default(),
+    );
+    assert!(resolved.diagnostics.is_empty(), "{resolved:?}");
+    let diagnostics = validate(resolver.schemas(), resolved.schema.unwrap(), &document);
+    assert_eq!(
+        diagnostics.first().and_then(|d| d.keyword),
+        Some("type"),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn regression_unresolved_schema_reference_is_reported_once_and_sanitized() {
+    let dir = tempfile::tempdir().unwrap();
+    let reference = r#"{"$ref":"https://user:FIXTURE-MARKER@x.invalid/missing.json"}"#;
+    fs::write(
+        dir.path().join("schema.json"),
+        format!(r#"{{"allOf":[{reference},{reference}]}}"#),
+    )
+    .unwrap();
+    let document = parse(r#"{"$schema":"schema.json"}"#, Mode::Json);
+    let mut resolver = Resolver::new();
+    let resolved = resolver.resolve(
+        Path::new("file.json"),
+        dir.path(),
+        &document,
+        &Mappings::default(),
+    );
+    let diagnostics = validate(resolver.schemas(), resolved.schema.unwrap(), &document);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].severity, Severity::Info);
+    assert!(
+        diagnostics[0]
+            .message
+            .contains("https://x.invalid/missing.json")
+    );
+    assert!(!diagnostics[0].message.contains("FIXTURE-MARKER"));
+}
+
+#[test]
+fn local_references_refresh_transitive_files_and_drop_stale_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("schema.json"), r#"{"$ref":"parts.json"}"#).unwrap();
+    fs::write(root.join("parts.json"), r#"{"$ref":"rule.json"}"#).unwrap();
+    let rule = root.join("rule.json");
+    fs::write(&rule, r#"{"type":"integer"}"#).unwrap();
+    let document = parse(r#"{"$schema":"schema.json"}"#, Mode::Json);
+    let mut resolver = Resolver::new();
+    let mut diagnostics = || {
+        let resolved = resolver.resolve(
+            Path::new("file.json"),
+            root,
+            &document,
+            &Mappings::default(),
+        );
+        validate(resolver.schemas(), resolved.schema.unwrap(), &document)
+    };
+    assert_eq!(diagnostics()[0].keyword, Some("type"));
+    fs::write(&rule, r#"{"type":"object"}"#).unwrap();
+    assert!(diagnostics().is_empty());
+    fs::remove_file(rule).unwrap();
+    let missing = diagnostics();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].severity, Severity::Info);
+    assert!(missing[0].message.ends_with("/rule.json"));
+}
+
+#[test]
+fn local_reference_loading_stops_at_the_file_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in 0..33 {
+        fs::write(
+            root.join(format!("{file}.json")),
+            format!(r#"{{"$ref":"{}.json"}}"#, file + 1),
+        )
+        .unwrap();
+    }
+    fs::write(root.join("33.json"), r#"{"type":"integer"}"#).unwrap();
+    let document = parse(r#"{"$schema":"0.json"}"#, Mode::Json);
+    let mut resolver = Resolver::new();
+    let resolved = resolver.resolve(
+        Path::new("file.json"),
+        root,
+        &document,
+        &Mappings::default(),
+    );
+    let diagnostics = validate(resolver.schemas(), resolved.schema.unwrap(), &document);
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0].severity, Severity::Info);
+    assert!(diagnostics[0].message.ends_with("/33.json"));
+}

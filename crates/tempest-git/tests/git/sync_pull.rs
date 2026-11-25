@@ -350,3 +350,75 @@ pub(super) fn hold_fetch(fixture: &Fixture, remote: &str) -> SleepingHook {
     ]);
     holder
 }
+
+#[test]
+fn regression_merge_pull_preserves_ignored_file() {
+    assert_ignored_file_survives(false);
+}
+
+#[test]
+fn regression_merge_update_preserves_ignored_file() {
+    assert_ignored_file_survives(true);
+}
+
+fn assert_ignored_file_survives(update: bool) {
+    let (fixture, bare, _) = seeded(RemoteUrl::Path);
+    let base = fixture.commit_file(".gitignore", "local.conf\n", "ignore local config");
+    fixture.git(&["push", "origin", "main"]);
+    fixture.git(&["switch", "-c", "remote-change"]);
+    let local = fixture.root.join("local.conf");
+    fs::write(&local, "upstream").unwrap();
+    fixture.git(&["add", "-f", "local.conf"]);
+    fixture.git(&["commit", "-m", "track local config"]);
+    fixture.git(&["push", bare.to_str().unwrap(), "HEAD:refs/heads/main"]);
+    fixture.git(&["switch", "main"]);
+    fs::write(&local, "local-only").unwrap();
+    let repo = fixture.open(&fixture.root);
+    let cancel = Cancel::new();
+    let outcome = if update {
+        repo.update_project(Integrate::Merge, &mut |_| {}, &cancel)
+    } else {
+        repo.pull(Integrate::Merge, &mut |_| {}, &cancel)
+    };
+    assert_eq!(fs::read(&local).unwrap(), b"local-only");
+    assert_eq!(fixture.git_text(&["rev-parse", "HEAD"]), base);
+    assert!(
+        matches!(
+            outcome,
+            Ok(UpdateOutcome::Blocked { .. })
+                | Err(SyncError::Git(GitError::IgnoredCheckout { .. }))
+        ),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn regression_merge_pull_subject_names_the_tracking_branch() {
+    assert_merge_subject(false);
+}
+
+#[test]
+fn regression_merge_update_subject_names_the_tracking_branch() {
+    assert_merge_subject(true);
+}
+
+fn assert_merge_subject(update: bool) {
+    let (fixture, bare, _) = seeded(RemoteUrl::Path);
+    fixture.remote_commit(&bare, "main", "remote", "remote");
+    fixture.commit_file("local", "local", "local");
+    let repo = fixture.open(&fixture.root);
+    let cancel = Cancel::new();
+    let outcome = if update {
+        repo.update_project(Integrate::Merge, &mut |_| {}, &cancel)
+    } else {
+        repo.pull(Integrate::Merge, &mut |_| {}, &cancel)
+    };
+    assert!(
+        matches!(outcome, Ok(UpdateOutcome::Integrated { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        fixture.git_text(&["log", "-1", "--format=%s"]),
+        "Merge remote-tracking branch 'origin/main'"
+    );
+}

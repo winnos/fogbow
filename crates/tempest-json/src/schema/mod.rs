@@ -11,6 +11,7 @@ use crate::{Mode, Node, Severity, parse};
 
 pub(crate) use compile::{Assertions, InstanceType, Items, Schema};
 use compile::{Cache, Context, Dialect, compile_subtree};
+pub(crate) use refs::without_userinfo;
 use refs::{decode_fragment, resolve, split_fragment};
 
 pub(crate) fn is_meta_schema(uri: &str) -> bool {
@@ -46,7 +47,12 @@ pub struct SchemaError {
 
 impl fmt::Display for SchemaError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: {}", self.uri, self.message)
+        write!(
+            formatter,
+            "{}: {}",
+            without_userinfo(&self.uri),
+            self.message
+        )
     }
 }
 
@@ -82,7 +88,7 @@ impl SchemaSet {
             .find(|error| error.severity == Severity::Error)
         {
             return Err(SchemaError {
-                uri: uri.into(),
+                uri: without_userinfo(uri).into_owned(),
                 range: Some(error.range.clone()),
                 message: error.message.clone(),
             });
@@ -176,6 +182,40 @@ impl SchemaSet {
             .schemas
             .get(&id.node)
             .map(|entry| Arc::clone(&entry.schema))
+    }
+
+    pub(crate) fn remove_retrieval(&mut self, uri: &str, id: SchemaId) {
+        if self.by_uri.get(uri) == Some(&id.document) {
+            self.by_uri.remove(uri);
+            self.documents.remove(&id.document);
+        }
+    }
+
+    pub(crate) fn newly_compiled_references(
+        &self,
+        id: SchemaId,
+        scanned: &mut HashMap<SchemaId, usize>,
+    ) -> Vec<String> {
+        let Some(document) = self.document(id) else {
+            return Vec::new();
+        };
+        let cache = document.cache.lock().unwrap();
+        let root = SchemaId {
+            document: id.document,
+            node: 0,
+        };
+        let size = cache.schemas.len();
+        if scanned.insert(root, size) == Some(size) {
+            return Vec::new();
+        }
+        let mut references: Vec<_> = cache
+            .schemas
+            .values()
+            .filter_map(|entry| entry.schema.reference.clone())
+            .collect();
+        references.sort_unstable();
+        references.dedup();
+        references
     }
 
     pub(crate) fn pointer(&self, id: SchemaId) -> Option<String> {

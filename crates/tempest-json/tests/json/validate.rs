@@ -182,3 +182,28 @@ fn an_unsupported_pattern_also_covers_unevaluated_properties() {
     }"#;
     assert!(check(schema, r#"{"x":1,"other":true}"#).is_empty());
 }
+
+#[test]
+fn regression_reference_dag_hits_the_evaluation_budget() {
+    use std::{fmt::Write, sync::mpsc, time::Duration};
+
+    let mut schema = String::from(r##"{"$ref":"#/$defs/0","$defs":{"28":true"##);
+    for level in 0..28 {
+        let next = level + 1;
+        write!(
+            schema,
+            r##","{level}":{{"allOf":[{{"$ref":"#/$defs/{next}"}},{{"$ref":"#/$defs/{next}"}}]}}"##
+        )
+        .unwrap();
+    }
+    schema.push_str("}}");
+
+    let (send, receive) = mpsc::channel();
+    let worker = std::thread::spawn(move || send.send(check(&schema, "1")).unwrap());
+    let diagnostics = receive
+        .recv_timeout(Duration::from_secs(5))
+        .expect("28-level reference DAG exceeded the validation deadline");
+    worker.join().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].message, "schema too complex to validate");
+}

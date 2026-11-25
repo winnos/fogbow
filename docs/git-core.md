@@ -74,7 +74,7 @@ Force-with-lease is explicit in `PushOptions::force_with_lease`. Tempest reads t
 
 `fetch(name, progress, cancel)` fetches one configured remote and updates its tracking refs according to the refspec. `fetch_all(progress, cancel)` walks eligible remotes in Git's order, honors `skipFetchAll` and `skipDefaultUpdate`, and collects a `RemoteFetch` with an optional `SyncError` for each. It continues across individual fetch failures. Cancellation stops the walk. Tracking ref updates from successful fetches persist if a later fetch fails or the operation is cancelled.
 
-`pull(Integrate, progress, cancel)` fetches the current branch's upstream remote, then integrates the updated tip. `update_project` fetches all eligible remotes and integrates only if each fetch succeeds. Set `Integrate::Merge` to merge with Git's default fast-forward behavior or `Integrate::Rebase` to replay local work, using the pre-fetch fork point when available. The calls require a current branch, a remote upstream and a worktree free of any active sequence. If the fetch prunes the upstream tracking ref, integration reports `SyncError::NoUpstream`.
+`pull(Integrate, progress, cancel)` fetches the current branch's upstream remote, then integrates the updated tip. `update_project` fetches the upstream remote and all eligible remotes. It integrates only if each fetch succeeds. Set `Integrate::Merge` to merge with Git's default fast-forward behavior or `Integrate::Rebase` to replay local work, using the pre-fetch fork point when available. The calls require a current branch, a remote upstream and a worktree free of any active sequence. If the fetch prunes the upstream tracking ref, integration reports `SyncError::NoUpstream`.
 
 | `UpdateOutcome` | Caller action |
 | --- | --- |
@@ -84,7 +84,9 @@ Force-with-lease is explicit in `PushOptions::force_with_lease`. Tempest reads t
 | `Blocked { reason }` | Show paths from `BlockReason::LocalChanges` or `BlockReason::Untracked`. Merge may be blocked by an untracked overwrite. Rebase requires the untracked files to be handled before integration. The fetch has already run. |
 | `FetchFailed { remote, error }` | Show the fetch error and refresh tracking information. Integration never started. Update prefers an upstream failure and otherwise reports the first failure in Git order. |
 
-Cancellation can be reported after the remote has accepted a push. Repeating the same push can then return `UpToDate` for the refs Git already accepted. Git receives SIGTERM first with a two-second grace period. A SIGKILL fallback can leave an `objects/incoming-*` quarantine directory in a bare repository. Remote maintenance, an SSH `ControlPersist` master and Git's `credential-cache` daemon can outlive the process group Tempest controls. [Process runner](../crates/tempest-process/src/stream.rs)
+An ignored file that would be overwritten produces `SyncError::Git(GitError::IgnoredCheckout { path })`.
+
+Cancellation can be reported after the remote has accepted a push. Repeating the same push can then return `UpToDate` for the refs Git already accepted. Cancellation terminates every process in the operation's process group, with SIGTERM first and a two-second grace period. A SIGKILL fallback can leave an `objects/incoming-*` quarantine directory in a bare repository. Git manages its detached `credential-cache` daemon, which intentionally persists outside that group. Remote maintenance and an SSH `ControlPersist` master can also outlive the process group. [Process runner](../crates/tempest-process/src/stream.rs)
 
 The sync outcome enums are exhaustive. Branch on the typed variants and reserve diagnostic strings for display.
 
@@ -96,7 +98,7 @@ Pass a `HistoryStore`, literal worktree-relative file paths and `RollbackOptions
 | --- | --- |
 | Modified tracked file | `Restored` returns the index and file to HEAD. Records the worktree bytes and any distinct staged bytes that differ from HEAD. |
 | Deleted tracked file | `Recreated` restores HEAD to the index and worktree. History holds the staged bytes if they differ from HEAD. A deletion with no staged edits needs no snapshot. |
-| Staged addition | `Unstaged` by default. With `delete_added`, it is `Deleted` after snapshotting any worktree bytes and distinct staged bytes, including when only the index has content. |
+| Staged addition | `Unstaged` by default, after snapshotting staged bytes if the worktree file is absent or differs. With `delete_added`, it is `Deleted` after also snapshotting any worktree bytes. |
 | Staged rename | The original path is restored from HEAD. The new path follows the staged addition policy. |
 | Untracked file | `Skipped` by default. With `delete_untracked`, it is snapshotted and then `Deleted`. |
 | Clean or absent path | `Skipped`. |
@@ -107,7 +109,7 @@ File deletion preserves parent directories. `RolledBack` names the path and acti
 
 For a partial rollback, pass the displayed `WorktreeVsHead` `FileDiff` to `rollback_hunks` with zero-based hunk indices. It accepts a modified regular text file with unchanged mode. A fully staged file is updated in the index and on disk. An unstaged file is updated on disk alone. Mixed staged and unstaged edits, additions, deletions, renames, binary files and symlinks require a different selection. Refresh the diff and prompt for reselection on `RollbackError::Git(GitError::StalePatch)`.
 
-Hunk rollback snapshots the full working file, reverse-applies the selected patch in an isolated scratch worktree and checks the actual worktree and index against the expected result. A mismatch attempts to restore both to their pre-apply state. On success the action is `HunksReverted`.
+Hunk rollback snapshots the full working file, reverse-applies the selected patch in an isolated scratch worktree and checks the actual worktree and index against the expected result. A mismatch attempts to restore both to their pre-apply state. Unexpected working bytes are saved first, and the error names their Local History revision. If the bytes cannot be saved or change again during recovery, the worktree is left as found. On success the action is `HunksReverted`.
 
 Call `history.restore(&repository.worktree().join(path), revision.id)` on the `HistoryStore` using the appropriate reported revision. History uses the existing parent directory to identify the file. Recovery is bounded by local-history retention. Restoring bytes writes the worktree. Stage the recovered file explicitly if it should go back into the index. [Rollback API](../crates/tempest-git/src/rollback.rs) · [Local history core](local-history.md)
 

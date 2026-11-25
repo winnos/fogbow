@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Write as _,
     fs::{File, Metadata},
     io::{self, Read},
@@ -11,13 +11,14 @@ use std::{
 
 use globset::{GlobBuilder, GlobMatcher};
 
-use crate::schema::{decode_uri_path, is_meta_schema};
+use crate::schema::{decode_uri_path, is_meta_schema, without_userinfo};
 use crate::{
     BundledSchema, Diagnostic, Document, Property, SchemaError, SchemaId, SchemaSet, Severity,
     bundled, bundled_for_uri,
 };
 
 const MAX_LOCAL_SCHEMA_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_LOCAL_REFERENCE_FILES: usize = 32;
 
 static CATALOGUE_PATTERNS: LazyLock<Vec<(GlobMatcher, &'static BundledSchema)>> =
     LazyLock::new(|| {
@@ -55,7 +56,7 @@ pub enum SchemaSource {
 pub struct Resolved {
     pub schema: Option<SchemaId>,
     pub source: Option<SchemaSource>,
-    /// The selected URL or path as written by the document, mapping or catalogue.
+    /// The selected URL or path with any URI userinfo removed.
     pub uri: Option<String>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -65,7 +66,7 @@ pub struct Resolved {
 pub struct Resolver {
     schemas: SchemaSet,
     bundle_registered: bool,
-    local: HashMap<PathBuf, LocalSchema>,
+    local: HashMap<String, LocalSchema>,
 }
 
 impl Resolver {
@@ -126,6 +127,7 @@ impl Resolver {
 
         self.register_bundle();
         resolved.source = Some(source);
+        let display_uri = without_userinfo(&uri);
         resolved.schema = if uri.starts_with("http://") || uri.starts_with("https://") {
             let key = bundled_for_uri(&uri).map_or(uri.as_str(), |schema| schema.uri);
             let schema = self.schemas.lookup(key);
@@ -133,7 +135,7 @@ impl Resolver {
                 resolved.diagnostics.push(diagnostic(
                     Severity::Info,
                     range,
-                    format!("schema not available offline: {uri}"),
+                    format!("schema not available offline: {display_uri}"),
                 ));
             }
             schema
@@ -143,19 +145,26 @@ impl Resolver {
                 SchemaSource::ProjectMapping => Some(project_root),
                 SchemaSource::UserMapping | SchemaSource::Catalogue => None,
             };
-            match local_target(&uri, base).and_then(|path| self.load_local(&path)) {
+            let local = local_target(&uri, base).and_then(|path| {
+                let path = path.canonicalize().map_err(|error| error.to_string())?;
+                let uri = file_uri(&path);
+                let schema = self.load_local(&uri, &path)?;
+                self.load_local_references(schema, &uri);
+                Ok::<_, String>(schema)
+            });
+            match local {
                 Ok(schema) => Some(schema),
                 Err(error) => {
                     resolved.diagnostics.push(diagnostic(
                         Severity::Warning,
                         range,
-                        format!("Cannot load schema {uri:?}: {error}"),
+                        format!("Cannot load schema {display_uri:?}: {error}"),
                     ));
                     None
                 }
             }
         };
-        resolved.uri = Some(uri);
+        resolved.uri = Some(display_uri.into_owned());
         resolved
     }
 
@@ -170,11 +179,26 @@ impl Resolver {
         }
     }
 
-    fn load_local(&mut self, path: &Path) -> Result<SchemaId, String> {
+    fn load_local(&mut self, uri: &str, path: &Path) -> Result<SchemaId, String> {
+        let schema = self.load_local_cached(uri, path);
+        if schema.is_err()
+            && let Some(old) = self
+                .local
+                .get(uri)
+                .and_then(|entry| entry.schema.as_ref().ok())
+        {
+            self.schemas.remove_retrieval(uri, *old);
+            self.local.remove(uri);
+        }
+        schema
+    }
+
+    fn load_local_cached(&mut self, uri: &str, path: &Path) -> Result<SchemaId, String> {
         let canonical = path.canonicalize().map_err(|error| error.to_string())?;
         let metadata = canonical.metadata().map_err(|error| error.to_string())?;
         let stamp = FileStamp::new(&metadata).map_err(|error| error.to_string())?;
-        if let Some(cached) = self.local.get(&canonical)
+        if let Some(cached) = self.local.get(uri)
+            && cached.path == canonical
             && cached.stamp == stamp
             && !cached
                 .schema
@@ -184,18 +208,52 @@ impl Resolver {
             return cached.schema.clone();
         }
         let (bytes, stamp) = read_local_schema(&canonical).map_err(|error| error.to_string())?;
-        let uri = file_uri(&canonical);
         let schema = String::from_utf8(bytes)
             .map_err(|error| error.utf8_error().to_string())
-            .and_then(|text| self.schemas.add(&uri, &text).map_err(|error| error.message));
-        self.local.insert(
-            canonical,
+            .and_then(|text| self.schemas.add(uri, &text).map_err(|error| error.message));
+        let previous = self.local.insert(
+            uri.to_owned(),
             LocalSchema {
+                path: canonical,
                 stamp,
                 schema: schema.clone(),
             },
         );
+        if schema.is_err()
+            && let Some(old) = previous.and_then(|entry| entry.schema.ok())
+        {
+            self.schemas.remove_retrieval(uri, old);
+        }
         schema
+    }
+
+    fn load_local_references(&mut self, root: SchemaId, root_uri: &str) {
+        let mut scanned = HashMap::new();
+        let mut pending =
+            VecDeque::from(self.schemas.newly_compiled_references(root, &mut scanned));
+        let mut references = HashSet::new();
+        let mut files = HashSet::from([root_uri.to_owned()]);
+        while let Some(reference) = pending.pop_front() {
+            if !references.insert(reference.clone()) {
+                continue;
+            }
+            let uri = reference
+                .split_once('#')
+                .map_or(reference.as_str(), |(uri, _)| uri);
+            if uri.starts_with("file://")
+                && (self.local.contains_key(uri) || self.schemas.lookup(uri).is_none())
+                && files.len() <= MAX_LOCAL_REFERENCE_FILES
+                && files.insert(uri.to_owned())
+                && let Ok(path) = local_target(uri, None)
+            {
+                // A reference must resolve against the URI it named, even if
+                // a file URI contains localhost or a symlink in its path.
+                let _ = self.load_local(uri, &path);
+            }
+            if let Some(target) = self.schemas.lookup(&reference) {
+                pending.extend(self.schemas.newly_compiled_references(target, &mut scanned));
+            }
+        }
     }
 }
 
@@ -236,7 +294,11 @@ fn mapping_target<'a>(
                 diagnostics.push(diagnostic(
                     Severity::Warning,
                     0..0,
-                    format!("Two schema mappings match this file: {first:?} and {target:?}"),
+                    format!(
+                        "Two schema mappings match this file: {:?} and {:?}",
+                        without_userinfo(first),
+                        without_userinfo(target)
+                    ),
                 ));
                 reported_conflict = true;
             }
@@ -314,6 +376,7 @@ impl FileStamp {
 }
 
 struct LocalSchema {
+    path: PathBuf,
     stamp: FileStamp,
     schema: Result<SchemaId, String>,
 }

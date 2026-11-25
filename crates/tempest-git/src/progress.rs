@@ -1,3 +1,7 @@
+use std::sync::{Arc, Mutex};
+
+use tempest_process::Killer;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Progress {
     Phase {
@@ -71,8 +75,42 @@ impl Drop for Registration<'_> {
 
 const LINE_BYTES: usize = 8 * 1024;
 
-pub(crate) fn redact(line: &str) -> String {
-    let mut redacted = String::new();
+pub(crate) fn redact(text: &str) -> String {
+    let mut redacted = String::with_capacity(text.len());
+    for line in text.split_inclusive(['\r', '\n']) {
+        let mut field = line.trim_start();
+        while let Some((prefix, body)) = field.split_once(": ")
+            && matches!(
+                prefix,
+                "remote" | "fatal" | "error" | "warning" | "credential"
+            )
+        {
+            field = body.trim_start();
+        }
+        if let Some((key, value)) = field.split_once('=')
+            && matches!(
+                key,
+                "username"
+                    | "password"
+                    | "password_expiry_utc"
+                    | "oauth_refresh_token"
+                    | "access_token"
+                    | "refresh_token"
+                    | "credential"
+                    | "state[]"
+            )
+        {
+            redacted.push_str(&line[..line.len() - value.len()]);
+            redacted.push_str("***");
+            redacted.push_str(&value[value.trim_end_matches(['\r', '\n']).len()..]);
+        } else {
+            redact_url_userinfo(line, &mut redacted);
+        }
+    }
+    redacted
+}
+
+fn redact_url_userinfo(line: &str, redacted: &mut String) {
     let mut rest = line;
     while let Some(colon) = rest.find("://") {
         let (prefix, url) = rest.split_at(colon + 3);
@@ -85,7 +123,7 @@ pub(crate) fn redact(line: &str) -> String {
         // ellipsis is attached to the front of a URL in a diagnostic.
         if scheme.contains(|c: char| c.is_ascii_alphabetic()) {
             let end = url
-                .find(|c: char| c.is_whitespace() || "/\"'".contains(c))
+                .find(|c: char| c.is_whitespace() || "/?#\"'".contains(c))
                 .unwrap_or(url.len());
             if let Some(at) = url[..end].rfind('@') {
                 redacted.push_str("***@");
@@ -96,7 +134,6 @@ pub(crate) fn redact(line: &str) -> String {
         rest = url;
     }
     redacted.push_str(rest);
-    redacted
 }
 
 #[derive(Default)]
@@ -282,6 +319,3 @@ mod tests {
         }
     }
 }
-use std::sync::{Arc, Mutex};
-
-use tempest_process::Killer;

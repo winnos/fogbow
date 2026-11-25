@@ -1,6 +1,6 @@
 use tempest_git::{Cancel, Integrate, PushOptions, SyncError, UpdateOutcome};
 
-use crate::support::Fixture;
+use crate::support::{Fixture, SleepingHook};
 
 // A remote helper that behaves like an authenticating transport: it asks
 // Git's credential machinery for the URL it was given, and when that fails or
@@ -82,4 +82,75 @@ fn push_pull_and_update_never_expose_url_credentials_or_helper_failures() {
         assert_eq!(asked.exists(), !url.contains("user:"), "{url}");
         assert_eq!(fixture.git_text(&["rev-parse", "HEAD"]), head);
     }
+}
+
+#[test]
+fn regression_transport_redacts_credential_protocol_fields() {
+    let fixture = Fixture::new();
+    fixture.script("git-remote-tempesttest", r#"printf '%s' "$$" > .git/transport.pid
+marker='FIXTURE-MARKER'
+printf 'remote: password=%s\nusername=%s\noauth_refresh_token=%s\npassword_expiry_utc=987654321\n' "$marker" "$marker" "$marker" >&2
+exit 1"#);
+    fixture.commit_file("base", "base", "base");
+    fixture.git(&["remote", "add", "auth", "tempesttest://host/repo"]);
+    let mut progress = Vec::new();
+    let transport = SleepingHook::watch_pid(fixture.root.join(".git/transport.pid"));
+    let error = fixture
+        .open(&fixture.root)
+        .fetch("auth", &mut |event| progress.push(event), &Cancel::new())
+        .unwrap_err();
+    transport.assert_gone();
+    assert!(!progress.is_empty());
+    let observed = format!("{progress:?} {error} {error:?}");
+    assert!(
+        !observed.contains("FIXTURE-MARKER") && !observed.contains("987654321"),
+        "{observed}"
+    );
+}
+
+#[test]
+fn regression_integration_redacts_stderr_in_display_and_debug() {
+    let (fixture, bare, _) = crate::sync_pull::seeded(crate::support::RemoteUrl::Path);
+    fixture.remote_commit(&bare, "main", "remote", "remote");
+    fixture.commit_file("local", "local", "local");
+    let launcher = fixture.root.parent().unwrap().join("bin/git.body");
+    let launcher = std::fs::read_to_string(launcher).unwrap();
+    let (setup, real_git) = launcher.trim_end().rsplit_once("\nexec ").unwrap();
+    // Refuse from the warmed launcher before a merge sequence can start.
+    fixture.script(
+        "git",
+        &format!(
+            r#"{setup}
+for arg do
+if [ "$arg" = merge ]; then
+printf '%s' "$$" > .git/integration.pid
+printf '%s\n' 'fatal: https://test:FIXTURE-MARKER@host.invalid/repo' >&2
+exit 1
+fi
+done
+exec {real_git}"#
+        ),
+    );
+    let integration = SleepingHook::watch_pid(fixture.root.join(".git/integration.pid"));
+    let outcome = fixture
+        .open(&fixture.root)
+        .pull(Integrate::Merge, &mut |_| {}, &Cancel::new());
+    integration.assert_gone();
+    let error = outcome.unwrap_err();
+    assert!(matches!(
+        error,
+        SyncError::Git(tempest_git::GitError::Failed { .. })
+    ));
+    let observed = format!("{error} {error:?}");
+    assert!(!observed.contains("FIXTURE-MARKER"), "{observed}");
+}
+
+#[test]
+fn regression_push_options_debug_redacts_remote_userinfo() {
+    let options = PushOptions {
+        remote: Some("https://test:FIXTURE-MARKER@host.invalid/repo".into()),
+        ..PushOptions::default()
+    };
+    let observed = format!("{options:?}");
+    assert!(!observed.contains("FIXTURE-MARKER"), "{observed}");
 }

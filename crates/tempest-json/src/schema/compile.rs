@@ -6,7 +6,7 @@ use regex::{Regex, RegexBuilder};
 use crate::{Node, NodeKind, Value};
 
 use super::refs::{decode_fragment, resolve, split_fragment};
-use super::{Draft, SchemaError, SchemaId};
+use super::{Draft, SchemaError, SchemaId, without_userinfo};
 
 #[derive(Clone, Copy, Default)]
 pub(super) enum Dialect {
@@ -68,9 +68,7 @@ pub(crate) struct Schema {
 }
 
 #[derive(Default)]
-#[allow(dead_code)]
 pub(crate) struct Annotations {
-    pub title: Option<String>,
     pub description: Option<String>,
     pub markdown_description: Option<String>,
     pub deprecated: Option<bool>,
@@ -80,7 +78,6 @@ pub(crate) struct Annotations {
     pub do_not_suggest: Option<bool>,
     pub default_value: Option<Value>,
     pub examples: Option<Vec<Value>>,
-    pub format: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -264,7 +261,6 @@ struct Reader<'a, 'd> {
 impl<'d> Reader<'_, 'd> {
     fn annotations(&self) -> Result<Annotations, SchemaError> {
         Ok(Annotations {
-            title: self.string("title")?,
             description: self.string("description")?,
             markdown_description: self.string("markdownDescription")?,
             deprecated: self.boolean("deprecated")?,
@@ -274,7 +270,6 @@ impl<'d> Reader<'_, 'd> {
             do_not_suggest: self.boolean("doNotSuggest")?,
             default_value: self.get("default").and_then(|node| node.to_value()),
             examples: self.values("examples")?,
-            format: self.string("format")?,
         })
     }
 
@@ -370,7 +365,7 @@ impl<'d> Reader<'_, 'd> {
 
     fn error(&self, node: Node<'_>, message: impl Into<String>) -> SchemaError {
         SchemaError {
-            uri: self.uri.into(),
+            uri: without_userinfo(self.uri).into_owned(),
             range: Some(node.range()),
             message: message.into(),
         }

@@ -1,16 +1,17 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::Range;
 
-use crate::schema::{Assertions, InstanceType, Items};
+use crate::schema::{Assertions, InstanceType, Items, without_userinfo};
 use crate::{
     Diagnostic, Document, Draft, Node, NodeKind, Property, SchemaId, SchemaSet, Severity, Value,
 };
 
 // An acyclic chain of references can be much deeper than the parsed tree.
 const MAX_EVALUATION_DEPTH: usize = 128;
+const MAX_EVALUATIONS: usize = 32_768;
 
-/// Validates the recovered tree. Unresolved references and syntax-error
-/// placeholders pass without diagnostics. All ranges are UTF-8 byte offsets.
+/// Validates the recovered tree. An unresolved reference emits one info
+/// diagnostic per target. All ranges are UTF-8 byte offsets.
 pub fn validate(set: &SchemaSet, schema: SchemaId, document: &Document<'_>) -> Vec<Diagnostic> {
     let Some(root) = document.root() else {
         return Vec::new();
@@ -19,8 +20,20 @@ pub fn validate(set: &SchemaSet, schema: SchemaId, document: &Document<'_>) -> V
         set,
         active: HashSet::new(),
         hit_depth_limit: false,
+        remaining: MAX_EVALUATIONS,
+        exhausted: false,
+        unresolved: BTreeSet::new(),
     };
     let mut result = evaluator.evaluate(schema, Instance::Value(root, None), 0);
+    if evaluator.exhausted {
+        return vec![Diagnostic {
+            range: 0..0,
+            severity: Severity::Warning,
+            message: "schema too complex to validate".into(),
+            keyword: None,
+            schema_path: None,
+        }];
+    }
     if evaluator.hit_depth_limit {
         result.diagnostics.push(Diagnostic {
             range: 0..0,
@@ -30,6 +43,18 @@ pub fn validate(set: &SchemaSet, schema: SchemaId, document: &Document<'_>) -> V
             schema_path: None,
         });
     }
+    result.diagnostics.extend(
+        evaluator
+            .unresolved
+            .into_iter()
+            .map(|reference| Diagnostic {
+                range: 0..0,
+                severity: Severity::Info,
+                message: format!("Unresolved schema reference {reference}"),
+                keyword: Some("$ref"),
+                schema_path: None,
+            }),
+    );
     result.diagnostics
 }
 
@@ -105,11 +130,19 @@ struct Evaluator<'s> {
     set: &'s SchemaSet,
     active: HashSet<(SchemaId, (usize, bool))>,
     hit_depth_limit: bool,
+    remaining: usize,
+    exhausted: bool,
+    unresolved: BTreeSet<String>,
 }
 
 impl Evaluator<'_> {
     fn evaluate(&mut self, id: SchemaId, instance: Instance<'_>, depth: usize) -> Outcome {
         let mut result = Outcome::default();
+        if self.remaining == 0 {
+            self.exhausted = true;
+            return result;
+        }
+        self.remaining -= 1;
         if matches!(instance.kind(), NodeKind::Missing | NodeKind::Error) {
             return result;
         }
@@ -131,12 +164,13 @@ impl Evaluator<'_> {
             instance,
             depth,
         };
-        if let Some(target) = schema
-            .reference
-            .as_deref()
-            .and_then(|uri| self.set.lookup(uri))
-        {
-            result.merge_same_instance(self.branch(frame, target));
+        if let Some(reference) = &schema.reference {
+            if let Some(target) = self.set.lookup(reference) {
+                result.merge_same_instance(self.branch(frame, target));
+            } else {
+                self.unresolved
+                    .insert(without_userinfo(reference).into_owned());
+            }
         }
         if schema.boolean == Some(false) {
             self.fail(

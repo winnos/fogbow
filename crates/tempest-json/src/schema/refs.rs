@@ -1,6 +1,25 @@
+use std::borrow::Cow;
+
 use crate::{Node, NodeKind};
 
 use super::RetainedTree;
+
+pub(crate) fn without_userinfo(text: &str) -> Cow<'_, str> {
+    let uri = Uri::parse(text);
+    let Some((userinfo, _)) = uri
+        .authority
+        .and_then(|authority| authority.rsplit_once('@'))
+    else {
+        return Cow::Borrowed(text);
+    };
+    let authority_start = uri.scheme.map_or(2, |scheme| scheme.len() + 3);
+    let host_start = authority_start + userinfo.len() + 1;
+    Cow::Owned(format!(
+        "{}{}",
+        &text[..authority_start],
+        &text[host_start..]
+    ))
+}
 
 /// URI references are resolved as strings. No resolver or I/O is involved.
 pub(super) fn resolve(base: &str, reference: &str) -> String {
