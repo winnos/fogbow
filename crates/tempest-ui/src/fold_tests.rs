@@ -65,6 +65,43 @@ fn at(source: &str, word: &str) -> Selection {
     Selection::caret(source.find(word).unwrap())
 }
 
+#[gpui::test]
+fn find_next_then_unfold_on_an_ordinary_row_preserves_other_folds(cx: &mut TestAppContext) {
+    let text = "function a() {\n  first();\n}\nfunction b() {\n  second();\n}\nbetween();\nfunction c() {\n  third();\n}\nend();\n";
+    let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+    visual.simulate_keystrokes("cmd-f alt-cmd-r cmd-a");
+    visual.simulate_input(r"second\(\);\n\}\nbetween");
+    visual.run_until_parked();
+    draw(&mut visual);
+    visual.update(|window, app| owner.update(app, |view, cx| view.focus_editor(window, cx)));
+    visual.simulate_keystrokes("alt-cmd-{");
+    visual.run_until_parked();
+    draw(&mut visual);
+    assert_eq!(rows(&owner, &visual), [(0, 2), (3, 5), (7, 9)]);
+    select(&owner, &mut visual, vec![at(text, "first")]);
+    draw(&mut visual);
+    assert_eq!(rows(&owner, &visual), [(3, 5), (7, 9)]);
+    visual.update(|window, app| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("cmd-g").unwrap(), app);
+        owner.update(app, |view, cx| {
+            let start = text.find("second").unwrap();
+            let end = text.find("between").unwrap() + "between".len();
+            let doc = view.documents.active().unwrap();
+            assert_eq!(doc.find.current, Some(start..end));
+            assert_eq!(doc.selections.selections[0].head, end);
+            assert!(view.find.as_ref().unwrap().reveal_current.get());
+            let intent = doc.folds.intent;
+            let (_, bounds) = view.input.bounds.unwrap();
+            view.input_range_bounds(start..end, bounds, window, cx)
+                .unwrap();
+            view.editor_command(crate::state::actions::ActionId::Unfold, window, cx);
+            assert_eq!(view.documents.active().unwrap().folds.intent, intent + 1);
+        });
+    });
+    draw(&mut visual);
+    assert_eq!(rows(&owner, &visual), [(7, 9)]);
+}
+
 fn add_fold(buffer: &Buffer, folds: &mut Folds, header: usize, last: usize) {
     let row_end = |row| buffer.line_to_byte(row + 1) - usize::from(row + 1 < buffer.line_count());
     assert!(folds.insert(

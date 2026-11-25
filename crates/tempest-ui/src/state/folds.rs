@@ -934,6 +934,8 @@ impl Folds {
                 .map(|&index| self.entries[index].clone())
                 .collect();
             self.reindex();
+            // A cached reveal still refers to the old slots.
+            self.generation = next_fold_generation();
         }
     }
 
