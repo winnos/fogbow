@@ -1,5 +1,7 @@
 #[path = "git/blame.rs"]
 mod blame;
+#[path = "git/blob.rs"]
+mod blob;
 #[path = "git/branch.rs"]
 mod branch;
 #[path = "git/cherry_pick.rs"]

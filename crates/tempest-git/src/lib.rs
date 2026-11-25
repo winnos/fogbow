@@ -1,6 +1,7 @@
 //! Git repository services for Tempest.
 
 mod blame;
+mod blob;
 mod branch;
 mod cherry_pick;
 mod commit;
@@ -48,6 +49,7 @@ fn lock_hook_fixture() -> std::sync::MutexGuard<'static, ()> {
 use std::{fmt, path::PathBuf};
 
 pub use blame::{Blame, BlameCommit, BlameLine, BlameMoves, BlameOptions};
+pub use blob::Revision;
 pub use branch::Branch;
 pub use conflict::{Region, ThreeWay, parse_conflict_markers};
 pub use diff::DiffTarget;

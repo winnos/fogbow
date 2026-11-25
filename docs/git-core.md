@@ -204,3 +204,11 @@ a HEAD change even when HEAD remains a symbolic ref.
 The callback runs on the watcher's thread after a 200 ms quiet period. Continuous writes are
 reported at least once per second. Keep the callback lightweight and refresh Git state on
 receipt. Dropping the watcher stops delivery and requests thread shutdown.
+
+## Reading blobs
+
+`read_blob(Revision::Head, path)` reads the bytes stored in the current commit.
+`Revision::Index` reads the stage-zero index entry. Paths can be relative to the
+worktree or absolute within it. Git treats them literally. Missing paths,
+unborn HEAD and unmerged index entries without stage zero return `None`.
+An empty blob returns `Some(Vec::new())`.
