@@ -721,6 +721,59 @@ records cases where the release uses a different text hierarchy.
 | W10 native menu and folder chooser | AppKit File › Open Recent is a screenshot-only clause in the approved design. The supplied `menu-open-recent` PNGs show the in-app toolbar menu. Native menu appearance, the actual menu click and the folder chooser remain unverified. Related coverage includes `the_recent_project_action_is_available_and_reaches_the_window` and `cancelling_the_folder_chooser_changes_nothing`. See live lines 4–5. | pending-user |
 | E10 revealed row (N5) | Visible clauses pass — the Project panel is open, `src/session` is expanded and `store.ts` is selected in view. A still image shows the end state. Scroll, keyboard focus and the physical shortcut are live line 8. Related coverage includes `reveal_expands_ancestors_selects_and_scrolls_to_the_active_file`. | pending-user |
 
+### PR-8 final release comparison — 2026-11-25
+
+The `710690c` comparison above records the first D3 pass. The final
+self-check compares all 22 captures with the 18 current D1 mocks in both
+Squall themes, using whole windows and widget details at the same logical
+scale. Trash and Reveal have no dedicated D1 mocks, so their verdicts cover
+the visible design clauses. All user verdicts are pending.
+
+| Capture set under `target/shots/` | Release source commit | Binary SHA-256 from capture sidecars | PNGs |
+|---|---|---|---|
+| `pr8-final/` | `ba63f988de4584e1baa67b4b69c75be9e20d38fc` | `111f08d53bfb5429376ceaa0a039d08c2f1e2e312d03656397117ba64ea7ffc6` | 12 at 2880×1800 (2×) |
+| `pr8-final-rest3/` | `ba63f988de4584e1baa67b4b69c75be9e20d38fc` | `111f08d53bfb5429376ceaa0a039d08c2f1e2e312d03656397117ba64ea7ffc6` | 6 at 2880×1800 (2×) |
+| `pr8-final-picker/` | `8f8fa716fa73fc06bf5ae30b369d582e57adf44e` | `c72b1f7f57894e406aced96d68298f31eec8088b5c2589a0cffa3ffaa17c6eb1` | 4 at 1440×900 (1×) |
+
+Every capture shows a 1440×900-point window. The picker scenes timed out
+at `ba63f98`. At `8f8fa71`, scene readiness identifies picker rows by SDK
+source and both scenes captured in both themes. The main display changed
+before that run, yielding 1× picker PNGs. The picker verdicts cover the
+visible layout and text hierarchy. Judge the picker at 2× live during
+look approval.
+
+| Scene | Squall Dark | Squall Light | Final clause comparison |
+|---|---|---|---|
+| `tree-new-file` | [PNG](../target/shots/pr8-final/tree-new-file-dark.png) · Difference (low) | [PNG](../target/shots/pr8-final/tree-new-file-light.png) · Difference (low) | W03. A distinct `snapshot.ts` row appears above its siblings with a focus border. The light capture shows the caret after the name. The caret is absent from the dark still, as in the first dark capture. `store.ts` remains active. The inline field layout still differs from D1. |
+| `tree-rename` | [PNG](../target/shots/pr8-final/tree-rename-dark.png) · Difference (low) | [PNG](../target/shots/pr8-final/tree-rename-light.png) · Difference (low) | W03. The focused editor replaces `store.ts` in place. The `store` stem is selected and `.ts` stays outside the selection. The inline field layout still differs from D1. |
+| `tree-rename-telex` | [PNG](../target/shots/pr8-final/tree-rename-telex-dark.png) · Difference (low), candidate pending | [PNG](../target/shots/pr8-final/tree-rename-telex-light.png) · Difference (low), candidate pending | W03. The synthetic underline marks `tiế` and `.ts` stays outside the mark. The inline field layout still differs from D1. The mock’s OS candidate window needs live input. |
+| `tree-rename-error` | [PNG](../target/shots/pr8-final/tree-rename-error-dark.png) · Difference (low) | [PNG](../target/shots/pr8-final/tree-rename-error-light.png) · Difference (low) | W03. The red border retains `types.ts` and the full “Name already exists” message fits below the row. The release caret sits at the stem boundary as in the first capture. D1 draws it after the full name. The inline field layout also differs. |
+| `status-file` | [PNG](../target/shots/pr8-final/status-file-dark.png) · Pass | [PNG](../target/shots/pr8-final/status-file-light.png) · Pass | W06/C09. `LF`, `UTF-8` and `4 spaces` precede the full 27 MB notice immediately before the caret position. The ready dot and `TypeScript 5.9.3` appear at left. The actual large-file fixture shows `1:1`. D1 illustrates `28:18`. |
+| `status-file-readonly` | [PNG](../target/shots/pr8-final/status-file-readonly-dark.png) · Pass | [PNG](../target/shots/pr8-final/status-file-readonly-light.png) · Pass | W06. `CRLF`, `Not UTF-8`, `4 spaces` and the lock precede `1:1`. CRLF is the allowed alternative to the mock’s LF. The active `bad-utf8.ts` tab shows a lock and the window title gives its scratch path. |
+| `typescript-picker` | [PNG](../target/shots/pr8-final-picker/typescript-picker-dark.png) · Pass at 1× | [PNG](../target/shots/pr8-final-picker/typescript-picker-light.png) · Pass at 1× | C09. The heading and three rows match D1. Project is selected and marked `Current` at right. The Project path and version and the launcher version use secondary ink. |
+| `typescript-picker-untrusted` | [PNG](../target/shots/pr8-final-picker/typescript-picker-untrusted-dark.png) · Pass at 1× | [PNG](../target/shots/pr8-final-picker/typescript-picker-untrusted-light.png) · Pass at 1× | C09. The same heading and row order are visible. Automatic is selected and marked `Current` at right. The dimmed Project row carries `Requires a trusted folder`. The enabled launcher’s version uses secondary ink. |
+| `menu-open-recent` | [PNG](../target/shots/pr8-final-rest3/menu-open-recent-dark.png) · **Fix (medium)** | [PNG](../target/shots/pr8-final-rest3/menu-open-recent-light.png) · **Fix (medium)** | W10. Four toolbar actions, the divider, ⌘O and the submenu arrow match D1. The child menu opens alongside Open Recent, highlights its first row and preserves the order. Separate muted, right-aligned parent labels preserve the `Tempest/m2-pr8-workbench/fixtures` tail. All three project names now truncate. |
+| `dialog-trash` | [PNG](../target/shots/pr8-final-rest3/dialog-trash-dark.png) · Visible clauses pass | [PNG](../target/shots/pr8-final-rest3/dialog-trash-light.png) · Visible clauses pass | W03/S2. One dimming modal shows the dirty-file count and a path ending in `session/store.ts`. Cancel has the yellow focus ring and the discard action is visible. |
+| `tree-reveal` | [PNG](../target/shots/pr8-final-rest3/tree-reveal-dark.png) · Visible clauses pass | [PNG](../target/shots/pr8-final-rest3/tree-reveal-light.png) · Visible clauses pass | E10. The Project panel is open with `src/session` expanded and `store.ts` selected in view. |
+| Native File › Open Recent (AppKit) | Evidence missing | Evidence missing | W10. AppKit appearance and the actual menu click remain pending as part of live line 5. |
+
+| D3 finding | Final result in both themes |
+|---|---|
+| W03 collision message truncation | **Resolved in the capture.** “Name already exists” fits the default panel and matches the updated mock. The full-message hover tooltip remains unverified. |
+| W10 Open Recent path treatment | **Resolved for the path labels.** Muted parent labels have their own column and ellipsize at the start, leaving the suffix readable. The overall scene has the new name-truncation finding below. |
+| C09 picker metadata ink | **Resolved at 1×.** Trusted Project details and both enabled launcher versions use secondary ink as in the updated mocks. |
+| W03 inline field layout | **Unresolved (low).** All four inline scenes use a single aligned icon, a field filling the remaining width and no selection band behind the edit row. D1 shows two glyphs, a more inset field and a band. |
+
+**New finding (medium), W10 project-name truncation.** Both final PNGs
+show `jest-sa…`, `cypress-s…` and `karma-s…`. The D1 mocks and the first
+D3 captures showed all three names in full. With the long fixture parent
+paths, the final menu preserves the path tail at the expense of the
+project names.
+
+The standard fixture tree omits `node_modules` in the visible rows.
+Watcher refresh and ignore-rule changes, the collision tooltip, the OS
+candidate and other interactions still require live checks.
+
 ### PR-8 live input checklist
 
 The external M2 `manual-checks.md` carries these rows for the user's final
