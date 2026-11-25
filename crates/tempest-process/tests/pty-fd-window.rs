@@ -597,6 +597,7 @@ fn kill_hangs_up_the_terminal_during_the_grace_while_a_foreign_child_holds_the_w
     );
 }
 
+/// The exec error and return-time assertions also passed on the base revision.
 #[test]
 fn spawn_reports_an_exec_failure_while_a_foreign_child_holds_every_window() {
     let dir = tempfile::tempdir().unwrap();
