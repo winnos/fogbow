@@ -79,8 +79,11 @@ pub struct Foundation {
     pub(crate) tree_edit_generation: u64,
     pub(crate) pending_trash: Option<crate::file_ops::PendingTrash>,
     pub(crate) file_operation: bool,
+    pub(crate) trash_documents: Vec<crate::state::documents::DocumentId>,
     #[cfg(test)]
     pub(crate) test_trash_directory: Option<PathBuf>,
+    #[cfg(test)]
+    pub(crate) test_trash_gate: Option<futures::channel::oneshot::Receiver<()>>,
     pub(crate) find: Option<crate::state::find::FindBar>,
     #[cfg(test)]
     pub(crate) find_gate: Option<crate::find::FindGate>,
@@ -202,8 +205,11 @@ impl Foundation {
             tree_edit_generation: 0,
             pending_trash: None,
             file_operation: false,
+            trash_documents: Vec::new(),
             #[cfg(test)]
             test_trash_directory: None,
+            #[cfg(test)]
+            test_trash_gate: None,
             find: None,
             #[cfg(test)]
             find_gate: None,
@@ -1155,6 +1161,7 @@ impl Foundation {
         self.line_input.is_none()
             && self.focus.owns(FocusRegion::Editor)
             && !self.quit_started
+            && !self.active_document_is_trashing()
             && self.dialog.is_none()
             && self.menu.is_none()
     }
@@ -1360,6 +1367,7 @@ impl Foundation {
     }
 
     pub(crate) fn action_context(&self) -> ActionContext {
+        let trash_locked = self.active_document_is_trashing();
         let mut context = ActionContext {
             has_comment_token: self.documents.active().is_some_and(|doc| {
                 tempest_syntax::comment_tokens_for_path(
@@ -1381,14 +1389,16 @@ impl Foundation {
                 .is_some_and(|popup| popup.tabs.is_some()),
             dialog_open: self.dialog.is_some() || self.save_batch.is_some() || self.quit_started,
             has_active_tab: self.documents.active.is_some(),
-            read_only: self
-                .documents
-                .active()
-                .is_some_and(|d| d.read_only_reason.is_some()),
-            document_writable: self
-                .documents
-                .active()
-                .is_some_and(|d| d.buffer.is_some() && d.read_only_reason.is_none()),
+            read_only: trash_locked
+                || self
+                    .documents
+                    .active()
+                    .is_some_and(|d| d.read_only_reason.is_some()),
+            document_writable: !trash_locked
+                && self
+                    .documents
+                    .active()
+                    .is_some_and(|d| d.buffer.is_some() && d.read_only_reason.is_none()),
             find_open: self.find_open(),
             replace_open: self.replace_open(),
             find_scoped: self.find_open() && self.find.as_ref().is_some_and(|bar| bar.in_selection),
@@ -2171,6 +2181,7 @@ impl Render for Foundation {
                                     .bg(color(a.theme.color.surface_editor))
                                     .children(self.editor(
                                         self.focus.owns(FocusRegion::Editor)
+                                            && !self.active_document_is_trashing()
                                             && self.dialog.is_none()
                                             && self.menu.is_none()
                                             && self.line_input.is_none(),

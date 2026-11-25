@@ -1152,3 +1152,85 @@ fn opening_the_palette_while_composing_drops_the_mark_and_creates_nothing(cx: &m
     work.keys("escape");
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
 }
+
+#[gpui::test]
+fn unrelated_save_keeps_the_trash_dialog_and_editor_lock(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("save.txt");
+    let second = temp.path().join("trash.txt");
+    fs::write(&first, "original").unwrap();
+    fs::write(&second, "disk").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let trash = work.redirect_trash();
+    let saved = work.open(&first);
+    work.dirty();
+    let trashed = work.open(&second);
+    let (release, gate) = futures::channel::oneshot::channel();
+    work.update(|view, _, cx| {
+        view.test_trash_gate = Some(gate);
+        assert!(view.start_save(saved, false, false, cx));
+        view.trash_item(
+            second.clone(),
+            second.canonicalize().unwrap(),
+            vec![trashed],
+            cx,
+        );
+    });
+    work.settle();
+    assert_eq!(fs::read_to_string(&first).unwrap(), "edited original");
+    work.read(|view, _| {
+        assert!(view.file_operation);
+        assert!(
+            view.dialog.as_ref().is_some_and(|dialog| dialog.busy),
+            "save dismissed the Trash dialog"
+        );
+        assert!(!view.editor_focused());
+    });
+    // Exercise the independent edit lock even if UI code replaces the busy dialog.
+    work.update(|view, _, cx| {
+        view.dialog = None;
+        cx.notify();
+    });
+    work.settle();
+    work.read(|view, _| {
+        use crate::state::actions::ActionId;
+
+        assert!(!view.editor_focused(), "Trash alone must block edits");
+        assert!(
+            !ActionId::Paste.spec().enabled(&view.action_context(), true),
+            "Trash alone must block actions that edit the tab"
+        );
+    });
+    release.send(()).unwrap();
+    work.settle();
+    work.read(|view, _| assert!(view.documents.get(trashed).is_none()));
+    assert_eq!(
+        fs::read_to_string(trash.path().join("trash.txt")).unwrap(),
+        "disk"
+    );
+}
+
+#[gpui::test]
+fn trash_completion_keeps_a_document_that_became_dirty(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("changed.txt");
+    fs::write(&path, "disk").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let trash = work.redirect_trash();
+    let id = work.open(&path);
+    work.update(|view, _, cx| {
+        view.trash_item(path.clone(), path.canonicalize().unwrap(), vec![id], cx);
+        view.edit(EditCommand::Insert("late "), TextEditKind::Isolated, cx);
+    });
+    work.settle();
+    assert!(trash.path().join("changed.txt").exists());
+    work.read(|view, _| {
+        let doc = view
+            .documents
+            .get(id)
+            .expect("Trash closed a newly dirty tab");
+        assert!(doc.dirty && doc.file.is_some());
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "late disk");
+        assert!(view.dialog.is_some());
+    });
+}

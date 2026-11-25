@@ -304,9 +304,14 @@ impl Foundation {
             doc.viewport.borrow_mut().reveal_caret = true;
             self.request_syntax(id, Vec::new(), cx);
         }
-        if let Some(dialog) = &mut self.dialog {
-            dialog.busy = true;
-        }
+        let owns_dialog = self.dialog.as_mut().is_some_and(|dialog| {
+            if dialog.document == Some(id) {
+                dialog.busy = true;
+                true
+            } else {
+                false
+            }
+        });
         let task = cx.background_executor().spawn(async move {
             match disk.save(&buffer, force) {
                 Ok(_) => Ok(disk),
@@ -322,13 +327,18 @@ impl Foundation {
                         if close && clean {
                             this.documents.close(id);
                         }
-                        if this.save_batch.is_none() {
+                        if this.save_batch.is_none()
+                            && owns_dialog
+                            && this
+                                .dialog
+                                .as_ref()
+                                .is_some_and(|dialog| dialog.busy && dialog.document == Some(id))
+                        {
                             this.dialog = None;
                         }
                         if clean {
                             this.advance_save_batch(cx);
-                        } else {
-                            this.save_batch = None;
+                        } else if this.save_batch.take().is_some() {
                             this.dialog = None;
                         }
                     }

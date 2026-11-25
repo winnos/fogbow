@@ -3,7 +3,7 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::ActionId,
-        dialog::{Button, Choice, Dialog},
+        dialog::{Button, Choice, Dialog, Kind},
         documents::DocumentId,
         file_ops::{self, EditKind},
         focus::FocusRegion,
@@ -34,7 +34,6 @@ pub(crate) struct InlineEdit {
 pub(crate) struct PendingTrash {
     path: PathBuf,
     canonical: PathBuf,
-    title: String,
 }
 
 const TRASH_BUTTON: &str = "Move to Trash and discard";
@@ -630,10 +629,11 @@ impl Foundation {
             format!("{dirty} files have unsaved changes")
         };
         self.dialog = Some(Dialog {
+            kind: Kind::TrashPrompt,
             busy: false,
             close_after_save: false,
             glyph: "icons/shield-exclamation-point.svg",
-            title: title.clone(),
+            title,
             path: Some(path.to_string_lossy().into_owned()),
             body: "Move to Trash and discard the unsaved changes?".into(),
             buttons: vec![
@@ -651,27 +651,16 @@ impl Foundation {
             focused: 0,
             document: None,
         });
-        self.pending_trash = Some(PendingTrash {
-            path,
-            canonical,
-            title,
-        });
+        self.pending_trash = Some(PendingTrash { path, canonical });
         cx.notify();
     }
 
     pub(crate) fn trash_prompt_matches(&self) -> bool {
-        self.pending_trash
-            .as_ref()
-            .zip(self.dialog.as_ref())
-            .is_some_and(|(pending, dialog)| {
-                dialog.title == pending.title
-                    && dialog.document.is_none()
-                    && dialog
-                        .buttons
-                        .iter()
-                        .map(|button| (button.choice, button.title))
-                        .eq([(Choice::Cancel, "Cancel"), (Choice::DontSave, TRASH_BUTTON)])
-            })
+        self.pending_trash.is_some()
+            && self
+                .dialog
+                .as_ref()
+                .is_some_and(|dialog| dialog.kind == Kind::TrashPrompt)
     }
 
     pub(crate) fn clear_replaced_trash_prompt(&mut self) {
@@ -698,6 +687,12 @@ impl Foundation {
         }
     }
 
+    pub(crate) fn active_document_is_trashing(&self) -> bool {
+        self.documents
+            .active
+            .is_some_and(|id| self.trash_documents.contains(&id))
+    }
+
     fn trash_item(
         &mut self,
         path: PathBuf,
@@ -707,15 +702,25 @@ impl Foundation {
     ) {
         self.file_operation = true;
         let locked = self.lock_files(&ids);
-        // Keep the affected buffers from receiving edits while the confirmed move is in progress.
+        let versions: Vec<_> = ids
+            .iter()
+            .map(|&id| (id, self.documents.get(id).unwrap().history.version()))
+            .collect();
+        self.trash_documents = ids;
         let mut busy = Dialog::notice("Moving item to Trash…".into(), String::new());
+        busy.kind = Kind::TrashBusy;
         busy.busy = true;
         self.dialog = Some(busy);
         #[cfg(test)]
         let test_trash = self.test_trash_directory.clone();
+        #[cfg(test)]
+        let gate = self.test_trash_gate.take();
         let task = cx.background_executor().spawn(async move {
             #[cfg(test)]
             if let Some(directory) = test_trash {
+                if let Some(gate) = gate {
+                    let _ = gate.await;
+                }
                 let result =
                     file_ops::exclusive_rename(&path, &directory.join(path.file_name().unwrap()));
                 return (path, result);
@@ -728,31 +733,46 @@ impl Foundation {
             let _ =
                 this.update(cx, |this, cx| {
                     this.file_operation = false;
-                    if this.dialog.as_ref().is_some_and(|dialog| {
-                        dialog.busy && dialog.title == "Moving item to Trash…"
-                    }) {
+                    this.trash_documents.clear();
+                    if this
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.kind == Kind::TrashBusy)
+                    {
                         this.dialog = None;
                     }
+                    this.restore_locked_files(locked);
                     match result {
                         Ok(()) => {
                             this.navigation.invalidate();
-                            for id in ids {
-                                this.documents.close(id);
+                            let mut kept_dirty = false;
+                            for (id, version) in versions {
+                                if this.documents.get(id).is_some_and(|doc| {
+                                    doc.dirty && doc.history.version() != version
+                                }) {
+                                    kept_dirty = true;
+                                } else {
+                                    this.documents.close(id);
+                                }
                             }
                             this.sync_navigation_history();
                             this.history.forget(&canonical);
                             this.ensure_active_tab_visible();
                             this.sync_language_server(cx);
                             this.refresh_file_parent(&path, None, cx);
+                            if kept_dirty {
+                                this.file_operation_notice(
+                                    "Item moved to Trash",
+                                    "Tabs with newer unsaved changes were kept open.".into(),
+                                    cx,
+                                );
+                            }
                         }
-                        Err(error) => {
-                            this.restore_locked_files(locked);
-                            this.file_operation_notice(
-                                "Could not move item to Trash",
-                                error.to_string(),
-                                cx,
-                            );
-                        }
+                        Err(error) => this.file_operation_notice(
+                            "Could not move item to Trash",
+                            error.to_string(),
+                            cx,
+                        ),
                     }
                     cx.notify();
                 });

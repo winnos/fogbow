@@ -17,8 +17,15 @@ pub struct Button {
     pub title: &'static str,
     pub primary: bool,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Standard,
+    TrashPrompt,
+    TrashBusy,
+}
 #[derive(Debug, Clone)]
 pub struct Dialog {
+    pub kind: Kind,
     pub busy: bool,
     pub close_after_save: bool,
     pub glyph: &'static str,
@@ -32,6 +39,7 @@ pub struct Dialog {
 impl Dialog {
     pub fn trust(path: String) -> Self {
         Self {
+            kind: Kind::Standard,
             busy: false,
             close_after_save: false,
             glyph: "icons/shield-check.svg",
@@ -53,6 +61,7 @@ impl Dialog {
     }
     pub fn notice(title: String, body: String) -> Self {
         Self {
+            kind: Kind::Standard,
             busy: false,
             close_after_save: false,
             glyph: "icons/info.svg",
@@ -70,6 +79,7 @@ impl Dialog {
     }
     pub fn dirty(id: super::documents::DocumentId, name: &str, path: String) -> Self {
         Self {
+            kind: Kind::Standard,
             busy: false,
             close_after_save: false,
             glyph: "icons/save.svg",
@@ -99,6 +109,7 @@ impl Dialog {
     }
     pub fn unsaved(count: usize) -> Self {
         Self {
+            kind: Kind::Standard,
             busy: false,
             close_after_save: false,
             glyph: "icons/save.svg",
@@ -141,6 +152,7 @@ impl Dialog {
         close: bool,
     ) -> Self {
         Self {
+            kind: Kind::Standard,
             busy: false,
             close_after_save: close,
             glyph: "icons/shield-exclamation-point.svg",
