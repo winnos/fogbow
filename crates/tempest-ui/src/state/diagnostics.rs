@@ -169,6 +169,11 @@ impl Diagnostics {
             }
         }
         if changed {
+            // A zero-width diagnostic at the insertion point can stay put
+            // while a diagnostic starting at the same byte shifts forward.
+            if !entries.is_sorted_by_key(|diagnostic| diagnostic.range.start) {
+                entries.sort_by_key(|diagnostic| diagnostic.range.start);
+            }
             self.revision = self.revision.wrapping_add(1);
         }
     }
@@ -395,26 +400,90 @@ pub fn message_pieces(line: &str) -> Vec<Piece> {
 mod tests;
 
 #[cfg(test)]
-thread_local! { static ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! {
+    static ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DIAGNOSTIC_ENTRY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DIAGNOSTIC_ROW_INTERSECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static HIDDEN_SEVERITY_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
-/// Collect intersecting decorations once for the viewport, including ranges
-/// beginning above it and zero-width diagnostics at a line start.
+fn visit_hidden_severity() {
+    #[cfg(test)]
+    HIDDEN_SEVERITY_VISITS.set(HIDDEN_SEVERITY_VISITS.get() + 1);
+}
+
+pub(crate) fn hidden_severity(
+    entries: &[Diagnostic],
+    header: &[Diagnostic],
+    hidden: Range<usize>,
+) -> Option<Severity> {
+    // Any range that starts before the hidden bytes and reaches them also
+    // intersects the visible header. Reuse its already-collected entries.
+    let crossing = header.iter().filter_map(|diagnostic| {
+        visit_hidden_severity();
+        (diagnostic.range.end > hidden.start).then_some(diagnostic.severity)
+    });
+    let first = entries.partition_point(|diagnostic| {
+        visit_hidden_severity();
+        diagnostic.range.start < hidden.start
+    });
+    let inside = entries[first..]
+        .iter()
+        .take_while(|diagnostic| {
+            visit_hidden_severity();
+            diagnostic.range.start < hidden.end
+        })
+        .map(|diagnostic| diagnostic.severity);
+    crossing.chain(inside).min()
+}
+
+/// Collect intersecting decorations for one contiguous viewport.
 pub fn visible_diagnostics(
     entries: &[Diagnostic],
     buffer: &Buffer,
     visible: Range<usize>,
 ) -> Vec<Vec<Diagnostic>> {
-    let mut rows = vec![Vec::new(); visible.len()];
+    visible_diagnostics_in_runs(entries, buffer, &[visible])
+}
+
+/// Scan entries once. Seek to the first visible run each diagnostic can
+/// intersect, then visit only rows in those intersections.
+pub(crate) fn visible_diagnostics_in_runs(
+    entries: &[Diagnostic],
+    buffer: &Buffer,
+    runs: &[Range<usize>],
+) -> Vec<Vec<Diagnostic>> {
+    let mut count = 0;
+    let offsets = runs
+        .iter()
+        .map(|run| {
+            let offset = count;
+            count += run.len();
+            offset
+        })
+        .collect::<Vec<_>>();
+    let mut rows = vec![Vec::new(); count];
     for d in entries {
         #[cfg(test)]
-        ROW_VISITS.with(|visits| visits.set(visits.get() + 1));
-        let start = buffer.byte_to_line(d.range.start).max(visible.start);
-        let end = buffer
-            .byte_to_line(d.range.end.saturating_sub(1).max(d.range.start))
-            .saturating_add(1)
-            .min(visible.end);
-        for line in start..end {
-            rows[line - visible.start].push(d.clone());
+        {
+            ROW_VISITS.with(|visits| visits.set(visits.get() + 1));
+            DIAGNOSTIC_ENTRY_VISITS.with(|visits| visits.set(visits.get() + 1));
+        }
+        let start = buffer.byte_to_line(d.range.start);
+        let end = buffer.byte_to_line(d.range.end.saturating_sub(1).max(d.range.start)) + 1;
+        let first = runs.partition_point(|run| run.end <= start);
+        for (run, &offset) in runs[first..]
+            .iter()
+            .zip(&offsets[first..])
+            .take_while(|(run, _)| run.start < end)
+        {
+            let from = offset + start.max(run.start) - run.start;
+            let to = offset + end.min(run.end) - run.start;
+            for row in &mut rows[from..to] {
+                #[cfg(test)]
+                DIAGNOSTIC_ROW_INTERSECTIONS.with(|visits| visits.set(visits.get() + 1));
+                row.push(d.clone());
+            }
         }
     }
     rows

@@ -98,6 +98,64 @@ impl Theme {
                 4.5,
             );
         }
+        let fold_fill = "editor.fold-placeholder";
+        let fold_ink = "editor.fold-placeholder-text";
+        let fill = self.color.editor_fold_placeholder;
+        let ink = self.color.editor_fold_placeholder_text;
+        let band = "editor.current-line";
+        let selection = "editor.selection";
+        let editor = "surface.editor";
+        add(fold_ink, ink, fold_fill, fill, 4.5);
+        for background in [band, selection] {
+            add(fold_ink, ink, background, color(background), 4.5);
+        }
+        for (diagnostic, tint, selected_tint) in [
+            (
+                "diag.error",
+                "editor.fold-placeholder[error]",
+                "editor.fold-placeholder[error][selected]",
+            ),
+            (
+                "diag.warning",
+                "editor.fold-placeholder[warning]",
+                "editor.fold-placeholder[warning][selected]",
+            ),
+            (
+                "diag.info",
+                "editor.fold-placeholder[info]",
+                "editor.fold-placeholder[info][selected]",
+            ),
+            (
+                "diag.hint",
+                "editor.fold-placeholder[hint]",
+                "editor.fold-placeholder[hint][selected]",
+            ),
+        ] {
+            let tinted_fill = self.color.fold_placeholder_tinted(color(diagnostic));
+            add(fold_ink, ink, tint, tinted_fill, 4.5);
+            add(fold_ink, ink, selected_tint, tinted_fill, 4.5);
+            add(tint, tinted_fill, selection, color(selection), 1.05);
+        }
+        for (name, chevron) in [
+            ("editor.fold-chevron", self.color.editor_fold_chevron),
+            (
+                "editor.fold-chevron-hover",
+                self.color.editor_fold_chevron_hover,
+            ),
+        ] {
+            for background in [editor, band, selection] {
+                add(name, chevron, background, color(background), 3.);
+            }
+        }
+        for (background, minimum) in [
+            (editor, 1.10),
+            (band, 1.05),
+            (selection, 1.05),
+            ("editor.find-match", 1.05),
+            ("editor.snippet-placeholder", 1.05),
+        ] {
+            add(fold_fill, fill, background, color(background), minimum);
+        }
         for foreground in ["diag.error", "diag.warning", "diag.info", "diag.hint"] {
             for background in ["surface.raised", "surface.editor"] {
                 add(

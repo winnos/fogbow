@@ -21,6 +21,7 @@ pub enum Step {
     Switcher,
     MultiCaret,
     Occurrences,
+    Fold(FoldScene),
     FindBar,
     Replace,
     FindNoResults,
@@ -56,6 +57,20 @@ pub enum Step {
     TypeScriptPickerUntrusted,
     OpenRecentMenu,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldScene {
+    Collapsed,
+    CloserOnBodyRow,
+    ChevronsHover,
+    Nested,
+    JsxImportsComment,
+    Diagnostic,
+    Selection,
+    Telex,
+    CaretPlaceholder,
+    Zoom,
+}
+
 #[derive(Debug)]
 pub struct Scene {
     pub name: &'static str,
@@ -243,6 +258,122 @@ pub const SCENES: &[Scene] = &[
             Step::FocusEditor,
             Step::MultiCaret,
         ],
+    },
+    Scene {
+        name: "fold-collapsed",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Fold(FoldScene::Collapsed),
+        ],
+    },
+    Scene {
+        name: "fold-closer-on-body-row",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Fold(FoldScene::CloserOnBodyRow),
+        ],
+    },
+    Scene {
+        name: "fold-chevrons-hover",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Fold(FoldScene::ChevronsHover),
+        ],
+    },
+    Scene {
+        name: "fold-nested",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Fold(FoldScene::Nested),
+        ],
+    },
+    Scene {
+        name: "fold-jsx-imports-comment",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Fold(FoldScene::JsxImportsComment),
+        ],
+    },
+    Scene {
+        name: "fold-diagnostic",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Fold(FoldScene::Diagnostic),
+        ],
+    },
+    Scene {
+        name: "fold-selection",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Fold(FoldScene::Selection),
+        ],
+    },
+    Scene {
+        name: "fold-telex",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Fold(FoldScene::Telex),
+        ],
+    },
+    Scene {
+        name: "fold-caret-placeholder",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Fold(FoldScene::CaretPlaceholder),
+        ],
+    },
+    Scene {
+        name: "fold-zoom",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[
+            Step::ShowShell,
+            Step::MainTree,
+            Step::FocusEditor,
+            Step::Fold(FoldScene::Zoom),
+        ],
+    },
+    Scene {
+        name: "perf-fold",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
     },
     Scene {
         name: "occurrences",
@@ -811,6 +942,40 @@ pub fn names() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fold_scenes_are_registered_with_steps() {
+        for (name, kind) in [
+            ("fold-collapsed", FoldScene::Collapsed),
+            ("fold-closer-on-body-row", FoldScene::CloserOnBodyRow),
+            ("fold-chevrons-hover", FoldScene::ChevronsHover),
+            ("fold-nested", FoldScene::Nested),
+            ("fold-jsx-imports-comment", FoldScene::JsxImportsComment),
+            ("fold-diagnostic", FoldScene::Diagnostic),
+            ("fold-selection", FoldScene::Selection),
+            ("fold-telex", FoldScene::Telex),
+            ("fold-caret-placeholder", FoldScene::CaretPlaceholder),
+            ("fold-zoom", FoldScene::Zoom),
+        ] {
+            let scene = find(name).unwrap();
+            assert_eq!(
+                scene.steps,
+                &[
+                    Step::ShowShell,
+                    Step::MainTree,
+                    Step::FocusEditor,
+                    Step::Fold(kind)
+                ],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn perf_fold_is_registered_with_steps() {
+        let scene = find("perf-fold").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+    }
     #[test]
     fn unknown_scene_name_is_rejected_with_the_list() {
         let error = find("unknown").unwrap_err();

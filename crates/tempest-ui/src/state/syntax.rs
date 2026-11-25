@@ -1,5 +1,6 @@
 //! Background syntax jobs and versioned viewport caches, independent of the toolkit.
 use super::actions::ActionId;
+use super::folds::{Fold, Folds};
 use std::{
     ops::Range,
     sync::{
@@ -8,7 +9,9 @@ use std::{
     },
     time::Duration,
 };
-use tempest_syntax::{Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot, shift_spans};
+use tempest_syntax::{
+    FoldCandidate, Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot, shift_spans,
+};
 use tempest_text::{AppliedTransaction, Buffer};
 
 macro_rules! syntax_commands {
@@ -35,6 +38,7 @@ macro_rules! syntax_commands {
 syntax_commands! {
     ReindentLines,
     ToggleComment,
+    Fold,
     ToggleBlockComment,
     MoveToMatchingBracket,
     MoveToBlockStart,
@@ -80,11 +84,17 @@ struct Worker {
 
 #[derive(Default)]
 pub struct DocumentSyntax {
+    language: Option<&'static str>,
+    language_revision: u64,
     worker: Option<Worker>,
     job: Option<u64>,
     pending: Vec<AppliedTransaction>,
     desired: Vec<Range<usize>>,
+    header_windows: Vec<Range<usize>>,
     completed: Option<(u64, Vec<Range<usize>>)>,
+    candidates_completed: Option<(u64, Vec<Range<usize>>)>,
+    pub(crate) candidates: Arc<Vec<FoldCandidate>>,
+    validation: Option<Vec<Fold>>,
     published: Option<(u64, TreeSnapshot)>,
     pub pending_command: Option<PendingCommand>,
     pub(crate) command_context: CommandContext,
@@ -102,6 +112,8 @@ pub struct SyntaxJob {
     buffer: Buffer,
     version: u64,
     ranges: Vec<Range<usize>>,
+    header_windows: Vec<Range<usize>>,
+    suspect_windows: Vec<Range<usize>>,
     edits: Vec<AppliedTransaction>,
     worker: Option<Worker>,
 }
@@ -115,9 +127,44 @@ struct CompletedSyntax {
     version: u64,
     ranges: Vec<Range<usize>>,
     spans: Vec<Span>,
+    header_windows: Vec<Range<usize>>,
+    candidates: Vec<FoldCandidate>,
+    validation: Option<Vec<Fold>>,
 }
 
 impl DocumentSyntax {
+    pub(crate) fn sync_language(
+        &mut self,
+        folds: &mut Folds,
+        language: Option<&'static str>,
+    ) -> bool {
+        let parser_changed = self.set_language(language);
+        folds.set_language(language) || parser_changed
+    }
+
+    fn set_language(&mut self, language: Option<&'static str>) -> bool {
+        if self.language == language {
+            return false;
+        }
+        let changed = self.language_revision != 0;
+        self.language = language;
+        self.language_revision += 1;
+        if changed {
+            self.worker = None;
+            self.job = None;
+            self.pending.clear();
+            self.completed = None;
+            self.candidates_completed = None;
+            self.candidates = Arc::default();
+            self.published = None;
+            self.expansion.clear();
+            self.spans = Arc::default();
+            self.error = None;
+            self.generation += 1;
+        }
+        changed
+    }
+
     pub fn tree(&self, version: u64) -> Option<&TreeSnapshot> {
         self.published
             .as_ref()
@@ -151,9 +198,14 @@ impl DocumentSyntax {
     pub fn edited(&mut self, records: &[AppliedTransaction]) {
         for record in records.iter().filter(|record| !record.edits.is_empty()) {
             shift_spans(Arc::make_mut(&mut self.spans), record);
+            shift_candidates(Arc::make_mut(&mut self.candidates), record);
             self.pending.push(record.clone());
             self.generation += 1;
         }
+    }
+
+    pub(crate) fn set_header_windows(&mut self, ranges: Vec<Range<usize>>) {
+        self.header_windows = ranges;
     }
 
     pub fn desired(&self) -> Vec<Range<usize>> {
@@ -173,8 +225,16 @@ impl DocumentSyntax {
         version: u64,
         ranges: Vec<Range<usize>>,
     ) -> Option<SyntaxJob> {
+        self.set_language(Some(language.id));
         self.desired = ranges;
-        if self.job.is_some() || self.error.is_some() || self.ready(version, &self.desired) {
+        let candidates_ready = self
+            .candidates_completed
+            .as_ref()
+            .is_some_and(|(v, windows)| *v == version && *windows == self.header_windows);
+        if self.job.is_some()
+            || self.error.is_some()
+            || (self.ready(version, &self.desired) && candidates_ready)
+        {
             return None;
         }
         let id = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
@@ -185,6 +245,8 @@ impl DocumentSyntax {
             buffer,
             version,
             ranges: self.desired.clone(),
+            header_windows: self.header_windows.clone(),
+            suspect_windows: Vec::new(),
             edits: std::mem::take(&mut self.pending),
             worker: self.worker.take(),
         })
@@ -197,23 +259,48 @@ impl DocumentSyntax {
             return false;
         }
         self.job = None;
+        self.validation = None;
         match result.result {
             Ok(result) => {
                 self.published = Some((result.version, result.worker.state.snapshot()));
                 self.worker = Some(result.worker);
-                if result.version == version && result.ranges == self.desired {
+                let candidates_ready =
+                    result.version == version && result.header_windows == self.header_windows;
+                let highlights_ready = result.version == version && result.ranges == self.desired;
+                let candidates_changed =
+                    candidates_ready && self.candidates.as_slice() != result.candidates;
+                if candidates_ready {
+                    self.candidates_completed = Some((version, result.header_windows));
+                    self.candidates = Arc::new(result.candidates);
+                }
+                if highlights_ready {
                     self.completed = Some((version, result.ranges));
                     self.spans = Arc::new(result.spans);
+                }
+                if highlights_ready || candidates_changed {
                     self.generation += 1;
+                }
+                if result.version == version {
+                    self.validation = result.validation;
                 }
             }
             Err(error) => self.error = Some(error),
         }
         true
     }
+
+    /// Fold validation from the job that `finish` just accepted, for the current version only.
+    pub(crate) fn take_validation(&mut self) -> Option<Vec<Fold>> {
+        self.validation.take()
+    }
 }
 
 impl SyntaxJob {
+    pub(crate) fn with_fold_validation(mut self, folds: &super::folds::Folds) -> Self {
+        self.suspect_windows = folds.suspect_windows(&self.buffer);
+        self
+    }
+
     /// This is the only parse/query path; callers move the job to an executor.
     pub fn run(self) -> SyntaxResult {
         SyntaxResult {
@@ -249,12 +336,58 @@ impl SyntaxJob {
                     .spans(worker.state.tree(), &self.buffer, range.clone())
             })
             .collect();
+        let candidates = if self.header_windows.is_empty() {
+            Vec::new()
+        } else {
+            tempest_syntax::fold_candidates(
+                &worker.state.snapshot(),
+                &self.buffer,
+                self.language.id,
+                &self.header_windows,
+            )
+        };
+        let validation = (!self.suspect_windows.is_empty()).then(|| {
+            let mut folds: Vec<_> = tempest_syntax::structure::fold_candidates_in_windows(
+                &worker.state.snapshot(),
+                &self.buffer,
+                self.language.id,
+                &self.suspect_windows,
+            )
+            .iter()
+            .filter_map(|candidate| Fold::from_candidate(&self.buffer, candidate))
+            .collect();
+            folds.sort_by_key(|fold| (fold.start, fold.end));
+            folds
+        });
         Ok(CompletedSyntax {
             worker,
             version: self.version,
             ranges: self.ranges,
             spans,
+            header_windows: self.header_windows,
+            candidates,
+            validation,
         })
+    }
+}
+
+pub(crate) fn shift_candidates(candidates: &mut Vec<FoldCandidate>, record: &AppliedTransaction) {
+    for edit in &record.edits {
+        candidates.retain_mut(|candidate| {
+            if candidate.end <= edit.old_range.start {
+                return true;
+            }
+            if candidate.start < edit.old_range.end {
+                return false;
+            }
+            let shift = |byte| edit.new_range.end + (byte - edit.old_range.end);
+            candidate.start = shift(candidate.start);
+            candidate.end = shift(candidate.end);
+            if let Some(closer) = &mut candidate.closer {
+                *closer = shift(closer.start)..shift(closer.end);
+            }
+            true
+        });
     }
 }
 
@@ -469,6 +602,9 @@ impl super::documents::Document {
         let mut changed = false;
         let before = self.selections.clone();
         match id {
+            SyntaxCommand::Fold => {
+                self.fold_at_carets();
+            }
             SyntaxCommand::ReindentLines => {
                 if let Some(tx) = Some(&*self).and_then(|doc| {
                     let buffer = doc.buffer.as_ref()?;

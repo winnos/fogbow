@@ -1163,6 +1163,64 @@ class PauseTests(unittest.TestCase):
                 perf.pair_pause_samples([pause], {'memory': [candidate]}, pid)
 
 
+class FoldTests(unittest.TestCase):
+    def record(self):
+        return {
+            'scroll_samples': [9999] * 300, 'keystroke_samples': [9999] * 100,
+            'fold': {'complete': True, 'initial_fold_count': 10359, 'final_fold_count': 10359,
+                     'typing_work': {'map_builds': 0, 'edit_visits': 2200},
+                     'scroll_ms': list(range(300, 0, -1)),
+                     'keystroke_ms': list(range(100, 0, -1))},
+        }
+
+    def test_fold_scroll_p95_uses_fold_samples(self):
+        self.assertEqual(perf.fold_readings(self.record())['fold_scroll_frame_p95'], 285)
+
+    def test_fold_keystroke_p95_uses_fold_samples(self):
+        self.assertEqual(perf.fold_readings(self.record())['fold_keystroke_p95'], 95)
+
+    def test_fold_phase_with_too_few_valid_samples_is_invalid(self):
+        for field, minimum in [('scroll_ms', 300), ('keystroke_ms', 100)]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['fold'][field].pop()
+                with self.assertRaisesRegex(RuntimeError, f'at least {minimum} valid submissions'):
+                    perf.fold_readings(record)
+
+    def test_fold_readings_are_informational_and_never_gate(self):
+        limits = {name: (float(value), unit) for name, value, unit in
+                  (line.split() for line in Path(__file__).with_name('perf-targets.txt').read_text().splitlines())}
+        rows, missed = perf.compare(limits, perf.fold_readings(self.record()))
+        self.assertFalse(missed, rows)
+        self.assertEqual([row for row in rows if row.startswith('fold_')], [
+            'fold_scroll_frame_p95 | informational | 285.000 ms | informational; above report threshold 10 ms',
+            'fold_keystroke_p95 | informational | 95.000 ms | informational; above report threshold 10 ms',
+        ])
+
+    def test_missing_fold_readings_read_not_measured(self):
+        rows, missed = perf.compare({}, perf.fold_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual(rows, [
+            'fold_scroll_frame_p95 | informational | n/a | NOT MEASURED',
+            'fold_keystroke_p95 | informational | n/a | NOT MEASURED',
+        ])
+
+    def test_fold_display_guard_requires_the_pinned_main_display(self):
+        perf.require_fold_display({'name': 'DELL P2425H', 'hz': 100})
+        for name, hz in [('DELL P2425H', 60), ('GIGABYTE G24F', 100), ('DELL P2425H', None)]:
+            with self.subTest(name=name, hz=hz), self.assertRaisesRegex(perf.NotRun, r'NOT RUN \(display\)'):
+                perf.require_fold_display({'name': name, 'hz': hz})
+
+    def test_fold_record_requires_completion_and_stable_map(self):
+        for field, value in [('complete', False), ('final_fold_count', 1000),
+                             ('typing_work', {'map_builds': 1, 'edit_visits': 2200})]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['fold'][field] = value
+                with self.assertRaises(RuntimeError):
+                    perf.fold_readings(record)
+
+
 class SnippetTests(unittest.TestCase):
     def test_snippet_readings_are_informational(self):
         record = {'snippet': {'seed': 'setCachedType', 'participant_count': 100,

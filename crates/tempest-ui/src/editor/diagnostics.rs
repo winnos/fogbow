@@ -111,11 +111,20 @@ pub(super) fn paint_row(
     targets
 }
 pub(super) fn paint_marker(
-    severity: Severity,
+    row: &[Diagnostic],
+    hidden: Option<Severity>,
     origin: Point<Pixels>,
     a: &ThemeAdapter,
     window: &mut Window,
 ) {
+    let Some(severity) = row
+        .iter()
+        .map(|diagnostic| diagnostic.severity)
+        .chain(hidden)
+        .min()
+    else {
+        return;
+    };
     let s = &a.scales;
     let ink = color(severity.color(&a.theme.color));
     window.paint_quad(quad(

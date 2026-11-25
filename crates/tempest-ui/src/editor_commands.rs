@@ -4,16 +4,105 @@ use crate::{
     foundation::Foundation,
     state::{
         actions::{ActionContext, ActionId},
+        documents::Document,
+        folds::DisplayMap,
         syntax::SyntaxCommand,
     },
 };
 use gpui::*;
-use tempest_text::lines::{LineCommand, indent_transaction, line_transaction};
-use tempest_text::{EditCommand, EditKind, Movement, move_selections};
+use tempest_text::lines::{
+    LineCommand, indent_transaction, line_transaction, line_transaction_with,
+};
+use tempest_text::{
+    Buffer, Change, EditCommand, EditKind, Movement, Selection, SelectionSet, Transaction,
+    move_selection_with, move_selections, move_selections_with,
+};
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ADD_CARET_ROW_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn visible_line_ends(
+    buffer: &Buffer,
+    selections: &SelectionSet,
+    map: &DisplayMap,
+) -> (SelectionSet, bool) {
+    let mut covered = 0;
+    let ranges = selections.in_document_order().filter_map(|(_, selection)| {
+        let range = selection.range();
+        let first = buffer.byte_to_line(range.start);
+        let last = buffer.byte_to_line(range.end);
+        let start = (map.to_display(first) + usize::from(map.is_hidden(first))).max(covered);
+        let end = map.to_display(last) + 1;
+        covered = covered.max(end);
+        (start < end).then_some(start..end)
+    });
+    let mut rows = ranges
+        .flat_map(|range| map.runs(range).flatten())
+        .inspect(|_| {
+            #[cfg(test)]
+            ADD_CARET_ROW_VISITS.set(ADD_CARET_ROW_VISITS.get() + 1);
+        });
+    let mut ends: Vec<_> = rows
+        .by_ref()
+        .take(SelectionSet::MAX)
+        .map(|row| {
+            let end = buffer.line_to_byte(row + 1) - usize::from(row + 1 < buffer.line_count());
+            Selection::caret(end)
+        })
+        .collect();
+    let capped = rows.next().is_some();
+    if let Some(primary) = ends.pop() {
+        ends.insert(0, primary);
+        (SelectionSet { selections: ends }, capped)
+    } else {
+        (selections.clone(), capped)
+    }
+}
+
+fn line_command_transaction(doc: &Document, command: LineCommand) -> Option<Transaction> {
+    let buffer = doc.buffer.as_ref()?;
+    if !doc.folds.is_empty()
+        && matches!(
+            command,
+            LineCommand::Duplicate
+                | LineCommand::Delete
+                | LineCommand::MoveUp
+                | LineCommand::MoveDown
+        )
+    {
+        return line_transaction_with(buffer, &doc.selections, command, &|row| doc.folds.unit(row))
+            .ok();
+    }
+
+    let mut tx = line_transaction(buffer, &doc.selections, command).ok()?;
+    if command == LineCommand::NewBelow && !doc.folds.is_empty() {
+        for change in &mut tx.changes {
+            let Some(at) = change.range.start.checked_sub(1) else {
+                continue;
+            };
+            if doc
+                .folds
+                .header(buffer.byte_to_line(at))
+                .is_some_and(|fold| fold.start == at)
+                && let Some(indent) = change.text().strip_suffix('\n')
+            {
+                // Inserting before the header LF gives the same text and caret,
+                // and edits the fold anchor instead of keeping the new line hidden.
+                *change = Change::new(at..at, format!("\n{indent}"));
+            }
+        }
+    }
+    Some(tx)
+}
 
 enum Command {
     Move(Movement, bool),
     Syntax(SyntaxCommand),
+    Unfold,
+    FoldAll,
+    UnfoldAll,
     LastEdit,
     Edit(EditCommand<'static>),
     Indent(bool),
@@ -56,6 +145,10 @@ commands! {
     LastEditLocation => Command::LastEdit,
     ReindentLines => Command::Syntax(SyntaxCommand::ReindentLines),
     ToggleComment => Command::Syntax(SyntaxCommand::ToggleComment),
+    Fold => Command::Syntax(SyntaxCommand::Fold),
+    Unfold => Command::Unfold,
+    FoldAll => Command::FoldAll,
+    UnfoldAll => Command::UnfoldAll,
     ToggleBlockComment => Command::Syntax(SyntaxCommand::ToggleBlockComment),
     MoveToMatchingBracket => Command::Syntax(SyntaxCommand::MoveToMatchingBracket),
     MoveToBlockStart => Command::Syntax(SyntaxCommand::MoveToBlockStart),
@@ -181,6 +274,9 @@ impl Foundation {
             self.flush_pending_syntax(cx);
         }
         self.commit_composition();
+        if id == ActionId::Fold {
+            self.record_fold_intent();
+        }
         if id == ActionId::LastEditLocation {
             self.focus_editor(window, cx);
         }
@@ -208,32 +304,80 @@ impl Foundation {
         self.commit_document_composition();
         match command {
             Command::LastEdit => self.navigate_location(None, cx),
+            Command::Unfold => self.unfold_at_carets(cx),
+            Command::FoldAll => self.fold_all(cx),
+            Command::UnfoldAll => self.unfold_all(cx),
             Command::Syntax(command) => {
                 let now = self.input_now();
+                let mut relocated = false;
                 if let Some(doc) = self
                     .documents
                     .active
                     .and_then(|id| self.documents.get_mut(id))
                 {
+                    let before = (command == SyntaxCommand::Fold).then(|| doc.selections.clone());
                     let changed = doc.run_syntax_command(
                         command,
                         &self.settings,
                         self.config_comment_paths.as_ref(),
                         now,
                     );
-                    doc.viewport.borrow_mut().reveal_caret = true;
+                    relocated = before.is_some_and(|before| before != doc.selections);
+                    if command != SyntaxCommand::Fold {
+                        doc.viewport.borrow_mut().reveal_caret = true;
+                    }
                     if changed {
                         self.record_edit(start);
                     }
                 }
-                self.input.goal = None;
-                self.reset_caret(cx);
+                if relocated {
+                    self.input.drag = None;
+                }
+                if command != SyntaxCommand::Fold || relocated {
+                    self.input.goal = None;
+                    self.reset_caret(cx);
+                } else {
+                    cx.notify();
+                }
             }
             Command::Lines(command) => {
-                if let Some(tx) = self.documents.active().and_then(|doc| {
-                    line_transaction(doc.buffer.as_ref()?, &doc.selections, command).ok()
-                }) {
+                if let Some((id, version, tx, moved, duplicate)) =
+                    self.documents.active().and_then(|doc| {
+                        let tx = line_command_transaction(doc, command)?;
+                        let buffer = doc.buffer.as_ref()?;
+                        let moved = if !doc.folds.is_empty()
+                            && matches!(command, LineCommand::MoveUp | LineCommand::MoveDown)
+                        {
+                            doc.folds.moved_folds(
+                                buffer,
+                                &tx.changes,
+                                command == LineCommand::MoveDown,
+                            )
+                        } else {
+                            Vec::new()
+                        };
+                        let duplicate = if command == LineCommand::Duplicate {
+                            tx.changes.last().and_then(|append| {
+                                doc.folds.duplicate_at_eof(buffer.len_bytes(), append)
+                            })
+                        } else {
+                            None
+                        };
+                        Some((doc.id, doc.version, tx, moved, duplicate))
+                    })
+                {
                     self.apply_editor_transaction(tx, EditKind::Isolated, cx);
+                    if (!moved.is_empty() || duplicate.is_some())
+                        && let Some(doc) = self.documents.get_mut(id)
+                        && doc.version != version
+                        && let Some(buffer) = &doc.buffer
+                    {
+                        if let Some(duplicate) = duplicate {
+                            doc.folds.finish_eof_duplicate(buffer, duplicate);
+                        } else {
+                            doc.folds.restore_moved(buffer, moved);
+                        }
+                    }
                 }
             }
             Command::CopyReference => {
@@ -265,25 +409,46 @@ impl Foundation {
                     (true, Movement::WordRight) => Movement::WordRightHumps,
                     _ => movement,
                 };
-                if let Some(doc) = self
-                    .documents
-                    .active
-                    .and_then(|id| self.documents.get_mut(id))
-                    && let Some(buffer) = &doc.buffer
-                {
+                let moved = self.documents.active().and_then(|doc| {
+                    let buffer = doc.buffer.as_ref()?;
                     let count = doc.selections.selections.len();
-                    let goals = self.input.goal.get_or_insert_with(|| vec![None; count]);
-                    if goals.len() != count {
-                        *goals = vec![None; count];
-                    }
-                    if let Ok((selections, goals)) =
-                        move_selections(buffer, &doc.selections, movement, extend, goals)
+                    let defaults;
+                    let goals = if let Some(goals) = self
+                        .input
+                        .goal
+                        .as_ref()
+                        .filter(|goals| goals.len() == count)
                     {
-                        doc.selections = selections;
-                        self.input.goal = Some(goals);
-                        doc.history.break_group();
-                        doc.viewport.borrow_mut().reveal_caret = true;
+                        goals
+                    } else {
+                        defaults = vec![None; count];
+                        &defaults
+                    };
+                    if matches!(movement, Movement::Up | Movement::Down) {
+                        let map = self.visible_display_map(None)?;
+                        move_selections_with(
+                            buffer,
+                            &doc.selections,
+                            movement,
+                            extend,
+                            goals,
+                            &|row, down| map.step(row, down),
+                        )
+                        .ok()
+                    } else {
+                        move_selections(buffer, &doc.selections, movement, extend, goals).ok()
                     }
+                });
+                if let Some((selections, goals)) = moved
+                    && let Some(doc) = self
+                        .documents
+                        .active
+                        .and_then(|id| self.documents.get_mut(id))
+                {
+                    doc.selections = selections;
+                    self.input.goal = Some(goals);
+                    doc.history.break_group();
+                    doc.viewport.borrow_mut().reveal_caret = true;
                 }
                 self.reset_caret(cx);
             }
@@ -361,53 +526,28 @@ impl Foundation {
         self.input.key_started = None;
     }
     fn change_carets(&mut self, id: ActionId, cx: &mut Context<Self>) {
-        use tempest_text::{Selection, SelectionSet, move_selection};
-        let mut capped = false;
-        let mut goal = None;
-        if let Some(doc) = self
-            .documents
-            .active
-            .and_then(|id| self.documents.get_mut(id))
-            && let Some(buffer) = &doc.buffer
-        {
-            match id {
-                ActionId::CollapseSelections => doc.selections.collapse_to_primary(),
+        let next = self.documents.active().and_then(|doc| {
+            let buffer = doc.buffer.as_ref()?;
+            let mut selections = doc.selections.clone();
+            let mut goal = None;
+            let capped = match id {
+                ActionId::CollapseSelections => {
+                    selections.collapse_to_primary();
+                    false
+                }
                 ActionId::AddCaretsToLineEnds => {
-                    let mut lines = std::collections::BTreeSet::new();
-                    for selection in &doc.selections.selections {
-                        let range = selection.range();
-                        lines.extend(
-                            buffer.byte_to_line(range.start)..=buffer.byte_to_line(range.end),
-                        );
-                    }
-                    let mut next = None;
-                    for row in lines {
-                        let end = buffer.line_to_byte(row)
-                            + buffer
-                                .line(row)
-                                .unwrap()
-                                .to_string()
-                                .trim_end_matches('\n')
-                                .len();
-                        if let Some(set) = &mut next {
-                            let set: &mut SelectionSet = set;
-                            if !set.add_primary(Selection::caret(end)) {
-                                capped = true;
-                                break;
-                            }
-                        } else {
-                            next = Some(SelectionSet::caret(end));
-                        }
-                    }
-                    if let Some(next) = next {
-                        doc.selections = next;
-                    }
+                    let map = self.visible_display_map(None)?;
+                    let (ends, capped) = visible_line_ends(buffer, &selections, &map);
+                    selections = ends;
+                    capped
                 }
                 ActionId::AddCaretAbove | ActionId::AddCaretBelow => {
+                    let map = self.visible_display_map(None)?;
+                    let step = |row, down| map.step(row, down);
                     let down = id == ActionId::AddCaretBelow;
                     let movement = if down { Movement::Down } else { Movement::Up };
                     let primary = doc.selections.selections[0];
-                    goal = move_selection(
+                    goal = move_selection_with(
                         buffer,
                         primary,
                         movement,
@@ -416,6 +556,7 @@ impl Foundation {
                             .goal
                             .as_ref()
                             .and_then(|g| g.first().copied().flatten()),
+                        &step,
                     )
                     .ok()
                     .and_then(|m| m.goal_column);
@@ -427,16 +568,34 @@ impl Foundation {
                         .reduce(|a, b| if down { a.max(b) } else { a.min(b) })
                         .unwrap();
                     let row = buffer.byte_to_line(outer);
-                    if (down && row + 1 < buffer.line_count()) || (!down && row > 0) {
-                        if let Ok(moved) =
-                            move_selection(buffer, Selection::caret(outer), movement, false, goal)
-                        {
-                            capped = !doc.selections.add_primary(moved.selection);
-                        }
-                    }
+                    step(row, down)
+                        .filter(|&row| row < buffer.line_count())
+                        .and_then(|_| {
+                            move_selection_with(
+                                buffer,
+                                Selection::caret(outer),
+                                movement,
+                                false,
+                                goal,
+                                &step,
+                            )
+                            .ok()
+                        })
+                        .is_some_and(|moved| !selections.add_primary(moved.selection))
                 }
                 _ => unreachable!(),
-            }
+            };
+            Some((selections, goal, capped))
+        });
+        let mut capped = false;
+        if let Some((selections, goal, at_cap)) = next
+            && let Some(doc) = self
+                .documents
+                .active
+                .and_then(|id| self.documents.get_mut(id))
+        {
+            doc.selections = selections;
+            capped = at_cap;
             doc.history.break_group();
             doc.viewport.borrow_mut().reveal_caret = true;
             self.input.goal = goal.map(|g| vec![Some(g); doc.selections.selections.len()]);

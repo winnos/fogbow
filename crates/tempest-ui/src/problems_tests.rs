@@ -725,7 +725,7 @@ fn marks_disappear_after_a_restart(cx: &mut TestAppContext) {
     }
 }
 #[gpui::test]
-fn marks_ignore_a_composition_preview(cx: &mut TestAppContext) {
+fn marks_follow_a_composition_preview_and_restore_on_cancel(cx: &mut TestAppContext) {
     use crate::state::diagnostics::Severity;
     let (_t, o, mut v) = setup(cx, b"abc\ndef\nghi");
     v.simulate_input("Q");
@@ -738,10 +738,41 @@ fn marks_ignore_a_composition_preview(cx: &mut TestAppContext) {
         })
     });
     v.run_until_parked();
-    assert_eq!(painted_marks(&mut v, Severity::Error)[0].bounds, before);
+    let preview = painted_marks(&mut v, Severity::Error)[0].bounds;
+    let preview_y = v.update(|window, app| {
+        let view = o.read(app);
+        let (_, bounds) = view.input.bounds.unwrap();
+        let height = view.documents.active().unwrap().viewport.borrow().height;
+        let scales = &app.global::<ThemeAdapter>().scales;
+        let inset = scales.metric.scrollbar_inset;
+        // The newline moves the problem from row 1 of 3 to row 2 of 4.
+        let lane_midpoint = ((height - 2. * inset) / 2.).floor();
+        let y = bounds.origin.y + length(scales.space.step_1 + inset + lane_midpoint);
+        window
+            .pixel_snap_bounds(gpui::Bounds::new(
+                point(bounds.origin.x, y),
+                gpui::size(
+                    length(scales.metric.scrollbar_mark_width),
+                    length(scales.metric.scrollbar_mark_height),
+                ),
+            ))
+            .scale(window.scale_factor())
+            .origin
+            .y
+    });
+    assert_eq!(preview.origin.y, preview_y);
+    assert!(preview.origin.y > before.origin.y);
+    assert_eq!(preview.origin.x, before.origin.x);
+    assert_eq!(preview.size, before.size);
     assert_eq!(state(&o, &v).0, "Qabc\ndef\nghi");
     o.read_with(&v, |view, _| assert!(view.composition().is_some()));
+    v.simulate_keystrokes("cmd-z");
+    v.run_until_parked();
+    assert_eq!(painted_marks(&mut v, Severity::Error)[0].bounds, before);
+    assert_eq!(state(&o, &v).0, "Qabc\ndef\nghi");
+    o.read_with(&v, |view, _| assert!(view.composition().is_none()));
 }
+
 #[gpui::test]
 fn marks_are_reused_over_one_hundred_painted_frames(cx: &mut TestAppContext) {
     let (_t, o, mut v) = setup(cx, b"abc\ndef");

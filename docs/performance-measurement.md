@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -412,6 +412,38 @@ foreground, or a documented server-readiness failure within the scenario limit.
 A driver crash, a product-defect phase rejection or a comparator bug is a
 failure and must not be relabelled `NOT RUN`. Server response duration never
 gates performance acceptance.
+
+## Folded editor
+
+Run `scripts/perf.sh <label> perf-fold` on the frozen release binary with the
+DELL P2425H as the main display at 100 Hz. An unavailable display yields
+`NOT RUN (display)`. The pinned workload opens `src/compiler/checker.ts`,
+dispatches Fold All through the default keymap and waits for a fresh parse,
+at least 1,000 adopted folds, and a submitted frame with their fold generation.
+Fold All leaves only 109 display rows on this fixture. The driver dispatches
+one Unfold at the outer `createTypeChecker` header to expose its nested folds,
+then verifies a new submitted frame before sampling.
+
+The scroll driver runs for ten seconds and stops requesting frames at the
+clamped end of the range. It needs at least 300 submissions with advancing
+display rows and a folded header in the measured viewport. The typing phase
+dispatches 100 alternating text and Backspace keystrokes at a visible pin at
+least 20 buffer rows from every fold anchor. Each sample ends at the submission
+that paints that document, revision and folded viewport. The final fold count
+must match the initial typing count and the map-build counter must stay at zero.
+The release probes run under `TEMPEST_MEASURE=1`. An invalid viewport, missing
+samples, driver error or incomplete shutdown dump fails the run.
+
+The comparator reads the dedicated `fold` data in the shutdown dump.
+`fold_scroll_frame_p95` and `fold_keystroke_p95` are informational against
+10 ms. Omitted readings display `NOT MEASURED`. If either post-merge reading
+exceeds 10 ms, stop that measurement checkpoint and report the reading for
+investigation. The comparator exit status follows the existing target table.
+
+The workload-validity smoke is one guarded invocation of
+`TEMPEST_SCENE=perf-fold TEMPEST_MEASURE=1` against the pinned fixture.
+Its result is the oracle verdict, normal exit, and complete dump.
+Take the informational comparator reading after the integration merge.
 
 ## Controlled measurement window
 
@@ -1178,3 +1210,89 @@ and A/B thresholds. There is one full re-run available after a complete,
 valid set fails. If a later pixel check uses a 2× display, retain the
 untouched PNGs and capture metadata and record the actual scale and
 pixel dimensions.
+
+## PR-7 folding performance record
+
+The post-merge release used for the folding captures was built at
+`db721a3`. The frozen `target/release/tempest` SHA-256 was recorded before
+the measurement slots.
+
+```text
+2ac79a46c7bcbd8e83dab2d376734527e98e13e07d0bc8a24522ec654bbb1fba
+```
+
+The display precheck found GIGABYTE G24F main at 60 Hz. The DELL P2425H
+was unavailable. Performance requires the **DELL P2425H as main at
+100 Hz**. The 2× screenshot slot has its own setup in the
+[folding visual record](visual-review.md#pr-7-folding-review--2026-11-26).
+
+### Formal three-batch set
+
+| Formal slot | Status |
+|---|---|
+| pr7-a | NOT RUN (deferred to final review), display requirement unmet |
+| pr7-b | NOT RUN (deferred to final review), display requirement unmet |
+| pr7-c | NOT RUN (deferred to final review), display requirement unmet |
+
+All 33 approved rows follow [the target file](../scripts/perf-targets.txt)
+in order. Each cell inherits the deferral and display reasons above.
+The [PR-P accounting rules](#formal-measurements) carry forward. First
+acceptance requires 3/3, the measured M1 regression rows allow one miss in
+three, and the existing M1 misses are reported as such. Physical-key
+latency stays pending user input.
+
+| Metric | Limit | Class | pr7-a | pr7-b | pr7-c |
+|---|---|---|---|---|---|
+| `folder_interactive` | 400 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `folder_over_sample` | 50 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `folder_listings_before_interactive` | 1 count | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `huge_directory_expand` | 250 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `input_frame_max` | 50 ms | Reported M1 miss | NOT RUN | NOT RUN | NOT RUN |
+| `checker_open` | 150 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `typescript_open` | 300 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `minified_open` | 300 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `huge_open` | 800 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `checker_coloured` | 3000 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `typescript_coloured` | 10000 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `scroll_frame_p95` | 10 ms | Reported M1 miss | NOT RUN | NOT RUN | NOT RUN |
+| `scroll_frame_max` | 20 ms | Reported M1 miss | NOT RUN | NOT RUN | NOT RUN |
+| `scroll_ticks_missed` | 1 percent | Reported M1 miss | NOT RUN | NOT RUN | NOT RUN |
+| `idle_resident` | 300 MB | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `idle_resident_over_sample` | 30 MB | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `source_tabs_resident` | 700 MB | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `performance_tabs_resident` | 1200 MB | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `closed_tabs_resident_over_idle` | 100 MB | Reported M1 miss | NOT RUN | NOT RUN | NOT RUN |
+| `tsserver_memory_default` | 4096 MB | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `keystroke_submitted_p95` | 10 ms | Pending user · physical keys | NOT RUN | NOT RUN | NOT RUN |
+| `palette_keystroke_p95` | 10 ms | First acceptance · PR-2 | NOT RUN | NOT RUN | NOT RUN |
+| `quick_open_keystroke_p95` | 10 ms | First acceptance · PR-2 | NOT RUN | NOT RUN | NOT RUN |
+| `quick_open_results_p95` | 150 ms | First acceptance · PR-2 | NOT RUN | NOT RUN | NOT RUN |
+| `multi_caret_keystroke_p95` | 10 ms | First acceptance · PR-3 | NOT RUN | NOT RUN | NOT RUN |
+| `find_keystroke_p95` | 10 ms | First acceptance · PR-4 | NOT RUN | NOT RUN | NOT RUN |
+| `find_results_p95` | 50 ms | First acceptance · PR-4 | NOT RUN | NOT RUN | NOT RUN |
+| `signature_keystroke_p95` | 10 ms | First acceptance · PR-5 | NOT RUN | NOT RUN | NOT RUN |
+| `usage_keystroke_p95` | 10 ms | First acceptance · PR-5 | NOT RUN | NOT RUN | NOT RUN |
+| `symbol_keystroke_p95` | 10 ms | First acceptance · PR-5 | NOT RUN | NOT RUN | NOT RUN |
+| `structure_results_p95` | 150 ms | First acceptance · PR-5 | NOT RUN | NOT RUN | NOT RUN |
+| `completion_keystroke_p95` | 10 ms | First acceptance · PR-6 | NOT RUN | NOT RUN | NOT RUN |
+| `completion_filter_p95` | 50 ms | First acceptance · PR-6 | NOT RUN | NOT RUN | NOT RUN |
+
+### Post-merge informational reading
+
+Run `scripts/perf.sh pr7-post-merge perf-fold perf-file` once when the
+display guard permits. Compare the warm second-run readings and retain
+the attempt logs from both runs. Use the same frozen release for the
+fold workload and its unfolded `perf-file` companion.
+
+| Scenario or reading | Comparison threshold | Status |
+|---|---|---|
+| `perf-fold` post-merge workload | Fold workload oracle | NOT RUN (display) |
+| `fold_scroll_frame_p95` | 10 ms, informational | NOT RUN (display) |
+| `fold_keystroke_p95` | 10 ms, informational | NOT RUN (display) |
+| `perf-file` post-merge companion | Existing file rows | NOT RUN (display) |
+
+The display precheck stopped this slot before launch. A product defect,
+workload rejection, driver error or comparator error is a failure. If
+either valid fold p95 exceeds 10 ms, record it and stop for investigation.
+The two fold metrics remain informational under the existing ruling.
+Promotion to gated rows is pending in the final M2 manual checklist.

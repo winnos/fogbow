@@ -795,3 +795,83 @@ review. Record Approve, Fix or pending-user.
 | 7. **File status** — Switch between a valid CRLF file, an LF file and a read-only invalid UTF-8 file. Check the ending, encoding, configured indentation, lock and reason tooltips. With a large file active, check the notice is immediately before the caret position. Close all document tabs and check the file segments disappear. | pending-user |
 | 8. **Reveal (N5)** — Open a nested file with the tree hidden. Run Reveal in Project Tree from the command palette and check that the panel opens, ancestors expand, and the selected file scrolls into view and receives tree focus. Try physical ⌥F1 (Option-F1). On a Mac laptop without fn-lock, it may open Display settings via the brightness key. The palette is the primary route. | pending-user |
 | 9. **Look approval** — Review the PR-8 release originals in both themes against the D1 mocks and the clause findings above. Review AppKit File › Open Recent separately. | pending-user |
+
+## PR-7 folding review — 2026-11-26
+
+The merged release at `db721a3` supplied all 20 fold captures. The
+`target/release/tempest` SHA-256 was recorded before capture and verified
+afterward.
+
+```text
+2ac79a46c7bcbd8e83dab2d376734527e98e13e07d0bc8a24522ec654bbb1fba
+```
+
+### Capture setup
+
+The recorded 1× set used the GIGABYTE G24F as main at 1920×1080 and
+60 Hz. Each untouched PNG is 1440×900 pixels for a 1440×900-point owned
+window. The sidecars record native scale and binary identity. The driver
+matched a submitted fold generation to each scene before reporting ready,
+including the preview generation for Telex. The DELL P2419H was the
+secondary 1× display. The original PNGs, capture manifest and comparison
+logs are archived under
+`<plans>/reports/cook-b59-evidence/`.
+
+The **2× visual slot is NOT RUN (display)**. At final review, use a native
+2× display with the 1440×900-point app window. With the prepared fixture
+and the binary frozen and hashed before capture, run the scene set in
+both themes via [the capture runner](../scripts/shots.py).
+
+```sh
+shasum -a 256 "$TEMPEST_SHOTS_BINARY"
+env -u MallocNanoZone TEMPEST_MEASURE=1 scripts/shots.sh pr7-2x \
+  fold-collapsed fold-closer-on-body-row fold-chevrons-hover fold-nested \
+  fold-jsx-imports-comment fold-diagnostic fold-selection fold-telex \
+  fold-caret-placeholder fold-zoom
+```
+
+Set `TEMPEST_SHOTS_BINARY` to the frozen executable and put
+`fixtures/ts-sample/node_modules/.bin` on `PATH` before running these
+commands. Keep the 20 original 2880×1800 PNGs, their sidecars and fold
+submission logs. Record the actual scale and native dimensions. The
+[performance slots](performance-measurement.md#pr-7-folding-performance-record)
+use a separate setup with the DELL P2425H as main at 100 Hz.
+
+### Scene comparison
+
+Both themes were checked against the approved folding mocks with the
+closer-spacing amendment. The product scenes use the prepared session
+fixture and small purpose-built documents. File contents, line numbers,
+tabs and shell readouts consequently differ in some scenes. The approved
+mocks are under
+`<plans>/261119-1733-m2-daily-coding/design/pr7/`.
+
+| Scene | Dark original | Light original | Findings in both themes |
+|---|---|---|---|
+| `fold-collapsed` | [PNG](../target/shots/pr7/fold-collapsed-dark.png) | [PNG](../target/shots/pr7/fold-collapsed-light.png) | The function and object have opaque capsules with a distinct gap between ellipsis and brace. The folded `if` shows an ellipsis alone. The next visible row is `} else {`. The numbered gutter retains physical rows and the chevrons sit between the numbers and text. |
+| `fold-closer-on-body-row` | [PNG](../target/shots/pr7/fold-closer-on-body-row-dark.png) | [PNG](../target/shots/pr7/fold-closer-on-body-row-light.png) | The row ending in a call and closing brace is hidden. The capsule contains the ellipsis and brace only. The gutter jumps from row 1 to row 4, where the next statement is visible. |
+| `fold-chevrons-hover` | [PNG](../target/shots/pr7/fold-chevrons-hover-dark.png) | [PNG](../target/shots/pr7/fold-chevrons-hover-light.png) | Right-facing folded chevrons and down-facing expandable chevrons share the same gutter strip. The hovered chevron at `async load` has more contrast. The diagnostic card and red markers leave that strip legible. The mock annotates the full-row target, which the platform mouse test exercises. Pointer entry and the strip boundaries remain live checks. |
+| `fold-nested` | [PNG](../target/shots/pr7/fold-nested-dark.png) | [PNG](../target/shots/pr7/fold-nested-light.png) | The outer header and adjacent `function next` stay visible with expandable chevrons. The inner loop retains its right-facing chevron and brace capsule, and the following return row is visible. |
+| `fold-jsx-imports-comment` | [PNG](../target/shots/pr7/fold-jsx-imports-comment-dark.png) | [PNG](../target/shots/pr7/fold-jsx-imports-comment-light.png) | The grouped imports start on the first row of a multi-row import and use an ellipsis alone. The comment retains `*/` and the JSX element retains `</div>` inside their capsules, spaced from the ellipsis. |
+| `fold-diagnostic` | [PNG](../target/shots/pr7/fold-diagnostic-dark.png) | [PNG](../target/shots/pr7/fold-diagnostic-light.png) | The hidden error gives the brace capsule a distinct error tint. The red marker on the same header stays in the diagnostic lane, separate from the right-facing chevron. The scrollbar has an error mark for the hidden range and a separate mark for the fixture's visible diagnostic. |
+| `fold-selection` | [PNG](../target/shots/pr7/fold-selection-dark.png) | [PNG](../target/shots/pr7/fold-selection-light.png) | The selection spans the hidden block, reaches the next visible row and leaves the opaque capsule legible. The native fixture has a separate primary caret and current-line band on row 7. A multi-line primary selection suppresses that band under the editor's existing rule. |
+| `fold-telex` | [PNG](../target/shots/pr7/fold-telex-dark.png) | [PNG](../target/shots/pr7/fold-telex-light.png) | The underlined `tiế` stays on the header. Compared with the caret scene, the capsule shifts right and the folded body stays hidden. The candidate window shown in the mock needs the live Gõ Nhanh check. |
+| `fold-caret-placeholder` | [PNG](../target/shots/pr7/fold-caret-placeholder-dark.png) | [PNG](../target/shots/pr7/fold-caret-placeholder-light.png) | The caret remains at the header end to the left of the capsule, with a visible gap. The physical row number, current-line band and folded chevron align on that row. |
+| `fold-zoom` | [PNG](../target/shots/pr7/fold-zoom-dark.png) | [PNG](../target/shots/pr7/fold-zoom-light.png) | At maximum editor zoom, the pills and internal spacing grow with the type. The chevrons remain centered inside the 16 px gutter strip with clear separation from the numbers and text. The strip stays the width of the existing gutter padding and its height follows the zoomed row. |
+
+The same binary recaptured `main`, `multi-caret`, `completion-member`
+and `problems`. All eight no-fold originals matched the corresponding
+same-display CP-7M baseline pixel for pixel. The reference comparison
+and originals are in the capture archive.
+
+### PR-7 live input checklist
+
+| Live input or observation | User result |
+|---|---|
+| **Gõ Nhanh on a folded header.** Compose with Telex at the header end. Check the underlined mark and the capsule sliding right. Escape preserves the fold. Committing at the anchor unfolds it. | pending-user |
+| **Gõ Nhanh below a fold.** Compose on the first visible row below a fold. Check that the mark and committed text stay on that row and the fold above survives. | pending-user |
+| **Candidate window.** Check that the live macOS candidate window opens under the visible composition row at the header and below the fold. | pending-user |
+| **Physical keys.** On the user's input source, press ⌥⌘[, ⌥⌘], ⇧⌥⌘[ and ⇧⌥⌘] for Fold, Unfold, Fold All and Unfold All. | pending-user |
+| **Trackpad.** Click chevrons toward the top and bottom of their full-row strip at default and maximum zoom. Check the boundary with line numbers, the diagnostic lane and text, and check that hover ink follows the pointer. Click the capsule and check that it unfolds without moving the caret or starting selection. | pending-user |
+| **New Line Below.** Run it on a folded header and check that it unfolds and opens the new line directly beneath the header. | pending-user |
+| **Look approval.** Compare both themes of all ten scenes with the approved mocks, then review the pending native 2× set when available. | pending-user |

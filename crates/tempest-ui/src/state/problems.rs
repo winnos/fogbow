@@ -2,6 +2,7 @@
 use super::{
     diagnostics::{Diagnostic, Diagnostics, Severity},
     documents::DocumentId,
+    folds::DisplayMap,
 };
 use tempest_text::Buffer;
 
@@ -16,11 +17,21 @@ pub struct Counts {
     pub errors: usize,
     pub warnings: usize,
 }
+
+#[derive(PartialEq, Eq)]
+struct MarksKey {
+    document: DocumentId,
+    diagnostics: u64,
+    frame: (u64, u64, u64),
+    lines: usize,
+    height: u32,
+}
+
 #[derive(Default)]
 pub struct Cache {
     counts_key: Option<(DocumentId, u64)>,
     counts: Counts,
-    marks_key: Option<(DocumentId, u64, usize, u32)>,
+    marks_key: Option<MarksKey>,
     marks: Vec<Mark>,
     #[cfg(test)]
     pub counts_computations: usize,
@@ -38,9 +49,37 @@ impl Cache {
         height: f32,
         mark_height: f32,
     ) -> &[Mark] {
-        let lines = buffer.line_count();
-        let key = (document, diagnostics.revision, lines, height.to_bits());
-        if self.marks_key != Some(key) {
+        self.display_marks(
+            document,
+            diagnostics,
+            buffer,
+            &DisplayMap::default(),
+            (0, 0, 0),
+            height,
+            mark_height,
+        )
+    }
+
+    /// The frame key contains the text, composition and effective fold revisions.
+    pub(crate) fn display_marks(
+        &mut self,
+        document: DocumentId,
+        diagnostics: &Diagnostics,
+        buffer: &Buffer,
+        map: &DisplayMap,
+        frame: (u64, u64, u64),
+        height: f32,
+        mark_height: f32,
+    ) -> &[Mark] {
+        let lines = map.display_rows(buffer.line_count());
+        let key = MarksKey {
+            document,
+            diagnostics: diagnostics.revision,
+            frame,
+            lines,
+            height: height.to_bits(),
+        };
+        if self.marks_key.as_ref() != Some(&key) {
             #[cfg(test)]
             {
                 self.marks_computations += 1;
@@ -53,8 +92,10 @@ impl Cache {
                     .iter()
                     .filter(|d| d.severity != Severity::Hint)
                 {
-                    let start = buffer.byte_to_line(d.range.start);
-                    let end = buffer.byte_to_line(d.range.end.saturating_sub(1).max(d.range.start));
+                    let start = map.to_display(buffer.byte_to_line(d.range.start));
+                    let end = map.to_display(
+                        buffer.byte_to_line(d.range.end.saturating_sub(1).max(d.range.start)),
+                    );
                     let row = |line: usize| {
                         ((line as f32 / lines as f32 * height).floor() as usize).min(last_row)
                     };

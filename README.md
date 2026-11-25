@@ -15,6 +15,7 @@ See [file saving and line-ending policy](docs/file-saving.md) for mixed LF/CRLF 
 See [settings, key bindings and EditorConfig](docs/settings.md) for configuration,
 the full action list, and default bindings.
 See [find and replace](docs/find-and-replace.md) for search keys, syntax and limits.
+See [code folding](docs/code-folding.md) for fold shortcuts, gutter controls and editing rules.
 See [language features](docs/language-features.md) for completion, call snippets,
 auto-imports, documentation, signature help, symbol navigation, usages, problems and server restart.
 
