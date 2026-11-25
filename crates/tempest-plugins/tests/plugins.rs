@@ -4,6 +4,8 @@ mod discovery;
 mod grants;
 #[path = "plugins/manifest.rs"]
 mod manifest;
+#[path = "plugins/required.rs"]
+mod required;
 #[path = "plugins/state.rs"]
 mod state;
 mod support;
