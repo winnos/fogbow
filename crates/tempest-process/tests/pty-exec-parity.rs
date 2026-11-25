@@ -33,8 +33,8 @@ fn spec(cwd: &Path, program: impl Into<PathBuf>, args: &[&str]) -> Spec {
     }
 }
 
-/// The error std's fork path reports, as the PTY spawn did before it had its own exec.
-fn std_error(spec: &Spec) -> Option<io::Error> {
+/// Force std's fork path, as the PTY spawn did before it had its own exec.
+fn std_command(spec: &Spec) -> Command {
     let mut command = Command::new(&spec.program);
     command
         .args(&spec.args)
@@ -47,7 +47,11 @@ fn std_error(spec: &Spec) -> Option<io::Error> {
         command.env_remove(key);
     }
     unsafe { command.pre_exec(|| Ok(())) };
-    match command.spawn() {
+    command
+}
+
+fn std_error(spec: &Spec) -> Option<io::Error> {
+    match std_command(spec).spawn() {
         Err(error) => Some(error),
         Ok(mut child) => {
             let _ = child.kill();
@@ -70,9 +74,13 @@ fn assert_same_error(spec: &Spec, expected: libc::c_int) {
     }
 }
 
-/// Run to exit, then prove the shell's group is gone. Returns the output.
 fn run(spec: &Spec) -> (Vec<u8>, ExitStatus) {
     assert!(std_error(spec).is_none(), "std could not launch it");
+    run_pty(spec)
+}
+
+/// Run to exit, then prove the shell's group is gone if the shell recorded its PID.
+fn run_pty(spec: &Spec) -> (Vec<u8>, ExitStatus) {
     let session = spawn(spec, SIZE).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut output = Vec::new();
@@ -184,6 +192,21 @@ fn a_nul_byte_is_rejected_like_std() {
             Err(ProcessError::Spawn(error)) if error.kind() == io::ErrorKind::InvalidInput
         ));
     }
+}
+
+#[test]
+fn an_overwritten_nul_environment_value_is_ignored_like_std() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut spec = spec(dir.path(), "/usr/bin/true", &[]);
+    spec.env.extend([
+        ("DUPLICATE".into(), OsString::from_vec(b"a\0b".to_vec())),
+        ("DUPLICATE".into(), "valid".into()),
+    ]);
+
+    assert_eq!(std_command(&spec).status().unwrap().code(), Some(0));
+    let (output, status) = run_pty(&spec);
+    assert!(output.is_empty());
+    assert_eq!(status, ExitStatus::Code(0));
 }
 
 #[test]
