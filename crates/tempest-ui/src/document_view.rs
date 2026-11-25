@@ -111,8 +111,14 @@ pub(crate) fn read_document(
 impl Foundation {
     pub fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.rename_destination_reserved(&path) {
+            let request = self.navigation.checkpoint(&self.documents, 0);
+            let activation = self.documents.active().map(|doc| doc.last_activation);
             self.open_after_rename(move |view, cx| {
-                view.open_document(path.canonicalize().unwrap_or(path), cx);
+                if view.navigation.origin_current(&request, &view.documents)
+                    && view.documents.active().map(|doc| doc.last_activation) == activation
+                {
+                    view.open_document(path.canonicalize().unwrap_or(path), cx);
+                }
             });
             return;
         }

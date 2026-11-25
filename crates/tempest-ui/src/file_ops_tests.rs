@@ -1499,6 +1499,45 @@ fn deferred_definition_keeps_the_targets_editorconfig(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn deferred_plain_open_preserves_a_later_tab_choice(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.txt");
+    let new = temp.path().join("new.txt");
+    let other = temp.path().join("other.txt");
+    fs::write(&old, "old").unwrap();
+    fs::write(&other, "other").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let other_id = work.open(&other);
+    let renamed_id = work.open(&old);
+
+    let (release, gate) = futures::channel::oneshot::channel();
+    work.update(|view, _, cx| {
+        view.test_rename_gate = Some(gate);
+        view.prepare_rename(old, new.clone(), cx);
+    });
+    work.settle();
+    assert!(new.is_file());
+    work.update(|view, window, cx| {
+        view.open_document(new.clone(), cx);
+        view.switch_document(other_id, window, cx);
+    });
+    release.send(()).unwrap();
+    work.settle();
+    work.read(|view, _| {
+        assert_eq!(view.open_document_ids(), [other_id, renamed_id]);
+        assert_eq!(
+            view.documents.get(renamed_id).unwrap().path,
+            new.canonicalize().unwrap()
+        );
+        assert_eq!(
+            view.documents.active,
+            Some(other_id),
+            "deferred open stole the active tab"
+        );
+    });
+}
+
+#[gpui::test]
 fn open_error_cancels_the_replaced_close_prompt(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("dirty.txt");
