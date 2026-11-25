@@ -1,0 +1,197 @@
+use std::{fs, io::Read, path::Path};
+
+use tempest_project::jsonc::ConfigError;
+use tempest_run::{
+    CONFIG_PATH, ConfigurationsError, RunConfiguration, Target, load_configurations,
+    save_configurations,
+};
+use tempfile::tempdir;
+
+fn write(root: &Path, source: &str) {
+    fs::create_dir_all(root.join(".tempest")).unwrap();
+    fs::write(root.join(CONFIG_PATH), source).unwrap();
+}
+
+fn error(root: &Path, source: &str) -> ConfigError {
+    write(root, source);
+    match load_configurations(root).unwrap_err() {
+        ConfigurationsError::Config(error) => error,
+        error => panic!("expected a positioned configuration error, got {error}"),
+    }
+}
+
+#[test]
+fn a_missing_file_is_an_empty_list() {
+    let project = tempdir().unwrap();
+    assert_eq!(load_configurations(project.path()).unwrap(), vec![]);
+    assert!(!project.path().join(".tempest").exists());
+}
+
+#[test]
+fn configurations_round_trip_with_relative_paths() {
+    let project = tempdir().unwrap();
+    let root = project.path().canonicalize().unwrap();
+    let entries = vec![
+        RunConfiguration {
+            name: "chạy thử".into(),
+            target: Target::Script {
+                package_dir: root.clone(),
+                script: "dev".into(),
+            },
+        },
+        RunConfiguration {
+            name: "lint".into(),
+            target: Target::Command {
+                line: "npm run lint".into(),
+                cwd: root.join("packages/web"),
+            },
+        },
+    ];
+    save_configurations(project.path(), &entries).unwrap();
+    let source = fs::read_to_string(root.join(CONFIG_PATH)).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&source).unwrap();
+    assert_eq!(json["configurations"][0]["package"], ".");
+    assert_eq!(json["configurations"][1]["cwd"], "packages/web");
+    assert!(source.ends_with('\n'));
+    assert_eq!(load_configurations(project.path()).unwrap(), entries);
+}
+
+#[test]
+fn comments_are_accepted_on_load() {
+    let project = tempdir().unwrap();
+    write(
+        project.path(),
+        r#"{"configurations":[
+          // Script in the root package
+          {"name":"dev","type":"script","package":".","script":"dev"},
+        ]}"#,
+    );
+    let entries = load_configurations(project.path()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "dev");
+    assert!(
+        fs::read_to_string(project.path().join(CONFIG_PATH))
+            .unwrap()
+            .contains("//")
+    );
+}
+
+#[test]
+fn a_parent_directory_component_is_rejected_with_its_position() {
+    let project = tempdir().unwrap();
+    let source = "{\"configurations\":[{\"name\":\"dev\",\"type\":\"script\",\"script\":\"dev\",\n  \"package\":\"src/../web\"}]}";
+    let error = error(project.path(), source);
+    assert_eq!((error.line, error.column), (2, 13));
+}
+
+#[test]
+fn absolute_paths_are_rejected() {
+    let project = tempdir().unwrap();
+    for path in ["/tmp", "C:/Windows", "C:\\Windows"] {
+        let source = serde_json::json!({
+            "configurations": [{"name": "dev", "type": "command", "command": "echo hi", "cwd": path}]
+        });
+        assert!(
+            error(project.path(), &source.to_string())
+                .message
+                .contains("project-relative")
+        );
+    }
+}
+
+#[test]
+fn duplicate_names_are_rejected() {
+    let project = tempdir().unwrap();
+    let source = r#"{"configurations":[
+      {"name":"dev","type":"script","package":".","script":"dev"},
+      {"name":"dev","type":"command","command":"echo hello","cwd":"."}
+    ]}"#;
+    let error = error(project.path(), source);
+    assert_eq!(error.line, 3);
+    assert_eq!(error.message, "Duplicate configuration name");
+}
+
+#[test]
+fn empty_control_and_bidi_names_are_rejected_at_the_value() {
+    let project = tempdir().unwrap();
+    for name in ["", "dev\n", "de\u{85}v", "dev\u{202e}", "\u{2066}dev"] {
+        let source = serde_json::json!({
+            "configurations": [{"name": name, "type": "command", "command": "echo hi", "cwd": "."}]
+        });
+        let source = serde_json::to_string_pretty(&source).unwrap();
+        let name_line = source
+            .lines()
+            .position(|line| line.contains("\"name\""))
+            .unwrap()
+            + 1;
+        let error = error(project.path(), &source);
+        assert_eq!((error.line, error.column), (name_line, 15));
+        assert_eq!(error.message, "Invalid configuration name");
+    }
+}
+
+#[test]
+fn an_unknown_type_is_rejected() {
+    let project = tempdir().unwrap();
+    let error = error(
+        project.path(),
+        r#"{"configurations":[{"name":"dev","type":"node"}]}"#,
+    );
+    assert_eq!(error.message, "Unknown configuration type");
+}
+
+#[test]
+fn a_failed_load_leaves_the_file_untouched() {
+    let project = tempdir().unwrap();
+    let source = "{\"configurations\": [  ?";
+    let error = error(project.path(), source);
+    assert_eq!(error.line, 1);
+    assert!(error.column > 1);
+    assert_eq!(
+        fs::read_to_string(project.path().join(CONFIG_PATH)).unwrap(),
+        source
+    );
+}
+
+#[test]
+fn a_file_larger_than_one_mib_is_refused() {
+    let project = tempdir().unwrap();
+    let source = format!("{{\"configurations\":[]}}//{}", " ".repeat(1024 * 1024));
+    write(project.path(), &source);
+    assert!(
+        load_configurations(project.path())
+            .unwrap_err()
+            .to_string()
+            .contains("bytes")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn save_refuses_a_tempest_directory_that_leaves_the_project() {
+    let project = tempdir().unwrap();
+    let outside = tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), project.path().join(".tempest")).unwrap();
+    assert!(matches!(
+        save_configurations(project.path(), &[]),
+        Err(ConfigurationsError::OutsideProject)
+    ));
+    assert!(!outside.path().join("run.json").exists());
+}
+
+#[test]
+fn save_is_atomic_when_the_file_already_exists() {
+    let project = tempdir().unwrap();
+    let original = "{\"configurations\":[]}// old";
+    let path = project.path().join(CONFIG_PATH);
+    write(project.path(), original);
+    let mut old_reader = fs::File::open(&path).unwrap();
+    save_configurations(project.path(), &[]).unwrap();
+    let mut old_contents = String::new();
+    old_reader.read_to_string(&mut old_contents).unwrap();
+    assert_eq!(old_contents, original);
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "{\n  \"configurations\": []\n}\n"
+    );
+}
