@@ -33,7 +33,9 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 .iter()
                 .filter(|binding| gpui::is_no_action(binding.action()))
                 .count(),
-            8
+            8 + tempest_ui::state::keymap::Keymap::default()
+                .terminal_passthrough()
+                .len()
         );
         assert!(
             bindings

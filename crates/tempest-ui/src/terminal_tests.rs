@@ -1,3 +1,6 @@
+#[path = "terminal_input_tests.rs"]
+mod input;
+
 use crate::{
     actions,
     foundation::Foundation,

@@ -4,6 +4,7 @@ use crate::{
     state::terminal::{
         Coalescer, Emulator, Paint, SharedEmulator, Snapshot, TextStyle, background_runs, text_runs,
     },
+    terminal_input::{GridInput, MarkedText},
     theme_adapter::{TerminalPalette, ThemeAdapter, color, length, terminal_paint},
 };
 use alacritty_terminal::event::WindowSize;
@@ -13,6 +14,8 @@ use std::sync::Arc;
 pub(crate) struct Grid {
     pub(crate) emulator: SharedEmulator,
     pub(crate) dirty: Coalescer,
+    #[cfg(test)]
+    pub(crate) painted_input: std::sync::Mutex<Option<(Bounds<Pixels>, bool)>>,
 }
 
 impl Grid {
@@ -20,6 +23,8 @@ impl Grid {
         Arc::new(Self {
             emulator: SharedEmulator::new(emulator),
             dirty: Coalescer::default(),
+            #[cfg(test)]
+            painted_input: Default::default(),
         })
     }
 
@@ -33,9 +38,12 @@ impl Grid {
     pub(crate) fn view(
         self: &Arc<Self>,
         a: &ThemeAdapter,
+        input: Option<GridInput>,
         on_layout: impl Fn(WindowSize, bool) + 'static,
     ) -> impl IntoElement {
         let grid = Arc::clone(self);
+        #[cfg(test)]
+        let painted = grid.clone();
         let m = &a.scales.metric;
         let typography = Typography::new(a);
         div()
@@ -60,12 +68,31 @@ impl Grid {
                         let layout = GridLayout::new(bounds, width, typography.line_height);
                         let (snapshot, resized) = grid.prepare(layout.rows, layout.cols);
                         on_layout(layout.window_size(), resized);
-                        (snapshot, layout, typography)
+                        (snapshot, layout, typography, input)
                     },
-                    |bounds, (snapshot, layout, typography), window, cx| {
+                    move |bounds, (snapshot, layout, typography, input), window, cx| {
+                        let cursor =
+                            layout.cell_bounds(snapshot.cursor.unwrap_or((layout.rows - 1, 0)));
+                        #[cfg(test)]
+                        {
+                            *painted.painted_input.lock().unwrap() =
+                                input.as_ref().map(|input| (cursor, input.marked.is_some()));
+                        }
                         window.with_content_mask(Some(ContentMask { bounds }), |window| {
                             paint_grid(snapshot, layout, &typography, window, cx);
+                            if let Some(mark) =
+                                input.as_ref().and_then(|input| input.marked.as_ref())
+                            {
+                                paint_mark(mark, cursor, &typography, window, cx);
+                            }
                         });
+                        if let Some(input) = input {
+                            window.handle_input(
+                                &input.focus,
+                                ElementInputHandler::new(cursor, input.panel),
+                                cx,
+                            );
+                        }
                     },
                 )
                 .size_full(),
@@ -113,6 +140,13 @@ impl GridLayout {
     fn cell_origin(self, row: usize, col: usize) -> Point<Pixels> {
         self.origin + point(self.cell_width * col as f32, self.line_height * row as f32)
     }
+
+    fn cell_bounds(self, (row, col): (usize, usize)) -> Bounds<Pixels> {
+        Bounds::new(
+            self.cell_origin(row, col),
+            size(self.cell_width, self.line_height),
+        )
+    }
 }
 
 struct Typography {
@@ -120,6 +154,72 @@ struct Typography {
     size: Pixels,
     line_height: Pixels,
     hairline: Pixels,
+}
+
+fn paint_mark(
+    mark: &MarkedText,
+    cursor: Bounds<Pixels>,
+    typography: &Typography,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let colors = &cx.global::<ThemeAdapter>().theme.color;
+    let ink = color(colors.text_primary);
+    let background = color(colors.surface_editor);
+    let caret = color(colors.editor_caret);
+    let text: String = mark
+        .text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let caret_index = {
+        let mut units = 0;
+        text.char_indices()
+            .find_map(|(index, ch)| {
+                units += ch.len_utf16();
+                (units > mark.selection.end).then_some(index)
+            })
+            .unwrap_or(text.len())
+    };
+    let run = TextRun {
+        len: text.len(),
+        font: typography.font.clone(),
+        color: ink,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window
+        .text_system()
+        .shape_line(text.into(), typography.size, &[run], None);
+    window.paint_quad(fill(
+        Bounds::new(
+            cursor.origin,
+            size(line.width.max(cursor.size.width), cursor.size.height),
+        ),
+        background,
+    ));
+    line.paint(
+        cursor.origin,
+        typography.line_height,
+        TextAlign::Left,
+        None,
+        window,
+        cx,
+    )
+    .expect("terminal marked text paint");
+    let rule = Bounds::new(
+        point(cursor.left(), cursor.bottom() - typography.hairline),
+        size(line.width, typography.hairline),
+    );
+    window.paint_quad(fill(rule, ink));
+    window.paint_quad(fill(
+        Bounds::new(
+            point(cursor.left() + line.x_for_index(caret_index), cursor.top()),
+            size(typography.hairline, typography.line_height),
+        ),
+        caret,
+    ));
 }
 
 impl Typography {

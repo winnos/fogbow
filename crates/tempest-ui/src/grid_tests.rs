@@ -32,6 +32,7 @@ impl Render for GridView {
         let resizes = self.resizes.clone();
         div().flex().flex_col().size_full().child(self.grid.view(
             cx.global::<ThemeAdapter>(),
+            None,
             move |_, resized| {
                 paints.set(paints.get() + 1);
                 resizes.set(resizes.get() + usize::from(resized));

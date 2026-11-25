@@ -72,3 +72,4 @@ pub mod dock;
 
 pub mod label;
 pub mod terminal;
+pub mod terminal_keys;

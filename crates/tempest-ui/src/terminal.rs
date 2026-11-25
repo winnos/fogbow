@@ -7,6 +7,7 @@ use crate::{
         label,
         terminal::{self, Chunk, Emulator, Receive, Stream},
     },
+    terminal_input::{GridInput, MarkedText},
     theme_adapter::{TerminalPalette, ThemeAdapter, color, length, resolve_terminal_display_reply},
 };
 use alacritty_terminal::event::WindowSize;
@@ -139,6 +140,8 @@ impl Drop for Process {
 
 pub(crate) struct Session {
     pub(crate) grid: Arc<Grid>,
+    pub(crate) marked: Option<MarkedText>,
+    pub(crate) input: Option<thread_channel::Sender<Input>>,
     title: String,
     process: Option<Process>,
 }
@@ -147,6 +150,8 @@ impl Session {
     pub(crate) fn scene(title: &str, emulator: Emulator) -> Self {
         Self {
             grid: Grid::new(emulator),
+            marked: None,
+            input: None,
             title: title.into(),
             process: None,
         }
@@ -170,6 +175,19 @@ impl Session {
             .filter(|title| !title.is_empty())
             .unwrap_or_else(|| self.title.clone())
     }
+
+    pub(crate) fn write(&self, bytes: Vec<u8>) {
+        if !bytes.is_empty()
+            && let Some(input) = &self.input
+        {
+            let _ = input.send(Input::Bytes(bytes));
+        }
+    }
+}
+
+pub(crate) enum Input {
+    Bytes(Vec<u8>),
+    Exited,
 }
 
 #[derive(Default)]
@@ -205,15 +223,10 @@ impl TerminalPanel {
         )));
         let (wake, mut wakes) = mpsc::unbounded();
         let (exited, exit) = oneshot::channel();
-        let (input, writes) = thread_channel::channel::<Vec<u8>>();
+        let (input, writes) = thread_channel::channel();
         let writer = handle.clone();
-        thread::spawn(move || {
-            for bytes in writes {
-                if write_chunks(&bytes, |chunk| writer.write(chunk)).is_err() {
-                    break;
-                }
-            }
-        });
+        thread::spawn(move || write_input(writes, |chunk| writer.write(chunk)));
+        let replies = input.clone();
         let drain_grid = grid.clone();
         let drain_display = display.clone();
         let drain_killed = killed.clone();
@@ -240,13 +253,14 @@ impl TerminalPanel {
                 |reply| {
                     let (palette, metrics) = *drain_display.lock().unwrap();
                     if let Some(text) = resolve_terminal_display_reply(reply, &palette, metrics) {
-                        let _ = input.send(text.into_bytes());
+                        let _ = replies.send(Input::Bytes(text.into_bytes()));
                     }
                 },
                 |_| {
                     let _ = exited.send(());
                 },
             );
+            let _ = replies.send(Input::Exited);
         });
         cx.spawn(async move |panel, cx| {
             while wakes.next().await.is_some() {
@@ -267,6 +281,8 @@ impl TerminalPanel {
         };
         self.sessions.push(Session {
             grid,
+            marked: None,
+            input: Some(input),
             title: title_text,
             process: Some(Process {
                 handle,
@@ -306,6 +322,17 @@ impl TerminalPanel {
     }
 }
 
+pub(crate) fn write_input(
+    writes: thread_channel::Receiver<Input>,
+    mut write: impl FnMut(&[u8]) -> io::Result<()>,
+) {
+    while let Ok(Input::Bytes(bytes)) = writes.recv() {
+        if write_chunks(&bytes, &mut write).is_err() {
+            break;
+        }
+    }
+}
+
 fn write_chunks(bytes: &[u8], mut write: impl FnMut(&[u8]) -> io::Result<()>) -> io::Result<()> {
     for chunk in bytes.chunks(WRITE_CHUNK) {
         loop {
@@ -332,18 +359,18 @@ impl Foundation {
             .clone()
     }
 
-    pub(crate) fn ensure_shell_session(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_shell_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.terminal_scene.is_none()
             && self
                 .terminal
                 .as_ref()
                 .is_none_or(|panel| panel.read(cx).sessions.is_empty())
         {
-            self.new_shell_session(cx);
+            self.new_shell_session(window, cx);
         }
     }
 
-    pub(crate) fn new_shell_session(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn new_shell_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.quit_started || self.project_switch_waiting || self.terminal_scene.is_some() {
             return;
         }
@@ -351,6 +378,7 @@ impl Foundation {
             return;
         };
         let project = project.to_owned();
+        self.commit_terminal_mark(window, cx);
         let panel = self.terminal_panel(cx);
         panel.update(cx, |panel, cx| {
             panel.error = panel
@@ -361,10 +389,7 @@ impl Foundation {
         });
     }
 
-    pub(crate) fn kill_child_processes(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Vec<BoxFuture<'static, ()>> {
+    pub(crate) fn kill_child_processes(&mut self, cx: &mut App) -> Vec<BoxFuture<'static, ()>> {
         self.terminal.as_ref().map_or_else(Vec::new, |panel| {
             panel.update(cx, |panel, cx| {
                 let exits = panel.kill_all();
@@ -406,7 +431,6 @@ impl Foundation {
             .iter()
             .enumerate()
             .map(|(index, session)| {
-                let select = panel.clone();
                 let close = panel.clone();
                 div()
                     .id(("terminal-tab", index))
@@ -422,21 +446,21 @@ impl Foundation {
                             .text_color(color(c.text_primary))
                     })
                     .cursor_pointer()
-                    .on_click(move |_, _, cx| {
-                        select.update(cx, |panel, cx| {
-                            panel.active = index.min(panel.sessions.len().saturating_sub(1));
-                            cx.notify();
-                        })
-                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_terminal_session(index, window, cx);
+                    }))
                     .child(div().truncate().child(session.title()))
                     .child(
                         control("icons/x.svg")
                             .id(("terminal-close", index))
                             .debug_selector(move || format!("terminal-close-{index}"))
-                            .on_click(move |_, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
+                                if close.read(cx).active == index {
+                                    this.commit_terminal_mark(window, cx);
+                                }
                                 close.update(cx, |panel, cx| panel.close(index, cx));
-                            }),
+                            })),
                     )
             })
             .collect::<Vec<_>>();
@@ -446,9 +470,14 @@ impl Foundation {
                 .as_ref()
                 .map(|process| (process.display.clone(), process.handle.clone()));
             let palette = TerminalPalette::new(c);
+            let input = self.terminal_focused().then(|| GridInput {
+                panel: panel.clone(),
+                focus: self.focus_handle.clone(),
+                marked: session.marked.clone(),
+            });
             session
                 .grid
-                .view(a, move |metrics, resized| {
+                .view(a, input, move |metrics, resized| {
                     if let Some((display, handle)) = &display {
                         *display.lock().unwrap() = (palette, metrics);
                         if resized
@@ -465,7 +494,7 @@ impl Foundation {
                 .into_any_element()
         });
         let error = panel.read(cx).error.clone();
-        let add = cx.listener(|this, _, _, cx| this.new_shell_session(cx));
+        let add = cx.listener(|this, _, window, cx| this.new_shell_session(window, cx));
         div()
             .flex()
             .flex_col()
@@ -514,7 +543,9 @@ impl Foundation {
                                 .bg(color(c.fill_active))
                                 .text_color(color(c.text_primary))
                                 .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.new_shell_session(cx)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.new_shell_session(window, cx)
+                                }))
                                 .child("New session"),
                         )
                     })

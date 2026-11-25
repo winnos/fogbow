@@ -31,6 +31,9 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if id != ToolWindowId::Terminal {
+            self.commit_terminal_mark(window, cx);
+        }
         self.dock.toggle(id, &mut self.focus);
         self.tooltips.hide_on_input();
         if self.dock.visible {
@@ -65,6 +68,10 @@ impl Foundation {
     ) -> bool {
         if !self.dock_focused() {
             return false;
+        }
+        if self.terminal_focused() {
+            return self.terminal_key(event, window, cx)
+                || actions::dock_blocks_keystroke(&event.keystroke, cx);
         }
         let key = &event.keystroke;
         if key.key == "escape" && key.modifiers == Modifiers::default() {
@@ -178,10 +185,13 @@ impl Foundation {
                 )
                 .child(spec.title)
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    if id != ToolWindowId::Terminal {
+                        this.commit_terminal_mark(window, cx);
+                    }
                     this.dock.active = id;
                     this.focus_dock(window, cx);
                     if id == ToolWindowId::Terminal {
-                        this.ensure_shell_session(cx);
+                        this.ensure_shell_session(window, cx);
                     }
                 }))
         });

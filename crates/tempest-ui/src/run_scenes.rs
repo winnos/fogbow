@@ -3,7 +3,7 @@ use crate::{
     state::{dock::ToolWindowId, scenes::Step, terminal::Emulator},
     terminal::Session,
 };
-use gpui::{Context, Window};
+use gpui::{Context, EntityInputHandler, Window};
 
 const TERMINAL_TRANSCRIPT: &str = concat!(
     "\x1b[32mts-sample \x1b[36m❯\x1b[0m ls -G\r\n",
@@ -14,11 +14,19 @@ const TERMINAL_TRANSCRIPT: &str = concat!(
     "\x1b[94mbright-blue \x1b[95mbright-magenta \x1b[96mbright-cyan \x1b[97mbright-white\x1b[0m\r\n\r\n",
     "\x1b[32mts-sample \x1b[36m❯ \x1b[0m",
 );
+const TELEX_TRANSCRIPT: &str = concat!(
+    "\x1b[32mts-sample \x1b[36m❯\x1b[0m ls -G\r\n",
+    "\x1b[34msrc/  packages/\x1b[0m  package.json  README.md\r\n",
+    "\x1b[32mts-sample \x1b[36m❯ \x1b[0mecho ",
+);
 
 pub(crate) fn owns(step: Step) -> bool {
     matches!(
         step,
-        Step::DockEmpty | Step::DockTerminal | Step::DockTerminalUntrusted
+        Step::DockEmpty
+            | Step::DockTerminal
+            | Step::DockTerminalUntrusted
+            | Step::DockTerminalTelex
     )
 }
 
@@ -31,14 +39,25 @@ impl Foundation {
     ) -> bool {
         let tool = match step {
             Step::DockEmpty => ToolWindowId::Run,
-            Step::DockTerminal | Step::DockTerminalUntrusted => {
+            Step::DockTerminal | Step::DockTerminalUntrusted | Step::DockTerminalTelex => {
                 if self.terminal_scene != Some(step) {
+                    let telex = step == Step::DockTerminalTelex;
                     let mut emulator = Emulator::new(10, 108, false);
-                    emulator.feed_scene_once(TERMINAL_TRANSCRIPT.as_bytes());
+                    emulator.feed_scene_once(
+                        if telex {
+                            TELEX_TRANSCRIPT
+                        } else {
+                            TERMINAL_TRANSCRIPT
+                        }
+                        .as_bytes(),
+                    );
                     self.terminal_scene = Some(step);
                     self.terminal_panel(cx).update(cx, |panel, cx| {
                         panel.sessions = vec![Session::scene("zsh", emulator)];
                         panel.active = 0;
+                        if telex {
+                            panel.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
+                        }
                         cx.notify();
                     });
                     cx.notify();

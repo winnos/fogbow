@@ -74,6 +74,9 @@ fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigE
     ];
     let mut dock_bindings = Vec::new();
     let dock_context = Rc::new(KeyBindingContextPredicate::Identifier("Dock".into()));
+    let outside_terminal = Rc::new(KeyBindingContextPredicate::Not(Box::new(
+        KeyBindingContextPredicate::Identifier("Terminal".into()),
+    )));
     for binding in &keymap.bindings {
         let keystroke = binding.keystroke();
         let load = |action, context| {
@@ -86,7 +89,10 @@ fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigE
                 }
             })
         };
-        bindings.push(load(action(binding.action), None)?);
+        // A complete NoAction cannot erase a pending prefix in GPUI's keymap.
+        let context = (binding.keystrokes.len() > 1 && binding.terminal_passthrough().is_some())
+            .then(|| outside_terminal.clone());
+        bindings.push(load(action(binding.action), context)?);
         if matches!(
             binding.action,
             ActionId::Undo
@@ -100,15 +106,42 @@ fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigE
         }
     }
     bindings.extend(dock_bindings);
+    let terminal = Rc::new(KeyBindingContextPredicate::Identifier("Terminal".into()));
+    for stroke in keymap.terminal_passthrough() {
+        bindings.push(
+            KeyBinding::load(
+                &stroke.keystroke(),
+                Box::new(NoAction),
+                Some(terminal.clone()),
+                false,
+                None,
+                cx,
+            )
+            .map_err(|error| ConfigError {
+                file: "keymap.json".into(),
+                line: 1,
+                column: 1,
+                message: error.to_string(),
+            })?,
+        );
+    }
     Ok(bindings)
 }
 
 pub(crate) fn dock_blocks_keystroke(keystroke: &Keystroke, cx: &App) -> bool {
+    blocks_keystroke(keystroke, "Dock", cx)
+}
+
+pub(crate) fn terminal_blocks_keystroke(keystroke: &Keystroke, cx: &App) -> bool {
+    blocks_keystroke(keystroke, "Terminal", cx)
+}
+
+fn blocks_keystroke(keystroke: &Keystroke, context: &str, cx: &App) -> bool {
     cx.key_bindings().borrow().bindings().rev().any(|binding| {
         gpui::is_no_action(binding.action())
             && matches!(
                 binding.predicate().as_deref(),
-                Some(KeyBindingContextPredicate::Identifier(name)) if name.as_ref() == "Dock"
+                Some(KeyBindingContextPredicate::Identifier(name)) if name.as_ref() == context
             )
             && binding.match_keystrokes(std::slice::from_ref(keystroke)) == Some(false)
     })

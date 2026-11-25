@@ -248,7 +248,8 @@ fn arrange(
             | Step::OpenRecentMenu
             | Step::DockEmpty
             | Step::DockTerminal
-            | Step::DockTerminalUntrusted => {
+            | Step::DockTerminalUntrusted
+            | Step::DockTerminalTelex => {
                 view.start_workbench_scene(*step, crate::menus::refresh, window, cx)
             }
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
@@ -299,6 +300,7 @@ fn workbench_step(
                 | Step::DockEmpty
                 | Step::DockTerminal
                 | Step::DockTerminalUntrusted
+                | Step::DockTerminalTelex
         )
     })
 }
@@ -312,6 +314,7 @@ fn workbench_trusted(step: tempest_ui::state::scenes::Step) -> bool {
             | Step::TypeScriptPicker
             | Step::DockEmpty
             | Step::DockTerminal
+            | Step::DockTerminalTelex
     )
 }
 

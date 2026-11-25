@@ -12,6 +12,13 @@ pub struct Binding {
 }
 
 impl Binding {
+    pub fn terminal_passthrough(&self) -> Option<&Shortcut> {
+        self.keystrokes.first().filter(|stroke| {
+            stroke.modifiers & CMD == 0
+                && !matches!(self.action, ActionId::Terminal | ActionId::HideToolWindow)
+        })
+    }
+
     pub fn keystroke(&self) -> String {
         self.keystrokes
             .iter()
@@ -119,12 +126,53 @@ impl Default for Keymap {
 }
 
 impl Keymap {
+    pub fn terminal_passthrough(&self) -> Vec<Shortcut> {
+        let mut strokes = Vec::new();
+        for stroke in self
+            .bindings
+            .iter()
+            .filter_map(Binding::terminal_passthrough)
+        {
+            if !strokes.contains(stroke) {
+                strokes.push(stroke.clone());
+            }
+        }
+        strokes
+    }
+
     pub fn effective_shortcut(&self, action: ActionId) -> Option<&Binding> {
         self.bindings
             .iter()
             .rev()
             .find(|binding| binding.action == action)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_passthrough_covers_every_binding_without_command_except_the_exits() {
+    let map = load(
+        &Keymap::default(),
+        Some(
+            r#"
+        [{"key":"ctrl-k ctrl-s", "action":"RecentFiles"},
+         {"key":"cmd-j ctrl-k", "action":"GoToLine"}]
+    "#,
+        ),
+    )
+    .unwrap();
+    let strokes = map.terminal_passthrough();
+    for binding in &map.bindings {
+        let first = &binding.keystrokes[0];
+        let allowed = first.modifiers & CMD == 0
+            && !matches!(
+                binding.action,
+                ActionId::Terminal | ActionId::HideToolWindow
+            );
+        assert_eq!(strokes.contains(first), allowed, "{binding:?}");
+    }
+    assert!(strokes.contains(&parse_stroke("ctrl-k").unwrap()));
+    assert!(!strokes.contains(&parse_stroke("ctrl-s").unwrap()));
 }
 
 fn modifier(component: &str) -> Option<u8> {

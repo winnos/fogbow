@@ -196,6 +196,16 @@ impl Foundation {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        cx.on_blur(&focus_handle, window, |this, window, cx| {
+            this.commit_terminal_mark(window, cx);
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.commit_terminal_mark(window, cx);
+            }
+        })
+        .detach();
         let app_quit = cx.on_app_quit(|this, cx| {
             let mut exits = std::mem::take(&mut this.child_exits);
             exits.extend(this.kill_child_processes(cx));
@@ -207,6 +217,11 @@ impl Foundation {
                 }
             }
         });
+        // The platform can retain the terminal input handler after the workbench is released.
+        cx.on_release(|this, cx| {
+            drop(this.kill_child_processes(cx));
+        })
+        .detach();
         let mut shell = Self {
             problems: Default::default(),
             occurrences: None,
@@ -599,6 +614,9 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if region != FocusRegion::Dock {
+            self.commit_terminal_mark(window, cx);
+        }
         self.break_edit_run();
         self.focus.set(region);
         if let Some(project) = &self.project {
@@ -1585,6 +1603,9 @@ impl Render for Foundation {
         if let Some(id) = self.popup_action.take() {
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
         }
+        if !self.terminal_focused() {
+            self.commit_terminal_mark(window, cx);
+        }
         let _span = crate::measurement::WorkSpan::new("shell.build");
         if self.dock.visible && self.dock.active == ToolWindowId::Terminal {
             self.terminal_panel(cx);
@@ -1630,7 +1651,9 @@ impl Render for Foundation {
             .id("app-shell")
             .relative()
             .track_focus(&self.focus_handle)
-            .key_context(if context.dock_focused {
+            .key_context(if self.terminal_focused() {
+                "Tempest Dock Terminal"
+            } else if context.dock_focused {
                 "Tempest Dock"
             } else {
                 "Tempest"
@@ -1923,7 +1946,7 @@ impl Render for Foundation {
                 el.on_action(cx.listener(|this, _: &actions::Terminal, window, cx| {
                     this.toggle_tool_window(ToolWindowId::Terminal, window, cx);
                     if this.dock.visible {
-                        this.ensure_shell_session(cx);
+                        this.ensure_shell_session(window, cx);
                     }
                 }))
             })
