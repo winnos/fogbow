@@ -21,6 +21,7 @@ mod sequence;
 mod stage;
 mod stash;
 mod status;
+mod sync;
 
 #[cfg(test)]
 extern crate self as tempest_git;
@@ -54,12 +55,13 @@ pub use operation::{
     OperationRequest, Selection, available, execute, operations,
 };
 pub use park::{ParkEntry, ParkFile, ParkFileStatus, ParkSelection, ParkStore, RestoreOutcome};
-pub use progress::Progress;
+pub use progress::{Cancel, Progress};
 pub use rebase::{PlanAction, PlanError, PlanStep, RebasePlan};
 pub use repo::Repository;
 pub use sequence::{Sequence, SequenceOutcome, StopReason, TodoLine};
 pub use stash::{ApplyOutcome, PopOutcome, Stash, StashDropError};
 pub use status::{Change, ConflictKind, Entry, Head, Status};
+pub use sync::SyncError;
 use tempest_process::ProcessError;
 
 #[derive(Debug)]

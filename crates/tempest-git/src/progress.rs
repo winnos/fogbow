@@ -13,6 +13,62 @@ pub enum Progress {
     },
 }
 
+/// A shared cancellation signal for Git sync commands.
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<Mutex<CancelState>>);
+
+#[derive(Default)]
+struct CancelState {
+    cancelled: bool,
+    running: Vec<Arc<Killer>>,
+}
+
+impl Cancel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.cancelled = true;
+        for killer in &state.running {
+            killer.kill();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.lock().unwrap().cancelled
+    }
+
+    pub(crate) fn register(&self, killer: Killer) -> Registration<'_> {
+        let killer = Arc::new(killer);
+        let mut state = self.0.lock().unwrap();
+        // Cancellation can land between the caller's pre-spawn check and here.
+        if state.cancelled {
+            killer.kill();
+        }
+        state.running.push(Arc::clone(&killer));
+        Registration {
+            cancel: self,
+            killer,
+        }
+    }
+}
+
+pub(crate) struct Registration<'a> {
+    cancel: &'a Cancel,
+    killer: Arc<Killer>,
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        let mut state = self.cancel.0.lock().unwrap();
+        state
+            .running
+            .retain(|killer| !Arc::ptr_eq(killer, &self.killer));
+    }
+}
+
 const LINE_BYTES: usize = 8 * 1024;
 
 pub(crate) fn redact(line: &str) -> String {
@@ -224,3 +280,6 @@ mod tests {
         }
     }
 }
+use std::sync::{Arc, Mutex};
+
+use tempest_process::Killer;
