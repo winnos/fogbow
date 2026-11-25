@@ -7,7 +7,10 @@ use std::process::Stdio;
 use std::{
     io,
     io::{Read, Write},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, Sender},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -51,6 +54,27 @@ pub fn collect(
     limits: Limits,
     termination: Termination,
 ) -> Result<Collected, ProcessError> {
+    collect_cancellable(
+        spec,
+        stdin,
+        timeout,
+        limits,
+        termination,
+        &AtomicBool::new(false),
+    )
+}
+
+/// Collect output like [`collect`]. Cancellation terminates and reaps the child
+/// using the supplied termination policy, then returns an interrupted I/O error.
+pub fn collect_cancellable(
+    spec: &Spec,
+    stdin: &[u8],
+    timeout: Duration,
+    limits: Limits,
+    termination: Termination,
+    cancelled: &AtomicBool,
+) -> Result<Collected, ProcessError> {
+    check_cancelled(cancelled)?;
     let started = Instant::now();
     #[cfg(unix)]
     let (wake, stop) = UnixStream::pair().map_err(ProcessError::Io)?;
@@ -159,9 +183,12 @@ pub fn collect(
         started,
         timeout,
         &overflow_rx,
+        cancelled,
     ) {
         // A failed OS wait may mean the leader was already reaped.
-        Err(ProcessError::Io(error)) => return Err(ProcessError::Io(error)),
+        Err(ProcessError::Io(error)) if error.kind() != io::ErrorKind::Interrupted => {
+            return Err(ProcessError::Io(error));
+        }
         result => result,
     };
     #[cfg(unix)]
@@ -187,6 +214,7 @@ pub fn collect(
         && stdout.is_finished()
         && stderr.is_finished())
     {
+        check_cancelled(cancelled)?;
         check_overflow(&overflow_rx)?;
         if !pause(started, timeout) {
             return Err(ProcessError::TimedOut);
@@ -210,8 +238,10 @@ fn wait_for_exit(
     started: Instant,
     timeout: Duration,
     overflow: &Receiver<Stream>,
+    cancelled: &AtomicBool,
 ) -> Result<(), ProcessError> {
     loop {
+        check_cancelled(cancelled)?;
         check_overflow(overflow)?;
         #[cfg(unix)]
         let exited = crate::unix::observe_exit(pid, libc::WNOHANG);
@@ -223,6 +253,14 @@ fn wait_for_exit(
         if !pause(started, timeout) {
             return Err(ProcessError::TimedOut);
         }
+    }
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> Result<(), ProcessError> {
+    if cancelled.load(Ordering::Acquire) {
+        Err(ProcessError::Io(io::ErrorKind::Interrupted.into()))
+    } else {
+        Ok(())
     }
 }
 

@@ -44,6 +44,7 @@ pub(crate) struct RunPanel {
     pub model: Runs,
     pub consoles: HashMap<RunId, Console>,
     closed: Vec<Shutdown>,
+    path_probe: Option<crate::run_environment::Probe>,
     pub scene: Option<(crate::state::scenes::Step, Instant)>,
     pub header_timer: Option<Task<()>>,
 }
@@ -118,7 +119,8 @@ impl RunPanel {
     pub(crate) fn kill_all(&mut self) -> Vec<BoxFuture<'static, ()>> {
         self.header_timer = None;
         self.model.clear();
-        self.closed
+        let mut exits: Vec<_> = self
+            .closed
             .drain(..)
             .map(FutureExt::boxed)
             .chain(
@@ -126,7 +128,13 @@ impl RunPanel {
                     .drain()
                     .filter_map(|(_, console)| console.process?.shutdown()),
             )
-            .collect()
+            .collect();
+        exits.extend(
+            self.path_probe
+                .take()
+                .and_then(crate::run_environment::Probe::stop),
+        );
+        exits
     }
 }
 
@@ -349,7 +357,11 @@ impl Foundation {
         console.grid.dirty.take();
         let grid = console.grid.clone();
 
-        let path = crate::run_environment::path(self.run_environment.as_ref(), cx);
+        let path = crate::run_environment::path(
+            self.run_environment.as_ref(),
+            &mut self.runs.path_probe,
+            cx,
+        );
         let control = Arc::new(Control::default());
         let (cancel, cancellation) = oneshot::channel();
         let (exited, exit) = oneshot::channel();

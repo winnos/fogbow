@@ -1,7 +1,9 @@
 //! Resolve the PATH configured by a user's interactive login shell.
-use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::Path, time::Duration};
+use std::{
+    ffi::OsString, os::unix::ffi::OsStringExt, path::Path, sync::atomic::AtomicBool, time::Duration,
+};
 
-use tempest_process::{Limits, Spec, Termination, collect};
+use tempest_process::{Limits, Spec, Termination, collect_cancellable};
 
 pub(crate) const DEADLINE: Duration = Duration::from_secs(5);
 
@@ -50,9 +52,10 @@ pub(crate) fn resolve(
     home: Option<&Path>,
     fallback: OsString,
     deadline: Duration,
+    cancelled: &AtomicBool,
 ) -> Resolution {
     let path = home.and_then(|home| {
-        let output = collect(
+        let output = collect_cancellable(
             &path_command(shell, home),
             &[],
             deadline,
@@ -61,6 +64,7 @@ pub(crate) fn resolve(
                 stderr: 64 * 1024,
             },
             Termination::Immediate,
+            cancelled,
         )
         .ok()?;
         (output.code == Some(0))
@@ -109,6 +113,7 @@ mod tests {
                 Some(self.dir.path()),
                 "/fallback".into(),
                 timeout,
+                &AtomicBool::new(false),
             )
         }
 

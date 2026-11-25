@@ -44,7 +44,7 @@ pub(crate) const IGNORE_TERM: &str = r#"
 pub(crate) struct Fixture {
     _temp: tempfile::TempDir,
     pub project: PathBuf,
-    next: PathBuf,
+    pub(crate) next: PathBuf,
     bin: PathBuf,
     pub window: WindowHandle<Root>,
 }
