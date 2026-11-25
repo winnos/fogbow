@@ -465,7 +465,7 @@ pub fn report() {
 #[cfg(test)]
 mod tests {
     use super::{Session, TEST_SESSION, record};
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
     use std::{sync::Mutex, time::Instant};
     struct SessionGuard;
     impl SessionGuard {
@@ -483,6 +483,40 @@ mod tests {
     impl Drop for SessionGuard {
         fn drop(&mut self) {
             TEST_SESSION.with(|s| *s.borrow_mut() = None);
+        }
+    }
+    #[gpui::test]
+    fn a_language_phase_caret_key_closes_its_sample_on_the_submitted_frame(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::state::measurement::LanguagePhaseKind;
+        let _session = SessionGuard::new();
+        let (_temp, owner, mut v) = crate::input::tests::setup(cx, b"ab\ncd\nef\n");
+        v.run_until_parked();
+        for (phase, index, key) in [
+            (LanguagePhaseKind::Signature, 0, "a"),
+            (LanguagePhaseKind::Usage, 1, "down"),
+            (LanguagePhaseKind::Kept, 2, "right"),
+        ] {
+            let head = |v: &VisualTestContext| {
+                owner.read_with(v, |view, _| {
+                    view.documents.active().unwrap().selections.selections[0].head
+                })
+            };
+            let moved_from = head(&v);
+            record(|m| m.language_phase = Some(phase));
+            let before = super::now();
+            v.simulate_keystrokes(key);
+            let after = super::now();
+            assert_ne!(head(&v), moved_from, "{key} reached the editor");
+            record(|m| {
+                m.submitted(before, after, None, None);
+                assert_eq!(
+                    m.language_phases[index].samples.len(),
+                    1,
+                    "{phase:?} key {key} has no sample after its submitted frame"
+                );
+            });
         }
     }
     #[gpui::test]
@@ -721,6 +755,24 @@ pub enum HoverProbe {
     Pointer(usize),
 }
 impl crate::foundation::Foundation {
+    pub(crate) fn record_language_caret_key(&self) {
+        use crate::state::measurement::LanguagePhaseKind;
+
+        // GPUI consumes these bindings before notifying key-down listeners.
+        record(|m| {
+            if matches!(
+                m.language_phase,
+                Some(LanguagePhaseKind::Usage | LanguagePhaseKind::Kept)
+            ) && let Some(doc) = self.documents.active()
+            {
+                m.edited(
+                    now(),
+                    (doc.id, doc.version, self.input.composition_generation),
+                );
+            }
+        });
+    }
+
     pub(crate) fn completion_paint(&self, overlays: bool) -> CompletionFrame {
         let doc = self.documents.active();
         let list = doc.and_then(|doc| doc.completion.showing.as_ref());

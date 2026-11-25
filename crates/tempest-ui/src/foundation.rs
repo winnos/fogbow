@@ -1148,14 +1148,14 @@ impl Render for Foundation {
             return specimen::render(a).into_any_element();
         }
         let context = self.action_context();
+        let measuring = crate::measurement::enabled();
         self.tooltips.begin_frame();
         let signature_panel = self.render_signature(a, window, cx);
         let has_signature = signature_panel.is_some();
         let caret_panels = self.render_caret_overlays(signature_panel, a, window, cx);
         let hover_panel = self.render_diagnostic_hover(a, window, cx);
         let language_paint = crate::measurement::LanguagePaint {
-            completion: crate::measurement::enabled()
-                .then(|| self.completion_paint(caret_panels.is_some())),
+            completion: measuring.then(|| self.completion_paint(caret_panels.is_some())),
             current: self
                 .documents
                 .active()
@@ -1178,7 +1178,7 @@ impl Render for Foundation {
             .relative()
             .track_focus(&self.focus_handle)
             .key_context("Tempest")
-            .map(|el| crate::editor_commands::register(el, &context, cx))
+            .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .when(
@@ -1394,7 +1394,7 @@ impl Render for Foundation {
                     }))
                 },
             )
-            .when(crate::measurement::enabled(), |el| {
+            .when(measuring, |el| {
                 el.capture_key_down(cx.listener(|this, _, _, _| {
                     let start = crate::measurement::now();
                     this.input.key_started = Some(start);
@@ -1605,7 +1605,7 @@ impl Render for Foundation {
             .font_family(a.ui_family())
             .text_size(length(a.scales.typography.ui_md.size))
             .line_height(length(a.scales.typography.ui_md.line))
-            .when(crate::measurement::enabled(), |el| {
+            .when(measuring, |el| {
                 el.child(crate::measurement::input_observer())
             })
             .when(crate::ime::logging(), |el| {

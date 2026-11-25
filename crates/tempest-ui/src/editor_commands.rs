@@ -24,9 +24,26 @@ enum Command {
 }
 macro_rules! commands {
     ($($id:ident => $command:expr,)*) => {
-        pub(crate) fn register(mut element: Stateful<Div>, context: &ActionContext, cx: &Context<Foundation>) -> Stateful<Div> {
+        pub(crate) fn register(
+            mut element: Stateful<Div>,
+            context: &ActionContext,
+            measuring: bool,
+            cx: &Context<Foundation>,
+        ) -> Stateful<Div> {
             $(if ActionId::$id.spec().enabled(context, true) {
-                element = element.on_action(cx.listener(|this, _: &actions::$id, window, cx| this.editor_command(ActionId::$id, window, cx)));
+                element = if measuring && matches!(
+                    ActionId::$id,
+                    ActionId::MoveLeft | ActionId::MoveRight | ActionId::MoveUp | ActionId::MoveDown
+                ) {
+                    element.on_action(cx.listener(|this, _: &actions::$id, window, cx| {
+                        this.record_language_caret_key();
+                        this.editor_command(ActionId::$id, window, cx);
+                    }))
+                } else {
+                    element.on_action(cx.listener(|this, _: &actions::$id, window, cx| {
+                        this.editor_command(ActionId::$id, window, cx);
+                    }))
+                };
             })*
             element
         }
