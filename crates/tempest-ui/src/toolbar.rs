@@ -363,6 +363,33 @@ mod tests {
             app.bind_keys(actions::key_bindings(app));
         });
     }
+
+    #[gpui::test]
+    fn clicking_debug_toolbar_is_inert(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = crate::input::tests::setup(cx, b"text");
+        let at = visual.debug_bounds("toolbar-debug").unwrap().center();
+        let tabs = owner.read_with(&visual, |view, _| view.open_document_ids());
+        let modifiers = Modifiers::default();
+        visual.simulate_mouse_down(at, MouseButton::Left, modifiers);
+        visual.simulate_mouse_up(at, MouseButton::Left, modifiers);
+        visual.run_until_parked();
+        owner.read_with(&visual, |view, _| {
+            assert!(
+                view.menu.is_none() && view.popup.is_none(),
+                "Debug opened a menu"
+            );
+            assert!(
+                view.dialog.is_none() && view.run_dialog.is_none(),
+                "Debug opened a dialog"
+            );
+            assert!(!view.dock.visible, "Debug opened a tool window");
+            assert_eq!(
+                view.open_document_ids(),
+                tabs,
+                "Debug changed the open tabs"
+            );
+        });
+    }
     #[gpui::test]
     fn a_single_pointer_move_reveals_a_tooltip_after_a_frame(cx: &mut TestAppContext) {
         use gpui::{AppContext, point};
