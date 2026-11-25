@@ -98,6 +98,10 @@ impl Foundation {
             && !self.file_operation
             && self.pending_project.is_none()
             && !self.project_prompt_open
+            && self.dialog.is_none()
+            && self.save_batch.is_none()
+            && self.close_targets.is_none()
+            && !self.quit_started
             && spec.enabled(&self.action_context(), true)
     }
 

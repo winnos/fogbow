@@ -260,7 +260,7 @@ impl Foundation {
         cx.notify();
     }
     pub fn save_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.save_batch.is_some() {
             return;
         }
         self.break_edit_run();
@@ -304,6 +304,7 @@ impl Foundation {
             doc.viewport.borrow_mut().reveal_caret = true;
             self.request_syntax(id, Vec::new(), cx);
         }
+        let batch_save = self.save_batch.is_some();
         let owns_dialog = self.dialog.as_mut().is_some_and(|dialog| {
             if dialog.document == Some(id) {
                 dialog.busy = true;
@@ -336,13 +337,16 @@ impl Foundation {
                         {
                             this.dialog = None;
                         }
-                        if clean {
-                            this.advance_save_batch(cx);
-                        } else if this.save_batch.take().is_some() {
-                            this.dialog = None;
+                        if batch_save {
+                            if clean {
+                                this.advance_save_batch(cx);
+                            } else if this.save_batch.take().is_some() {
+                                this.dialog = None;
+                            }
                         }
                     }
                     Err(tempest_project::SaveError::Conflict) => {
+                        this.cancel_close_prompt_for_save_error();
                         if !this.save_batch.as_ref().is_some_and(|batch| {
                             matches!(batch.purpose, crate::state::documents::SavePurpose::Quit)
                         }) {
@@ -360,6 +364,7 @@ impl Foundation {
                         }
                     }
                     Err(error) => {
+                        this.cancel_close_prompt_for_save_error();
                         this.save_batch = None;
                         this.dialog = Some(Dialog::notice(
                             "Could not save file".into(),
@@ -373,6 +378,13 @@ impl Foundation {
         })
         .detach();
         true
+    }
+    fn cancel_close_prompt_for_save_error(&mut self) {
+        if self.dialog.as_ref().is_some_and(Dialog::is_unsaved)
+            && self.close_targets.take().is_some()
+        {
+            self.pending_project = None;
+        }
     }
     fn document_path(&self, id: DocumentId) -> String {
         let doc = self.documents.get(id).expect("open document");

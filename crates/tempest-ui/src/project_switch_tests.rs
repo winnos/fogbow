@@ -502,3 +502,70 @@ fn quitting_after_a_switch_shuts_the_new_language_server_down(cx: &mut TestAppCo
         wait_for(cx, || pids.iter().all(|&pid| !process_group_alive(pid)));
     });
 }
+
+#[gpui::test]
+fn both_project_switch_actions_require_an_idle_close_flow(cx: &mut TestAppContext) {
+    use crate::state::documents::{SaveBatch, SavePurpose};
+
+    let workbench = Workbench::new(cx);
+    workbench.foundation(cx).update(cx, |view, cx| {
+        let enabled = |view: &Foundation| {
+            [ActionId::OpenFolder, ActionId::OpenRecent]
+                .map(|action| view.can_switch_project(action.spec(), cx))
+        };
+        assert_eq!(enabled(view), [true, true]);
+        view.dialog = Some(Dialog::notice("Notice".into(), String::new()));
+        let dialog = enabled(view);
+        view.dialog = None;
+        view.save_batch = Some(SaveBatch {
+            pending: Default::default(),
+            purpose: SavePurpose::KeepOpen,
+        });
+        let batch = enabled(view);
+        view.save_batch = None;
+        view.close_targets = Some(Vec::new());
+        let closing = enabled(view);
+        view.close_targets = None;
+        view.quit_started = true;
+        let quitting = enabled(view);
+        view.quit_started = false;
+        assert_eq!([dialog, batch, closing, quitting], [[false, false]; 4]);
+    });
+}
+
+#[gpui::test]
+fn standalone_save_conflict_cancels_pending_switch_and_close_targets(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let path = workbench.edit("save.txt", cx);
+    workbench.edit("other.txt", cx);
+    let owner = workbench.foundation(cx);
+    fs::remove_file(&path).unwrap();
+    workbench
+        .window
+        .update(cx, |_, window, cx| {
+            owner.update(cx, |view, cx| {
+                let saved = view.documents.tabs[0].id;
+                assert!(view.start_save(saved, false, false, cx));
+                view.request_project_switch(workbench.new.clone(), window, cx);
+                assert!(view.quit_dialog_visible());
+                assert!(view.close_targets.is_some());
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    owner.update(cx, |view, cx| {
+        assert!(view.save_conflict_visible());
+        assert!(
+            view.close_targets.is_none(),
+            "save conflict left orphaned close targets"
+        );
+        assert!(view.pending_project.is_none());
+        view.respond_dialog(Choice::Cancel, cx);
+    });
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    owner.read_with(cx, |view, _| {
+        assert!(view.quit_dialog_visible());
+        assert_eq!(view.pending_project.as_ref(), Some(&workbench.new));
+    });
+}
