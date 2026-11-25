@@ -56,6 +56,8 @@ pub enum Step {
     TypeScriptPickerUntrusted,
     OpenRecentMenu,
     DockEmpty,
+    DockTerminal,
+    DockTerminalUntrusted,
 }
 #[derive(Debug)]
 pub struct Scene {
@@ -798,6 +800,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::MainTree, Step::DockEmpty],
     },
+    Scene {
+        name: "dock-terminal",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::DockTerminal],
+    },
+    Scene {
+        name: "dock-terminal-untrusted",
+        tree_required: true,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::MainTree, Step::DockTerminalUntrusted],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -851,6 +865,8 @@ mod tests {
             "menu-open-recent",
             "dialog-trash",
             "tree-reveal",
+            "dock-terminal",
+            "dock-terminal-untrusted",
         ] {
             assert_eq!(find(name).unwrap().name, name);
             assert_eq!(registered.iter().filter(|&&entry| entry == name).count(), 1);

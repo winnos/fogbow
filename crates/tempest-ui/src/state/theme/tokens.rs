@@ -71,6 +71,22 @@ tokens!(Colors {
     picker_match_disabled: Color => "picker.match-disabled",
     scrollbar_thumb: Color => "scrollbar.thumb",
     scrollbar_thumb_hover: Color => "scrollbar.thumb-hover",
+    terminal_ansi_black: Color => "terminal.ansi.black",
+    terminal_ansi_red: Color => "terminal.ansi.red",
+    terminal_ansi_green: Color => "terminal.ansi.green",
+    terminal_ansi_yellow: Color => "terminal.ansi.yellow",
+    terminal_ansi_blue: Color => "terminal.ansi.blue",
+    terminal_ansi_magenta: Color => "terminal.ansi.magenta",
+    terminal_ansi_cyan: Color => "terminal.ansi.cyan",
+    terminal_ansi_white: Color => "terminal.ansi.white",
+    terminal_ansi_bright_black: Color => "terminal.ansi.bright-black",
+    terminal_ansi_bright_red: Color => "terminal.ansi.bright-red",
+    terminal_ansi_bright_green: Color => "terminal.ansi.bright-green",
+    terminal_ansi_bright_yellow: Color => "terminal.ansi.bright-yellow",
+    terminal_ansi_bright_blue: Color => "terminal.ansi.bright-blue",
+    terminal_ansi_bright_magenta: Color => "terminal.ansi.bright-magenta",
+    terminal_ansi_bright_cyan: Color => "terminal.ansi.bright-cyan",
+    terminal_ansi_bright_white: Color => "terminal.ansi.bright-white",
 });
 
 tokens!(Syntax {
@@ -274,6 +290,8 @@ tokens!(Metric {
     dock_tabstrip_height: f32 => "dock.tabstrip.height",
     dock_tab_padding_x: f32 => "dock.tab.padding-x",
     dock_resize_handle: f32 => "dock.resize.handle",
+    terminal_padding_x: f32 => "terminal.padding-x",
+    terminal_padding_y: f32 => "terminal.padding-y",
 
 });
 
@@ -346,7 +364,7 @@ impl Syntax {
 }
 
 impl Colors {
-    pub fn entries(&self) -> [(&'static str, Color); 60] {
+    pub fn entries(&self) -> [(&'static str, Color); 76] {
         [
             (
                 "editor.snippet-placeholder",
@@ -423,6 +441,37 @@ impl Colors {
             ("picker.match-disabled", self.picker_match_disabled),
             ("scrollbar.thumb", self.scrollbar_thumb),
             ("scrollbar.thumb-hover", self.scrollbar_thumb_hover),
+            ("terminal.ansi.black", self.terminal_ansi_black),
+            ("terminal.ansi.red", self.terminal_ansi_red),
+            ("terminal.ansi.green", self.terminal_ansi_green),
+            ("terminal.ansi.yellow", self.terminal_ansi_yellow),
+            ("terminal.ansi.blue", self.terminal_ansi_blue),
+            ("terminal.ansi.magenta", self.terminal_ansi_magenta),
+            ("terminal.ansi.cyan", self.terminal_ansi_cyan),
+            ("terminal.ansi.white", self.terminal_ansi_white),
+            (
+                "terminal.ansi.bright-black",
+                self.terminal_ansi_bright_black,
+            ),
+            ("terminal.ansi.bright-red", self.terminal_ansi_bright_red),
+            (
+                "terminal.ansi.bright-green",
+                self.terminal_ansi_bright_green,
+            ),
+            (
+                "terminal.ansi.bright-yellow",
+                self.terminal_ansi_bright_yellow,
+            ),
+            ("terminal.ansi.bright-blue", self.terminal_ansi_bright_blue),
+            (
+                "terminal.ansi.bright-magenta",
+                self.terminal_ansi_bright_magenta,
+            ),
+            ("terminal.ansi.bright-cyan", self.terminal_ansi_bright_cyan),
+            (
+                "terminal.ansi.bright-white",
+                self.terminal_ansi_bright_white,
+            ),
         ]
     }
 }

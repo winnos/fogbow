@@ -183,6 +183,7 @@ pub struct Foundation {
     pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) panel: ProjectPanel,
     pub(crate) dock: Dock,
+    pub(crate) terminal_scene: Option<crate::run_scenes::SceneTerminal>,
     pub(crate) document_scene: Option<bool>,
     pub(crate) document_scene_ready: bool,
 }
@@ -308,6 +309,7 @@ impl Foundation {
                     .metric
                     .dock_height_default,
             ),
+            terminal_scene: None,
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
         };
         let weak = cx.weak_entity();

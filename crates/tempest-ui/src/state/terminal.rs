@@ -137,11 +137,15 @@ impl Emulator {
     /// Returns whether the effective dimensions changed.
     pub fn resize(&mut self, rows: usize, cols: usize) -> bool {
         let size = GridSize::new(rows, cols);
-        if (size.rows, size.cols) == (self.term.screen_lines(), self.term.columns()) {
+        if (size.rows, size.cols) == self.size() {
             return false;
         }
         self.term.resize(size);
         true
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        (self.term.screen_lines(), self.term.columns())
     }
 
     pub fn reset(&mut self) {
@@ -152,7 +156,9 @@ impl Emulator {
     }
 
     pub fn scroll(&mut self, lines: i32) {
-        self.term.scroll_display(Scroll::Delta(lines));
+        let limit = SCROLLBACK_LINES as i32;
+        self.term
+            .scroll_display(Scroll::Delta(lines.clamp(-limit, limit)));
     }
 
     pub fn app_cursor(&self) -> bool {
@@ -422,6 +428,11 @@ impl SharedEmulator {
                 .unwrap(),
         );
         self.emulator.lock_unfair()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn painter_waiting(&self) -> bool {
+        *self.painters.lock().unwrap() > 0
     }
 }
 

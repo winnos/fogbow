@@ -106,4 +106,5 @@ mod dock;
 mod dock_panels;
 #[cfg(test)]
 mod dock_tests;
+mod grid;
 mod run_scenes;

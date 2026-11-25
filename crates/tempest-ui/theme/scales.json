@@ -207,6 +207,8 @@
     "dock.editor.min-height": 200,
     "dock.tabstrip.height": 32,
     "dock.tab.padding-x": 12,
-    "dock.resize.handle": 4
+    "dock.resize.handle": 4,
+    "terminal.padding-x": 12,
+    "terminal.padding-y": 8
   }
 }

@@ -241,7 +241,11 @@ impl Foundation {
                             MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.focus_dock(window, cx)),
                         )
-                        .child(crate::dock_panels::panel(active, a)),
+                        .child(crate::dock_panels::panel(
+                            active,
+                            self.terminal_scene.as_ref(),
+                            a,
+                        )),
                 )
                 .into_any_element(),
         )

@@ -3,7 +3,12 @@
 use crate::{
     assets::FONTS,
     state::settings::{Settings, Theme as ThemeSetting},
-    state::theme::{Appearance, Color, Scales, Shadow, Theme, TypeStyle},
+    state::terminal::{Paint, Reply},
+    state::theme::{Appearance, Color, Colors, Scales, Shadow, Theme, TypeStyle},
+};
+use alacritty_terminal::{
+    event::WindowSize,
+    vte::ansi::{NamedColor, Rgb},
 };
 use gpui::{
     App, BoxShadow, Font, FontWeight, Global, Hsla, Pixels, SharedString, Size, WindowAppearance,
@@ -84,6 +89,121 @@ pub fn rotation(turns: f32) -> gpui::Transformation {
 pub fn color(value: Color) -> Hsla {
     rgba(u32::from_be_bytes(value.0)).into()
 }
+
+pub(crate) struct TerminalPalette {
+    ansi: [Color; 16],
+    pub foreground: Color,
+    pub background: Color,
+    pub cursor: Color,
+    dim_opacity: f32,
+}
+
+impl TerminalPalette {
+    pub(crate) fn new(colors: &Colors) -> Self {
+        let background = color(colors.surface_editor).l;
+        let regular = (color(colors.text_primary).l - background).abs();
+        let dimmed = (color(colors.text_disabled).l - background).abs();
+        Self {
+            ansi: [
+                colors.terminal_ansi_black,
+                colors.terminal_ansi_red,
+                colors.terminal_ansi_green,
+                colors.terminal_ansi_yellow,
+                colors.terminal_ansi_blue,
+                colors.terminal_ansi_magenta,
+                colors.terminal_ansi_cyan,
+                colors.terminal_ansi_white,
+                colors.terminal_ansi_bright_black,
+                colors.terminal_ansi_bright_red,
+                colors.terminal_ansi_bright_green,
+                colors.terminal_ansi_bright_yellow,
+                colors.terminal_ansi_bright_blue,
+                colors.terminal_ansi_bright_magenta,
+                colors.terminal_ansi_bright_cyan,
+                colors.terminal_ansi_bright_white,
+            ],
+            foreground: colors.text_primary,
+            background: colors.surface_editor,
+            cursor: colors.editor_caret,
+            // Derive faint intensity from Squall's disabled text level.
+            dim_opacity: if regular > 0. {
+                (dimmed / regular).min(1.)
+            } else {
+                1.
+            },
+        }
+    }
+
+    fn indexed(&self, index: u8) -> Color {
+        match index {
+            0..=15 => self.ansi[usize::from(index)],
+            16..=231 => {
+                let cube = index - 16;
+                let channel = |level| if level == 0 { 0 } else { 55 + 40 * level };
+                Color([
+                    channel(cube / 36),
+                    channel(cube / 6 % 6),
+                    channel(cube % 6),
+                    255,
+                ])
+            }
+            232..=255 => {
+                let gray = 8 + 10 * (index - 232);
+                Color([gray, gray, gray, 255])
+            }
+        }
+    }
+
+    fn query_color(&self, index: usize) -> Option<Rgb> {
+        let Color([r, g, b, _]) = match index {
+            index if index == NamedColor::Foreground as usize => self.foreground,
+            index if index == NamedColor::Background as usize => self.background,
+            index if index == NamedColor::Cursor as usize => self.cursor,
+            index => self.indexed(u8::try_from(index).ok()?),
+        };
+        Some(Rgb { r, g, b })
+    }
+}
+
+pub(crate) fn terminal_paint(
+    paint: Paint,
+    default: Color,
+    dim: bool,
+    palette: &TerminalPalette,
+) -> Hsla {
+    let value = match paint {
+        Paint::Default => default,
+        Paint::Ansi(index) => palette
+            .ansi
+            .get(usize::from(index))
+            .copied()
+            .unwrap_or(default),
+        Paint::Indexed(index) => palette.indexed(index),
+        Paint::Rgb(r, g, b) => Color([r, g, b, 255]),
+    };
+    let color = color(value);
+    if dim {
+        color.opacity(palette.dim_opacity)
+    } else {
+        color
+    }
+}
+
+/// Resolve an emulator response using the session's display information.
+pub fn resolve_terminal_reply(
+    reply: Reply,
+    colors: &Colors,
+    metrics: WindowSize,
+) -> Option<String> {
+    match reply {
+        Reply::Write(text) => Some(text),
+        Reply::Color(index, format) => TerminalPalette::new(colors)
+            .query_color(index)
+            .map(|rgb| format(rgb)),
+        Reply::Size(format) => Some(format(metrics)),
+    }
+}
+
 pub fn weight(style: &TypeStyle) -> FontWeight {
     FontWeight(f32::from(style.weight))
 }

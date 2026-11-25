@@ -46,11 +46,14 @@ fn scrollback_never_exceeds_ten_thousand_lines() {
     assert_eq!(emulator.history_len(), SCROLLBACK_LINES);
     let bottom = emulator.snapshot();
     assert_eq!(row(&bottom, 0).trim_end(), "recent");
-    emulator.scroll(i32::MAX / 2);
+    emulator.scroll(i32::MAX);
+    emulator.scroll(i32::MAX);
     let history = emulator.snapshot();
     assert_eq!(history.rows.len(), 2);
     assert_eq!(row(&history, 0).trim_end(), "a");
     assert_eq!(history.cursor, None);
+    emulator.scroll(i32::MIN);
+    assert_eq!(row(&emulator.snapshot(), 0).trim_end(), "recent");
 }
 
 #[test]
