@@ -471,6 +471,72 @@ fn find_next_into_a_fold_unfolds_it(cx: &mut TestAppContext) {
     );
 }
 
+fn find_body_and_focus_editor(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    visual.simulate_keystrokes("cmd-f cmd-a");
+    visual.simulate_input("body");
+    visual.run_until_parked();
+    draw(visual);
+    visual.update(|window, app| owner.update(app, |view, cx| view.focus_editor(window, cx)));
+    let start = SOURCE.find("body").unwrap();
+    assert!(owner.read_with(visual, |view, _| view.find_open()));
+    assert_eq!(
+        inspect(owner, visual, |doc| doc.find.current.clone()),
+        Some(start..start + 4)
+    );
+}
+
+fn assert_fold_survives_closing_find(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+    visual.run_until_parked();
+    draw(visual);
+    assert_eq!(rows(owner, visual), [(0, 2)], "fold with find open");
+    visual.simulate_keystrokes("escape");
+    draw(visual);
+    assert!(!owner.read_with(visual, |view, _| view.find_open()));
+    assert_eq!(rows(owner, visual), [(0, 2)], "fold after Escape");
+}
+
+#[gpui::test]
+fn fold_keeps_the_block_closed_with_an_open_find_match(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    find_body_and_focus_editor(&owner, &mut visual);
+    visual.simulate_keystrokes(FOLD);
+    assert_fold_survives_closing_find(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn fold_all_keeps_the_block_closed_with_an_open_find_match(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    find_body_and_focus_editor(&owner, &mut visual);
+    visual.simulate_keystrokes("alt-cmd-{");
+    assert_fold_survives_closing_find(&owner, &mut visual);
+}
+
+#[gpui::test]
+fn find_next_reveals_the_hidden_start_of_a_match_with_a_visible_head(cx: &mut TestAppContext) {
+    let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+    visual.simulate_keystrokes("cmd-f alt-cmd-r cmd-a");
+    visual.simulate_input(r"body\(\);\n\}\nbelow");
+    visual.run_until_parked();
+    draw(&mut visual);
+    visual.update(|window, app| owner.update(app, |view, cx| view.focus_editor(window, cx)));
+    visual.simulate_keystrokes(FOLD);
+    visual.run_until_parked();
+    draw(&mut visual);
+    assert_eq!(rows(&owner, &visual), [(0, 2)]);
+
+    visual.simulate_keystrokes("cmd-g");
+    let start = SOURCE.find("body").unwrap();
+    let end = SOURCE.find("below").unwrap() + "below".len();
+    finish_draw(
+        &owner,
+        &mut visual,
+        Selection {
+            anchor: start,
+            head: end,
+        },
+    );
+}
+
 #[gpui::test]
 fn multiline_match_from_a_header_into_a_fold_unfolds_it(cx: &mut TestAppContext) {
     let (_temp, owner, mut visual) = open_folded(cx);
@@ -1625,6 +1691,17 @@ mod gutter {
         assert!(!arrow_at(&mut visual, 0).folded);
         pointer_move(&mut visual, point(length(0.), length(0.)));
         assert!(arrows(&mut visual).is_empty());
+    }
+
+    #[gpui::test]
+    fn chevron_keeps_the_block_closed_with_an_open_find_match(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        find_body_and_focus_editor(&owner, &mut visual);
+        enter_editor(&owner, &mut visual);
+        let arrow = arrow_at(&mut visual, 0);
+        assert!(!arrow.folded);
+        click(&mut visual, arrow.strip.center());
+        assert_fold_survives_closing_find(&owner, &mut visual);
     }
 
     #[gpui::test]

@@ -711,6 +711,7 @@ impl Foundation {
         doc.find.current = Some(range);
         doc.viewport.borrow_mut().reveal_caret = true;
         let bar = self.find.as_mut().unwrap();
+        bar.reveal_current.set(true);
         if !matches!(bar.counter, Counter::Refused(_)) {
             bar.counter = Counter::from_marks(&doc.find);
         }

@@ -17,7 +17,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use std::{cell::RefCell, ops::Range, rc::Rc, sync::Arc};
-use tempest_text::{AppliedTransaction, Buffer, SelectionSet};
+use tempest_text::{AppliedTransaction, Buffer, Selection, SelectionSet};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub(crate) struct EditorElement {
@@ -411,9 +411,6 @@ impl Foundation {
         doc: &crate::state::documents::Document,
         preview: Option<&AppliedTransaction>,
     ) -> Option<Range<usize>> {
-        if !self.find_open() {
-            return None;
-        }
         let mut current = crate::state::find::Marks {
             current: doc.find.current.clone(),
             ..Default::default()
@@ -448,7 +445,9 @@ impl Foundation {
             self.input.composition_generation,
             buffer,
             selections,
-            self.find_current(doc, preview),
+            self.find_reveal_pending()
+                .then(|| self.find_current(doc, preview))
+                .flatten(),
         ) {
             DisplayMapSnapshot::Revealed(folds)
         } else {
@@ -456,10 +455,10 @@ impl Foundation {
         }
     }
 
-    fn take_find_reveal(&self) -> bool {
+    fn find_reveal_pending(&self) -> bool {
         self.find
             .as_ref()
-            .is_some_and(|find| find.reveal_current.replace(false))
+            .is_some_and(|find| find.reveal_current.get())
     }
 
     pub(crate) fn editor(&self, focused: bool, cx: &Context<Self>) -> Option<EditorElement> {
@@ -1021,12 +1020,13 @@ fn settle_viewport(
     v: &mut Viewport,
     buffer: &Buffer,
     map: &DisplayMap,
-    head: usize,
-    find_reveal: Option<usize>,
+    primary: Selection,
+    find_reveal: Option<Range<usize>>,
     cell: f32,
     a: &ThemeAdapter,
     window: &Window,
 ) {
+    let head = primary.head;
     let line = a.scales.typography.code_md.line;
     v.content_height = map.display_rows(buffer.line_count()) as f32 * line;
     v.scroll_to(v.x, v.y);
@@ -1036,6 +1036,13 @@ fn settle_viewport(
     {
         v.reveal_caret = true;
     }
+    let find_reveal = find_reveal.map(|range| {
+        if primary.range() == range {
+            head
+        } else {
+            range.start
+        }
+    });
     for byte in v
         .reveal_caret
         .then_some(head)
@@ -1175,15 +1182,14 @@ impl Foundation {
             return;
         }
         let find = self
-            .take_find_reveal()
+            .find_reveal_pending()
             .then(|| self.find_current(self.documents.active()?, preview))
-            .flatten()
-            .map(|range| range.start);
+            .flatten();
         settle_viewport(
             viewport,
             buffer,
             map,
-            selections.selections[0].head,
+            selections.selections[0],
             find,
             cell,
             a,
@@ -1462,14 +1468,13 @@ impl Element for EditorElement {
         let find_reveal = self
             .find
             .as_ref()
-            .filter(|_| owner.take_find_reveal())
-            .and_then(|find| find.current.as_ref())
-            .map(|range| range.start);
+            .filter(|_| owner.find_reveal_pending())
+            .and_then(|find| find.current.clone());
         settle_viewport(
             &mut v,
             &self.buffer,
             display_map,
-            head,
+            self.selections.selections[0],
             find_reveal,
             cell,
             a,
@@ -1683,6 +1688,9 @@ impl Element for EditorElement {
                 _ => None,
             };
             self.owner.update(cx, |this, cx| {
+                if let Some(find) = &this.find {
+                    find.reveal_current.set(false);
+                }
                 if let Some(folds) = revealed
                     && let Some(doc) = this.documents.get_mut(self.document)
                 {
