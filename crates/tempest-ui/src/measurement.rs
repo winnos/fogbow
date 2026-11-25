@@ -474,13 +474,13 @@ pub fn report() {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{Session, TEST_SESSION, record};
     use gpui::{TestAppContext, VisualTestContext};
     use std::{sync::Mutex, time::Instant};
-    struct SessionGuard;
+    pub(crate) struct SessionGuard;
     impl SessionGuard {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             TEST_SESSION.with(|s| {
                 *s.borrow_mut() = Some(Session {
                     start: Instant::now(),

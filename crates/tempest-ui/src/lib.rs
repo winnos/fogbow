@@ -16,6 +16,8 @@ pub mod theme_adapter;
 pub mod tooltip;
 
 pub mod tree;
+#[cfg(test)]
+mod tree_refresh_tests;
 
 pub mod measurement;
 

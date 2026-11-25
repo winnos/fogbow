@@ -247,7 +247,11 @@ impl Foundation {
             ActionId::Open => self.open_document(path, cx),
             ActionId::Expand | ActionId::Collapse => {
                 if let (Some(tree), Some(target)) = (&self.project, target) {
-                    tree.update(cx, |tree, cx| tree.toggle_target(&target.key, cx));
+                    tree.update(cx, |tree, cx| {
+                        if let Some(key) = tree.state.key_for_path(&target.path) {
+                            tree.toggle_target(&key, cx);
+                        }
+                    });
                 }
             }
             ActionId::CopyPath => cx.write_to_clipboard(ClipboardItem::new_string(

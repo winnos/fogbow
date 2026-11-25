@@ -2,12 +2,17 @@
 //! the background executor and arrive as one shared directory vector.
 use crate::state::tooltip::Rect;
 use crate::{
-    state::tree::{FileTint, ListingRequest, NodeKey, TreeState, file_glyph},
+    state::tree::{
+        FileTint, KeyRemap, ListingCompletion, ListingRequest, NodeKey, PARALLEL_FILTER_THRESHOLD,
+        TreeState, file_glyph, filter_entries,
+    },
     theme_adapter::{ThemeAdapter, color, length, no_fill, rotation, weight},
 };
+use futures::StreamExt;
 use gpui::{prelude::*, *};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use tempest_project::{IgnoreMatcher, ProjectEvent, ProjectWatcher, WatchError};
 
 #[derive(Clone)]
 pub struct ContextMenuRequest {
@@ -47,6 +52,15 @@ pub struct ProjectTree {
     labels: Rc<RefCell<BTreeMap<NodeKey, Rect>>>,
     row_text: RefCell<BTreeMap<NodeKey, Rc<RefCell<RowText>>>>,
     frame: u64,
+    matcher: Option<Arc<IgnoreMatcher>>,
+    matcher_generation: u64,
+    rescan_pending: bool,
+    watcher: Option<ProjectWatcher>,
+    _watch_task: Option<Task<()>>,
+    #[cfg(test)]
+    pub(crate) watcher_probe: Option<Arc<std::sync::atomic::AtomicUsize>>,
+    #[cfg(test)]
+    pub(crate) watcher_ready: bool,
 }
 impl EventEmitter<OpenFileRequest> for ProjectTree {}
 impl EventEmitter<ContextMenuRequest> for ProjectTree {}
@@ -63,20 +77,35 @@ impl ProjectTree {
             labels: Rc::default(),
             row_text: RefCell::default(),
             frame: 0,
+            matcher: None,
+            matcher_generation: 0,
+            rescan_pending: false,
+            watcher: None,
+            _watch_task: None,
+            #[cfg(test)]
+            watcher_probe: None,
+            #[cfg(test)]
+            watcher_ready: false,
         };
         if let Some(request) = tree.state.request_root() {
-            tree.load(request, cx);
+            tree.load(request, true, cx);
         }
+        tree.build_matcher(cx);
         tree
     }
-    fn load(&mut self, request: ListingRequest, cx: &mut Context<Self>) {
+    fn load(&mut self, request: ListingRequest, measured: bool, cx: &mut Context<Self>) {
         let path = request.path.clone();
-        let requested = crate::measurement::now();
-        crate::measurement::record(|m| m.listings_requested += 1);
+        let relative = path.strip_prefix(&self.root).unwrap().to_owned();
+        let matcher = self.matcher.clone();
+        let requested = measured.then(crate::measurement::now);
+        if measured {
+            crate::measurement::record(|m| m.listings_requested += 1);
+        }
         let task = cx.background_executor().spawn(async move {
-            let started = crate::measurement::now();
+            let started = requested.map_or(0., |_| crate::measurement::now());
             let mut phases = None;
-            let result = if crate::measurement::enabled() {
+            let mut needs_prune = false;
+            let result = if measured && crate::measurement::enabled() {
                 tempest_project::list_dir_profiled(path).map(|(entries, profile)| {
                     phases = Some((profile.0, profile.1, profile.2));
                     entries
@@ -85,31 +114,213 @@ impl ProjectTree {
                 tempest_project::list_dir(path)
             }
             .map(Arc::new)
+            .map(|entries| match &matcher {
+                Some(matcher) if entries.len() <= PARALLEL_FILTER_THRESHOLD => {
+                    filter_entries(entries, &relative, matcher)
+                }
+                _ => {
+                    // Startup adopts before the matcher is ready. Large listings also adopt
+                    // first because filtering them can take longer than the directory read.
+                    needs_prune = true;
+                    entries
+                }
+            })
             .map_err(|e| e.to_string());
-            (result, started, crate::measurement::now(), phases)
+            let finished = requested.map_or(0., |_| crate::measurement::now());
+            (result, needs_prune, started, finished, phases)
         });
         cx.spawn(async move |this, cx| {
-            let (result, background_started, background_finished, phases_ms) = task.await;
-            let completed = crate::measurement::now();
-            crate::measurement::record(|m| {
-                m.listings.push(crate::state::measurement::Listing {
-                    path: request.path.to_string_lossy().into_owned(),
-                    requested,
-                    completed,
-                    background_started,
-                    background_finished,
-                    phases_ms,
-                    entries: result.as_ref().map_or(0, |entries| entries.len()),
-                    visible: None,
-                })
-            });
+            let (result, needs_prune, background_started, background_finished, phases_ms) =
+                task.await;
+            if let Some(requested) = requested {
+                let completed = crate::measurement::now();
+                crate::measurement::record(|m| {
+                    m.listings.push(crate::state::measurement::Listing {
+                        path: request.path.to_string_lossy().into_owned(),
+                        requested,
+                        completed,
+                        background_started,
+                        background_finished,
+                        phases_ms,
+                        entries: result.as_ref().map_or(0, |entries| entries.len()),
+                        visible: None,
+                    })
+                });
+            }
             let _ = this.update(cx, |this, cx| {
-                this.state.complete(&request, result);
-                this.advance_scene(cx);
-                cx.notify();
+                let first_root = request.key.is_empty() && !this.state.root_loaded();
+                let to_prune = result.as_ref().ok().filter(|_| needs_prune).cloned();
+                match this.state.complete(&request, result) {
+                    ListingCompletion::Applied(remap) => {
+                        if let Some(remap) = remap {
+                            this.remap_rows(&remap);
+                        }
+                        if first_root && this.state.root_loaded() {
+                            this.start_watcher(cx);
+                        }
+                        if let Some(entries) = to_prune {
+                            this.prune(request.path, entries, cx);
+                        }
+                        this.advance_scene(cx);
+                        cx.notify();
+                    }
+                    ListingCompletion::Retry(request) => this.load(request, measured, cx),
+                    ListingCompletion::Stale => (),
+                }
             });
         })
         .detach();
+    }
+
+    fn build_matcher(&mut self, cx: &mut Context<Self>) {
+        self.matcher_generation += 1;
+        let generation = self.matcher_generation;
+        let root = self.root.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { IgnoreMatcher::new(&root, false) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.matcher_generation != generation {
+                    return;
+                }
+                let rebuilt = match result {
+                    Ok(matcher) => {
+                        this.matcher = Some(Arc::new(matcher));
+                        true
+                    }
+                    Err(error) => {
+                        eprintln!("tempest-project-tree: could not read ignore rules: {error}");
+                        false
+                    }
+                };
+                if std::mem::take(&mut this.rescan_pending) {
+                    this.refresh(this.state.tracked_directories(), cx);
+                } else if rebuilt {
+                    for path in this.state.tracked_directories() {
+                        if let Some(entries) = this.state.listing(&path) {
+                            this.prune(path, entries, cx);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn prune(
+        &mut self,
+        path: PathBuf,
+        entries: Arc<Vec<tempest_project::DirectoryEntry>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(matcher) = self.matcher.clone() else {
+            return;
+        };
+        let relative = path.strip_prefix(&self.root).unwrap().to_owned();
+        let source = entries.clone();
+        let filter_matcher = matcher.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { filter_entries(entries, &relative, &filter_matcher) });
+        cx.spawn(async move |this, cx| {
+            let filtered = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this
+                    .matcher
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &matcher))
+                    && let Some(remap) = this.state.prune(&path, &source, filtered)
+                {
+                    this.remap_rows(&remap);
+                    this.advance_scene(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn remap_rows(&mut self, remap: &KeyRemap) {
+        fn remap_map<T>(rows: &mut BTreeMap<NodeKey, T>, remap: &KeyRemap) {
+            *rows = std::mem::take(rows)
+                .into_iter()
+                .filter_map(|(key, value)| Some((remap.key(key)?, value)))
+                .collect();
+        }
+        self.context_target = self.context_target.take().and_then(|key| remap.key(key));
+        remap_map(&mut self.labels.borrow_mut(), remap);
+        remap_map(self.row_text.get_mut(), remap);
+    }
+
+    fn start_watcher(&mut self, cx: &mut Context<Self>) {
+        #[cfg(test)]
+        let Some(probe) = self.watcher_probe.clone() else {
+            return;
+        };
+        // Integration tests link the regular library build.
+        #[cfg(not(test))]
+        if cx.is_test() {
+            return;
+        }
+        let (sender, mut receiver) = futures::channel::mpsc::unbounded();
+        match ProjectWatcher::new(&self.root, move |event| {
+            #[cfg(test)]
+            probe.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let _ = sender.unbounded_send(event);
+        }) {
+            Ok(watcher) => self.watcher = Some(watcher),
+            Err(error) => {
+                eprintln!("tempest-project-tree: could not start watcher: {error}");
+                return;
+            }
+        }
+        self._watch_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = receiver.next().await {
+                if this
+                    .update(cx, |this, cx| this.handle_watch_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn handle_watch_event(
+        &mut self,
+        event: Result<ProjectEvent, WatchError>,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            Ok(ProjectEvent::Changes(changes)) if changes.is_empty() => {
+                #[cfg(test)]
+                {
+                    self.watcher_ready = true;
+                }
+            }
+            Ok(ProjectEvent::Changes(changes)) if !self.rescan_pending => {
+                let paths = self
+                    .state
+                    .directories_for_changes(changes.iter().map(|change| change.path.as_path()));
+                self.refresh(paths, cx);
+            }
+            Ok(ProjectEvent::Changes(_)) => (), // The pending rescan refreshes all tracked directories.
+            Ok(ProjectEvent::Rescan) => {
+                self.rescan_pending = true;
+                self.build_matcher(cx);
+            }
+            Err(error) => eprintln!("tempest-project-tree: watcher: {error}"),
+        }
+    }
+
+    fn refresh(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
+        for path in paths {
+            if let Some(request) = self.state.refresh(path) {
+                self.load(request, false, cx);
+            }
+        }
     }
     pub fn set_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
         self.focused = focused;
@@ -124,7 +335,7 @@ impl ProjectTree {
         self.state.select(key.clone());
         if is_dir {
             if let Some(request) = self.state.toggle(&key) {
-                self.load(request, cx);
+                self.load(request, true, cx);
             }
         } else {
             cx.emit(OpenFileRequest(path));
@@ -133,7 +344,7 @@ impl ProjectTree {
     }
     pub fn toggle_target(&mut self, key: &[usize], cx: &mut Context<Self>) {
         if let Some(request) = self.state.toggle(key) {
-            self.load(request, cx);
+            self.load(request, true, cx);
         }
         cx.notify();
     }
@@ -197,7 +408,7 @@ impl ProjectTree {
         if !self.state.is_expanded(&key)
             && let Some(request) = self.state.toggle(&key)
         {
-            self.load(request, cx);
+            self.load(request, true, cx);
         }
         self.state.is_loaded(&key)
     }
@@ -217,21 +428,14 @@ impl ProjectTree {
                 self.scene_ready = true;
             }
             Some(TreeScene::LongName) => {
-                for path in [
-                    "node_modules",
-                    "node_modules/typescript",
-                    "node_modules/typescript/lib",
-                    "node_modules/typescript/lib/zh-cn",
-                ] {
+                for path in ["src", "src/util"] {
                     if !self.expand_path(path, cx) {
                         return;
                     }
                 }
-                let Some(key) =
-                    self.state.key_for_path(&self.root.join(
-                        "node_modules/typescript/lib/zh-cn/diagnosticMessages.generated.json",
-                    ))
-                else {
+                let Some(key) = self.state.key_for_path(&self.root.join(
+                    "src/util/application-configuration-and-session-diagnostics-reference.md",
+                )) else {
                     return;
                 };
                 let Some(index) = self.state.index_for_key(&key) else {
