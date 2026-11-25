@@ -5,6 +5,8 @@ mod path;
 #[cfg(unix)]
 pub mod pty;
 #[cfg(unix)]
+mod spawn;
+#[cfg(unix)]
 mod stream;
 #[cfg(unix)]
 mod unix;
@@ -13,6 +15,8 @@ use std::{ffi::OsString, fmt, io, path::PathBuf, process::Command};
 
 pub use collect::{Collected, Limits, Termination, collect};
 pub use path::{find_executable, find_executable_in};
+#[cfg(unix)]
+pub use spawn::{ChildPid, PipedChild, SpawnStdin, spawn_clean};
 #[cfg(unix)]
 pub use stream::{Event, ExitStatus, Killer, Running, spawn};
 
@@ -26,13 +30,17 @@ pub struct Spec {
 }
 
 impl Spec {
-    fn command(&self) -> Command {
+    fn assert_valid_env(&self) {
         debug_assert!(
             self.env
                 .iter()
                 .all(|(name, _)| !self.env_remove.contains(name)),
             "a variable cannot be set and removed"
         );
+    }
+
+    fn command(&self) -> Command {
+        self.assert_valid_env();
         let mut command = Command::new(&self.program);
         command
             .args(&self.args)
