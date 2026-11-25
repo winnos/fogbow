@@ -690,6 +690,26 @@ fn enabled_rule_table() {
                 .chain([ToggleDiffLayout, NextChange, PreviousChange])
                 .collect(),
         ),
+        (
+            ActionContext {
+                git_conflicts: true,
+                git_merge_view: true,
+                git_merge_chunk: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([
+                    NextChange,
+                    PreviousChange,
+                    ResolveConflicts,
+                    AcceptLeft,
+                    AcceptRight,
+                    AcceptBoth,
+                    MarkResolved,
+                ])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -708,6 +728,11 @@ fn enabled_rule_table() {
             ToggleDiffLayout,
             NextChange,
             PreviousChange,
+            ResolveConflicts,
+            AcceptLeft,
+            AcceptRight,
+            AcceptBoth,
+            MarkResolved,
         ]))
         .copied()
         .collect()
@@ -926,6 +951,11 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         ToggleDiffLayout,
         NextChange,
         PreviousChange,
+        ResolveConflicts,
+        AcceptLeft,
+        AcceptRight,
+        AcceptBoth,
+        MarkResolved,
     ]
     .into_iter()
     .collect();

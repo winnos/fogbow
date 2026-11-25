@@ -51,5 +51,51 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             fs::write(path, original.replace("timeout = 100", "timeout = 500"))?;
             worktree.canonicalize()
         }
+        GitScene::MergeView | GitScene::MergeResolved => {
+            let worktree = directory.join("merge-repository");
+            fs::create_dir_all(&worktree)?;
+            let path = worktree.join("cache.ts");
+            let source = "export const timeout = 100;\n\nexport function cacheKey(id: string) {\n  const prefix = 'cache';\n  return `${prefix}:${id}`;\n}\n\nexport function fresh(savedAt: number, now: number) {\n  return now - savedAt < timeout;\n}\n\nexport const retries = 1;\n";
+            git(&worktree, &["init", "-b", "main"])?;
+            git(&worktree, &["config", "merge.conflictStyle", "diff3"])?;
+            for (branch, content) in [
+                (&[][..], source.to_owned()),
+                (
+                    &["switch", "-c", "incoming"][..],
+                    source.replace("100;", "200;").replace("1;", "3;"),
+                ),
+                (
+                    &["switch", "main"][..],
+                    source.replace("100;", "150;").replace("1;", "2;"),
+                ),
+            ] {
+                if !branch.is_empty() {
+                    git(&worktree, branch)?;
+                }
+                fs::write(&path, content)?;
+                git(&worktree, &["add", "--", "cache.ts"])?;
+                git(&worktree, &["commit", "-m", "Update cache settings"])?;
+            }
+            if git(&worktree, &["merge", "incoming"]).is_ok()
+                || git(&worktree, &["ls-files", "--unmerged", "--", "cache.ts"])?
+                    .lines()
+                    .count()
+                    != 3
+            {
+                return Err(io::Error::other("Expected a cache.ts conflict"));
+            }
+            worktree.canonicalize()
+        }
+    }
+}
+
+#[test]
+fn merge_scene_fixtures_leave_two_conflict_chunks() {
+    for kind in [GitScene::MergeView, GitScene::MergeResolved] {
+        let temporary = tempfile::tempdir().unwrap();
+        let worktree = build(kind, temporary.path()).unwrap();
+        let contents = fs::read_to_string(worktree.join("cache.ts")).unwrap();
+        assert_eq!(contents.matches("<<<<<<< HEAD").count(), 2);
+        assert_eq!(contents.matches(">>>>>>> incoming").count(), 2);
     }
 }

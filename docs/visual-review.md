@@ -888,6 +888,8 @@ and originals are in the capture archive.
 | `git-hunk-popup` | pending-manager | pending-manager | The change opens next to its row and shows the removed and added lines with both actions enabled. |
 | `git-diff-side-by-side` | pending-manager | pending-manager | Rows align across both columns. Empty cells use the filler tint. The header names the comparison. |
 | `git-diff-unified` | pending-manager | pending-manager | Removed lines appear above their additions. Both line number gutters remain visible. |
+| `git-merge-view` | pending-manager | pending-manager | Ours, Result and Theirs show two pending chunks. The result has an editor gutter and the connector controls align to each chunk. |
+| `git-merge-resolved` | pending-manager | pending-manager | Both chunks show the resolved tint and the result is available to mark resolved. |
 
 ### Git bar sheet
 
@@ -897,6 +899,7 @@ and originals are in the capture archive.
 | Change gutter | The bar and hollow outline stay separate from right-aligned numbers, diagnostic dots and the full-row fold strip. The lane appears on repository discovery. | pending-manager |
 | Hunk popup | The focused button is visible and the diff backgrounds distinguish old and new lines in both Squall themes. Markers covered by the displayed hunk carry an outline. | pending-manager |
 | Diff tab | The header stays in place while rows scroll. Both columns move horizontally together. The layout toggle preserves the top source line. | pending-manager |
+| Merge tab | Chunk bands use `merge.conflict-background` and `merge.resolved-background`. The current controls use `fill.selected` and `focus.ring`. Hover uses `fill.hover`. Accept and ignore symbols use `text.primary` and `diag.error` respectively. Both themes check symbol contrast and the chunk fills against `surface.editor`. | pending-manager |
 
 ### Git live input checklist
 
@@ -906,3 +909,4 @@ and originals are in the capture archive.
 | Compose “tiếng” on a changed row, then verify the mark, gutter bar and neighboring fold chevron stay aligned when the text commits. | pending-user |
 | Click a changed row while composing “tiếng”. Check that the mark commits before the popup opens. Verify Tab, Enter, Escape and an outside click in the popup. | pending-user |
 | Open Show Diff from a changed file and from the hunk popup. Check layout switching, F7, Shift-F7 and horizontal trackpad scrolling in both layouts. | pending-user |
+| Open a conflict in each theme, scroll across chunks with sides of different lengths, and compose “tiếng” in the result. Check the candidate position and Enter during composition. Apply a side, undo it, then check Edit as Text and Mark Resolved. | pending-user |

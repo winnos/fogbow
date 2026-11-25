@@ -70,7 +70,9 @@
     "git.deleted": "#F47C86",
     "diff.added-background": "#233632",
     "diff.removed-background": "#392930",
-    "diff.filler-background": "#1D2129"
+    "diff.filler-background": "#1D2129",
+    "merge.conflict-background": "#382F2A",
+    "merge.resolved-background": "#1E2B2B"
   },
   "syntax": {
     "keyword": {

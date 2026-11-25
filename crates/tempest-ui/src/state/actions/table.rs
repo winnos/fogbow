@@ -134,9 +134,14 @@ macro_rules! action_table {
             RollbackHunk, "RollbackHunk", "Rollback Hunk", None, None, 4, Some(git_change_at_caret), true;
             StageHunk, "StageHunk", "Stage Hunk", None, None, 4, Some(git_change_at_caret), true;
             ShowDiff, "ShowDiff", "Show Diff", None, None, 4, Some(git_file), true;
-            ToggleDiffLayout, "ToggleDiffLayout", "Toggle Diff Layout", None, None, 4, Some(git_view), true;
+            ToggleDiffLayout, "ToggleDiffLayout", "Toggle Diff Layout", None, None, 4, Some(git_diff_view), true;
             NextChange, "NextChange", "Next Change", None, key("f7", 0), 4, Some(git_view), true;
             PreviousChange, "PreviousChange", "Previous Change", None, key("f7", SHIFT), 4, Some(git_view), true;
+            ResolveConflicts, "ResolveConflicts", "Resolve Conflicts…", None, None, 4, Some(git_conflicts), true;
+            AcceptLeft, "AcceptLeft", "Accept Left", None, None, 4, Some(git_merge_chunk), true;
+            AcceptRight, "AcceptRight", "Accept Right", None, None, 4, Some(git_merge_chunk), true;
+            AcceptBoth, "AcceptBoth", "Accept Both", None, None, 4, Some(git_merge_both), true;
+            MarkResolved, "MarkResolved", "Mark Resolved", None, None, 4, Some(git_merge_view), true;
         }
     };
 }

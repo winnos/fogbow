@@ -111,6 +111,10 @@ pub struct ActionContext {
     pub git_change_at_caret: bool,
     pub git_file: bool,
     pub git_view: bool,
+    pub git_conflicts: bool,
+    pub git_merge_view: bool,
+    pub git_merge_chunk: bool,
+    pub git_merge_whole_file: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -230,7 +234,7 @@ fn writable(c: &ActionContext) -> bool {
     active(c) && !c.read_only
 }
 fn save(c: &ActionContext) -> bool {
-    writable(c) && c.document_writable
+    (writable(c) && c.document_writable) || c.git_merge_view
 }
 fn selected(c: &ActionContext) -> bool {
     active(c) && (c.has_selection || c.editor_focused)
@@ -239,10 +243,10 @@ fn cut(c: &ActionContext) -> bool {
     writable(c) && (c.has_selection || c.editor_focused)
 }
 fn undo(c: &ActionContext) -> bool {
-    writable(c) && c.can_undo
+    (writable(c) || c.git_merge_view) && c.can_undo
 }
 fn redo(c: &ActionContext) -> bool {
-    writable(c) && c.can_redo
+    (writable(c) || c.git_merge_view) && c.can_redo
 }
 fn back(c: &ActionContext) -> bool {
     c.can_go_back
@@ -331,5 +335,25 @@ fn git_file(c: &ActionContext) -> bool {
 }
 
 fn git_view(c: &ActionContext) -> bool {
+    active(c) && (c.git_view || c.git_merge_view)
+}
+
+fn git_diff_view(c: &ActionContext) -> bool {
     active(c) && c.git_view
+}
+
+fn git_conflicts(c: &ActionContext) -> bool {
+    c.git_conflicts
+}
+
+fn git_merge_view(c: &ActionContext) -> bool {
+    active(c) && c.git_merge_view && !(c.git_merge_whole_file && c.git_merge_chunk)
+}
+
+fn git_merge_chunk(c: &ActionContext) -> bool {
+    active(c) && c.git_merge_chunk
+}
+
+fn git_merge_both(c: &ActionContext) -> bool {
+    git_merge_chunk(c) && !c.git_merge_whole_file
 }

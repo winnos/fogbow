@@ -126,3 +126,6 @@ mod git_view_tests;
 mod diff_view;
 #[cfg(test)]
 mod diff_view_tests;
+mod merge_view;
+#[cfg(test)]
+mod merge_view_tests;

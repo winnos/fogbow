@@ -186,6 +186,7 @@ pub struct Foundation {
     pub(crate) git: crate::git::Host,
     pub(crate) hunk_popup: Option<crate::hunk_popup::HunkPopup>,
     pub(crate) diff: crate::diff_view::Host,
+    pub(crate) merge: crate::merge_view::Host,
 }
 
 impl Foundation {
@@ -307,6 +308,7 @@ impl Foundation {
             git: Default::default(),
             hunk_popup: None,
             diff: Default::default(),
+            merge: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
@@ -1485,6 +1487,7 @@ impl Foundation {
         crate::state::find::line_action_context(&mut context, self.text_target());
         self.hunk_action_context(&mut context);
         self.diff_action_context(&mut context);
+        self.merge_action_context(&mut context);
         context
     }
     pub(crate) fn caret_position(&self) -> Option<String> {
@@ -1620,6 +1623,7 @@ impl Render for Foundation {
             .map(|el| crate::git::register(el, &context, cx))
             .map(|el| crate::hunk_popup::register(el, &context, cx))
             .map(|el| crate::diff_view::register(el, &context, cx))
+            .map(|el| crate::merge_view::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .when(
                 self.can_switch_project(ActionId::OpenFolder.spec(), cx),
@@ -1730,7 +1734,15 @@ impl Render for Foundation {
                 )
             })
             .when(ActionId::SaveAll.spec().enabled(&context, true), |el| {
-                el.on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| this.save_all(cx)))
+                el.on_action(cx.listener(|this, _: &actions::SaveAll, _, cx| {
+                    if !this
+                        .documents
+                        .active
+                        .is_some_and(|id| this.refuse_merge_save(id, cx))
+                    {
+                        this.save_all(cx);
+                    }
+                }))
             })
             .when(ActionId::Save.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Save, _, cx| {
@@ -2081,6 +2093,20 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
+                if event.keystroke.key == "enter"
+                    && this.editor_focused()
+                    && this.composition().is_some()
+                    && this
+                        .documents
+                        .active()
+                        .is_some_and(|doc| doc.merge().is_some())
+                {
+                    this.commit_composition();
+                    this.reset_caret(cx);
+                    window.notify_text_input_changed(&this.focus_handle);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.tree_edit.is_some() {
                     this.keep_tree_edit_visible(cx);
                     match event.keystroke.key.as_str() {
@@ -2219,15 +2245,20 @@ impl Render for Foundation {
                                     .min_h(length(a.scales.space.step_0))
                                     .overflow_hidden()
                                     .bg(color(a.theme.color.surface_editor))
-                                    .children(self.editor(
-                                        self.focus.owns(FocusRegion::Editor)
+                                    .map(|el| {
+                                        let focused = self.focus.owns(FocusRegion::Editor)
                                             && !self.active_document_is_trashing()
                                             && self.dialog.is_none()
                                             && self.menu.is_none()
-                                            && self.line_input.is_none(),
-                                        cx,
-                                    ))
-                                    .children(self.git_view(a, cx))
+                                            && self.line_input.is_none();
+                                        if let Some(merge) = self.merge_view(focused, a, window, cx)
+                                        {
+                                            el.child(merge)
+                                        } else {
+                                            el.children(self.editor(focused, cx))
+                                                .children(self.git_view(a, cx))
+                                        }
+                                    })
                                     .children(self.problem_widget(a, cx)),
                             ),
                     ),

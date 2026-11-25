@@ -1325,4 +1325,13 @@ a new scroll position per layout.
 | `diff_scroll_frame_p95` | Draw start to submission while scrolling side by side | Report above 10 ms |
 | `diff_unified_scroll_frame_p95` | Draw start to submission while scrolling in unified mode | Report above 10 ms |
 
-All five readings are informational.
+The merge phase calls `open_perf_merge_view`, which uses
+`MergeTab::from_perf_source` to build a three-way merge from the same pinned
+buffer in memory. It requires at least 200 conflict chunks and at least 300
+submitted frames with a new result scroll position and matching side panes.
+
+| Merge reading | What it measures | Threshold |
+|---|---|---|
+| `merge_scroll_frame_p95` | Draw start to submission while scrolling the real result editor and both side panes | Report above 10 ms |
+
+All six readings are informational.

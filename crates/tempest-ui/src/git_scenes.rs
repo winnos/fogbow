@@ -10,6 +10,7 @@ use crate::{
         dialog::Dialog,
         git::{Off, Repo},
         git_view::{DiffBase, DiffMode},
+        merge::{Choice, PaneSide},
         scenes::GitScene,
     },
 };
@@ -28,7 +29,9 @@ impl Foundation {
             | GitScene::GutterMarkers
             | GitScene::HunkPopup
             | GitScene::DiffSideBySide
-            | GitScene::DiffUnified => {
+            | GitScene::DiffUnified
+            | GitScene::MergeView
+            | GitScene::MergeResolved => {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
@@ -46,6 +49,26 @@ impl Foundation {
             return;
         }
         let path = fixture.join("cache.ts");
+        if matches!(kind, GitScene::MergeView | GitScene::MergeResolved) {
+            let Some(doc) = self.documents.active().filter(|doc| doc.path == path) else {
+                self.open_document(path, cx);
+                return;
+            };
+            if let Some(merge) = doc.merge()
+                && kind == GitScene::MergeResolved
+            {
+                let pending: Vec<_> = merge
+                    .chunks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, chunk)| chunk.unresolved().then_some(index))
+                    .collect();
+                for index in pending {
+                    self.choose_merge_chunk(index, Choice::Accept(PaneSide::Left), cx);
+                }
+            }
+            return;
+        }
         if matches!(kind, GitScene::DiffSideBySide | GitScene::DiffUnified) {
             let active = self.documents.active().and_then(|doc| doc.diff());
             match active {
@@ -146,6 +169,19 @@ impl Foundation {
                     .is_some_and(|preview| preview.stage && preview.rollback)
                     && popup.bounds.get().width > 0.
             }),
+            GitScene::MergeView | GitScene::MergeResolved => self
+                .documents
+                .active()
+                .and_then(|doc| doc.merge())
+                .is_some_and(|merge| {
+                    merge.chunks.len() == 2
+                        && merge.unresolved()
+                            == if kind == GitScene::MergeResolved {
+                                0
+                            } else {
+                                2
+                            }
+                }),
         }
     }
 }

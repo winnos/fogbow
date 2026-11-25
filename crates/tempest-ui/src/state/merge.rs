@@ -63,7 +63,7 @@ impl Chunk {
     }
 }
 
-pub(crate) struct ChunkEdit {
+pub struct ChunkEdit {
     pub(crate) transaction: Transaction,
     index: usize,
     state: ChunkState,
@@ -81,6 +81,10 @@ pub struct MergeTab {
     pub(crate) chunks: Vec<Chunk>,
     undo: BTreeMap<u64, Snapshot>,
     pub(crate) typed: bool,
+    pub(crate) original: Vec<u8>,
+    pub(crate) whole_file: Option<[Vec<u8>; 2]>,
+    pub(crate) exiting: bool,
+    pub(crate) perf: bool,
 }
 
 impl MergeTab {
@@ -96,9 +100,83 @@ impl MergeTab {
             chunks,
             undo: BTreeMap::new(),
             typed: false,
+            original: Vec::new(),
+            whole_file: None,
+            exiting: false,
+            perf: false,
         };
         tab.remember(0);
         Ok((Buffer::new(&middle), tab))
+    }
+
+    pub(crate) fn from_sides(entry: Entry, ours: Vec<u8>, theirs: Vec<u8>) -> (Buffer, Self) {
+        let region = Region::Conflict {
+            ours: String::from_utf8_lossy(&ours)
+                .replace('\0', "�")
+                .into_bytes(),
+            base: None,
+            theirs: String::from_utf8_lossy(&theirs)
+                .replace('\0', "�")
+                .into_bytes(),
+        };
+        let (buffer, mut tab) = Self::new(entry, &[region]).expect("display sides are valid UTF-8");
+        tab.whole_file = Some([ours, theirs]);
+        (buffer, tab)
+    }
+
+    pub(crate) fn from_perf_source(path: std::path::PathBuf, source: &Buffer) -> (Buffer, Self) {
+        use tempest_git::ConflictKind;
+        let entry = Entry::Conflicted {
+            path,
+            kind: ConflictKind::BothModified,
+            stages: Default::default(),
+        };
+        let mut regions = Vec::new();
+        let mut common = Vec::new();
+        for (row, line) in source.to_string().split_inclusive('\n').enumerate() {
+            if row % 200 == 100 {
+                regions.push(Region::Common(std::mem::take(&mut common)));
+                regions.push(Region::Conflict {
+                    base: Some(line.as_bytes().to_vec()),
+                    ours: format!("// Local change at line {}\n", row + 1).into_bytes(),
+                    theirs: format!("// Incoming change at line {}\n", row + 1).into_bytes(),
+                });
+            } else {
+                common.extend(line.as_bytes());
+            }
+        }
+        regions.push(Region::Common(common));
+        let (buffer, mut tab) = Self::new(entry, &regions).expect("the pinned file is UTF-8");
+        tab.perf = true;
+        (buffer, tab)
+    }
+
+    pub(crate) fn result(&self, middle: &Buffer) -> Option<Vec<u8>> {
+        if let Some([ours, theirs]) = &self.whole_file {
+            let chunk = &self.chunks[0];
+            return match (chunk.state.left, chunk.state.right) {
+                (Side::Applied, _) => Some(ours.clone()),
+                (_, Side::Applied) => Some(theirs.clone()),
+                _ => None,
+            };
+        }
+        Some(middle.serialize().into_bytes())
+    }
+
+    pub(crate) fn side_chunk_at(&self, row: usize, side: PaneSide) -> Option<&Chunk> {
+        let rows = |chunk: &Chunk| match side {
+            PaneSide::Left => chunk.left_rows.clone(),
+            PaneSide::Right => chunk.right_rows.clone(),
+        };
+        self.chunks
+            .get(self.chunks.partition_point(|chunk| rows(chunk).end <= row))
+            .filter(|chunk| rows(chunk).contains(&row))
+    }
+
+    pub(crate) fn side_available(&self, index: usize, side: PaneSide) -> bool {
+        self.chunks.get(index).is_some_and(|chunk| {
+            chunk.side(side) == Side::Pending && (self.whole_file.is_none() || chunk.unresolved())
+        }) && !self.exiting
     }
 
     pub(crate) fn unresolved(&self) -> usize {
@@ -121,6 +199,12 @@ impl MergeTab {
         choice: Choice,
         selections: &SelectionSet,
     ) -> Option<ChunkEdit> {
+        if self.exiting
+            || (self.whole_file.is_some()
+                && (!matches!(choice, Choice::Accept(_)) || !self.chunks.first()?.unresolved()))
+        {
+            return None;
+        }
         let chunk = self.chunks.get(index)?;
         let mut state = chunk.state.clone();
         let mut range = state.range.end..state.range.end;
@@ -206,13 +290,13 @@ impl MergeTab {
                     range.start = new.end + (range.start - old.end);
                     range.end = new.end + (range.end - old.end);
                 } else if old.start < range.end || (old.is_empty() && old.start == range.start) {
-                    let fully_deleted = !range.is_empty()
-                        && new.is_empty()
-                        && old.start <= range.start
-                        && old.end >= range.end;
-                    range.start = range.start.min(old.start);
+                    let fully_replaced =
+                        range.start < range.end && old.start <= range.start && old.end >= range.end;
+                    if old.start < range.start {
+                        range.start = new.end;
+                    }
                     range.end = new.end + range.end.saturating_sub(old.end);
-                    if fully_deleted {
+                    if fully_replaced {
                         chunk.state.left = Side::Ignored;
                         chunk.state.right = Side::Ignored;
                     }
@@ -252,14 +336,20 @@ impl MergeTab {
         if end_byte != middle.line_to_byte(end) {
             end += 1;
         }
-        let side_rows = match side {
-            PaneSide::Left => &chunk.left_rows,
-            PaneSide::Right => &chunk.right_rows,
-        };
+        let side_rows = chunk.side_rows(side);
         if row <= start || row < end {
             side_rows.start + (row - start).min(side_rows.len().saturating_sub(1))
         } else {
             side_rows.end + row - end
+        }
+    }
+}
+
+impl Chunk {
+    pub(crate) fn side_rows(&self, side: PaneSide) -> &Range<usize> {
+        match side {
+            PaneSide::Left => &self.left_rows,
+            PaneSide::Right => &self.right_rows,
         }
     }
 }
@@ -288,26 +378,32 @@ fn assemble(regions: &[Region]) -> Result<Assembly, std::str::Utf8Error> {
             }
             Region::Conflict { ours, base, theirs } => {
                 let ours = std::str::from_utf8(ours)?;
-                let base = base.as_deref().map(std::str::from_utf8).transpose()?;
+                let base = base
+                    .as_deref()
+                    .map(std::str::from_utf8)
+                    .transpose()?
+                    .map(str::to_owned);
                 let theirs = std::str::from_utf8(theirs)?;
                 let start = byte;
-                if let Some(base) = base {
-                    middle.push_str(base);
-                    byte += normalized_len(base);
-                }
-                ours_text.push_str(ours);
-                theirs_text.push_str(theirs);
-                chunks.push(Chunk {
+                let mut chunk = Chunk {
                     ours: ours.to_owned(),
-                    base: base.map(str::to_owned),
+                    base,
                     theirs: theirs.to_owned(),
                     left_rows: left..left + rows(ours),
                     right_rows: right..right + rows(theirs),
                     state: ChunkState {
-                        range: start..byte,
+                        range: start..start,
                         ..Default::default()
                     },
-                });
+                };
+                if let Some(base) = &chunk.base {
+                    middle.push_str(base);
+                    byte += normalized_len(base);
+                }
+                chunk.state.range.end = byte;
+                ours_text.push_str(ours);
+                theirs_text.push_str(theirs);
+                chunks.push(chunk);
                 left += lf_count(ours);
                 right += lf_count(theirs);
             }

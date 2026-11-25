@@ -532,6 +532,7 @@ fn git_tokens_match_the_approved_delta() {
     assert_eq!(scale.metric.hunk_popup_max_rows, 12.);
     assert_eq!(scale.metric.diff_header_height, 28.);
     assert_eq!(scale.metric.diff_number_pad_x, 8.);
+    assert_eq!(scale.metric.merge_connector_width, 28.);
     for (appearance, filler) in [
         (Appearance::Dark, "#1D2129"),
         (Appearance::Light, "#EFF0F3"),
@@ -547,5 +548,45 @@ fn git_tokens_match_the_approved_delta() {
                 && pair.minimum == 1.05
                 && pair.ratio >= pair.minimum
         }));
+    }
+    for (appearance, conflict, resolved) in [
+        (Appearance::Dark, "#382F2A", "#1E2B2B"),
+        (Appearance::Light, "#EDE1D5", "#E4EEEA"),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        let pairs = theme.contrast_pairs();
+        let has = |foreground, background, minimum| {
+            pairs.iter().any(|p| {
+                p.foreground == foreground
+                    && p.background == background
+                    && p.minimum == minimum
+                    && p.ratio >= minimum
+            })
+        };
+        for (name, color, hex) in [
+            (
+                "merge.conflict-background",
+                theme.color.merge_conflict_background,
+                conflict,
+            ),
+            (
+                "merge.resolved-background",
+                theme.color.merge_resolved_background,
+                resolved,
+            ),
+        ] {
+            assert_eq!(color, Color::parse(hex).unwrap());
+            assert!(has("text.primary", name, 4.5));
+            assert!(has("editor.line-number-active", name, 4.5));
+            assert!(has(name, "surface.editor", 1.05));
+        }
+        assert!(has("focus.ring", "fill.selected", 3.));
+        for fill in ["merge.conflict-background", "fill.hover", "fill.selected"] {
+            assert!(has("text.primary", fill, 4.5));
+            assert!(has("diag.error", fill, 3.));
+        }
+        for name in ["git.added", "git.modified", "git.deleted"] {
+            assert!(has(name, "fill.selected", 3.));
+        }
     }
 }

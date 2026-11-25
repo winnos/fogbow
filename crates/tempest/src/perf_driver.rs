@@ -3030,6 +3030,20 @@ async fn run_git(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
         )
         .await;
     }
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| view.open_perf_merge_view(cx))
+            .expect("Git merge fixture");
+        scroll_git_merge(window, view.clone(), 0);
+    })
+    .expect("Git merge scroll window");
+    language_wait(
+        view,
+        cx,
+        Instant::now() + Duration::from_secs(20),
+        |_| measurement::record(|m| m.git_merge_scroll_samples() >= 300).unwrap_or(false),
+        "300 submitted Git merge scroll frames",
+    )
+    .await;
     cx.update(|_, cx| {
         measurement::collect(cx);
         if let Err(error) = view.read(cx).finish_perf_git() {
@@ -3039,6 +3053,19 @@ async fn run_git(view: &Entity<Foundation>, cx: &mut gpui::AsyncWindowContext) {
         cx.quit();
     })
     .expect("Git perf shutdown");
+}
+
+fn scroll_git_merge(window: &mut Window, view: Entity<Foundation>, step: usize) {
+    window.on_next_frame(move |window, cx| {
+        require_foreground(window);
+        measurement::collect(cx);
+        if measurement::record(|m| m.git_merge_scroll_samples() >= 300).unwrap_or(false) {
+            return;
+        }
+        view.update(cx, |view, cx| view.scroll_perf_git_merge(step, cx));
+        scroll_git_merge(window, view, (step + 1) % 380);
+        window.refresh();
+    });
 }
 
 fn scroll_git_diff(

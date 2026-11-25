@@ -368,6 +368,14 @@ impl Foundation {
     }
 
     pub(crate) fn jump_diff_change(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self
+            .documents
+            .active()
+            .is_some_and(|doc| doc.merge().is_some())
+        {
+            self.jump_merge_change(forward, cx);
+            return;
+        }
         let Some(doc) = self.documents.active() else {
             return;
         };
@@ -568,7 +576,7 @@ fn read_worktree(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
     }
 }
 
-fn diff_button(
+pub(crate) fn diff_button(
     id: &'static str,
     label: &'static str,
     enabled: bool,
@@ -713,7 +721,7 @@ fn render_rows(
 }
 
 #[derive(Clone, Copy)]
-struct RowStyle {
+pub(crate) struct RowStyle {
     height: Pixels,
     number_width: Pixels,
     advance: Pixels,
@@ -728,6 +736,53 @@ struct RowStyle {
 }
 
 impl RowStyle {
+    pub(crate) fn new(lines: usize, a: &ThemeAdapter, cx: &gpui::App) -> Self {
+        let s = &a.scales;
+        let c = &a.theme.color;
+        let font = cx
+            .text_system()
+            .resolve_font(&a.font(true, &s.typography.code_md, false));
+        let advance = cx
+            .text_system()
+            .ch_advance(font, length(s.typography.code_md.size))
+            .unwrap_or(length(s.typography.code_md.size));
+        let number_width = advance * (lines.to_string().len() + 2) as f32
+            + length(2. * s.metric.diff_number_pad_x);
+        Self {
+            height: length(s.typography.code_md.line),
+            number_width,
+            advance,
+            number_padding: length(s.metric.diff_number_pad_x),
+            border: length(s.border.hairline),
+            border_color: color(c.border_subtle),
+            filler: color(c.diff_filler_background),
+            added: color(c.diff_added_background),
+            removed: color(c.diff_removed_background),
+            number: color(c.editor_line_number),
+            number_active: color(c.editor_line_number_active),
+        }
+    }
+
+    pub(crate) fn merge_row(
+        self,
+        pane: &'static str,
+        row: usize,
+        text: &str,
+        x: Pixels,
+        fill: Option<gpui::Hsla>,
+    ) -> Stateful<Div> {
+        div()
+            .id((pane, row))
+            .debug_selector(move || format!("{pane}-row-{row}"))
+            .h(self.height)
+            .w_full()
+            .flex()
+            .overflow_hidden()
+            .when_some(fill, |el, fill| el.bg(fill))
+            .child(self.number(Some(row as u32), fill.is_some(), ""))
+            .child(self.text(text, x, "merge-side-text"))
+    }
+
     fn number(self, line: Option<u32>, changed: bool, sign: &str) -> Div {
         div()
             .w(self.number_width)
@@ -861,12 +916,16 @@ pub(crate) fn register(
                     this.toggle_diff_layout(cx)
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &actions::NextChange, _, cx| this.jump_diff_change(true, cx)),
-            )
-            .on_action(cx.listener(|this, _: &actions::PreviousChange, _, cx| {
-                this.jump_diff_change(false, cx)
-            }))
         },
     )
+    .when(ActionId::NextChange.spec().enabled(context, true), |el| {
+        el.on_action(
+            cx.listener(|this, _: &actions::NextChange, _, cx| this.jump_diff_change(true, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &actions::PreviousChange, _, cx| {
+                this.jump_diff_change(false, cx)
+            }),
+        )
+    })
 }

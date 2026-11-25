@@ -71,12 +71,17 @@ fn resolve_is_refused_when_the_stages_changed() {
     let conflict = entry(&repo);
     let file = fixture.root.join(PATH);
     let before = fs::read(&file).unwrap();
-    let base_oid = fixture.git_text(&["rev-parse", ":1:folder/f"]);
-    fixture.git(&[
-        "update-index",
-        "--cacheinfo",
-        &format!("100644,{},{}", base_oid.trim(), PATH),
-    ]);
+    fixture.git(&["merge", "--abort"]);
+    fixture.git(&["switch", "other"]);
+    fixture.commit_file(PATH, "different theirs\n", "change the third stage");
+    fixture.git(&["switch", "main"]);
+    assert_eq!(
+        fixture.git_output(&["merge", "other"]).status.code(),
+        Some(1)
+    );
+    assert!(matches!(entry(&repo), Entry::Conflicted { .. }));
+    assert_ne!(entry(&repo), conflict);
+    fs::write(&file, &before).unwrap();
     assert!(matches!(
         repo.resolve_conflict(&conflict, &history(&fixture), &before, b"resolved\n"),
         Err(GitError::StalePatch)
@@ -188,5 +193,38 @@ fn resolve_is_refused_when_the_worktree_bytes_changed() {
         Err(GitError::StalePatch)
     ));
     assert_eq!(fs::read(file).unwrap(), b"outside edit\n");
+    assert_eq!(entry(&repo), conflict);
+}
+
+#[test]
+fn a_locked_index_is_refused_before_the_worktree_write() {
+    let fixture = merge(false);
+    let repo = fixture.open(&fixture.root);
+    let conflict = entry(&repo);
+    let file = fixture.root.join(PATH);
+    let before = fs::read(&file).unwrap();
+    let lock = fixture.root.join(".git/index.lock");
+    fs::File::create(&lock).unwrap();
+    assert!(matches!(
+        repo.resolve_conflict(&conflict, &history(&fixture), &before, b"resolution\n"),
+        Err(GitError::Locked { path }) if path == lock
+    ));
+    assert_eq!(fs::read(file).unwrap(), before);
+    assert_eq!(entry(&repo), conflict);
+}
+
+#[test]
+fn resolve_is_refused_if_the_old_bytes_cannot_be_snapshotted() {
+    let fixture = merge(false);
+    let repo = fixture.open(&fixture.root);
+    let conflict = entry(&repo);
+    let file = fixture.root.join(PATH);
+    let before = vec![b'a'; 8 * 1024 * 1024 + 1];
+    fs::write(&file, &before).unwrap();
+    assert!(matches!(
+        repo.resolve_conflict(&conflict, &history(&fixture), &before, b"resolution\n"),
+        Err(GitError::ConflictNotSnapshotted)
+    ));
+    assert_eq!(fs::read(file).unwrap(), before);
     assert_eq!(entry(&repo), conflict);
 }

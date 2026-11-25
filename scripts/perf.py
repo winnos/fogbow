@@ -764,6 +764,7 @@ FOLD_INFORMATIONAL_ROWS = {'fold_scroll_frame_p95': 10, 'fold_keystroke_p95': 10
 GIT_INFORMATIONAL_ROWS = {
     'marker_keystroke_p95': 10, 'marker_recompute_ms': None, 'diff_open_ms': 500,
     'diff_scroll_frame_p95': 10, 'diff_unified_scroll_frame_p95': 10,
+    'merge_scroll_frame_p95': 10,
 }
 
 
@@ -805,7 +806,8 @@ def git_readings(record):
         if type(count) is not int or count < 1000:
             raise RuntimeError('perf-git requires at least 1000 markers before and after typing')
     for field, minimum in [('diff_hunk_count', 1000),
-                           ('diff_split_rows', 50000), ('diff_unified_rows', 50000)]:
+                           ('diff_split_rows', 50000), ('diff_unified_rows', 50000),
+                           ('merge_chunk_count', 200)]:
         count = git.get(field)
         if type(count) is not int or count < minimum:
             raise RuntimeError(f'perf-git requires {field} to be at least {minimum}')
@@ -816,7 +818,8 @@ def git_readings(record):
     for name, field, minimum in [('marker_keystroke_p95', 'keystroke_ms', 100),
                                  ('marker_recompute_ms', 'recompute_ms', 1),
                                  ('diff_scroll_frame_p95', 'diff_split_scroll_ms', 300),
-                                 ('diff_unified_scroll_frame_p95', 'diff_unified_scroll_ms', 300)]:
+                                 ('diff_unified_scroll_frame_p95', 'diff_unified_scroll_ms', 300),
+                                 ('merge_scroll_frame_p95', 'merge_scroll_ms', 300)]:
         samples = git.get(field)
         if not isinstance(samples, list) or len(samples) < minimum:
             raise RuntimeError(f'{name} requires at least {minimum} valid samples')

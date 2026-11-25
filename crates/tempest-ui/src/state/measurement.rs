@@ -1001,6 +1001,12 @@ pub struct GitReadings {
     pub diff_unified_rows: usize,
     pub diff_split_scroll_ms: Vec<f64>,
     pub diff_unified_scroll_ms: Vec<f64>,
+    pub merge_chunk_count: usize,
+    pub merge_scroll_ms: Vec<f64>,
+    #[serde(skip)]
+    merge_painted: Option<MergePaint>,
+    #[serde(skip)]
+    merge_scrolled: Option<f32>,
     #[serde(skip)]
     diff_requested: Option<f64>,
     #[serde(skip)]
@@ -1020,7 +1026,43 @@ struct DiffPaint {
     at: f64,
 }
 
+#[derive(Debug)]
+struct MergePaint {
+    y: f32,
+    chunks: usize,
+    at: f64,
+}
+
 impl Measurement {
+    pub(crate) fn git_merge_painted(&mut self, y: f32, chunks: usize, at: f64) {
+        if let Some(git) = &mut self.git {
+            git.merge_painted = Some(MergePaint { y, chunks, at });
+        }
+    }
+
+    pub fn git_merge_scroll_samples(&self) -> usize {
+        self.git.as_ref().map_or(0, |git| git.merge_scroll_ms.len())
+    }
+
+    fn git_merge_submitted(&mut self, started: f64, submitted: f64) {
+        let Some(git) = &mut self.git else { return };
+        let Some(frame) = git.merge_painted.take() else {
+            return;
+        };
+        if frame.at > submitted {
+            git.merge_painted = Some(frame);
+            return;
+        }
+        if frame.at < started {
+            return;
+        }
+        git.merge_chunk_count = frame.chunks;
+        if git.merge_scrolled.is_some_and(|y| y != frame.y) {
+            git.merge_scroll_ms.push(submitted - started);
+        }
+        git.merge_scrolled = Some(frame.y);
+    }
+
     pub(crate) fn git_diff_requested(&mut self, at: f64) {
         if let Some(git) = &mut self.git {
             git.diff_requested = Some(at);
@@ -1131,6 +1173,26 @@ fn diff_perf_samples_require_submitted_scroll_frames_in_the_same_layout() {
     let git = measurement.git.as_ref().unwrap();
     assert_eq!(git.diff_split_scroll_ms, [3.]);
     assert_eq!(git.diff_unified_scroll_ms, [3.]);
+}
+
+#[test]
+fn merge_perf_samples_require_a_submitted_frame_with_a_new_scroll_position() {
+    let mut measurement = Measurement {
+        git: Some(GitReadings::default()),
+        ..Default::default()
+    };
+    measurement.git_merge_painted(0., 250, 12.);
+    measurement.submitted(10., 11., None, None);
+    assert_eq!(measurement.git.as_ref().unwrap().merge_chunk_count, 0);
+    measurement.submitted(11., 13., None, None);
+    measurement.git_merge_painted(0., 250, 14.);
+    measurement.submitted(13., 15., None, None);
+    assert_eq!(measurement.git_merge_scroll_samples(), 0);
+    measurement.git_merge_painted(400., 250, 18.);
+    measurement.submitted(16., 19., None, None);
+    let git = measurement.git.as_ref().unwrap();
+    assert_eq!(git.merge_chunk_count, 250);
+    assert_eq!(git.merge_scroll_ms, [3.]);
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1701,6 +1763,7 @@ impl Measurement {
             self.hover_sweep_last_draw = draw_start;
         }
         self.git_diff_submitted(draw_start, submitted);
+        self.git_merge_submitted(draw_start, submitted);
         self.first_frame.get_or_insert(submitted);
         self.refresh_ms = refresh.or(self.refresh_ms);
         if self.root_frame.is_none() && self.root_rows_drawn.is_some_and(|at| at <= submitted) {

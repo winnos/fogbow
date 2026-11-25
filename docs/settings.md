@@ -326,6 +326,11 @@ expanded when recent projects are available.
 | `ToggleDiffLayout` | Toggle Diff Layout | `Unbound` | Built |
 | `NextChange` | Next Change | `f7` | Built |
 | `PreviousChange` | Previous Change | `shift-f7` | Built |
+| `ResolveConflicts` | Resolve Conflicts… | `Unbound` | Built |
+| `AcceptLeft` | Accept Left | `Unbound` | Built |
+| `AcceptRight` | Accept Right | `Unbound` | Built |
+| `AcceptBoth` | Accept Both | `Unbound` | Built |
+| `MarkResolved` | Mark Resolved | `Unbound` | Built |
 
 <!-- /actions -->
 

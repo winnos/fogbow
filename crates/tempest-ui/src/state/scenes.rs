@@ -78,6 +78,8 @@ pub enum GitScene {
     HunkPopup,
     DiffSideBySide,
     DiffUnified,
+    MergeView,
+    MergeResolved,
 }
 
 #[derive(Debug)]
@@ -967,6 +969,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::DiffUnified)],
     },
+    Scene {
+        name: "git-merge-view",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::MergeView)],
+    },
+    Scene {
+        name: "git-merge-resolved",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::MergeResolved)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1102,6 +1116,19 @@ mod tests {
             assert_eq!(
                 find(name).unwrap().steps,
                 &[Step::ShowShell, Step::Git(mode)]
+            );
+        }
+    }
+
+    #[test]
+    fn merge_scenes_are_registered() {
+        for (name, kind) in [
+            ("git-merge-view", GitScene::MergeView),
+            ("git-merge-resolved", GitScene::MergeResolved),
+        ] {
+            assert_eq!(
+                find(name).unwrap().steps,
+                &[Step::ShowShell, Step::Git(kind)]
             );
         }
     }

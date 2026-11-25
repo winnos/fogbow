@@ -81,6 +81,8 @@ tokens!(Colors {
     diff_added_background: Color => "diff.added-background",
     diff_removed_background: Color => "diff.removed-background",
     diff_filler_background: Color => "diff.filler-background",
+    merge_conflict_background: Color => "merge.conflict-background",
+    merge_resolved_background: Color => "merge.resolved-background",
 });
 
 tokens!(Syntax {
@@ -287,6 +289,7 @@ tokens!(Metric {
     hunk_popup_max_rows: f32 => "hunk-popup.max-rows",
     diff_header_height: f32 => "diff.header.height",
     diff_number_pad_x: f32 => "diff.number-pad-x",
+    merge_connector_width: f32 => "merge.connector.width",
 
 });
 

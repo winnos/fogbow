@@ -131,6 +131,9 @@ impl Foundation {
         }
         self.break_edit_run();
         let Some(request) = self.documents.request_open(path, None) else {
+            if let Some(id) = self.documents.active {
+                self.maybe_open_merge(id, cx);
+            }
             self.ensure_active_tab_visible();
             cx.notify();
             return;
@@ -189,6 +192,7 @@ impl Foundation {
                     let result = result.map_err(|error| error.to_string());
                     let error = result.as_ref().err().cloned();
                     this.documents.complete_configured_open(request.id, result);
+                    this.maybe_open_merge(request.id, cx);
                     if let Some(error) = error {
                         this.replace_dialog(Some(Dialog::notice(
                             "Could not open file".into(),
@@ -265,6 +269,7 @@ impl Foundation {
         let close = self.dialog.as_ref().is_some_and(|d| d.close_after_save);
         let id = self.dialog.as_ref().and_then(|d| d.document);
         match (id, choice) {
+            (_, Choice::MarkResolved) => self.confirm_mark_resolved(cx),
             (Some(id), Choice::DontSave) => {
                 self.sync_language_server(cx);
                 self.documents.close(id);
@@ -318,6 +323,9 @@ impl Foundation {
         hunk: Option<crate::hunk_popup::WriteRequest>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.refuse_merge_save(id, cx) {
+            return true;
+        }
         self.flush_document_syntax(id, cx);
         let now = self.input_now();
         let Some(doc) = self.documents.get_mut(id) else {
@@ -423,6 +431,22 @@ impl Foundation {
         .detach();
         true
     }
+    pub(crate) fn refuse_merge_save(&mut self, id: DocumentId, cx: &mut Context<Self>) -> bool {
+        if !self
+            .documents
+            .get(id)
+            .is_some_and(|doc| doc.merge().is_some())
+        {
+            return false;
+        }
+        self.save_batch = None;
+        self.replace_dialog(Some(Dialog::notice(
+            "Could not save merge result".into(),
+            crate::merge_view::MERGE_SAVE_NOTICE.into(),
+        )));
+        cx.notify();
+        true
+    }
     pub(crate) fn show_save_conflict(&mut self, id: DocumentId, close: bool) {
         if !self.save_batch.as_ref().is_some_and(|batch| {
             matches!(batch.purpose, crate::state::documents::SavePurpose::Quit)
@@ -460,7 +484,7 @@ impl Foundation {
         let Some(doc) = self.documents.get_mut(id) else {
             return;
         };
-        if doc.is_diff() {
+        if doc.is_diff() || doc.merge().is_some() {
             return;
         }
         let Some(disk) = doc.file.take() else {

@@ -1229,6 +1229,7 @@ class GitTests(unittest.TestCase):
             'diff_split_rows': 50000, 'diff_unified_rows': 51000,
             'diff_split_scroll_ms': list(range(1, 301)),
             'diff_unified_scroll_ms': [8] * 300,
+            'merge_chunk_count': 200, 'merge_scroll_ms': list(range(1, 301)),
             'keystroke_ms': list(range(100, 0, -1)), 'recompute_ms': [4, 15, 9],
         }}
 
@@ -1256,6 +1257,16 @@ class GitTests(unittest.TestCase):
                 record = self.record()
                 record['git'][field] = count
                 with self.assertRaisesRegex(RuntimeError, field):
+                    perf.git_readings(record)
+
+    def test_merge_p95_requires_conflicts_and_submitted_scroll_frames(self):
+        self.assertEqual(perf.git_readings(self.record())['merge_scroll_frame_p95'], 285)
+        for field, value in [('merge_chunk_count', 199), ('merge_scroll_ms', [4] * 299),
+                             ('merge_scroll_ms', [4] * 299 + [float('nan')])]:
+            with self.subTest(field=field):
+                record = self.record()
+                record['git'][field] = value
+                with self.assertRaisesRegex(RuntimeError, 'merge_'):
                     perf.git_readings(record)
 
     def test_git_workload_with_too_few_markers_is_invalid(self):
@@ -1291,7 +1302,8 @@ class GitTests(unittest.TestCase):
         self.assertEqual(rows, [
             f'{name} | informational | n/a | NOT MEASURED'
             for name in ('marker_keystroke_p95', 'marker_recompute_ms', 'diff_open_ms',
-                         'diff_scroll_frame_p95', 'diff_unified_scroll_frame_p95')
+                         'diff_scroll_frame_p95', 'diff_unified_scroll_frame_p95',
+                         'merge_scroll_frame_p95')
         ])
 
 

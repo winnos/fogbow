@@ -365,6 +365,7 @@ fn write_error(error: &(dyn Error + 'static)) -> String {
 impl Foundation {
     pub(crate) fn reset_git_project(&mut self) {
         self.git = Host::default();
+        self.merge = Default::default();
         self.diff = Default::default();
         if self
             .dialog
@@ -511,11 +512,13 @@ impl Foundation {
                 self.git.state.result_line = done.error;
                 self.apply_git_snapshot(snapshot);
                 (done.callback)(self, cx);
+                self.refresh_merge_views(cx);
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);
             }
             Event::Status(snapshot) => {
                 let changed = self.apply_git_snapshot(snapshot);
+                self.refresh_merge_views(cx);
                 self.git.marker_epoch += 1;
                 self.sync_git_markers(cx);
                 if !changed && !self.documents.active().is_some_and(|doc| doc.is_diff()) {
@@ -561,6 +564,9 @@ impl Foundation {
         let mut notice = false;
         let active = self.documents.active;
         for doc in &mut self.documents.tabs {
+            if doc.merge().is_some() {
+                continue;
+            }
             let path = repo.as_ref().and_then(|repo| {
                 doc.key()
                     .filter(|_| doc.valid_utf8)

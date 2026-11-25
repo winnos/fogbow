@@ -593,6 +593,38 @@ impl crate::foundation::Foundation {
         self.toggle_diff_layout(cx);
     }
 
+    pub fn open_perf_merge_view(&mut self, cx: &mut gpui::Context<Self>) -> Option<()> {
+        use crate::state::{git_view::GitView, merge::MergeTab};
+        let doc = self.documents.get(self.git.perf_marker_document?)?;
+        let path = doc.path.clone();
+        let (buffer, tab) = MergeTab::from_perf_source(path.clone(), doc.buffer.as_ref()?);
+        if tab.chunks.len() < 200 {
+            return None;
+        }
+        let id = self.documents.open_view(path, GitView::Merge(tab));
+        self.documents.get_mut(id)?.buffer = Some(buffer);
+        self.ensure_active_tab_visible();
+        cx.notify();
+        Some(())
+    }
+
+    pub fn scroll_perf_git_merge(&mut self, step: usize, cx: &mut gpui::Context<Self>) {
+        if self
+            .documents
+            .active()
+            .and_then(|doc| doc.merge())
+            .is_some_and(|tab| tab.perf)
+        {
+            let line = cx
+                .global::<crate::theme_adapter::ThemeAdapter>()
+                .scales
+                .typography
+                .code_md
+                .line;
+            self.scroll_editor(0., (step * 128) as f32 * line, cx);
+        }
+    }
+
     pub fn finish_perf_git(&self) -> Result<(), &'static str> {
         record(|m| {
             let git = m.git.as_mut().ok_or("missing Git measurements")?;
@@ -604,6 +636,9 @@ impl crate::foundation::Foundation {
                 || git.diff_unified_scroll_ms.len() < 300
             {
                 return Err("insufficient diff rows, hunks or submitted scroll frames");
+            }
+            if git.merge_chunk_count < 200 || git.merge_scroll_ms.len() < 300 {
+                return Err("insufficient merge chunks or submitted scroll frames");
             }
             git.complete = true;
             Ok(())

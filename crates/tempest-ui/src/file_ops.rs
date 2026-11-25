@@ -748,6 +748,9 @@ impl Foundation {
         self.sync_navigation_history();
         for &id in &ids {
             let doc = self.documents.get(id).unwrap();
+            if doc.merge().is_some() {
+                return Err(crate::merge_view::MERGE_SAVE_NOTICE.into());
+            }
             if doc.buffer.is_none() || doc.file.is_none() {
                 return Err(format!(
                     "{} is still opening or has a file operation in progress",

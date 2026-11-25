@@ -17,6 +17,7 @@ thread_local! {
 pub enum DocumentEdit<'a> {
     Transaction(&'a Transaction),
     Accept(&'a Transaction, &'a [Option<usize>]),
+    Merge(&'a super::merge::ChunkEdit),
     Undo,
     Redo,
 }
@@ -113,6 +114,8 @@ impl Document {
     pub(crate) fn tab_label(&self, label: &str) -> String {
         if self.is_diff() {
             format!("{label} (Diff)")
+        } else if self.merge().is_some() {
+            format!("{label} (Merge)")
         } else {
             label.to_owned()
         }
@@ -132,6 +135,18 @@ impl Document {
             _ => None,
         }
     }
+    pub(crate) fn merge(&self) -> Option<&super::merge::MergeTab> {
+        match &self.view {
+            Some(super::git_view::GitView::Merge(tab)) => Some(tab),
+            _ => None,
+        }
+    }
+    pub(crate) fn merge_mut(&mut self) -> Option<&mut super::merge::MergeTab> {
+        match &mut self.view {
+            Some(super::git_view::GitView::Merge(tab)) => Some(tab),
+            _ => None,
+        }
+    }
     pub(crate) fn matches_file_path(&self, path: &std::path::Path) -> bool {
         !self.is_diff() && (self.path == path || self.key().is_some_and(|key| key.path() == path))
     }
@@ -142,12 +157,18 @@ impl Document {
         kind: EditKind,
         now: Duration,
     ) -> Result<Vec<AppliedTransaction>, String> {
-        if let Some(reason) = &self.read_only_reason {
+        let edit = edit.into();
+        let replay = matches!(edit, DocumentEdit::Undo | DocumentEdit::Redo);
+        let merge = self.merge();
+        if merge.is_some_and(|merge| merge.exiting) {
+            return Err("The merge result is being refreshed".into());
+        }
+        if let Some(reason) = &self.read_only_reason
+            && !(merge.is_some() && (replay || matches!(edit, DocumentEdit::Merge(_))))
+        {
             return Err(reason.clone());
         }
         let buffer = self.buffer.as_mut().ok_or("The file is still loading")?;
-        let edit = edit.into();
-        let replay = matches!(edit, DocumentEdit::Undo | DocumentEdit::Redo);
         if replay
             || self
                 .snippet
@@ -169,6 +190,10 @@ impl Document {
                 .history
                 .apply(tx, buffer, &mut self.selections, kind, now)
                 .map(|record| vec![record]),
+            DocumentEdit::Merge(choice) => self
+                .history
+                .apply(&choice.transaction, buffer, &mut self.selections, kind, now)
+                .map(|record| vec![record]),
             DocumentEdit::Undo => self.history.undo(buffer, &mut self.selections),
             DocumentEdit::Redo => self.history.redo(buffer, &mut self.selections),
         }
@@ -176,7 +201,15 @@ impl Document {
         self.pairs.edited(&records);
         let changes = records.iter().filter(|r| !r.edits.is_empty()).count();
         if changes != 0 {
-            self.dirty = self.history.version() != self.saved_history_version;
+            let version = self.history.version();
+            if let Some(merge) = self.merge_mut() {
+                let choice = match edit {
+                    DocumentEdit::Merge(choice) => Some(choice),
+                    _ => None,
+                };
+                merge.edited(&records, version, replay, choice);
+            }
+            self.dirty = self.merge().is_some() || version != self.saved_history_version;
             self.version += changes as u64;
             self.diagnostics.edited(&records);
             self.folds.edited(&records);
@@ -233,6 +266,44 @@ impl Document {
             }
         }
         Ok(records)
+    }
+
+    pub(crate) fn replace_merge_buffer(&mut self, buffer: Buffer) -> Result<(), String> {
+        let old = self.buffer.as_ref().ok_or("The file is still loading")?;
+        let tx = Transaction::new(
+            vec![tempest_text::Change::new(
+                0..old.len_bytes(),
+                buffer.to_string(),
+            )],
+            self.selections.clone(),
+            SelectionSet::caret(0),
+        );
+        let reason = self.read_only_reason.take();
+        let result = self.apply(&tx, EditKind::Isolated, Duration::ZERO);
+        self.read_only_reason = reason;
+        result?;
+        self.buffer
+            .as_mut()
+            .unwrap()
+            .set_line_ending(buffer.line_ending());
+        self.history = UndoHistory::new(Duration::from_millis(500));
+        self.saved_history_version = 0;
+        self.dirty = false;
+        *self.viewport.borrow_mut() = Default::default();
+        Ok(())
+    }
+
+    pub(crate) fn finish_merge_reload(&mut self, opened: OpenedFile) -> Result<(), String> {
+        let view = self.view.take();
+        if let Err(error) = self.replace_merge_buffer(opened.buffer) {
+            self.view = view;
+            return Err(error);
+        }
+        self.read_only_reason = opened.disk.read_only_reason().map(str::to_owned);
+        self.valid_utf8 = self.read_only_reason.is_none();
+        self.mode = super::file_policy::FILE_THRESHOLDS.mode(opened.size_bytes);
+        self.file = Some(opened.disk);
+        Ok(())
     }
 }
 #[derive(Clone)]
