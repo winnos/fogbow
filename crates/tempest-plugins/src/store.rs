@@ -1,10 +1,10 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt, fs, io,
     path::{Path, PathBuf},
 };
 
-use crate::{Manifest, ManifestError, PluginId, Source, Version, state};
+use crate::{Capability, Manifest, ManifestError, PluginId, Source, Version, state};
 
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -75,6 +75,8 @@ pub struct Plugin {
     pub source: Source,
     pub root: PathBuf,
     pub enablement: Enablement,
+    /// Persisted grants limited to capabilities declared by this manifest.
+    pub granted: BTreeSet<Capability>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +120,13 @@ impl Store {
             let Some(entry) = state.plugins.get(plugin.manifest.id.as_str()) else {
                 continue;
             };
+            if let Some(granted) = &entry.granted {
+                plugin.granted = granted
+                    .iter()
+                    .filter_map(|name| Capability::parse(name))
+                    .filter(|capability| plugin.manifest.capabilities.contains(capability))
+                    .collect();
+            }
             plugin.enablement =
                 if entry.crash_disabled.as_deref() == Some(plugin.manifest.version.as_str()) {
                     Enablement::CrashDisabled
@@ -138,6 +147,14 @@ impl Store {
 
     pub fn disable(&self, id: &PluginId) -> Result<(), StoreError> {
         self.set_enabled(id, false)
+    }
+
+    pub fn grant(&self, id: &PluginId, capabilities: &[Capability]) -> Result<(), StoreError> {
+        self.update_grants(id, capabilities, true)
+    }
+
+    pub fn revoke(&self, id: &PluginId, capabilities: &[Capability]) -> Result<(), StoreError> {
+        self.update_grants(id, capabilities, false)
     }
 
     /// The caller must stop a running plugin before uninstalling it.
@@ -176,6 +193,39 @@ impl Store {
         Ok(state.write(&self.directory)?)
     }
 
+    fn update_grants(
+        &self,
+        id: &PluginId,
+        capabilities: &[Capability],
+        grant: bool,
+    ) -> Result<(), StoreError> {
+        let _lock = state::lock(&self.directory)?;
+        let registry = self.scan();
+        let plugin = registry.get(id).ok_or(StoreError::UnknownPlugin)?;
+        let mut state = state::State::load(&self.directory);
+        let entry = state.plugins.entry(id.as_str().to_owned()).or_default();
+        let mut granted: BTreeSet<_> = entry
+            .granted
+            .take()
+            .map(|names| names.into_iter().collect())
+            .unwrap_or_else(|| {
+                plugin
+                    .granted
+                    .iter()
+                    .map(|capability| capability.as_str().to_owned())
+                    .collect()
+            });
+        for capability in capabilities {
+            if grant {
+                granted.insert(capability.as_str().to_owned());
+            } else {
+                granted.remove(capability.as_str());
+            }
+        }
+        entry.granted = Some(granted.into_iter().collect());
+        Ok(state.write(&self.directory)?)
+    }
+
     fn scan(&self) -> Registry {
         let installed = self.directory.join("installed");
         let sources = [
@@ -209,6 +259,10 @@ impl Store {
                     }
                 }) {
                     Ok(manifest) => {
+                        let granted = match source {
+                            Source::Bundled => manifest.capabilities.clone(),
+                            Source::User => BTreeSet::new(),
+                        };
                         plugins.insert(
                             manifest.id.clone(),
                             Plugin {
@@ -219,6 +273,7 @@ impl Store {
                                     Source::Bundled => Enablement::Enabled,
                                     Source::User => Enablement::Disabled,
                                 },
+                                granted,
                             },
                         );
                     }

@@ -23,6 +23,7 @@ pub(crate) struct State {
 pub(crate) struct PluginState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) enabled: Option<bool>,
+    // An explicit empty list overrides a bundled plugin's default grants.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) granted: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
