@@ -519,6 +519,7 @@ pub struct Folds {
     by_end: Vec<EndAnchor>,
     map: DisplayMap,
     needs_validation: bool,
+    language: Option<&'static str>,
     pub generation: u64,
     pub intent: u64,
 }
@@ -533,6 +534,7 @@ impl Clone for Folds {
             by_end: self.by_end.clone(),
             map: self.map.clone(),
             needs_validation: self.needs_validation,
+            language: self.language,
             generation: self.generation,
             intent: self.intent,
         }
@@ -955,7 +957,24 @@ impl Folds {
         self.generation = next_fold_generation();
     }
 
-    pub(crate) fn mark_suspect(&mut self) {
+    /// Fold anchors outlive the parser, including when a rename resets it.
+    pub(crate) fn set_language(&mut self, language: Option<&'static str>) -> bool {
+        if self.language == language {
+            return false;
+        }
+        self.language = language;
+        if self.is_empty() {
+            return false;
+        }
+        if language.is_some() {
+            self.mark_suspect();
+        } else {
+            self.clear();
+        }
+        true
+    }
+
+    fn mark_suspect(&mut self) {
         self.compact();
         for entry in &mut self.entries {
             entry.suspect = true;

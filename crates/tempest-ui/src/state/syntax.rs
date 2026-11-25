@@ -1,6 +1,6 @@
 //! Background syntax jobs and versioned viewport caches, independent of the toolkit.
 use super::actions::ActionId;
-use super::folds::Fold;
+use super::folds::{Fold, Folds};
 use std::{
     ops::Range,
     sync::{
@@ -133,7 +133,16 @@ struct CompletedSyntax {
 }
 
 impl DocumentSyntax {
-    pub(crate) fn set_language(&mut self, language: Option<&'static str>) -> bool {
+    pub(crate) fn sync_language(
+        &mut self,
+        folds: &mut Folds,
+        language: Option<&'static str>,
+    ) -> bool {
+        let parser_changed = self.set_language(language);
+        folds.set_language(language) || parser_changed
+    }
+
+    fn set_language(&mut self, language: Option<&'static str>) -> bool {
         if self.language == language {
             return false;
         }

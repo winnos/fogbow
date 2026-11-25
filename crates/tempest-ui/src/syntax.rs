@@ -18,13 +18,8 @@ impl Foundation {
         let language = tempest_syntax::language_for_path(&doc.path);
         if doc
             .syntax
-            .set_language(language.map(|language| language.id))
+            .sync_language(&mut doc.folds, language.map(|language| language.id))
         {
-            if language.is_some() {
-                doc.folds.mark_suspect();
-            } else {
-                doc.folds.clear();
-            }
             cx.notify();
         }
         let Some(buffer) = doc.syntax_snapshot() else {
@@ -210,6 +205,134 @@ mod tests {
     use super::*;
     use crate::{state::theme::Appearance, theme_adapter::ThemeAdapter};
     use gpui::TestAppContext;
+
+    const RENAME_FOLDS: &str = "function keeps() {\n  return true;\n}\n\
+                                const assertion = <unknown>{\n  value: 1,\n};\n";
+
+    fn open_folds_for_rename(
+        cx: &mut TestAppContext,
+    ) -> (
+        tempfile::TempDir,
+        gpui::Entity<Foundation>,
+        gpui::VisualTestContext,
+        DocumentId,
+    ) {
+        use crate::state::actions::ActionId;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a.ts");
+        std::fs::write(&path, RENAME_FOLDS).unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+            app.bind_keys(crate::actions::key_bindings(app));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_project(folder.path().into(), cx);
+            view.open_document(path, cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let id = visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                assert!(view.active_syntax_ready());
+                view.focus_editor(window, cx);
+                for prefix in ["function keeps", "const assertion"] {
+                    view.select_at(RENAME_FOLDS.find(prefix).unwrap(), false, false, cx);
+                    view.editor_command(ActionId::Fold, window, cx);
+                }
+                let doc = view.documents.active().unwrap();
+                assert_eq!(doc.folds.len(), 2);
+                doc.id
+            })
+        });
+        (folder, owner, visual, id)
+    }
+
+    fn rename_open_folded_file(
+        owner: &gpui::Entity<Foundation>,
+        visual: &mut gpui::VisualTestContext,
+        folder: &std::path::Path,
+        name: &str,
+    ) -> std::path::PathBuf {
+        use crate::{state::actions::ActionId, tree::ContextMenuRequest};
+
+        let before = folder.join("a.ts");
+        visual.update(|window, cx| {
+            owner.update(cx, |view, cx| {
+                let tree = view.project.as_ref().unwrap().read(cx);
+                let key = tree.state.key_for_path(&before).unwrap();
+                view.start_tree_edit(
+                    ActionId::Rename,
+                    Some(ContextMenuRequest {
+                        key,
+                        path: before.clone(),
+                        folder: false,
+                        expanded: false,
+                        pointer: Default::default(),
+                        label: Default::default(),
+                    }),
+                    window,
+                    cx,
+                );
+            })
+        });
+        visual.run_until_parked();
+        visual.simulate_keystrokes("cmd-a");
+        visual.simulate_input(name);
+        visual.simulate_keystrokes("enter");
+        visual.run_until_parked();
+        assert!(!before.exists());
+        let after = folder.join(name).canonicalize().unwrap();
+        assert_eq!(std::fs::read_to_string(&after).unwrap(), RENAME_FOLDS);
+        after
+    }
+
+    #[gpui::test]
+    fn real_rename_to_plain_text_clears_folds(cx: &mut TestAppContext) {
+        let (folder, owner, mut visual, id) = open_folds_for_rename(cx);
+        let path = rename_open_folded_file(&owner, &mut visual, folder.path(), "a.txt");
+        owner.read_with(&visual, |view, _| {
+            let doc = view.documents.active().unwrap();
+            assert_eq!((doc.id, &doc.path, doc.version), (id, &path, 0));
+            assert!(doc.syntax.tree(doc.version).is_none());
+            assert!(
+                doc.folds.is_empty(),
+                "folds survived a rename without a grammar"
+            );
+            assert!(!doc.folds.map().is_hidden(1));
+        });
+    }
+
+    #[gpui::test]
+    fn real_rename_to_tsx_revalidates_folds(cx: &mut TestAppContext) {
+        let (folder, owner, mut visual, id) = open_folds_for_rename(cx);
+        let kept = owner.read_with(&visual, |view, _| {
+            view.documents
+                .active()
+                .unwrap()
+                .folds
+                .header(0)
+                .unwrap()
+                .clone()
+        });
+        let path = rename_open_folded_file(&owner, &mut visual, folder.path(), "a.tsx");
+        owner.read_with(&visual, |view, _| {
+            let doc = view.documents.active().unwrap();
+            assert_eq!((doc.id, &doc.path, doc.version), (id, &path, 0));
+            assert!(view.active_syntax_ready());
+            assert!(doc.syntax.tree(doc.version).is_some());
+            assert_eq!(
+                doc.folds.iter().collect::<Vec<_>>(),
+                [&kept],
+                "the TS-only type assertion must lose its fold after TSX parses it"
+            );
+        });
+    }
 
     #[gpui::test]
     fn editor_viewport_requeries_after_document_transactions_and_undo(cx: &mut TestAppContext) {
