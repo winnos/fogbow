@@ -1440,6 +1440,80 @@ mod tests {
     }
 
     #[test]
+    fn native_informational_completion_failure_returns_with_the_gated_record() {
+        use super::{InformationalCompletion, NativeInformationalCompletion};
+        use std::{process::Command, time::Instant};
+        use tempest_ui::{
+            foundation::Foundation,
+            measurement,
+            state::{measurement::CompletionSample, theme::Appearance},
+            theme_adapter,
+        };
+
+        const CHILD: &str = "TEMPEST_TEST_NATIVE_COMPLETION_FINISH";
+        const FINISHED: &str = "native informational finish returned with the gated record";
+        if std::env::var_os(CHILD).is_none() {
+            // Run the actual finish path out of process so a hard exit fails only this test.
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "perf_driver::tests::native_informational_completion_failure_returns_with_the_gated_record",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("TEMPEST_MEASURE", "1")
+                .env_remove("TEMPEST_PROCESS_START_NS")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.lines().any(|line| line == FINISHED),
+                "native informational finish did not return: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        measurement::init(Instant::now());
+        measurement::record(|m| {
+            for (phase, ms) in m.completion_phases.iter_mut().zip([2.0, 3.0]) {
+                phase.complete = true;
+                phase.samples.push(CompletionSample { revision: 1, ms });
+            }
+        })
+        .unwrap();
+
+        let mut cx = gpui::TestAppContext::single();
+        cx.skip_drawing();
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            cx.set_global(theme_adapter::ThemeAdapter::new(Appearance::Dark));
+        });
+        let window = cx.add_window(Foundation::new);
+        let (view, mut cx) = window
+            .update(&mut cx, |_, window, cx| (cx.entity(), window.to_async(cx)))
+            .unwrap();
+        let reason = "resolved completion row for informational accept";
+        NativeInformationalCompletion {
+            view: &view,
+            cx: &mut cx,
+            deadline: Instant::now(),
+        }
+        .finish(Some(reason.into()));
+
+        measurement::record(|m| {
+            assert_eq!(m.completion_informational_failure.as_deref(), Some(reason));
+            let [typing, filter] = &m.completion_phases;
+            assert!(typing.complete && filter.complete);
+            assert_eq!(typing.samples[0].ms, 2.0);
+            assert_eq!(filter.samples[0].ms, 3.0);
+        })
+        .unwrap();
+        println!("{FINISHED}");
+    }
+
+    #[test]
     fn every_gated_find_key_leaves_a_nonempty_changed_query() {
         let mut query = String::new();
         let mut queries = Vec::new();
