@@ -84,7 +84,9 @@ disabled. Uninstall is available for user plugins, which default to disabled.
 keyed by ID. Each entry can contain `enabled` (boolean), `granted` (capability
 names) and `crashDisabled` (the exact manifest version string). A matching
 `crashDisabled` takes precedence over `enabled`. Missing, invalid or
-unknown-version state reads as empty. A later write starts from those defaults.
+unknown-version state reads as empty. Before writing from those defaults, the
+store moves an invalid or unknown-version file to a unique
+`state.json.unreadable-<n>` sibling under `state.lock`.
 
 Grants are independent of enablement. A process receives the intersection of
 its declared capabilities and its stored grants. User plugins default to no

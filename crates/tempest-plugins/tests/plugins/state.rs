@@ -210,6 +210,46 @@ fn unknown_state_version_falls_back_to_defaults() {
     assert_eq!(enablement(&dirs, BUNDLED), Enablement::Enabled);
 }
 
+fn assert_state_is_preserved_before_write(original: &[u8]) {
+    let dirs = PluginDirs::new();
+    dirs.plugin(Source::User, USER);
+    let store = dirs.store();
+    let path = store.plugins_dir().join("state.json");
+    let existing = store.plugins_dir().join("state.json.unreadable-1");
+    let aside = store.plugins_dir().join("state.json.unreadable-2");
+    fs::write(&path, original).unwrap();
+    fs::write(&existing, b"previous state").unwrap();
+
+    assert_eq!(enablement(&dirs, USER), Enablement::Disabled);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    assert!(!aside.exists());
+
+    let id = PluginId::parse(USER).unwrap();
+    store.enable(&id).unwrap();
+    assert_eq!(enablement(&dirs, USER), Enablement::Enabled);
+    assert_eq!(
+        read_state(&dirs),
+        json!({"version": 1, "plugins": {USER: {"enabled": true}}})
+    );
+    assert_eq!(fs::read(&existing).unwrap(), b"previous state");
+    assert_eq!(
+        fs::read(&aside).expect("state write must preserve the original bytes in a new sibling"),
+        original
+    );
+}
+
+#[test]
+fn preserves_corrupt_state_before_write() {
+    assert_state_is_preserved_before_write(b"{\xff\n");
+}
+
+#[test]
+fn preserves_unknown_state_version_before_write() {
+    assert_state_is_preserved_before_write(
+        br#"{ "version": 2, "plugins": {"acme.hello": {"enabled": true, "granted": ["notifications"]}} }"#,
+    );
+}
+
 #[test]
 fn crash_flag_is_read_from_state_and_cleared_by_enable_disable_or_a_new_version() {
     let dirs = PluginDirs::new();

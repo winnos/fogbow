@@ -41,26 +41,53 @@ impl Default for State {
 
 impl State {
     pub(crate) fn load(directory: &Path) -> Self {
-        fn read(path: &Path) -> Option<State> {
-            let bytes = fs::read(path).ok()?;
-            let json: Value = serde_json::from_slice(&bytes).ok()?;
-            // Struct deserialization also accepts positional arrays.
-            let plugins = json.get("plugins")?.as_object()?;
-            if plugins.values().any(|entry| !entry.is_object()) {
-                return None;
-            }
-            serde_json::from_value(json).ok()
-        }
-
-        read(&directory.join(STATE_FILE))
-            .filter(|state| state.version == STATE_VERSION)
+        Self::read(&directory.join(STATE_FILE))
+            .ok()
+            .flatten()
             .unwrap_or_default()
     }
 
+    fn read(path: &Path) -> io::Result<Option<Self>> {
+        let bytes = fs::read(path)?;
+        Ok(Self::parse(&bytes))
+    }
+
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let json: Value = serde_json::from_slice(bytes).ok()?;
+        // Struct deserialization also accepts positional arrays.
+        let plugins = json.get("plugins")?.as_object()?;
+        if plugins.values().any(|entry| !entry.is_object()) {
+            return None;
+        }
+        let state: Self = serde_json::from_value(json).ok()?;
+        (state.version == STATE_VERSION).then_some(state)
+    }
+
+    /// The caller holds `state.lock` across the update and this write.
     pub(crate) fn write(&self, directory: &Path) -> io::Result<()> {
         let mut bytes = serde_json::to_vec_pretty(self)?;
         bytes.push(b'\n');
-        tempest_project::atomic::write(&directory.join(STATE_FILE), &bytes)
+        let path = directory.join(STATE_FILE);
+        match Self::read(&path) {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let mut index = 1;
+                loop {
+                    let aside = directory.join(format!("{STATE_FILE}.unreadable-{index}"));
+                    match aside.symlink_metadata() {
+                        Ok(_) => index += 1,
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            fs::rename(&path, aside)?;
+                            break;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        tempest_project::atomic::write(&path, &bytes)
     }
 }
 
