@@ -298,7 +298,7 @@ fn child(
         if unsafe { libc::getppid() } != parent {
             unsafe { libc::_exit(127) };
         }
-        pause();
+        sleep_for_handshake();
     }
     let setup = || unsafe {
         for fd in [libc::STDIN_FILENO, libc::STDOUT_FILENO, libc::STDERR_FILENO] {
@@ -323,7 +323,7 @@ fn child(
     unsafe { libc::_exit(127) };
 }
 
-fn pause() {
+fn sleep_for_handshake() {
     let delay = libc::timespec {
         tv_sec: 0,
         tv_nsec: 20_000,
@@ -336,7 +336,7 @@ pub(super) fn await_guard(guard: libc::pid_t, page: &Page) -> ! {
         if !matches!(wait_pid(guard, &mut 0, libc::WNOHANG), Ok(0)) {
             unsafe { libc::_exit(1) };
         }
-        pause();
+        sleep_for_handshake();
     }
     page.guard_pid.store(guard, Ordering::Release);
     unsafe { libc::_exit(0) };
