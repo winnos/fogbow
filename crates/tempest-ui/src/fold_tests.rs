@@ -1277,6 +1277,64 @@ mod bulk {
     }
 
     #[gpui::test]
+    fn fold_all_waits_for_the_tree_after_committing_marked_text(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        select(&owner, &mut visual, vec![at(SOURCE, "body")]);
+        draw(&mut visual);
+        mark(&owner, &mut visual, "tiế");
+        assert!(owner.read_with(&visual, |view, _| view.composition().is_some()));
+        assert_eq!(state(&owner, &visual).0, SOURCE);
+
+        visual.simulate_keystrokes(ALL);
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(16));
+        visual.run_until_parked();
+        assert!(owner.read_with(&visual, |view, _| view.composition().is_none()));
+        assert!(state(&owner, &visual).0.contains("tiếbody"));
+        assert!(inspect(&owner, &visual, |doc| doc
+            .syntax
+            .tree(doc.version)
+            .is_some()));
+        assert_eq!(
+            rows(&owner, &visual),
+            [(0, 2)],
+            "fold the committed version"
+        );
+    }
+
+    #[gpui::test]
+    fn fold_all_after_typing_waits_for_the_parse_in_flight(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        select(&owner, &mut visual, vec![at(SOURCE, "below")]);
+        visual.simulate_input("x");
+        let held = hold_syntax(&owner, &mut visual);
+        assert!(state(&owner, &visual).0.contains("xbelow"));
+        assert!(inspect(&owner, &visual, |doc| doc
+            .syntax
+            .tree(doc.version)
+            .is_none()));
+        visual.simulate_keystrokes(ALL);
+        assert!(rows(&owner, &visual).is_empty());
+
+        let result = held.run();
+        owner.update(&mut visual, |view, _| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.syntax.finish(result, doc.version);
+        });
+        visual.run_until_parked();
+        visual.executor().advance_clock(Duration::from_millis(16));
+        visual.run_until_parked();
+        assert_eq!(
+            rows(&owner, &visual),
+            [(0, 2)],
+            "fold after the parse arrives"
+        );
+    }
+
+    #[gpui::test]
     fn unfold_all_key_clears_every_fold(cx: &mut TestAppContext) {
         let (_temp, owner, mut visual) = setup(cx, MANY.as_bytes());
         visual.simulate_keystrokes(ALL);

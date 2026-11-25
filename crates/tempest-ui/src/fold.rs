@@ -63,21 +63,18 @@ impl Foundation {
         let Some(language) = tempest_syntax::language_for_path(&doc.path) else {
             return;
         };
-        let Some(tree) = doc.syntax.tree(doc.version).cloned() else {
-            return;
+        let request = FoldAllRequest {
+            document: doc.id,
+            version: doc.version,
+            intent: doc.folds.intent,
+            language,
+            retried: false,
         };
-        self.start_fold_all(
-            FoldAllRequest {
-                document: doc.id,
-                version: doc.version,
-                intent: doc.folds.intent,
-                language,
-                retried: false,
-            },
-            buffer,
-            Some(tree),
-            cx,
-        );
+        if let Some(tree) = doc.syntax.tree(doc.version).cloned() {
+            self.start_fold_all(request, buffer, Some(tree), cx);
+        } else {
+            self.wait_for_fold_all(request, cx);
+        }
     }
 
     fn start_fold_all(
@@ -145,22 +142,35 @@ impl Foundation {
         {
             self.apply_fold_all(request.document, Some(candidates), cx);
         } else if !request.retried {
-            cx.spawn(async move |this, cx| {
-                loop {
-                    let settled = this.update(cx, |this, cx| this.retry_fold_all(request, cx));
-                    if settled.ok() != Some(false) {
-                        break;
-                    }
-                    cx.background_executor()
-                        .timer(Duration::from_millis(16))
-                        .await;
-                }
-            })
-            .detach();
+            self.wait_for_fold_all(
+                FoldAllRequest {
+                    retried: true,
+                    ..request
+                },
+                cx,
+            );
         }
     }
 
-    // The retry takes a new snapshot after the composition finishes and the
+    fn wait_for_fold_all(&mut self, request: FoldAllRequest, cx: &mut Context<Self>) {
+        if self.retry_fold_all(request, cx) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let settled = this.update(cx, |this, cx| this.retry_fold_all(request, cx));
+                if settled.ok() != Some(false) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    // Take a new snapshot after the composition finishes and the
     // parser catches up. Every wait rechecks the original owner and intent.
     fn retry_fold_all(&mut self, request: FoldAllRequest, cx: &mut Context<Self>) -> bool {
         let Some(doc) = self.documents.get(request.document) else {
@@ -194,7 +204,6 @@ impl Foundation {
             FoldAllRequest {
                 version: doc.version,
                 language,
-                retried: true,
                 ..request
             },
             buffer,
