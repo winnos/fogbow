@@ -1842,6 +1842,38 @@ mod gutter {
     }
 
     #[gpui::test]
+    fn a_queued_fold_cannot_reverse_a_later_chevron_click(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = open_folded(cx);
+        let held = hold_syntax(&owner, &mut visual);
+        visual.simulate_keystrokes(FOLD);
+        assert!(inspect(&owner, &visual, |doc| doc
+            .syntax
+            .pending_command
+            .is_some()));
+        let arrow = arrow_at(&mut visual, 0);
+        click(&mut visual, arrow.strip.center());
+        assert!(
+            rows(&owner, &visual).is_empty(),
+            "the chevron opened the fold"
+        );
+
+        let result = held.run();
+        owner.update(&mut visual, |view, _| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.syntax.finish(result, doc.version);
+        });
+        visual.executor().advance_clock(Duration::from_millis(100));
+        visual.run_until_parked();
+        assert!(
+            rows(&owner, &visual).is_empty(),
+            "the later chevron click wins"
+        );
+    }
+
+    #[gpui::test]
     fn collapsing_with_a_caret_inside_relocates_only_that_caret(cx: &mut TestAppContext) {
         let (_tmp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
         select(

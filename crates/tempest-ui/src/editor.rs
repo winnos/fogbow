@@ -2248,7 +2248,7 @@ impl Element for EditorElement {
                     return;
                 }
                 if fold_target {
-                    this.drain_pending_accept(cx);
+                    this.flush_pending_command(cx);
                     this.commit_composition();
                     this.fold_press_at(event.position, bounds, window, cx);
                     window.notify_text_input_changed(&this.focus_handle);
