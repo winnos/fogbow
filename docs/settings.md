@@ -330,6 +330,7 @@ expanded when recent projects are available.
 | `NpmScripts` | npm Scripts | `Unbound` | Built |
 | `EditConfigurations` | Edit Configurations… | `Unbound` | Built |
 | `SaveConfiguration` | Save Configuration | `Unbound` | Built |
+| `OpenInBrowser` | Open in Browser | `Unbound` | Built |
 
 <!-- /actions -->
 

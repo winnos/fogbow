@@ -167,6 +167,11 @@ impl Fixture {
         self.view(cx)
             .read_with(cx, |view, _| view.runs.consoles[&id].grid.clone())
     }
+
+    fn url(&self, id: RunId, cx: &mut TestAppContext) -> Option<String> {
+        self.view(cx)
+            .read_with(cx, |view, _| view.runs.model.get(id).unwrap().url.clone())
+    }
 }
 
 impl Drop for Fixture {
@@ -455,6 +460,137 @@ fn stop_and_rerun_follow_the_current_run(cx: &mut TestAppContext) {
     cx.quit();
     restarted.assert_stopped();
     build.assert_stopped();
+}
+
+#[test]
+fn a_url_is_not_assembled_from_two_streams() {
+    use crate::{run::RunUrls, state::terminal::Stream};
+
+    let mut urls = RunUrls::default();
+    assert_eq!(urls.feed(Stream::Stdout, b"http://local"), None);
+    assert_eq!(urls.feed(Stream::Stderr, b"host:1234/\n"), None);
+    assert_eq!(
+        urls.feed(Stream::Stdout, b"host:5173/\n").as_deref(),
+        Some("http://localhost:5173/")
+    );
+    assert_eq!(urls.feed(Stream::Stderr, b"http://localhost:8080/\n"), None);
+}
+
+#[gpui::test]
+fn a_detected_url_appears_in_the_run_header(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(&format!(
+        "printf '<i> [webpack-dev-server] Loopback: http://localhost:8080/, http://[::1]:8080/\\n' >&2\n{JOB}"
+    ));
+    let id = f.start("build", cx).unwrap();
+    let job = f.wait_for_job("build", 0, cx);
+    wait(cx, |cx| {
+        f.url(id, cx).as_deref() == Some("http://localhost:8080/")
+    });
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    assert!(visual.debug_bounds("run-url").is_some());
+    assert!(visual.debug_bounds("run-open-in-browser").is_some());
+    f.window
+        .update(cx, |_, window, cx| {
+            assert!(window.is_action_available(&actions::OpenInBrowser, cx));
+        })
+        .unwrap();
+    cx.quit();
+    job.assert_stopped();
+}
+
+#[gpui::test]
+fn rerun_clears_the_url_until_it_is_printed_again(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(&format!("printf 'Local: http://localhost:5173/\\n'\n{JOB}"));
+    let id = f.start("build", cx).unwrap();
+    let first = f.wait_for_job("build", 0, cx);
+    wait(cx, |cx| f.url(id, cx).is_some());
+    f.manager(JOB);
+    cx.simulate_keystrokes(f.window.into(), "cmd-r");
+    assert_eq!(f.url(id, cx), None);
+    let second = f.wait_for_job("build", 1, cx);
+    first.assert_stopped();
+    assert_eq!(f.url(id, cx), None);
+    let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+    assert!(visual.debug_bounds("run-url").is_none());
+
+    f.manager(&format!("printf 'Local: http://localhost:5174/\\n'\n{JOB}"));
+    cx.simulate_keystrokes(f.window.into(), "cmd-r");
+    let third = f.wait_for_job("build", 2, cx);
+    second.assert_stopped();
+    wait(cx, |cx| {
+        f.url(id, cx).as_deref() == Some("http://localhost:5174/")
+    });
+    cx.quit();
+    third.assert_stopped();
+}
+
+#[gpui::test]
+fn open_in_browser_is_disabled_without_a_url(cx: &mut TestAppContext) {
+    use crate::state::actions::ActionId;
+
+    let f = Fixture::new(cx, true);
+    let enabled = |cx: &mut TestAppContext| {
+        f.view(cx).read_with(cx, |view, _| {
+            ActionId::OpenInBrowser
+                .spec()
+                .enabled(&view.action_context(), true)
+        })
+    };
+    assert!(!enabled(cx));
+    f.manager(&format!(
+        "printf 'http://localhost@evil.example/\\n'\n{JOB}"
+    ));
+    let id = f.start("build", cx).unwrap();
+    let job = f.wait_for_job("build", 0, cx);
+    let grid = f.grid(id, cx);
+    wait(cx, |_| {
+        text(&grid).contains("http://localhost@evil.example/")
+    });
+    assert!(!enabled(cx));
+    assert!(
+        gpui::VisualTestContext::from_window(f.window.into(), cx)
+            .debug_bounds("run-open-in-browser")
+            .is_none()
+    );
+    f.window
+        .update(cx, |_, window, cx| {
+            assert!(!window.is_action_available(&actions::OpenInBrowser, cx));
+        })
+        .unwrap();
+    cx.quit();
+    job.assert_stopped();
+}
+
+#[gpui::test]
+fn the_dev_server_scene_draws_the_url_once_in_both_themes(cx: &mut TestAppContext) {
+    use crate::state::scenes::Step;
+
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let f = Fixture::new(cx, true);
+        cx.update(|app| app.set_global(ThemeAdapter::new(appearance)));
+        let owner = f.view(cx);
+        let arrange = |cx: &mut TestAppContext| {
+            f.window
+                .update(cx, |_, window, cx| {
+                    owner.update(cx, |view, cx| {
+                        assert!(view.arrange_run_scene(Step::RunDevServer, window, cx));
+                        let run = view.runs.model.current().unwrap();
+                        assert_eq!(run.url.as_deref(), Some("http://localhost:5173/"));
+                        view.runs.consoles[&run.id].grid.clone()
+                    })
+                })
+                .unwrap()
+        };
+        let grid = arrange(cx);
+        assert!(Arc::ptr_eq(&grid, &arrange(cx)));
+        assert_eq!(text(&grid).matches("VITE").count(), 1);
+        let mut visual = gpui::VisualTestContext::from_window(f.window.into(), cx);
+        assert!(visual.debug_bounds("run-url").is_some());
+        assert!(visual.debug_bounds("run-open-in-browser").is_some());
+        assert!(f.leaders("dev").is_empty());
+    }
 }
 
 #[gpui::test]

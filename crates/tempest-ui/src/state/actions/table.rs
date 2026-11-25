@@ -141,6 +141,7 @@ macro_rules! action_table {
             NpmScripts, "NpmScripts", "npm Scripts", None, None, 4, Some(always), true;
             EditConfigurations, "EditConfigurations", "Edit Configurations…", None, None, 4, Some(always), true;
             SaveConfiguration, "SaveConfiguration", "Save Configuration", None, None, 4, Some(temporary_selected), true;
+            OpenInBrowser, "OpenInBrowser", "Open in Browser", None, None, 4, Some(run_url), true;
         }
     };
 }

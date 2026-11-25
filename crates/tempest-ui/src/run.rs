@@ -35,6 +35,7 @@ use crate::{
         run_configs::{Invalid, Selection, validity},
         runs::{Identity, RunId, Runs, State},
         terminal::{self, Chunk, Emulator, Receive, Stream},
+        url_scan::{self, Scanner},
     },
 };
 
@@ -109,6 +110,7 @@ enum Update {
     Path { used_fallback: bool },
     Started,
     Output,
+    Url(String),
     Finished(State),
 }
 
@@ -272,9 +274,13 @@ impl Foundation {
     }
 
     pub(crate) fn rerun(&mut self, id: RunId, cx: &mut Context<Self>) {
-        if !self.can_start_run() || self.runs.model.get(id).is_none() {
+        if !self.can_start_run() {
             return;
         }
+        let Some(run) = self.runs.model.get_mut(id) else {
+            return;
+        };
+        run.url = None;
         if let Some(console) = self.runs.consoles.get_mut(&id)
             && let Some(process) = &mut console.process
         {
@@ -284,6 +290,14 @@ impl Foundation {
             cx.notify();
         } else {
             self.spawn_run(id, cx);
+        }
+    }
+
+    pub(crate) fn open_run_url(&self, id: RunId, cx: &gpui::App) {
+        if let Some(url) = self.runs.model.get(id).and_then(|run| run.url.as_deref())
+            && let Some(url) = url_scan::browser_url(url)
+        {
+            cx.open_url(&url);
         }
     }
 
@@ -386,6 +400,12 @@ impl Foundation {
             }
             Update::Output if !visible => return,
             Update::Output => {}
+            Update::Url(url) => {
+                if run.state == State::Stopping {
+                    return;
+                }
+                run.url.get_or_insert(url);
+            }
             Update::Finished(state) => {
                 run.state = state;
                 let console = self.runs.consoles.get_mut(&id).unwrap();
@@ -463,18 +483,30 @@ fn drain(
     }
     let _ = updates.unbounded_send(Update::Started);
     let mut status = None;
+    let mut urls = RunUrls::default();
     terminal::drain(
         |receive| loop {
             let event = match receive {
                 Receive::Wait => running.events().recv().ok()?,
                 Receive::Ready => running.events().try_recv().ok()?,
             };
-            match event {
-                Event::Exited(status) => return Some(Chunk::Exited(status)),
-                _ if control.killed.load(Ordering::Acquire) => {}
-                Event::Stdout(bytes) => return Some(Chunk::Output(Stream::Stdout, bytes)),
-                Event::Stderr(bytes) => return Some(Chunk::Output(Stream::Stderr, bytes)),
+            let (stream, bytes) = match event {
+                Event::Exited(status) => {
+                    if !control.killed.load(Ordering::Acquire)
+                        && let Some(url) = urls.finish()
+                    {
+                        let _ = updates.unbounded_send(Update::Url(url));
+                    }
+                    return Some(Chunk::Exited(status));
+                }
+                _ if control.killed.load(Ordering::Acquire) => continue,
+                Event::Stdout(bytes) => (Stream::Stdout, bytes),
+                Event::Stderr(bytes) => (Stream::Stderr, bytes),
+            };
+            if let Some(url) = urls.feed(stream, &bytes) {
+                let _ = updates.unbounded_send(Update::Url(url));
             }
+            return Some(Chunk::Output(stream, bytes));
         },
         &grid.emulator,
         &grid.dirty,
@@ -488,4 +520,34 @@ fn drain(
         || State::Failed("Run ended without an exit status".into()),
         State::Exited,
     )
+}
+
+#[derive(Default)]
+pub(crate) struct RunUrls {
+    stdout: Scanner,
+    stderr: Scanner,
+    found: bool,
+}
+
+impl RunUrls {
+    pub(crate) fn feed(&mut self, stream: Stream, bytes: &[u8]) -> Option<String> {
+        if self.found {
+            return None;
+        }
+        let scanner = match stream {
+            Stream::Stdout => &mut self.stdout,
+            Stream::Stderr => &mut self.stderr,
+            Stream::Pty => return None,
+        };
+        let url = scanner.feed(bytes);
+        self.found = url.is_some();
+        url
+    }
+
+    fn finish(&mut self) -> Option<String> {
+        if self.found {
+            return None;
+        }
+        self.stdout.finish().or_else(|| self.stderr.finish())
+    }
 }

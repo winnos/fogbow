@@ -116,6 +116,7 @@ pub struct ActionContext {
     pub run_dialog_text: bool,
     pub can_run_selected: bool,
     pub temporary_selected: bool,
+    pub run_has_url: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -357,4 +358,8 @@ fn run_selected(c: &ActionContext) -> bool {
 
 fn temporary_selected(c: &ActionContext) -> bool {
     c.temporary_selected
+}
+
+fn run_url(c: &ActionContext) -> bool {
+    c.run_has_url
 }

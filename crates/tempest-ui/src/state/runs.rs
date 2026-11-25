@@ -86,6 +86,7 @@ pub(crate) struct Run {
     pub state: State,
     pub started: Instant,
     pub used_fallback: bool,
+    pub url: Option<String>,
 }
 
 #[derive(Default)]
@@ -125,6 +126,7 @@ impl Runs {
                 state: State::Starting,
                 started: now,
                 used_fallback: false,
+                url: None,
             });
             id
         };

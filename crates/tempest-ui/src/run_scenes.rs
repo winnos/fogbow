@@ -1,6 +1,6 @@
 use crate::{
     foundation::Foundation,
-    state::{dock::ToolWindowId, scenes::Step, terminal::Emulator},
+    state::{dock::ToolWindowId, scenes::Step, terminal::Emulator, url_scan::Scanner},
     terminal::Session,
 };
 use gpui::{Context, EntityInputHandler, Window};
@@ -34,6 +34,12 @@ const SELECTION_TRANSCRIPT: &str = concat!(
     "?? packages/demo/\r\n",
     "\x1b[32mts-sample \x1b[36m❯ \x1b[0m",
 );
+const DEV_SERVER_TRANSCRIPT: &str = concat!(
+    "\x1b[?25l> ts-sample@1.0.0 dev\r\n> vite\r\n\r\n",
+    "  \x1b[32mVITE\x1b[0m v7.2.2  ready in 184 ms\r\n\r\n",
+    "  \x1b[32m➜\x1b[0m  Local:   \x1b[36mhttp://localhost:5173/\x1b[0m\r\n",
+    "  \x1b[32m➜\x1b[0m  Network: use --host to expose\r\n",
+);
 
 pub(crate) fn owns(step: Step) -> bool {
     matches!(
@@ -51,6 +57,7 @@ pub(crate) fn owns(step: Step) -> bool {
             | Step::RunDialogCommandInvalid
             | Step::RunDialogTelex
             | Step::RunSelectorMenu
+            | Step::RunDevServer
     )
 }
 
@@ -96,7 +103,7 @@ impl Foundation {
                 }
                 ToolWindowId::Terminal
             }
-            Step::RunRunning | Step::RunFailed => {
+            Step::RunRunning | Step::RunFailed | Step::RunDevServer => {
                 self.seed_run_scene(step, cx);
                 ToolWindowId::Run
             }
@@ -182,7 +189,7 @@ impl Foundation {
             return;
         }
         let now = cx.background_executor().now();
-        let started = now - Duration::from_secs(12);
+        let started = now - Duration::from_secs(if step == Step::RunDevServer { 4 } else { 12 });
         let package_dir = self.project_root.clone().unwrap_or_default();
         self.runs = Default::default();
         self.runs.scene = Some((step, now));
@@ -199,6 +206,7 @@ impl Foundation {
             emulator.feed_scene_once(transcript.as_bytes());
             self.runs.consoles.insert(id, Console::new(emulator));
             self.runs.model.set_state(id, state);
+            id
         };
         if step == Step::RunRunning {
             add(
@@ -210,6 +218,10 @@ impl Foundation {
                     "\x1b[32m✓\x1b[0m 42 modules transformed.\r\nrendering chunks…\r\n",
                 ),
             );
+        } else if step == Step::RunDevServer {
+            let id = add("dev", State::Running, DEV_SERVER_TRANSCRIPT);
+            self.runs.model.get_mut(id).unwrap().url =
+                Scanner::default().feed(DEV_SERVER_TRANSCRIPT.as_bytes());
         } else {
             add(
                 "build",

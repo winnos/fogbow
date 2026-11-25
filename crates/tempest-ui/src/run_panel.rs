@@ -21,6 +21,7 @@ impl Foundation {
     pub(crate) fn run_action_context(&self, context: &mut ActionContext) {
         let current = self.runs.model.current();
         context.run_can_stop = current.is_some_and(|run| run.state.can_stop());
+        context.run_has_url = current.is_some_and(|run| run.url.is_some());
         context.can_run_selected = self.can_start_run()
             && self.run_config_error.is_none()
             && self.run_configs.selected().is_some();
@@ -79,6 +80,16 @@ impl Foundation {
                 }
             }))
         })
+        .when(
+            ActionId::OpenInBrowser.spec().enabled(context, true),
+            |node| {
+                node.on_action(cx.listener(|this, _: &actions::OpenInBrowser, _, cx| {
+                    if let Some(run) = this.runs.model.current() {
+                        this.open_run_url(run.id, cx);
+                    }
+                }))
+            },
+        )
     }
 
     pub(crate) fn sync_run_header_timer(&mut self, cx: &mut Context<Self>) {
@@ -255,11 +266,21 @@ impl Foundation {
                         div()
                             .flex_1()
                             .min_w(length(s.space.step_0))
-                            .truncate()
-                            .text_color(color(c.diag_warning))
+                            .flex()
+                            .gap(length(s.space.step_1_5))
+                            .when_some(run.url.as_ref(), |el, url| {
+                                el.child(run_url_label(url, a).debug_selector(|| "run-url".into()))
+                            })
                             .when(run.used_fallback, |el| {
-                                el.debug_selector(|| "run-path-fallback".into())
-                                    .child("Could not read your shell PATH; using the system PATH")
+                                el.child(
+                                    div()
+                                        .debug_selector(|| "run-path-fallback".into())
+                                        .truncate()
+                                        .text_color(color(c.diag_warning))
+                                        .child(
+                                            "Could not read your shell PATH; using the system PATH",
+                                        ),
+                                )
                             }),
                     )
                     .child(control(
@@ -273,11 +294,28 @@ impl Foundation {
                         "Rerun",
                         "icons/refresh-cw.svg",
                         ActionId::Rerun,
-                    )),
+                    ))
+                    .when(run.url.is_some(), |el| {
+                        el.child(control(
+                            "run-open-in-browser",
+                            "Open in Browser",
+                            "icons/globe.svg",
+                            ActionId::OpenInBrowser,
+                        ))
+                    }),
             )
             .child(self.runs.consoles[&run.id].grid.view(a, None, |_, _| {}))
             .into_any_element()
     }
+}
+
+pub(crate) fn run_url_label(url: &str, a: &ThemeAdapter) -> Div {
+    div()
+        .min_w(length(a.scales.space.step_0))
+        .truncate()
+        .font_family(a.code_family())
+        .text_color(color(a.theme.color.text_secondary))
+        .child(crate::state::label::single_line(url))
 }
 
 fn status_dot(run: &Run, a: &ThemeAdapter) -> Div {

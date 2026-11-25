@@ -695,6 +695,7 @@ fn enabled_rule_table() {
             Rerun,
             RunSelected,
             SaveConfiguration,
+            OpenInBrowser,
         ]))
         .copied()
         .collect()
@@ -917,6 +918,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         NpmScripts,
         EditConfigurations,
         SaveConfiguration,
+        OpenInBrowser,
     ]
     .into_iter()
     .collect();
