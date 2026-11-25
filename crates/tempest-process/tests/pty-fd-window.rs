@@ -436,6 +436,8 @@ fn run_killed(target: Option<Target>, hold: Duration) -> Duration {
     exited - killed
 }
 
+/// Only `pipe` and `socketpair` calls are recorded here. The harness leaves
+/// `openpty` uninterposed.
 #[test]
 fn windows_are_created_in_this_order() {
     let dir = tempfile::tempdir().unwrap();
