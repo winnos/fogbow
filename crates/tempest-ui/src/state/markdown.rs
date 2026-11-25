@@ -748,18 +748,21 @@ fn submit_documents<const N: usize>(
         let mut lines_left = LINE_LIMIT;
         let documents = documents.map(|markup| prepare(markup, &mut input_left, &mut lines_left));
         move || {
+            #[cfg(test)]
+            let _cpu = tests::JobCpuTimer::start();
             let mut markers_left = MARKER_LIMIT;
-            documents.map(|prepared| {
+            let mut documents = documents.map(|prepared| {
                 let mut document =
                     parse_parts(prepared.markup.parts(), &mut markers_left, |part| {
                         (&part.text, false)
                     });
                 document.truncated |= prepared.truncated;
-                if color {
-                    color_code_blocks(&mut document);
-                }
                 document
-            })
+            });
+            if color {
+                color_code_documents(&mut documents);
+            }
+            documents
         }
     });
     async move {
@@ -885,7 +888,16 @@ fn parse_parts<'a>(
 
 /// Run beside parsing on the background executor, never on a render path.
 pub fn color_code_blocks(document: &mut Document) {
-    fn blocks(children: &mut [Block]) {
+    color_code_documents(std::slice::from_mut(document));
+}
+
+pub(crate) fn color_code_documents(documents: &mut [Document]) {
+    use tempest_syntax::Highlighter;
+
+    fn blocks(
+        children: &mut [Block],
+        highlighters: &mut HashMap<&'static str, Option<Highlighter>>,
+    ) {
         for block in children {
             match block {
                 Block::Code {
@@ -906,9 +918,12 @@ pub fn color_code_blocks(document: &mut Document) {
                     let config = tempest_syntax::language_for_path(path)
                         .expect("supported documentation language");
                     let buffer = tempest_text::Buffer::new(text.as_str());
-                    if let (Ok(syntax), Ok(mut highlighter)) = (
+                    let highlighter = highlighters
+                        .entry(path)
+                        .or_insert_with(|| Highlighter::new(config).ok());
+                    if let (Ok(syntax), Some(highlighter)) = (
                         tempest_syntax::SyntaxState::new(config, &buffer),
-                        tempest_syntax::Highlighter::new(config),
+                        highlighter,
                     ) {
                         *spans = highlighter
                             .spans(syntax.tree(), &buffer, 0..buffer.len_bytes())
@@ -919,15 +934,18 @@ pub fn color_code_blocks(document: &mut Document) {
                 }
                 Block::List { items, .. } => {
                     for item in items {
-                        blocks(item);
+                        blocks(item, highlighters);
                     }
                 }
-                Block::Quote(children) => blocks(children),
+                Block::Quote(children) => blocks(children, highlighters),
                 _ => (),
             }
         }
     }
-    blocks(&mut document.blocks);
+    let mut highlighters = HashMap::new();
+    for document in documents {
+        blocks(&mut document.blocks, &mut highlighters);
+    }
 }
 
 /// The style of one byte range of a paragraph's text.
@@ -1606,16 +1624,6 @@ pub(crate) mod tests {
     fn timed<T: Send + 'static>(
         job: impl FnOnce() -> T + Send + 'static,
     ) -> (T, std::time::Duration) {
-        fn cpu_time() -> std::time::Duration {
-            let mut now = libc::timespec {
-                tv_sec: 0,
-                tv_nsec: 0,
-            };
-            // SAFETY: `now` is a valid, writable timespec.
-            let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
-            assert_eq!(status, 0);
-            std::time::Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
-        }
         let (send, answer) = futures::channel::oneshot::channel();
         spawn_parser(move || {
             let start = cpu_time();
@@ -1624,6 +1632,282 @@ pub(crate) mod tests {
         });
         futures::executor::block_on(answer).expect("the markdown thread finished the parse")
     }
+
+    fn cpu_time() -> Duration {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid, writable timespec.
+        let status = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut now) };
+        assert_eq!(status, 0);
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    }
+
+    thread_local! {
+        static CPU_REPORTER: std::cell::RefCell<Option<mpsc::Sender<Duration>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) struct JobCpuTimer(Option<(Duration, mpsc::Sender<Duration>)>);
+
+    impl JobCpuTimer {
+        pub(super) fn start() -> Self {
+            Self(
+                CPU_REPORTER.with_borrow(|sender| {
+                    sender.as_ref().map(|sender| (cpu_time(), sender.clone()))
+                }),
+            )
+        }
+    }
+
+    impl Drop for JobCpuTimer {
+        fn drop(&mut self) {
+            if let Some((started, sender)) = self.0.take() {
+                let _ = sender.send(cpu_time() - started);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "characterizes thread CPU in an optimized build"]
+    fn characterize_markdown_job_cpu() {
+        const ROUTE: &str = "TEMPEST_MARKDOWN_CPU_ROUTE";
+        const TEST: &str = "state::markdown::tests::characterize_markdown_job_cpu";
+        const PATHS: [(&str, Feature); 3] = [
+            ("hover", Feature::Hover),
+            ("signature", Feature::Signature),
+            ("completion", Feature::Completion),
+        ];
+
+        assert!(!cfg!(debug_assertions), "run this test with --release");
+        if let Ok(route) = std::env::var(ROUTE) {
+            let (_, feature) = PATHS.into_iter().find(|(name, _)| *name == route).unwrap();
+            characterize_route(&route, feature);
+            return;
+        }
+        // Run each caller's first workload in a fresh process, using this test executable.
+        let mut failed = Vec::new();
+        for (route, _) in PATHS {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([TEST, "--exact", "--ignored", "--nocapture"])
+                .env(ROUTE, route)
+                .status()
+                .unwrap();
+            if !status.success() {
+                failed.push(route);
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "markdown CPU characterization failed for {failed:?}"
+        );
+    }
+
+    fn cpu_workloads() -> impl Iterator<Item = (String, String, Option<usize>)> {
+        let fence_count = LINE_LIMIT / 4;
+        let many = "```ts\nconst value: number = 42;\n```\n\n".repeat(fence_count);
+        let languages = [
+            ("ts", "const value: number = 42;\n"),
+            ("typescript", "const value: number = 42;\n"),
+            (
+                "tsx",
+                "const view: JSX.Element = <div data-value={42} />;\n",
+            ),
+            ("js", "const value = {answer: 42};\n"),
+            ("javascript", "const value = {answer: 42};\n"),
+            ("jsx", "const view = <div data-value={42} />;\n"),
+            ("json", "{\"answer\": 42, \"label\": \"value\"},\n"),
+        ];
+        let coded = languages.map(|(language, line)| {
+            let repeats = ((INPUT_LIMIT - 128) / line.len()).min(LINE_LIMIT - 4);
+            let body = if language == "json" {
+                format!("[\n{}{{}}\n]\n", line.repeat(repeats))
+            } else {
+                line.repeat(repeats)
+            };
+            (
+                language.to_owned(),
+                format!("```{language}\n{body}```\n"),
+                Some(1),
+            )
+        });
+        let mixed = "```ts\nconst value = 42;\n```\n\n> ```json\n> [1, 2]\n> ```\n\n- ```typescript\n  const f = (n: number) => n + 1;\n  ```\n";
+        std::iter::once(("many TypeScript fences".into(), many, Some(fence_count)))
+            .chain(coded)
+            .chain([("mixed and nested fences".into(), mixed.into(), None)])
+            .chain(
+                worst_cases(INPUT_LIMIT)
+                    .into_iter()
+                    .map(|(name, source)| (name, source, None)),
+            )
+    }
+
+    fn signature_parameter() -> Markup {
+        Markup {
+            kind: MarkupKind::Code("ts".into()),
+            text: "const n: number = 1;".into(),
+        }
+    }
+
+    fn characterize_route(route: &str, feature: Feature) {
+        use futures::executor::block_on;
+
+        let (send, samples) = mpsc::channel();
+        block_on(on_parse_thread(|| CPU_REPORTER.replace(Some(send)))).unwrap();
+        let caller = Caller::current();
+        let mut overruns = Vec::new();
+        for (case_index, (name, source, expected_colors)) in cpu_workloads().enumerate() {
+            for repetition in 0..2 {
+                let size = source.len();
+                let markup = Markup {
+                    kind: MarkupKind::Markdown,
+                    text: source.clone(),
+                };
+                let parameter = signature_parameter();
+                let started = cpu_time();
+                let (mut documents, prep) = match feature {
+                    Feature::Hover => {
+                        let response = caller.hover(vec![markup]);
+                        let prep = cpu_time() - started;
+                        (vec![block_on(response)], prep)
+                    }
+                    Feature::Signature => {
+                        let response = caller.signature(Some(parameter), Some(markup));
+                        let prep = cpu_time() - started;
+                        (Vec::from(block_on(response)), prep)
+                    }
+                    Feature::Completion => {
+                        let response = caller.completion(vec![markup]);
+                        let prep = cpu_time() - started;
+                        (vec![block_on(response)], prep)
+                    }
+                    Feature::Test => unreachable!(),
+                };
+                let job = samples
+                    .recv_timeout(WAIT)
+                    .expect("production markdown job did not report CPU");
+                let color = if feature != Feature::Completion {
+                    let before = cpu_time();
+                    color_code_documents(&mut documents);
+                    cpu_time() - before
+                } else {
+                    Duration::ZERO
+                };
+                let total = prep + job + color;
+                let colored = documents
+                    .last()
+                    .unwrap()
+                    .blocks
+                    .iter()
+                    .filter(|block| matches!(block, Block::Code { spans, .. } if !spans.is_empty()))
+                    .count();
+                let temperature = if case_index == 0 && repetition == 0 {
+                    "cold"
+                } else {
+                    "warm"
+                };
+                let ms = |time: Duration| time.as_secs_f64() * 1000.;
+                println!(
+                    "{route} {temperature} {name}: bytes={size} colored={colored} prep_ms={:.3} job_ms={:.3} color_ms={:.3} total_ms={:.3}",
+                    ms(prep),
+                    ms(job),
+                    ms(color),
+                    ms(total)
+                );
+                if let Some(expected) = expected_colors {
+                    assert_eq!(colored, expected, "{route} {name} colored blocks");
+                }
+                if total > Duration::from_millis(250) {
+                    overruns.push(format!("{temperature} {name} {:.3} ms", ms(total)));
+                }
+            }
+        }
+        assert!(
+            overruns.is_empty(),
+            "{route} exceeded 250 ms: {}",
+            overruns.join(", ")
+        );
+    }
+
+    #[test]
+    #[ignore = "compares the full release workload with per-fence query compilation"]
+    fn code_spans_match_the_previous_per_fence_highlighter() {
+        use futures::executor::block_on;
+
+        let caller = Caller::current();
+        for (name, source, _) in cpu_workloads() {
+            let markup = Markup {
+                kind: MarkupKind::Markdown,
+                text: source,
+            };
+            let mut hover = block_on(caller.hover(vec![markup.clone()]));
+            let mut expected = hover.clone();
+            color_without_reusing_highlighters(&mut expected);
+            color_code_blocks(&mut hover);
+            assert!(hover == expected, "hover {name} rendered spans differ");
+            let completion = block_on(caller.completion(vec![markup.clone()]));
+            assert!(
+                completion == expected,
+                "completion {name} rendered spans differ"
+            );
+
+            let mut signature =
+                block_on(caller.signature(Some(signature_parameter()), Some(markup)));
+            let mut expected = signature.clone();
+            for document in &mut expected {
+                color_without_reusing_highlighters(document);
+            }
+            color_code_documents(&mut signature);
+            assert!(
+                signature == expected,
+                "signature {name} rendered spans differ"
+            );
+        }
+    }
+    fn color_without_reusing_highlighters(document: &mut Document) {
+        fn blocks(children: &mut [Block]) {
+            for block in children {
+                match block {
+                    Block::Code {
+                        language: Some(language),
+                        text,
+                        spans,
+                    } if text.len() <= 20_000 => {
+                        let path = match language.as_str() {
+                            "ts" | "typescript" => "code.ts",
+                            "tsx" => "code.tsx",
+                            "js" | "javascript" => "code.js",
+                            "jsx" => "code.jsx",
+                            "json" => "code.json",
+                            _ => continue,
+                        };
+                        let config = tempest_syntax::language_for_path(path)
+                            .expect("supported documentation language");
+                        let buffer = tempest_text::Buffer::new(text.as_str());
+                        if let (Ok(syntax), Ok(mut highlighter)) = (
+                            tempest_syntax::SyntaxState::new(config, &buffer),
+                            tempest_syntax::Highlighter::new(config),
+                        ) {
+                            *spans = highlighter
+                                .spans(syntax.tree(), &buffer, 0..buffer.len_bytes())
+                                .into_iter()
+                                .map(|span| (span.range, span.token))
+                                .collect();
+                        }
+                    }
+                    Block::List { items, .. } => {
+                        for item in items {
+                            blocks(item);
+                        }
+                    }
+                    Block::Quote(children) => blocks(children),
+                    _ => (),
+                }
+            }
+        }
+        blocks(&mut document.blocks);
+    }
+
     fn parsed_without_the_pre_scan(source: &str) -> (Document, std::time::Duration) {
         let source = source.to_owned();
         timed(move || {

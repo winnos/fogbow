@@ -179,11 +179,11 @@ impl Foundation {
                                 .or(help.active_parameter)
                                 .and_then(|i| signature.parameters.get(i))
                                 .and_then(|p| p.documentation.as_ref());
-                            let [mut parameter, mut documentation] = markdown
+                            let mut documents = markdown
                                 .signature(parameter.cloned(), signature.documentation.clone())
                                 .await;
-                            crate::state::markdown::color_code_blocks(&mut parameter);
-                            crate::state::markdown::color_code_blocks(&mut documentation);
+                            crate::state::markdown::color_code_documents(&mut documents);
+                            let [parameter, documentation] = documents;
                             (Arc::new(help), parameter, documentation)
                         })
                         .await,
