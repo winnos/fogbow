@@ -6955,6 +6955,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempest-diff",
+ "tempest-history",
  "tempest-process",
  "tempest-project",
  "tempfile",

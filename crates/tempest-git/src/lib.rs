@@ -17,6 +17,7 @@ pub mod park;
 mod progress;
 mod rebase;
 mod repo;
+mod rollback;
 mod sequence;
 mod stage;
 mod stash;
@@ -58,6 +59,7 @@ pub use park::{ParkEntry, ParkFile, ParkFileStatus, ParkSelection, ParkStore, Re
 pub use progress::{Cancel, Progress};
 pub use rebase::{PlanAction, PlanError, PlanStep, RebasePlan};
 pub use repo::Repository;
+pub use rollback::{RollbackAction, RollbackError, RollbackOptions, RolledBack};
 pub use sequence::{Sequence, SequenceOutcome, StopReason, TodoLine};
 pub use stash::{ApplyOutcome, PopOutcome, Stash, StashDropError};
 pub use status::{Change, ConflictKind, Entry, Head, Status};

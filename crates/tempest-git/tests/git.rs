@@ -32,6 +32,8 @@ mod rebase;
 mod rebase_interactive;
 #[path = "git/rebase_plan.rs"]
 mod rebase_plan;
+#[path = "git/rollback.rs"]
+mod rollback;
 #[path = "git/sequence.rs"]
 mod sequence;
 #[path = "git/stage_file.rs"]
