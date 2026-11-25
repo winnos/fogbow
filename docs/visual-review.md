@@ -649,3 +649,91 @@ was changed for this record.
 | 7: Accept an auto-import, then undo once; both the inserted call and the import disappear together. | pending-user |
 | 8: Observe where the macOS candidate window lands over the list; it may cover the top-left and the list must not move (D-7). | pending-user |
 | Look review of all 14 reference scenes in both Squall themes against these originals and KS-1 UNIT evidence. | pending-user |
+
+## PR-8 workbench review — 2026-11-25
+
+Author self-check of the supplied release originals. Visual findings are
+recorded below. User look approval and the hands-on checklist remain
+**pending-user**.
+
+The Manager built the release at source
+`710690cf6cdfb1a2d03e82ed98dff1d16faf8c7f`. The frozen
+`target/release/tempest` SHA-256 is
+`394352a3c03572e2dac5b70cc790a43cf40fd1e79756eeb3ef041a59b4ff9282`.
+The hash matches all 22 capture sidecars.
+
+Manager capture command, from the worktree root with the prepared fixture:
+
+```sh
+env -u MallocNanoZone PATH="$PWD/fixtures/ts-sample/node_modules/.bin:$PATH" PYTHONDONTWRITEBYTECODE=1 TEMPEST_SHOTS_BINARY=target/release/tempest scripts/shots.sh pr8 tree-new-file tree-rename tree-rename-telex tree-rename-error status-file status-file-readonly typescript-picker typescript-picker-untrusted menu-open-recent dialog-trash tree-reveal
+```
+
+All 22 originals decode as **2880×1800 PNGs at 2×**, with sidecar window
+bounds of **1440×900 points** and embedded ICC profiles. The review used
+the supplied originals without changing the binary or the captures.
+
+### PR-8 scene inventory and mock comparison
+
+The 18 D1 mocks are in the main checkout under
+`plans/261119-1733-m2-daily-coding/design/pr8/`. The matching file is
+`tempest-m2-{dark,light}-<scene>.png` at 1440×900. Each pair was opened
+side by side, with a closer look at the affected widget. The two D2
+additions, Trash and Reveal, were checked against the approved behavior
+and visual conventions. D1 supplied no dedicated mocks for those scenes.
+
+| Scene | Dark original / author verdict | Light original / author verdict | Clause | User verdict |
+|---|---|---|---|---|
+| `tree-new-file` | [PNG](../target/shots/pr8/tree-new-file-dark.png) · Difference (low) | [PNG](../target/shots/pr8/tree-new-file-light.png) · Difference (low) | W03 inline row | pending-user |
+| `tree-rename` | [PNG](../target/shots/pr8/tree-rename-dark.png) · Difference (low) | [PNG](../target/shots/pr8/tree-rename-light.png) · Difference (low) | W03 inline row, selection | pending-user |
+| `tree-rename-telex` | [PNG](../target/shots/pr8/tree-rename-telex-dark.png) · Difference (low), live candidate pending | [PNG](../target/shots/pr8/tree-rename-telex-light.png) · Difference (low), live candidate pending | W03 inline row, composition | pending-user |
+| `tree-rename-error` | [PNG](../target/shots/pr8/tree-rename-error-dark.png) · **Fix (medium)** | [PNG](../target/shots/pr8/tree-rename-error-light.png) · **Fix (medium)** | W03 validation | pending-user |
+| `status-file` | [PNG](../target/shots/pr8/status-file-dark.png) · Pass | [PNG](../target/shots/pr8/status-file-light.png) · Pass | W06 order, C09 running version | pending-user |
+| `status-file-readonly` | [PNG](../target/shots/pr8/status-file-readonly-dark.png) · Pass | [PNG](../target/shots/pr8/status-file-readonly-light.png) · Pass | W06 read-only state | pending-user |
+| `typescript-picker` | [PNG](../target/shots/pr8/typescript-picker-dark.png) · **Fix (low)** | [PNG](../target/shots/pr8/typescript-picker-light.png) · **Fix (low)** | C09 picker hierarchy | pending-user |
+| `typescript-picker-untrusted` | [PNG](../target/shots/pr8/typescript-picker-untrusted-dark.png) · **Fix (low)** | [PNG](../target/shots/pr8/typescript-picker-untrusted-light.png) · **Fix (low)** | C09 picker hierarchy, trust | pending-user |
+| `menu-open-recent` | [PNG](../target/shots/pr8/menu-open-recent-dark.png) · **Fix (medium)** | [PNG](../target/shots/pr8/menu-open-recent-light.png) · **Fix (medium)** | W10 toolbar submenu | pending-user |
+| `dialog-trash` | [PNG](../target/shots/pr8/dialog-trash-dark.png) · Visible clauses pass | [PNG](../target/shots/pr8/dialog-trash-light.png) · Visible clauses pass | W03 dirty Trash, S2 | pending-user |
+| `tree-reveal` | [PNG](../target/shots/pr8/tree-reveal-dark.png) · Visible clauses pass | [PNG](../target/shots/pr8/tree-reveal-light.png) · Visible clauses pass | E10 reveal | pending-user |
+| Native File › Open Recent (AppKit, screenshot-only clause) | No AppKit image supplied | No AppKit image supplied | W10 native submenu | pending-user |
+
+### PR-8 bar sheet
+
+The findings apply to both Squall themes. The preceding table links the
+release evidence. The D1 contrast report records 1,244 passing checks and
+zero failures for its token pairs. The disabled Project row and trust
+reason are informational at 2.48:1 in dark and 2.35:1 in light. The
+contrast report measures the specified token pairs. The visual review
+records cases where the release uses a different text hierarchy.
+
+| Clause | Author self-check / remaining live check | User verdict |
+|---|---|---|
+| W03 inline placement, field and focus | **Difference (low)** — release uses one TypeScript icon at the sibling indent and a field that fills the remaining tree width. The mock has two glyphs, an inset field and a selection band behind the edit row. In New File, the release adds a distinct row above its siblings, shows `snapshot.ts` with the caret after the name, and leaves `store.ts` active. Rename replaces the file row in place. The focus border and editor fill are visible in both themes. | pending-user |
+| W03 stem selection | Pass for the clause — `store` is highlighted and `.ts` stays outside the selection. The common field layout difference is recorded above. | pending-user |
+| W03 marked text and candidate | Pass for the synthetic underline — `tiế` is underlined inside the field and `.ts` remains outside the mark. The mock illustrates a candidate popup below the field. The release scene injects marked text and shows no OS candidate popup. Placement, Enter, click-away and Escape at the physical IME remain live lines 1–2. | pending-user |
+| W03 collision error | **Fix (medium)** — the red border, retained `types.ts` text and red message below the row are visible. The native copy, “An item with this name already exists”, cuts off mid-word at default tree width. The mock’s `types.ts`-specific message is also clipped. The validation clause needs a fully readable reason in the default panel. | pending-user |
+| W03 ignore and refresh | Both captures of the standard fixture omit `node_modules`. Watcher updates, ignore-rule changes and rename effects occur over time. Related tests include `editing_gitignore_hides_the_newly_ignored_row` and `new_file_from_the_tree_menu_creates_opens_and_selects_it`. | pending-user |
+| W03 dirty Trash (S2) | Visible clauses pass — a single modal dims the editor and shows the unsaved count and path plus **Cancel** and **Move to Trash and discard**. Cancel has the yellow focus ring. The scratch path is shortened with the filename still visible. Finder Trash, Put Back and physical Enter remain live line 3. | pending-user |
+| W06 file segments and order | Pass — `LF`, `UTF-8` and `4 spaces` precede the full 27 MB notice, which is immediately before the caret position. The release uses the actual large fixture and a caret value of `1:1`. The mock uses illustrative editor contents and `28:18`. | pending-user |
+| W06 read-only and switches | Pass for the visible clauses — `CRLF`, `Not UTF-8`, `4 spaces` and the lock appear in order before `1:1`. The scratch fixture uses CRLF, an allowed variant of the mock’s LF, and appears under its temporary path. Tooltip copy and active-tab changes are live line 7. | pending-user |
+| C09 running version | Pass — the left server widget shows the ready dot and `TypeScript 5.9.3`. The still image shows the running-version label. Restart and settings preservation remain live line 6. | pending-user |
+| C09 trusted and untrusted picker | Picker position, heading, three rows and right-aligned `Current` match D1. Trusted Project is selected and current. In the untrusted scene, Automatic is selected and current, and the dimmed Project row shows `Requires a trusted folder`. **Fix (low)** — in the trusted Project row and both enabled server rows, version/path details are part of the primary label ink with dash or parentheses. D1 gives those details separate secondary ink. Trust gating and the S9 rollback stay in live line 6. | pending-user |
+| W10 toolbar Open Recent | The parent menu shows the four expected actions, divider, ⌘O and submenu arrow. The child menu opens beside Open Recent and shows `jest-sample`, `cypress-sample`, then `karma-sample`; the release highlights the first child. **Fix (medium)** — names and parent paths share a single primary-ink label. The real path strings are longer than D1’s examples, and the ellipses remove the parent suffix that helps distinguish projects with the same name. D1 gives the paths their own muted, right-aligned labels. | pending-user |
+| W10 native menu and folder chooser | AppKit File › Open Recent is a screenshot-only clause in the approved design. The supplied `menu-open-recent` PNGs show the in-app toolbar menu. Native menu appearance, the actual menu click and the folder chooser remain unverified. Related coverage includes `the_recent_project_action_is_available_and_reaches_the_window` and `cancelling_the_folder_chooser_changes_nothing`. See live lines 4–5. | pending-user |
+| E10 revealed row (N5) | Visible clauses pass — the Project panel is open, `src/session` is expanded and `store.ts` is selected in view. A still image shows the end state. Scroll, keyboard focus and the physical shortcut are live line 8. Related coverage includes `reveal_expands_ancestors_selects_and_scrolls_to_the_active_file`. | pending-user |
+
+### PR-8 live input checklist
+
+The external M2 `manual-checks.md` carries these rows for the user's final
+review. Record Approve, Fix or pending-user.
+
+| Live input / observation line | User result |
+|---|---|
+| 1. **New File** — With Gõ Nhanh and Telex, compose `tiếng việt.ts` in the tree. Check the underline and candidate window at the row. With a mark active, Enter commits only the mark and the next Enter creates and opens the correctly named file. In fresh attempts, click away while composing and check the complete valid name is created, then press Escape while composing and check no file or stray text appears. | pending-user |
+| 2. **Rename** — With Gõ Nhanh and Telex, check the stem is preselected and composing replaces it while preserving `.ts`. Try Enter with a mark then Enter again, click-away with a mark, and Escape with a mark in separate attempts. Check the first Enter commits only the mark, click-away validates the complete name, and Escape leaves the original file and tab with no stray text. Check candidate placement at the row. | pending-user |
+| 3. **Trash and Put Back** — In a disposable project, move a file and a folder to Trash, verify both in Finder Trash, and use Finder’s Put Back to restore them. Check that no Automation prompt appears. For a modified open file, check the two-button dialog opens with Cancel focused, bare Enter cancels, and explicit Move to Trash and discard closes the tab. | pending-user |
+| 4. **Folder chooser** — Press ⌘O, verify the native panel selects one folder, and check Cancel leaves the project and tabs in place. Choose a new folder and verify the same window updates its title and tree and shows the new folder’s trust prompt. With a dirty tab, verify Cancel in the save prompt keeps the old project. | pending-user |
+| 5. **Open Recent** — In AppKit File › Open Recent, inspect populated and empty states. Check at most ten most-recent-first `name — ~/parent` entries, a disabled empty submenu and the same rows in the toolbar. Click an entry to switch the current window. Choose a missing folder and verify the notice and removal from both menus. | pending-user |
+| 6. **TypeScript version and rollback (S9)** — Open Select TypeScript Version…, choose Project in a trusted folder and verify tsserver restarts and the widget reports the running version. Check that `settings.json` keeps comments and other keys. In an untrusted folder, verify Project is disabled with its reason and no project-local server starts. Choose **Automatic before running an older build or reverting C09**, and verify it removes `typescript.tsdk` from the shared settings file. Older builds reject that key. | pending-user |
+| 7. **File status** — Switch between a valid CRLF file, an LF file and a read-only invalid UTF-8 file. Check the ending, encoding, configured indentation, lock and reason tooltips. With a large file active, check the notice is immediately before the caret position. Close all document tabs and check the file segments disappear. | pending-user |
+| 8. **Reveal (N5)** — Open a nested file with the tree hidden. Run Reveal in Project Tree from the command palette and check that the panel opens, ancestors expand, and the selected file scrolls into view and receives tree focus. Try physical ⌥F1 (Option-F1). On a Mac laptop without fn-lock, it may open Display settings via the brightness key. The palette is the primary route. | pending-user |
+| 9. **Look approval** — Review the PR-8 release originals in both themes against the D1 mocks and the clause findings above. Review AppKit File › Open Recent separately. | pending-user |
