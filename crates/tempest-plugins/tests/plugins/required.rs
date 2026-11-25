@@ -261,6 +261,30 @@ fn unreadable_required_file_is_reported() {
     );
 }
 
+#[test]
+fn required_file_is_limited_to_one_mibibyte() {
+    const LIMIT: usize = 1024 * 1024;
+    let mut contents = br#"{"required":["acme.hello"]}"#.to_vec();
+    contents.resize(LIMIT, b' ');
+    let project = project(std::str::from_utf8(&contents).unwrap());
+    let registry = PluginDirs::new().store().discover();
+
+    assert_eq!(
+        suggestions(project.path(), &registry),
+        (vec![missing("acme.hello")], vec![])
+    );
+
+    contents.push(b' ');
+    fs::write(project.path().join(REQUIRED_FILE), contents).unwrap();
+    assert_eq!(
+        suggestions(project.path(), &registry),
+        (
+            vec![],
+            vec![RequiredError::Unreadable(io::ErrorKind::InvalidData)]
+        )
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn fifo_required_file_is_reported_without_blocking() {

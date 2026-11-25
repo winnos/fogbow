@@ -136,11 +136,12 @@ Put required IDs in `<project-root>/.tempest/plugins.json`.
 { "required": ["example.greeting"] }
 ```
 
-The object contains only the `required` array of strings. `suggestions` takes
-an existing registry and returns notices for missing and
-disabled plugins in file order, distinguishing user-disabled and crash-disabled
-entries. Enabled plugins produce no notice. Repeated valid IDs are considered
-once, and invalid IDs yield indexed errors while the rest of the list is
+The object contains only the `required` array of strings. Files larger than
+1 MiB produce a `RequiredError` diagnostic. `suggestions` takes an existing
+registry and returns notices for missing and disabled plugins in file order,
+distinguishing user-disabled and crash-disabled entries. Enabled plugins
+produce no notice. Repeated valid IDs are considered once, and invalid IDs
+yield indexed errors while the rest of the list is
 processed. A missing file yields no notices or errors. The file only drives
 suggestions. The project is outside the plugin discovery paths, and suggestions
 read no trust state and perform no installs, state changes or launches.

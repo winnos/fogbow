@@ -450,7 +450,7 @@ impl RawContributes {
     }
 }
 
-fn read_json(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_json(path: &Path) -> io::Result<Vec<u8>> {
     if !path.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

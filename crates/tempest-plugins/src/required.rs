@@ -1,8 +1,8 @@
-use std::{collections::BTreeSet, fmt, fs, io, path::Path};
+use std::{collections::BTreeSet, fmt, io, path::Path};
 
 use serde::Deserialize;
 
-use crate::{Enablement, PluginId, Registry};
+use crate::{Enablement, PluginId, Registry, manifest::read_json};
 
 pub const REQUIRED_FILE: &str = ".tempest/plugins.json";
 
@@ -56,13 +56,7 @@ enum RequiredFile {
 /// Compare the project's required IDs with an existing registry, in file order.
 pub fn suggestions(project_root: &Path, registry: &Registry) -> (Vec<Notice>, Vec<RequiredError>) {
     let path = project_root.join(REQUIRED_FILE);
-    let bytes = match fs::metadata(&path).and_then(|metadata| {
-        if metadata.is_file() {
-            fs::read(&path)
-        } else {
-            Err(io::ErrorKind::InvalidData.into())
-        }
-    }) {
+    let bytes = match read_json(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return (vec![], vec![]),
         Err(error) => return (vec![], vec![RequiredError::Unreadable(error.kind())]),
