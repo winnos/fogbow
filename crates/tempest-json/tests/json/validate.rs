@@ -1,0 +1,142 @@
+use tempest_json::{Diagnostic, Mode, SchemaSet, Severity, parse, validate};
+
+fn check(schema: &str, source: &str) -> Vec<Diagnostic> {
+    let mut schemas = SchemaSet::new();
+    let id = schemas.add("urn:test", schema).unwrap();
+    validate(&schemas, id, &parse(source, Mode::Json))
+}
+
+#[test]
+fn diagnostics_label_offending_values_keys_and_the_opening_brace() {
+    let schema = r#"{
+        "properties": {
+            "number": {"type": "number"},
+            "choice": {"enum": [1, 2]},
+            "old": {"deprecated": true, "deprecationMessage": "Use new instead"}
+        },
+        "required": ["number", "absent"],
+        "additionalProperties": false
+    }"#;
+    let source = r#" { "number": "wrong", "choice": 3, "extra": true, "old": null }"#;
+    let diagnostics = check(schema, source);
+    let mut actual: Vec<_> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic.keyword.unwrap(),
+                &source[diagnostic.range.clone()],
+                diagnostic.severity,
+                diagnostic.schema_path.as_deref().unwrap(),
+            )
+        })
+        .collect();
+    actual.sort_unstable_by_key(|(keyword, ..)| *keyword);
+    assert_eq!(
+        actual,
+        [
+            (
+                "additionalProperties",
+                r#""extra""#,
+                Severity::Error,
+                "/additionalProperties"
+            ),
+            (
+                "deprecated",
+                r#""old""#,
+                Severity::Warning,
+                "/properties/old/deprecated"
+            ),
+            ("enum", "3", Severity::Error, "/properties/choice/enum"),
+            ("required", "{", Severity::Error, "/required"),
+            (
+                "type",
+                r#""wrong""#,
+                Severity::Error,
+                "/properties/number/type"
+            ),
+        ]
+    );
+    assert_eq!(
+        diagnostics
+            .iter()
+            .find(|d| d.keyword == Some("deprecated"))
+            .unwrap()
+            .message,
+        "Use new instead"
+    );
+}
+
+#[test]
+fn a_recovered_value_and_unterminated_key_do_not_cascade() {
+    let schema = r#"{
+        "properties": {"good": {"type": "integer"}, "broken": false},
+        "additionalProperties": false,
+        "propertyNames": {"pattern": "^[a-z]+$"},
+        "maxProperties": 2
+    }"#;
+    let source = r#"{"good":1, "broken":, "PAR"#;
+    assert!(!parse(source, Mode::Json).diagnostics().is_empty());
+    assert!(check(schema, source).is_empty());
+    let diagnostics = check(schema, r#"{"good":1, "BAD":1}"#);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.keyword == Some("propertyNames"))
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.keyword == Some("additionalProperties"))
+    );
+}
+
+#[test]
+fn references_terminate_on_the_same_instance_but_continue_at_child_locations() {
+    let schema = r##"{
+        "allOf": [{"$ref": "#"}],
+        "properties": {
+            "child": {"$ref": "#"},
+            "value": {"type": "integer"}
+        }
+    }"##;
+    let source = r#"{"child":{"child":{"value":false}}}"#;
+    let diagnostics = check(schema, source);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].keyword, Some("type"));
+    assert_eq!(&source[diagnostics[0].range.clone()], "false");
+}
+
+#[test]
+fn acyclic_reference_chain_stops_at_the_evaluation_depth_limit() {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            use std::fmt::Write;
+
+            let mut schema = String::from(r##"{"allOf":[{"$ref":"#/definitions/a0"},{"$ref":"#/definitions/a1"}],"definitions":{"last":false"##);
+            for i in 0..100_000 {
+                write!(schema, r##","a{i}":{{"$ref":"#/definitions/a{}"}}"##, i + 1).unwrap();
+            }
+            schema.push_str(r##","a100000":{"$ref":"#/definitions/last"}}}"##);
+            let diagnostics = check(&schema, "123");
+            assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+            assert_eq!(diagnostics[0].severity, Severity::Warning);
+            assert_eq!(diagnostics[0].range, 0..0);
+            assert!(diagnostics[0].message.contains("depth limit"));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn unsupported_patterns_give_coverage_and_supported_patterns_still_apply() {
+    let schema = r#"{
+        "patternProperties": {"^(?![0-9]+$).+$": false, "^x": {"type": "boolean"}},
+        "additionalProperties": false
+    }"#;
+    assert!(check(schema, r#"{"development":"./index.js"}"#).is_empty());
+    let diagnostics = check(schema, r#"{"development":"./index.js","x":123}"#);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].keyword, Some("type"));
+}

@@ -366,4 +366,9 @@ impl<'d> Property<'d> {
     pub fn range(&self) -> Range<usize> {
         self.key_range.start..self.value.range().end
     }
+
+    pub(crate) fn has_complete_name(&self) -> bool {
+        let raw = &self.value.source[self.key_range()];
+        !raw.starts_with(['"', '\'']) || super::scan_string(raw).1
+    }
 }

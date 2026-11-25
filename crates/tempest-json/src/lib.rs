@@ -4,6 +4,7 @@ mod complete;
 mod diagnostic;
 mod schema;
 pub mod syntax;
+mod validate;
 
 pub use complete::{CompletionItem, CompletionKind, Documentation, complete};
 pub use diagnostic::{Diagnostic, Severity};
@@ -12,3 +13,4 @@ pub use syntax::{
     Document, LineIndex, Mode, Node, NodeKind, Position, Property, Token, TokenKind, Value, parse,
     tokenize,
 };
+pub use validate::validate;

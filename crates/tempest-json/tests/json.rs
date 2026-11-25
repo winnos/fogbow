@@ -12,3 +12,7 @@ mod line_index;
 mod parser;
 #[path = "json/recovery.rs"]
 mod recovery;
+#[path = "json/suite.rs"]
+mod suite;
+#[path = "json/validate.rs"]
+mod validate;

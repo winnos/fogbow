@@ -59,8 +59,6 @@ pub(super) struct Located {
     pub context: Context,
 }
 
-// Validation consumes the assertion fields in the next batch.
-#[allow(dead_code)]
 pub(crate) struct Schema {
     pub draft: Draft,
     pub boolean: Option<bool>,
@@ -96,7 +94,6 @@ pub(crate) enum InstanceType {
     Null,
 }
 
-#[allow(dead_code)]
 pub(crate) enum Items {
     Single(SchemaId),
     Tuple(Vec<SchemaId>),
@@ -104,14 +101,12 @@ pub(crate) enum Items {
 
 /// An unsupported ECMA pattern matches every key for coverage, with no
 /// subschema to apply. This also covers keys for unevaluatedProperties.
-#[allow(dead_code)]
 pub(crate) enum PatternProperty {
     Compiled { regex: Regex, schema: SchemaId },
     Unsupported,
 }
 
 impl PatternProperty {
-    #[allow(dead_code)]
     pub fn matching_schema(&self, key: &str) -> Option<Option<SchemaId>> {
         match self {
             Self::Compiled { regex, schema } => regex.is_match(key).then_some(Some(*schema)),
@@ -192,30 +187,32 @@ pub(super) fn compile_subtree(
             context.dialect = dialect;
         }
         let draft = context.dialect.draft();
-        let mut id = reader.string("$id")?;
-        if draft == Draft::Draft7 && id.is_none() {
-            id = reader.string("id")?;
-        }
-        if let Some(id) = id {
-            let absolute = resolve(&context.base, &id);
-            register_resource(&mut cache, &absolute, node.id());
-            context.base = Arc::from(absolute);
-        }
-        if let Some(anchor) = reader.string("$anchor")? {
-            let base = split_fragment(&context.base).0;
-            cache
-                .resources
-                .insert(format!("{base}#{anchor}"), node.id());
+        let reference = reader.string("$ref")?;
+        let ref_overrides_siblings = draft == Draft::Draft7 && reference.is_some();
+        if !ref_overrides_siblings {
+            let mut id = reader.string("$id")?;
+            if draft == Draft::Draft7 && id.is_none() {
+                id = reader.string("id")?;
+            }
+            if let Some(id) = id {
+                let absolute = resolve(&context.base, &id);
+                register_resource(&mut cache, &absolute, node.id());
+                context.base = Arc::from(absolute);
+            }
+            if let Some(anchor) = reader.string("$anchor")? {
+                let base = split_fragment(&context.base).0;
+                cache
+                    .resources
+                    .insert(format!("{base}#{anchor}"), node.id());
+            }
         }
 
-        let reference = reader
-            .string("$ref")?
-            .map(|reference| resolve(&context.base, &reference));
+        let reference = reference.map(|reference| resolve(&context.base, &reference));
         reader.string("$comment")?;
         reader.schema_map("definitions")?;
         reader.schema_map("$defs")?;
         let annotations = reader.annotations()?;
-        let assertions = if boolean.is_some() || (draft == Draft::Draft7 && reference.is_some()) {
+        let assertions = if boolean.is_some() || ref_overrides_siblings {
             None
         } else {
             Some(Box::new(reader.assertions(context.dialect)?))

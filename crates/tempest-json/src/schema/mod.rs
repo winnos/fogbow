@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use crate::syntax::RetainedTree;
 use crate::{Mode, Node, Severity, parse};
 
-pub(crate) use compile::Schema;
+pub(crate) use compile::{Assertions, InstanceType, Items, Schema};
 use compile::{Cache, Context, Dialect, compile_subtree};
 use refs::{decode_fragment, resolve, split_fragment};
 
@@ -167,6 +167,34 @@ impl SchemaSet {
             .schemas
             .get(&id.node)
             .map(|entry| Arc::clone(&entry.schema))
+    }
+
+    pub(crate) fn pointer(&self, id: SchemaId) -> Option<String> {
+        let mut node = self.document(id)?.tree.node(id.node);
+        let mut segments = Vec::new();
+        while let Some(parent) = node.parent() {
+            let segment = if parent.kind() == crate::NodeKind::Array {
+                parent
+                    .items()
+                    .position(|item| item.id() == node.id())?
+                    .to_string()
+            } else {
+                parent
+                    .properties()
+                    .find(|property| property.value().id() == node.id())?
+                    .key()
+                    .replace('~', "~0")
+                    .replace('/', "~1")
+            };
+            segments.push(segment);
+            node = parent;
+        }
+        let mut pointer = String::new();
+        for segment in segments.iter().rev() {
+            pointer.push('/');
+            pointer.push_str(segment);
+        }
+        Some(pointer)
     }
 
     fn document(&self, id: SchemaId) -> Option<&SchemaDocument> {
