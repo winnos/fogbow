@@ -23,6 +23,7 @@ mod stage;
 mod stash;
 mod status;
 mod sync;
+mod watch;
 
 #[cfg(test)]
 extern crate self as tempest_git;
@@ -67,6 +68,7 @@ pub use sync::{
     BlockReason, Integrate, PushOptions, PushReport, PushedRef, RefStatus, Reject, RemoteFetch,
     SyncError, Tags, UpdateOutcome, Upstream,
 };
+pub use watch::{GitChange, GitWatcher};
 use tempest_process::ProcessError;
 
 #[derive(Debug)]

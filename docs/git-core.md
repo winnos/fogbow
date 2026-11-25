@@ -190,3 +190,14 @@ When reading the sequence fails with an I/O error, the snapshot still returns st
 | `git.blame` | Annotate with Blame | Path |
 
 [Operations API](../crates/tempest-git/src/operation.rs)
+
+## Watching the Git directory
+
+`GitWatcher::new(git_dir, callback)` watches HEAD, the index, refs and merge, cherry-pick,
+revert and rebase markers. Pass the Git directory returned by `discover`. Linked worktrees
+also watch their shared refs and packed refs. Moving the checked-out branch tip reports
+a HEAD change even when HEAD remains a symbolic ref.
+
+The callback runs on the watcher's thread after a 200 ms quiet period. Continuous writes are
+reported at least once per second. Keep the callback lightweight and refresh Git state on
+receipt. Dropping the watcher stops delivery and requests thread shutdown.
