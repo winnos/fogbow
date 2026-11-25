@@ -179,15 +179,16 @@ def hid_idle_ns():
 
 
 def launch_snapshot():
+    idle = hid_idle_ns()
+    hid_at_ns = time.time_ns()
     displays = command('/usr/sbin/system_profiler', 'SPDisplaysDataType')
     display, hz = main_display(displays)
     thermal = command('/usr/bin/pmset', '-g', 'therm')
     disk = command('/bin/df', '-h', '/')
-    idle = hid_idle_ns()
     monitor = window_state('--preflight')
     load1, load = load_average()
     return {'at_ns': time.time_ns(), 'load1': load1, 'load': load,
-            'hid_idle_ns': idle, 'monitor': monitor, 'display': display, 'hz': hz,
+            'hid_idle_ns': idle, 'hid_at_ns': hid_at_ns, 'monitor': monitor, 'display': display, 'hz': hz,
             'displays': displays, 'thermal': thermal, 'disk': disk}
 
 
@@ -684,6 +685,9 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
                 raise RuntimeError(f'{scenario}: exit={process.returncode}\n{stderr}')
             if 'postflight_error' in context:
                 raise Interrupted('monitor')
+            postflight = context['postflight']
+            if postflight['hid_at_ns'] - postflight['hid_idle_ns'] >= context['process_start_ns']:
+                raise Interrupted('hid')
             lines = [line.removeprefix('tempest-measure-json ') for line in stderr.splitlines()
                      if line.startswith('tempest-measure-json ')]
             if len(lines) != 1:

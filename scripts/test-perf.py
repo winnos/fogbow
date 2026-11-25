@@ -578,7 +578,7 @@ class FrozenBinaryTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(perf, 'ROOT', self.root))
         self.env = self.enterContext(patch.dict(os.environ, {}, clear=True))
-        state = {'hz': 100}
+        state = {'hz': 100, 'hid_at_ns': 50_000_000_000, 'hid_idle_ns': 50_000_000_000}
         self.enterContext(patch.object(perf, 'preflight', return_value=state))
         self.enterContext(patch.object(perf, 'launch_snapshot', return_value=state))
         self.enterContext(patch.object(perf, 'guarded_wait', side_effect=lambda process, *_: process.wait()))
@@ -731,6 +731,40 @@ class GuardTests(unittest.TestCase):
     def tick(idle=50_000_000_000, front=42, onscreen=True, overlap=0):
         return {'hid_idle_ns': idle, 'frontmost_pid': front, 'onscreen': onscreen,
                 'higher_window_bounds_overlap_percent': overlap}
+
+    def test_postflight_rejects_hid_input_after_the_final_active_tick(self):
+        import io
+        import json
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        start = 100_000_000_000
+        active = {**self.tick(idle=50_250_000_000), 'at_ns': start + 250_000_000}
+        input_at = active['at_ns'] + 10_000_000
+        before = {'hz': 100, 'monitor': self.tick(front=7)}
+        postflight = {**before, 'hid_at_ns': input_at + 150_000, 'hid_idle_ns': 150_000}
+        process = MagicMock(pid=42, returncode=0)
+        process.poll.return_value = 0
+        probe = MagicMock(stdout=io.StringIO(json.dumps(active) + '\n'))
+
+        def launch(args, **options):
+            if '--watch' in args:
+                return probe
+            options['stderr'].write(b'tempest-measure-json {"submission_errors":[],"refresh_ms":10}\n')
+            return process
+
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True), \
+                patch.object(perf, 'preflight', return_value=before), \
+                patch.object(perf, 'launch_snapshot', return_value=postflight), \
+                patch.object(perf.subprocess, 'Popen', side_effect=launch), \
+                patch.object(perf, 'terminate_group'), \
+                patch.object(perf.time, 'time_ns', side_effect=[start, input_at + 100_000, postflight['hid_at_ns']]):
+            log = Path(root) / 'attempt.log'
+            with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(hid\)'):
+                perf.run('perf-tree', root, log, {'binary': '/tempest'}, refresh_ms=10, window=MagicMock())
+            self.assertEqual(log.with_suffix('.monitor.jsonl').read_text(), json.dumps(active) + '\n')
+            self.assertIn('INVALID (hid)', log.with_suffix('.machine.json').read_text())
 
     def test_trip_on_hid_return(self):
         previous = self.tick()
