@@ -1,4 +1,4 @@
-use super::{TRASH_BUTTON, file_ops};
+use super::{PendingTrash, TRASH_BUTTON, TrashIdentity, file_ops};
 use crate::state::{
     dialog::{Choice, Dialog},
     documents::{DocumentId, Documents},
@@ -1170,8 +1170,11 @@ fn unrelated_save_keeps_the_trash_dialog_and_editor_lock(cx: &mut TestAppContext
         view.test_trash_gate = Some(gate);
         assert!(view.start_save(saved, false, false, cx));
         view.trash_item(
-            second.clone(),
-            second.canonicalize().unwrap(),
+            PendingTrash {
+                path: second.clone(),
+                canonical: second.canonicalize().unwrap(),
+                identity: TrashIdentity::at(&second).unwrap(),
+            },
             vec![trashed],
             cx,
         );
@@ -1219,7 +1222,15 @@ fn trash_completion_keeps_a_document_that_became_dirty(cx: &mut TestAppContext) 
     let trash = work.redirect_trash();
     let id = work.open(&path);
     work.update(|view, _, cx| {
-        view.trash_item(path.clone(), path.canonicalize().unwrap(), vec![id], cx);
+        view.trash_item(
+            PendingTrash {
+                path: path.clone(),
+                canonical: path.canonicalize().unwrap(),
+                identity: TrashIdentity::at(&path).unwrap(),
+            },
+            vec![id],
+            cx,
+        );
         view.edit(EditCommand::Insert("late "), TextEditKind::Isolated, cx);
     });
     work.settle();
@@ -1336,4 +1347,119 @@ fn retarget_refuses_a_key_held_by_another_tab() {
         docs.get(first).unwrap().key(),
         docs.get(second).unwrap().key()
     );
+}
+
+#[gpui::test]
+fn create_refuses_a_parent_redirected_outside_the_project(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("parent");
+    fs::create_dir(&parent).unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.update(|view, _, cx| {
+        view.create_tree_item(parent.join("created"), true, cx);
+        fs::rename(&parent, temp.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &parent).unwrap();
+    });
+    work.settle();
+    assert!(
+        !outside.path().join("created").exists(),
+        "created a folder outside the project"
+    );
+    work.read(|view, _| assert_eq!(view.dialog.as_ref().unwrap().title, "Could not create item"));
+}
+
+#[gpui::test]
+fn rename_refuses_a_parent_redirected_outside_the_project(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("parent");
+    fs::create_dir(&parent).unwrap();
+    fs::write(parent.join("old.txt"), "inside").unwrap();
+    fs::write(outside.path().join("old.txt"), "outside").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.update(|view, _, cx| {
+        view.rename_tree_item(
+            parent.join("old.txt"),
+            parent.join("new.txt"),
+            parent.canonicalize().unwrap(),
+            cx,
+        );
+        fs::rename(&parent, temp.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &parent).unwrap();
+    });
+    work.settle();
+    assert!(
+        !outside.path().join("new.txt").exists(),
+        "renamed a file outside the project"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.path().join("old.txt")).unwrap(),
+        "outside"
+    );
+    work.read(|view, _| assert_eq!(view.dialog.as_ref().unwrap().title, "Could not rename item"));
+}
+
+#[gpui::test]
+fn trash_refuses_a_parent_redirected_outside_the_project(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("parent");
+    fs::create_dir(&parent).unwrap();
+    fs::write(parent.join("target.txt"), "inside").unwrap();
+    fs::write(outside.path().join("target.txt"), "outside").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let trash = work.redirect_trash();
+    work.update(|view, _, cx| {
+        view.request_trash(parent.join("target.txt"), cx);
+        fs::rename(&parent, temp.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &parent).unwrap();
+    });
+    work.settle();
+    assert!(
+        !trash.path().join("target.txt").exists(),
+        "trashed a file outside the project"
+    );
+    assert_eq!(
+        fs::read_to_string(outside.path().join("target.txt")).unwrap(),
+        "outside"
+    );
+    work.read(|view, _| {
+        assert_eq!(
+            view.dialog.as_ref().unwrap().title,
+            "Could not move item to Trash"
+        )
+    });
+}
+
+#[gpui::test]
+fn trash_refuses_a_file_replaced_at_the_same_path_after_confirmation_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("target.txt");
+    fs::write(&path, "original").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let trash = work.redirect_trash();
+    let id = work.open(&path);
+    work.dirty();
+    work.update(|view, _, cx| view.request_trash(path.clone(), cx));
+    work.settle();
+    work.read(|view, _| assert!(view.trash_prompt_matches()));
+    fs::rename(&path, temp.path().join("original.txt")).unwrap();
+    fs::write(&path, "replacement").unwrap();
+    work.update(|view, _, cx| view.respond_workbench_dialog(Choice::DontSave, cx));
+    work.settle();
+    assert!(
+        !trash.path().join("target.txt").exists(),
+        "trashed the replacement file"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "replacement");
+    work.read(|view, _| {
+        assert!(view.documents.get(id).unwrap().dirty);
+        assert_eq!(
+            view.dialog.as_ref().unwrap().title,
+            "Could not move item to Trash"
+        );
+    });
 }

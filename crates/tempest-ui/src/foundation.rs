@@ -151,6 +151,7 @@ pub struct Foundation {
     pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
     pub(crate) tab_scroll: ScrollHandle,
     pub(crate) project_root: Option<PathBuf>,
+    pub(crate) canonical_file_operation_root: Option<PathBuf>,
     pub(crate) tooltips: TooltipHost,
     pub(crate) project: Option<Entity<ProjectTree>>,
     project_ignore: Option<Arc<tempest_project::IgnoreMatcher>>,
@@ -277,6 +278,7 @@ impl Foundation {
             hovered_tab: None,
             tab_scroll: ScrollHandle::new(),
             project_root: None,
+            canonical_file_operation_root: None,
             project: None,
             project_ignore: None,
             reveal_candidate: None,
@@ -598,6 +600,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         self.cancel_tree_edit(cx);
+        self.canonical_file_operation_root = root.canonicalize().ok();
         self.project_root = Some(root);
         if let Some(generation) = self.active_reveal.take()
             && let Some(old) = &self.project

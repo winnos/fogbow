@@ -16,7 +16,7 @@ use gpui::{prelude::*, *};
 use std::{
     cell::Cell,
     collections::HashMap,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
 };
 use tempest_project::{DocumentKey, FileState, editorconfig::EditorConfig};
@@ -34,6 +34,50 @@ pub(crate) struct InlineEdit {
 pub(crate) struct PendingTrash {
     path: PathBuf,
     canonical: PathBuf,
+    identity: TrashIdentity,
+}
+
+#[derive(PartialEq, Eq)]
+struct TrashIdentity {
+    kind: fs::FileType,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl TrashIdentity {
+    fn at(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let item = fs::symlink_metadata(path)?;
+        Ok(Self {
+            kind: item.file_type(),
+            #[cfg(unix)]
+            device: item.dev(),
+            #[cfg(unix)]
+            inode: item.ino(),
+        })
+    }
+}
+
+fn checked_project_item(root: Option<&Path>, path: &Path) -> io::Result<PathBuf> {
+    let root = root.ok_or_else(|| io::Error::other("Project folder is unavailable"))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("The item has no parent folder"))?
+        .canonicalize()?;
+    if !parent.starts_with(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "The item's parent is outside the project folder",
+        ));
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("The item has no name"))?;
+    Ok(parent.join(name))
 }
 
 type DeferredOpen = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>)>;
@@ -330,8 +374,10 @@ impl Foundation {
             return;
         }
         self.file_operation = true;
+        let root = self.canonical_file_operation_root.clone();
         let task = cx.background_executor().spawn(async move {
-            let result = file_ops::create(&path, folder);
+            let result = checked_project_item(root.as_deref(), &path)
+                .and_then(|item| file_ops::create(&item, folder));
             (path, result)
         });
         cx.spawn(async move |this, cx| {
@@ -466,6 +512,7 @@ impl Foundation {
             .cloned()
             .collect();
         let root = self.project_root.clone();
+        let mutation_root = self.canonical_file_operation_root.clone();
         #[cfg(test)]
         let after_rename = self.test_after_rename.take();
         #[cfg(test)]
@@ -495,7 +542,14 @@ impl Foundation {
                 .collect::<Result<HashMap<_, _>, _>>();
             let result = async {
                 let mut baseline = baseline?;
-                file_ops::exclusive_rename(&old, &new).map_err(|e| e.to_string())?;
+                let source = checked_project_item(mutation_root.as_deref(), &old)
+                    .map_err(|error| error.to_string())?;
+                let destination = checked_project_item(mutation_root.as_deref(), &new)
+                    .map_err(|error| error.to_string())?;
+                if source != canonical_old || destination != canonical_new {
+                    return Err("The rename parent changed while preparing the operation".into());
+                }
+                file_ops::exclusive_rename(&source, &destination).map_err(|e| e.to_string())?;
                 #[cfg(test)]
                 if let Some(after_rename) = after_rename {
                     after_rename(&new);
@@ -690,20 +744,29 @@ impl Foundation {
         if self.file_operation || self.dialog.is_some() {
             return;
         }
+        let identity = match TrashIdentity::at(&path) {
+            Ok(identity) => identity,
+            Err(error) => {
+                self.file_operation_notice("Could not move item to Trash", error.to_string(), cx);
+                return;
+            }
+        };
         self.file_operation = true;
+        let root = self.canonical_file_operation_root.clone();
         let task = cx.background_executor().spawn(async move {
-            let canonical = fs::canonicalize(path.parent().expect("tree item has a parent"))
-                .map(|parent| parent.join(path.file_name().unwrap()));
-            (path, canonical)
+            let canonical = checked_project_item(root.as_deref(), &path)?;
+            Ok::<_, io::Error>(PendingTrash {
+                path,
+                canonical,
+                identity,
+            })
         });
         cx.spawn(async move |this, cx| {
-            let (path, canonical) = task.await;
+            let target = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.file_operation = false;
-                match canonical {
-                    Ok(canonical) if this.dialog.is_none() => {
-                        this.prepare_trash(path, canonical, cx)
-                    }
+                match target {
+                    Ok(target) if this.dialog.is_none() => this.prepare_trash(target, cx),
                     Ok(_) => (),
                     Err(error) => this.file_operation_notice(
                         "Could not move item to Trash",
@@ -716,8 +779,8 @@ impl Foundation {
         .detach();
     }
 
-    fn prepare_trash(&mut self, path: PathBuf, canonical: PathBuf, cx: &mut Context<Self>) {
-        let ids = match self.prepare_file_operation(&path, &canonical, cx) {
+    fn prepare_trash(&mut self, target: PendingTrash, cx: &mut Context<Self>) {
+        let ids = match self.prepare_file_operation(&target.path, &target.canonical, cx) {
             Ok(ids) => ids,
             Err(error) => {
                 self.file_operation_notice("Could not move item to Trash", error, cx);
@@ -729,7 +792,7 @@ impl Foundation {
             .filter(|&&id| self.documents.get(id).is_some_and(|doc| doc.dirty))
             .count();
         if dirty == 0 {
-            self.trash_item(path, canonical, ids, cx);
+            self.trash_item(target, ids, cx);
             return;
         }
         let title = if dirty == 1 {
@@ -743,7 +806,7 @@ impl Foundation {
             close_after_save: false,
             glyph: "icons/shield-exclamation-point.svg",
             title,
-            path: Some(path.to_string_lossy().into_owned()),
+            path: Some(target.path.to_string_lossy().into_owned()),
             body: "Move to Trash and discard the unsaved changes?".into(),
             buttons: vec![
                 Button {
@@ -760,7 +823,7 @@ impl Foundation {
             focused: 0,
             document: None,
         });
-        self.pending_trash = Some(PendingTrash { path, canonical });
+        self.pending_trash = Some(target);
         cx.notify();
     }
 
@@ -784,7 +847,7 @@ impl Foundation {
             self.dialog = None;
             if choice == Choice::DontSave {
                 match self.prepare_file_operation(&pending.path, &pending.canonical, cx) {
-                    Ok(ids) => self.trash_item(pending.path, pending.canonical, ids, cx),
+                    Ok(ids) => self.trash_item(pending, ids, cx),
                     Err(error) => {
                         self.file_operation_notice("Could not move item to Trash", error, cx)
                     }
@@ -802,13 +865,7 @@ impl Foundation {
             .is_some_and(|id| self.trash_documents.contains(&id))
     }
 
-    fn trash_item(
-        &mut self,
-        path: PathBuf,
-        canonical: PathBuf,
-        ids: Vec<DocumentId>,
-        cx: &mut Context<Self>,
-    ) {
+    fn trash_item(&mut self, target: PendingTrash, ids: Vec<DocumentId>, cx: &mut Context<Self>) {
         self.file_operation = true;
         let locked = self.lock_files(&ids);
         let versions: Vec<_> = ids
@@ -824,21 +881,37 @@ impl Foundation {
         let test_trash = self.test_trash_directory.clone();
         #[cfg(test)]
         let gate = self.test_trash_gate.take();
+        let root = self.canonical_file_operation_root.clone();
         let task = cx.background_executor().spawn(async move {
             #[cfg(test)]
-            if let Some(directory) = test_trash {
-                if let Some(gate) = gate {
-                    let _ = gate.await;
-                }
-                let result =
-                    file_ops::exclusive_rename(&path, &directory.join(path.file_name().unwrap()));
-                return (path, result);
+            if let Some(gate) = gate {
+                let _ = gate.await;
             }
-            let result = crate::trash::move_to_trash(&path).map(drop);
-            (path, result)
+            let result = (|| {
+                let item = checked_project_item(root.as_deref(), &target.path)?;
+                if item != target.canonical || TrashIdentity::at(&item)? != target.identity {
+                    return Err(io::Error::other(
+                        "The selected item changed before it could be moved to Trash",
+                    ));
+                }
+                #[cfg(test)]
+                if let Some(directory) = test_trash {
+                    return file_ops::exclusive_rename(
+                        &item,
+                        &directory.join(item.file_name().unwrap()),
+                    );
+                }
+                crate::trash::move_to_trash(&item).map(drop)
+            })();
+            (target, result)
         });
         cx.spawn(async move |this, cx| {
-            let (path, result) = task.await;
+            let (
+                PendingTrash {
+                    path, canonical, ..
+                },
+                result,
+            ) = task.await;
             let _ =
                 this.update(cx, |this, cx| {
                     this.file_operation = false;
