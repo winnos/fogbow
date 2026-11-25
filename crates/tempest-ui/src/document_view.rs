@@ -241,6 +241,13 @@ impl Foundation {
         if self.dialog.as_ref().is_some_and(|d| d.busy) {
             return;
         }
+        if matches!(
+            choice,
+            Choice::TrustRepository | Choice::DontTrustRepository
+        ) {
+            self.answer_repository_trust(choice == Choice::TrustRepository, cx);
+            return;
+        }
         if self.trust_dialog_visible() {
             self.answer_folder_trust(choice == Choice::Trust, cx);
             return;
@@ -345,6 +352,7 @@ impl Foundation {
                     Ok(clean) => {
                         this.rename_conflicts.remove(&id);
                         this.language_server_saved(id, cx);
+                        this.request_git_status();
                         if close && clean {
                             this.documents.close(id);
                         }

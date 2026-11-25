@@ -72,8 +72,8 @@ pub use sync::{
     BlockReason, Integrate, PushOptions, PushReport, PushedRef, RefStatus, Reject, RemoteFetch,
     SyncError, Tags, UpdateOutcome, Upstream,
 };
-pub use watch::{GitChange, GitWatcher};
 use tempest_process::ProcessError;
+pub use watch::{GitChange, GitWatcher};
 
 #[derive(Debug)]
 pub enum GitError {

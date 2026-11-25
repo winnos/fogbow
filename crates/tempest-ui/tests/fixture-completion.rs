@@ -665,6 +665,13 @@ fn tsx_attribute_completion_accepts_and_its_snippet_steps(cx: &mut gpui::TestApp
     let _server = SERVER.lock().unwrap_or_else(|error| error.into_inner());
     let trust = tempfile::tempdir().unwrap();
     let root = sample();
+    // This fixture exercises folder trust and editor completion. Its enclosing
+    // checkout already has repository trust in this isolated app-support directory.
+    if let Some(found) = tempest_git::discover(&root).filter(|found| found.worktree != root) {
+        tempest_project::TrustStore::load(trust.path())
+            .trust(found.worktree)
+            .unwrap();
+    }
     assert!(
         root.join("node_modules/.bin/typescript-language-server")
             .is_file(),

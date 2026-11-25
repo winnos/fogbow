@@ -16,6 +16,7 @@ pub fn start(
     window: &mut Window,
     view: gpui::Entity<tempest_ui::foundation::Foundation>,
     scene: &'static tempest_ui::state::scenes::Scene,
+    trust_directory: std::path::PathBuf,
     cx: &mut App,
 ) {
     profiler::set_trace_enabled(true);
@@ -49,6 +50,21 @@ pub fn start(
         }
         let fold_fixture = fold_scene.map(fold_fixture);
         let mut fold_arranged_at = None;
+        let git_scene = scene.steps.iter().find_map(|step| match step {
+            Step::Git(kind) => Some(*kind),
+            _ => None,
+        });
+        let git_fixture = if let Some(kind) = git_scene {
+            let directory = trust_directory.clone();
+            Some(executor.spawn(async move { crate::git_fixture::build(kind, &directory) }).await.unwrap_or_else(|error| {
+                eprintln!("tempest-scene-failed: Git fixture: {error}");
+                std::process::exit(1);
+            }))
+        } else {
+            None
+        };
+        let mut git_arranged = false;
+        let mut git_ready_frame = None;
         let mut window_number = None;
         let (tx, rx) = mpsc::channel();
         executor.spawn(async move {
@@ -223,8 +239,35 @@ pub fn start(
                         .then_some(revision)
                 }).ok().flatten()
             });
+            let git_ready = git_scene.zip(git_fixture.as_ref()).is_none_or(|(kind, fixture)| {
+                if !foreground || !steps_arranged {
+                    return false;
+                }
+                let ready = cx.update(|window, cx| view.update(cx, |view, cx| {
+                    if !git_arranged {
+                        view.arrange_git_scene(kind, fixture, &trust_directory, window, cx);
+                        git_arranged = true;
+                        return false;
+                    }
+                    if view.trust_dialog_visible() {
+                        view.answer_folder_trust(true, cx);
+                    }
+                    view.git_scene_ready(kind)
+                })).unwrap_or(false);
+                if !ready {
+                    git_ready_frame = None;
+                    return false;
+                }
+                let ready_at = *git_ready_frame.get_or_insert_with(|| {
+                    let now = Instant::now();
+                    let _ = cx.update(|_, cx| view.update(cx, |_, cx| cx.notify()));
+                    now
+                });
+                submitted.is_some_and(|painted| painted >= ready_at)
+            });
             let arranged = foreground && steps_arranged && find_ready && language_ready && completion_ready && (!completion_scene || completion_ready_frame.zip(submitted).is_some_and(|(ready, painted)| painted >= ready)) && cx.update(|_, cx| view.read(cx).documents_ready() && caret_scene_ready(scene, view.read(cx)) && (!features_main(scene) || (definition_arranged && overlays_arranged && view.read(cx).language_server_settled() && (language_step(scene).is_some() || completion_scene || view.read(cx).active_diagnostic_codes() == ["6133", "2322"]))) && (!features_picker(scene) || view.read(cx).picker_ready()) && (scene.name != "main" || view.read(cx).diagnostic_hover_visible()) && (scene.name != "menu-context-editor" || view.read(cx).editor_menu_visible()) && (scene.name != "menu-context-tab" || view.read(cx).tab_menu_visible()) && (scene.name != "dialog-conflict" || view.read(cx).save_conflict_visible()) && (scene.name != "dialog-quit" || view.read(cx).quit_dialog_visible()) && (scene.name != "status-not-found" || view.read(cx).language_server_not_found()) && (scene.name != "settings-error" || view.read(cx).arrange_settings_error_ready()) && view.read(cx).active_syntax_ready() && (!scene.tooltip_required || view.read(cx).tooltip_visible()) && (!scene.tree_required || view.read(cx).tree_scene_ready(cx))).unwrap_or(false) && workbench_ready;
             let arranged = arranged && (fold_scene.is_none() || fold_frame.is_some());
+            let arranged = arranged && git_ready;
             if let (Some(last), Some(id)) = (submitted, window_number)
                 && arranged && last.elapsed() >= Duration::from_millis(100) {
                 if completion_scene {
@@ -331,6 +374,7 @@ fn arrange(
             Step::HoverBack => view.hover_tooltip_when_laid_out("back", cx),
             Step::ShowSpecimen => view.show_specimen(cx),
             Step::Fold(_) => {}
+            Step::Git(_) => {}
         }
     }
 }

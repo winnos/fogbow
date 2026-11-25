@@ -110,3 +110,7 @@ mod git;
 mod git_test_support;
 #[cfg(test)]
 mod git_tests;
+
+mod git_scenes;
+#[doc(hidden)]
+pub use tempest_git::fixture as git_fixture_commands;

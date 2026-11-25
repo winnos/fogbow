@@ -10,6 +10,8 @@ pub enum Choice {
     Reload,
     Overwrite,
     SaveAll,
+    TrustRepository,
+    DontTrustRepository,
 }
 #[derive(Debug, Clone)]
 pub struct Button {
@@ -45,7 +47,7 @@ impl Dialog {
             glyph: "icons/shield-check.svg",
             title: "Trust this folder?".into(),
             path: Some(path),
-            body: "If you trust it, Tempest may run the TypeScript language server and the TypeScript version installed inside this folder (node_modules) to show errors and jump to definitions. Only trust folders whose code you would run yourself.\n\nIf you don't trust it, Tempest uses only the language server installed on your system, with that server's own TypeScript, and does not load the copy in this folder.".into(),
+            body: "If you trust it, Tempest may run the TypeScript language server and the TypeScript version installed inside this folder (node_modules) to show errors and jump to definitions. Only trust folders whose code you would run yourself. Trusting it also lets Git run this repository's hooks and configuration when you use Git features.\n\nIf you don't trust it, Tempest uses only the language server installed on your system, with that server's own TypeScript, and does not load the copy in this folder.".into(),
             buttons: vec![
                 Button { choice: Choice::DontTrust, title: "Don't Trust", primary: false },
                 Button { choice: Choice::Trust, title: "Trust", primary: true },
@@ -53,6 +55,38 @@ impl Dialog {
             focused: 0,
             document: None,
         }
+    }
+    pub fn trust_repository(path: String) -> Self {
+        Self {
+            kind: Kind::Standard,
+            busy: false,
+            close_after_save: false,
+            glyph: "icons/shield-check.svg",
+            title: "Trust this repository?".into(),
+            body: format!(
+                "This repository contains the folder you opened. Trusting it lets Git run its hooks and use its configuration. This also trusts {path} as a project folder."
+            ),
+            path: Some(path),
+            buttons: vec![
+                Button {
+                    choice: Choice::DontTrustRepository,
+                    title: "Don't Trust",
+                    primary: false,
+                },
+                Button {
+                    choice: Choice::TrustRepository,
+                    title: "Trust",
+                    primary: true,
+                },
+            ],
+            focused: 0,
+            document: None,
+        }
+    }
+    pub fn is_repository_trust(&self) -> bool {
+        self.buttons
+            .first()
+            .is_some_and(|b| b.choice == Choice::DontTrustRepository)
     }
     pub fn is_trust(&self) -> bool {
         self.buttons
@@ -187,6 +221,8 @@ impl Dialog {
         match key {
             "escape" => Some(if self.is_trust() {
                 Choice::DontTrust
+            } else if self.is_repository_trust() {
+                Choice::DontTrustRepository
             } else if self.document.is_some() || self.is_unsaved() {
                 Choice::Cancel
             } else {
@@ -196,7 +232,7 @@ impl Dialog {
                 Choice::SaveAll
             } else if self.is_conflict() {
                 Choice::Overwrite
-            } else if self.is_trust() {
+            } else if self.is_trust() || self.is_repository_trust() {
                 self.buttons[self.focused].choice
             } else if self.document.is_some() {
                 Choice::Save
@@ -296,5 +332,39 @@ mod tests {
         assert_eq!(dialog.key("space", false, false), Some(Choice::DontSave));
         dialog.busy = true;
         assert_eq!(dialog.key("escape", false, false), None);
+    }
+
+    #[test]
+    fn the_trust_body_mentions_git_hooks() {
+        let dialog = Dialog::trust("/project".into());
+        assert!(dialog.body.split("\n\n").next().unwrap().contains(
+            "Trusting it also lets Git run this repository's hooks and configuration when you use Git features."
+        ));
+    }
+
+    #[test]
+    fn the_repository_prompt_is_not_the_folder_trust_dialog() {
+        let mut dialog = Dialog::trust_repository("/repo".into());
+        assert!(dialog.is_repository_trust());
+        assert!(!dialog.is_trust());
+        assert_eq!(dialog.path.as_deref(), Some("/repo"));
+        assert!(
+            dialog
+                .body
+                .contains("This also trusts /repo as a project folder")
+        );
+        assert_eq!(
+            dialog.key("enter", false, false),
+            Some(Choice::DontTrustRepository)
+        );
+        dialog.key("tab", false, false);
+        assert_eq!(
+            dialog.key("enter", false, false),
+            Some(Choice::TrustRepository)
+        );
+        assert_eq!(
+            dialog.key("escape", false, false),
+            Some(Choice::DontTrustRepository)
+        );
     }
 }

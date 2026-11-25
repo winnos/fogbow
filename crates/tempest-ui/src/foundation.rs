@@ -642,6 +642,7 @@ impl Foundation {
             },
         )
         .detach();
+        self.reset_git_project();
         self.project = Some(project);
         cx.notify();
     }
@@ -1530,6 +1531,7 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
 
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.show_pending_git_trust(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),

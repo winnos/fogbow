@@ -115,6 +115,9 @@ Call `history.restore(&repository.worktree().join(path), revision.id)` on the `H
 
 ## Calling from the UI
 
+Tempest opens a Git session after project and worktree trust are settled. The session serializes
+writes and refreshes status after each write, on save and when a watcher reports external changes.
+
 1. Open a trusted `Repository` and run its commands on a background executor. Serialize checkout, sync, rollback and other writes for the worktree. Save pending editor buffers and hold autosave for selected rollback paths until the result is known. Git and external tools can still race separate checks and writes.
 2. Use `remotes()` and `upstream()` to populate sync choices. Use a fresh `Cancel` for each operation, forward `Progress`, and refresh status and refs on completion, refusal or cancellation.
 3. For park, update and unpark, open a `ParkStore` and save the selected tracked changes with `ParkStore::save`. Keep its entry ID while running `update_project`. Resolve and continue any stopped sequence or abort it before calling `ParkStore::restore`. Set `remove_when_clean` if the entry should be removed on clean restoration. Use the existing conflict model if unpark returns `RestoreOutcome::Conflicted`. Keep the saved entry available when update is blocked or fetching fails.

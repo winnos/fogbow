@@ -3,7 +3,7 @@
 use std::{
     collections::VecDeque,
     error::Error,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -15,15 +15,15 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc as events};
 use gpui::{Context, Div, InteractiveElement as _, Stateful, Task};
-use tempest_git::{Cancel, GitError, GitWatcher, Progress, Repository, Sequence};
+use tempest_git::{Cancel, GitError, GitWatcher, Progress, Repository, Sequence, discover};
 use tempest_history::{HistoryStore, Retention};
-use tempest_project::ProjectWatcher;
+use tempest_project::{ProjectWatcher, TrustStore};
 
 use crate::{
     actions,
     foundation::Foundation,
     state::{
-        actions::ActionContext,
+        actions::{ActionContext, ActionId},
         dialog::Dialog,
         git::{GitState, Off, Ready, Repo},
     },
@@ -41,6 +41,9 @@ pub(crate) struct Host {
     event_task: Option<Task<()>>,
     active: Option<u64>,
     next_job: u64,
+    trust_directory: Option<PathBuf>,
+    opening_task: Option<Task<()>>,
+    pending_trust_prompt: Option<PathBuf>,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -348,6 +351,112 @@ fn write_error(error: &(dyn Error + 'static)) -> String {
 }
 
 impl Foundation {
+    pub(crate) fn reset_git_project(&mut self) {
+        self.git = Host::default();
+        if self
+            .dialog
+            .as_ref()
+            .is_some_and(Dialog::is_repository_trust)
+        {
+            self.replace_dialog(None);
+        }
+    }
+
+    pub(crate) fn begin_git_trust(&mut self, directory: PathBuf) {
+        self.reset_git_project();
+        self.git.trust_directory = Some(directory);
+    }
+
+    pub(crate) fn detect_repository(&mut self, cx: &mut Context<Self>) {
+        self.git.state.repo = Repo::Off(Off::Untrusted);
+        if self.server_trust() != Some(true) {
+            return;
+        }
+        let (Some(root), Some(directory)) =
+            (self.project_root.clone(), self.git.trust_directory.clone())
+        else {
+            return;
+        };
+        let Some(found) = discover(&root) else {
+            self.git.state.repo = Repo::Off(Off::NoRepository);
+            return;
+        };
+        self.git.state.repo = Repo::Opening;
+        let path_env = self.lsp_environment.path.clone();
+        let task = cx.background_executor().spawn(async move {
+            let git_dir = found.git_dir.clone();
+            let trust = TrustStore::load(&directory);
+            let repo = Repository::open(found, &root, &trust, &path_env)?;
+            GitSession::start(repo, &git_dir, &directory)
+        });
+        self.git.opening_task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(started) => this.install_git_session(started, cx),
+                    Err(error) => {
+                        if let Off::UntrustedWorktree(path) = &error {
+                            this.git.pending_trust_prompt = Some(path.clone());
+                        }
+                        this.git.state.repo = Repo::Off(error);
+                        this.show_pending_git_trust(cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn show_pending_git_trust(&mut self, cx: &mut Context<Self>) {
+        if self.dialog.is_none()
+            && self.save_batch.is_none()
+            && !self.quit_started
+            && let Some(path) = self.git.pending_trust_prompt.take()
+        {
+            self.clear_menu(cx);
+            self.tooltips.hide_on_input();
+            self.replace_dialog(Some(Dialog::trust_repository(path.display().to_string())));
+        }
+    }
+
+    pub(crate) fn answer_repository_trust(&mut self, trust: bool, cx: &mut Context<Self>) {
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
+        if !dialog.is_repository_trust() || dialog.busy {
+            return;
+        }
+        let (Repo::Off(Off::UntrustedWorktree(path)), Some(directory)) =
+            (&self.git.state.repo, &self.git.trust_directory)
+        else {
+            return;
+        };
+        if !trust {
+            self.replace_dialog(None);
+            cx.notify();
+            return;
+        }
+        dialog.busy = true;
+        let path = path.clone();
+        let directory = directory.clone();
+        let save = cx
+            .background_executor()
+            .spawn(async move { TrustStore::load(directory).trust(path) });
+        self.git.opening_task = Some(cx.spawn(async move |this, cx| {
+            let result = save.await;
+            let _ = this.update(cx, |this, cx| {
+                this.replace_dialog(result.as_ref().err().map(|error| {
+                    Dialog::notice("Could not trust repository".into(), error.to_string())
+                }));
+                if result.is_ok() {
+                    this.detect_repository(cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub(crate) fn install_git_session(&mut self, started: Started, cx: &mut Context<Self>) {
         let Started {
             session,
@@ -516,19 +625,23 @@ impl Foundation {
 }
 
 pub(crate) fn register(
-    element: Stateful<Div>,
-    _context: &ActionContext,
+    mut element: Stateful<Div>,
+    context: &ActionContext,
     cx: &Context<Foundation>,
 ) -> Stateful<Div> {
+    if ActionId::Quit.spec().enabled(context, true) {
+        element = element.capture_action(cx.listener(|this, _: &actions::Quit, _, cx| {
+            if this.warn_git_operation_on_quit(cx) {
+                cx.stop_propagation();
+            }
+        }));
+    }
+    if ActionId::CloseWindow.spec().enabled(context, true) {
+        element = element.capture_action(cx.listener(|this, _: &actions::CloseWindow, _, cx| {
+            if this.warn_git_operation_on_quit(cx) {
+                cx.stop_propagation();
+            }
+        }));
+    }
     element
-        .capture_action(cx.listener(|this, _: &actions::Quit, _, cx| {
-            if this.warn_git_operation_on_quit(cx) {
-                cx.stop_propagation();
-            }
-        }))
-        .capture_action(cx.listener(|this, _: &actions::CloseWindow, _, cx| {
-            if this.warn_git_operation_on_quit(cx) {
-                cx.stop_propagation();
-            }
-        }))
 }

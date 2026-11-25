@@ -875,3 +875,24 @@ and originals are in the capture archive.
 | **Trackpad.** Click chevrons toward the top and bottom of their full-row strip at default and maximum zoom. Check the boundary with line numbers, the diagnostic lane and text, and check that hover ink follows the pointer. Click the capsule and check that it unfolds without moving the caret or starting selection. | pending-user |
 | **New Line Below.** Run it on a folded header and check that it unfolds and opens the new line directly beneath the header. | pending-user |
 | **Look approval.** Compare both themes of all ten scenes with the approved mocks, then review the pending native 2× set when available. | pending-user |
+
+## M4 Git UI review — 2026-11-26
+
+### Git scene inventory
+
+| Scene | Dark original | Light original | Findings in both themes |
+|---|---|---|---|
+| `git-worktree-trust` | pending-manager | pending-manager | The second trust prompt names the enclosing repository and explains that approval also trusts its root as a project folder. |
+| `dialog-trust` | pending-manager | pending-manager | The folder-trust body now mentions Git hooks and configuration. |
+
+### Git bar sheet
+
+| Surface | Visual check | Result |
+|---|---|---|
+| Repository trust prompt | The repository path, folder-trust disclosure and focused Don't Trust button are legible in both Squall themes. | pending-manager |
+
+### Git live input checklist
+
+| Live input or observation | User result |
+|---|---|
+| Open and trust a subfolder of an untrusted worktree. Check that the second prompt names the worktree root and that Escape declines it. | pending-user |

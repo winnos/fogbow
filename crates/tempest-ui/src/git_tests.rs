@@ -1,14 +1,27 @@
-use std::{cell::Cell, fs, io::Read, path::Path, rc::Rc, sync::mpsc, thread};
+use std::{
+    cell::Cell,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    process::Command,
+    rc::Rc,
+    sync::mpsc,
+    thread,
+    time::Instant,
+};
 
 use gpui::{Entity, TestAppContext};
 use tempest_git::{Change, Entry, GitError, Progress, PushOptions, SyncError, discover};
+use tempest_project::TrustStore;
 
 use crate::{
     foundation::Foundation,
     git::GitSession,
     git_test_support::{Fixture, WAIT},
     state::{
+        dialog::Choice,
         git::{Off, Repo},
+        scenes::GitScene,
         theme::Appearance,
     },
     theme_adapter::ThemeAdapter,
@@ -359,4 +372,312 @@ fn a_held_index_lock_reports_a_clear_message(cx: &mut TestAppContext) {
         ));
     });
     assert!(lock.is_file());
+}
+
+fn open_project(fixture: &Fixture, root: &Path, cx: &mut TestAppContext) -> Entity<Foundation> {
+    let owner = window(cx);
+    owner.update(cx, |view, cx| {
+        view.lsp_environment.path = fixture.path_env.clone();
+        view.open_project(root.to_owned(), cx);
+        view.begin_folder_trust(fixture.support.clone(), cx);
+    });
+    cx.run_until_parked();
+    owner
+}
+
+fn await_ready(owner: &Entity<Foundation>, cx: &mut TestAppContext) {
+    owner.read_with(cx, |view, _| {
+        let session = view.git.session.as_ref().expect("Git session");
+        session.watch_ready.recv_timeout(WAIT).unwrap();
+    });
+    drain(owner, cx);
+    owner.read_with(cx, |view, _| {
+        assert!(matches!(view.git.state.repo, Repo::Ready(_)));
+        view.git
+            .session
+            .as_ref()
+            .unwrap()
+            .snapshots
+            .try_iter()
+            .for_each(drop);
+    });
+}
+
+fn await_refresh(
+    owner: &Entity<Foundation>,
+    cx: &mut TestAppContext,
+    matches: impl Fn(&Foundation) -> bool,
+) {
+    let deadline = Instant::now() + WAIT;
+    while !owner.read_with(cx, |view, _| matches(view)) {
+        owner.read_with(cx, |view, _| {
+            view.git
+                .session
+                .as_ref()
+                .unwrap()
+                .snapshots
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+        });
+        cx.run_until_parked();
+    }
+}
+
+fn enclosing_fixture() -> (Fixture, PathBuf) {
+    let fixture = Fixture::new();
+    let app = fixture.root.join("packages/app");
+    fs::create_dir_all(&app).unwrap();
+    fixture.commit_file("packages/app/file.txt", "initial");
+    fixture.trust(&app);
+    (fixture, app)
+}
+
+#[gpui::test]
+fn a_trusted_project_inside_a_repository_is_detected(cx: &mut TestAppContext) {
+    let (fixture, app) = enclosing_fixture();
+    fixture.trust(&fixture.root);
+    let owner = open_project(&fixture, &app, cx);
+    await_ready(&owner, cx);
+    owner.read_with(cx, |view, _| {
+        let Repo::Ready(ready) = &view.git.state.repo else {
+            panic!("repository is off")
+        };
+        assert_eq!(ready.worktree, fixture.root);
+        assert_eq!(ready.head.branch.as_deref(), Some("main"));
+        assert!(ready.entries.is_empty());
+        assert!(view.dialog.is_none());
+    });
+}
+
+#[gpui::test]
+fn an_untrusted_project_keeps_git_off(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let owner = open_project(&fixture, &fixture.root, cx);
+    owner.update(cx, |view, cx| {
+        assert!(view.trust_dialog_visible());
+        assert!(view.git.session.is_none());
+        view.respond_dialog(Choice::DontTrust, cx);
+        assert_eq!(view.git.state.repo, Repo::Off(Off::Untrusted));
+        assert!(view.git.session.is_none());
+        assert!(view.dialog.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_folder_without_a_repository_is_off(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let folder = fixture.root.with_file_name("loose");
+    fs::create_dir(&folder).unwrap();
+    fixture.trust(&folder);
+    let owner = open_project(&fixture, &folder, cx);
+    owner.read_with(cx, |view, _| {
+        assert_eq!(view.git.state.repo, Repo::Off(Off::NoRepository));
+        assert!(view.git.session.is_none());
+        assert!(view.dialog.is_none());
+    });
+}
+
+#[gpui::test]
+fn an_enclosing_worktree_prompts_and_trust_is_persisted(cx: &mut TestAppContext) {
+    let (fixture, app) = enclosing_fixture();
+    let owner = open_project(&fixture, &app, cx);
+    owner.update(cx, |view, cx| {
+        assert_eq!(view.server_trust(), Some(true));
+        assert_eq!(
+            view.git.state.repo,
+            Repo::Off(Off::UntrustedWorktree(fixture.root.clone()))
+        );
+        assert!(view.git_scene_ready(GitScene::WorktreeTrust));
+        assert!(view.git.session.is_none());
+        let root = fixture.root.to_str().unwrap();
+        let dialog = view.dialog.as_ref().unwrap();
+        assert_eq!(dialog.path.as_deref(), Some(root));
+        assert!(
+            dialog
+                .body
+                .contains(&format!("This also trusts {root} as a project folder"))
+        );
+        view.respond_dialog(Choice::TrustRepository, cx);
+        assert!(view.dialog.as_ref().unwrap().busy);
+    });
+    cx.run_until_parked();
+    await_ready(&owner, cx);
+    assert!(TrustStore::load(&fixture.support).is_trusted(&fixture.root));
+    owner.read_with(cx, |view, _| assert!(view.dialog.is_none()));
+}
+
+#[gpui::test]
+fn trusting_the_repository_marks_its_root_trusted_as_a_folder(cx: &mut TestAppContext) {
+    let (fixture, app) = enclosing_fixture();
+    let owner = open_project(&fixture, &app, cx);
+    owner.update(cx, |view, cx| {
+        view.respond_dialog(Choice::TrustRepository, cx)
+    });
+    cx.run_until_parked();
+    await_ready(&owner, cx);
+    owner.update(cx, |view, cx| {
+        view.open_project(fixture.root.clone(), cx);
+        view.begin_folder_trust(fixture.support.clone(), cx);
+    });
+    cx.run_until_parked();
+    await_ready(&owner, cx);
+    owner.read_with(cx, |view, _| {
+        assert_eq!(view.server_trust(), Some(true));
+        assert!(view.dialog.is_none());
+    });
+}
+
+#[gpui::test]
+fn declining_the_worktree_prompt_keeps_git_off_and_persists_nothing(cx: &mut TestAppContext) {
+    let (fixture, app) = enclosing_fixture();
+    let original = fs::read(fixture.support.join("trust.json")).unwrap();
+    let owner = open_project(&fixture, &app, cx);
+    owner.update(cx, |view, cx| {
+        assert!(view.git_scene_ready(GitScene::WorktreeTrust));
+        view.respond_dialog(Choice::DontTrustRepository, cx);
+        assert_eq!(
+            view.git.state.repo,
+            Repo::Off(Off::UntrustedWorktree(fixture.root.clone()))
+        );
+        assert!(view.git.session.is_none());
+        assert!(view.dialog.is_none());
+    });
+    assert_eq!(
+        fs::read(fixture.support.join("trust.json")).unwrap(),
+        original
+    );
+}
+
+#[gpui::test]
+fn a_missing_git_binary_reports_git_not_found(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.trust(&fixture.root);
+    let owner = window(cx);
+    owner.update(cx, |view, cx| {
+        view.lsp_environment.path.clear();
+        view.open_project(fixture.root.clone(), cx);
+        view.begin_folder_trust(fixture.support.clone(), cx);
+    });
+    cx.run_until_parked();
+    owner.read_with(cx, |view, _| {
+        assert_eq!(view.git.state.repo, Repo::Off(Off::GitNotFound));
+        assert!(view.git.session.is_none());
+    });
+}
+
+#[gpui::test]
+fn switching_projects_drops_the_old_session(cx: &mut TestAppContext) {
+    let first = Fixture::new();
+    first.trust(&first.root);
+    let owner = open_project(&first, &first.root, cx);
+    await_ready(&owner, cx);
+    let second = Fixture::new();
+    let second_head = second.commit_file("second.txt", "initial");
+    second.trust(&second.root);
+    owner.update(cx, |view, cx| {
+        view.open_project(second.root.clone(), cx);
+        assert!(
+            view.git.session.is_none(),
+            "previous session survived attach"
+        );
+        view.lsp_environment.path = second.path_env.clone();
+        view.begin_folder_trust(second.support.clone(), cx);
+    });
+    cx.run_until_parked();
+    await_ready(&owner, cx);
+    owner.read_with(cx, |view, _| {
+        let Repo::Ready(ready) = &view.git.state.repo else {
+            panic!("repository is off")
+        };
+        assert_eq!(ready.worktree, second.root);
+        assert_eq!(ready.head.oid.as_deref(), Some(second_head.as_str()));
+    });
+}
+
+#[gpui::test]
+fn a_commit_made_outside_the_ide_refreshes_head(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let first_head = fixture.commit_file("file.txt", "before");
+    fixture.trust(&fixture.root);
+    let owner = open_project(&fixture, &fixture.root, cx);
+    await_ready(&owner, cx);
+    let next_head = fixture.commit_file("file.txt", "after");
+    assert_ne!(first_head, next_head);
+    await_refresh(
+        &owner,
+        cx,
+        |view| matches!(&view.git.state.repo, Repo::Ready(ready) if ready.head.oid.as_ref() == Some(&next_head)),
+    );
+}
+
+#[gpui::test]
+fn saving_a_file_lists_it_as_unstaged(cx: &mut TestAppContext) {
+    use tempest_text::{Change as Edit, EditKind, SelectionSet, Transaction};
+    let fixture = Fixture::new();
+    fixture.commit_file("file.txt", "before");
+    // An ignore rule keeps the file out of project watcher events.
+    fixture.commit_file(".gitignore", "file.txt\n");
+    fixture.trust(&fixture.root);
+    let owner = open_project(&fixture, &fixture.root, cx);
+    await_ready(&owner, cx);
+    owner.update(cx, |view, cx| {
+        view.open_document(fixture.root.join("file.txt"), cx)
+    });
+    cx.run_until_parked();
+    owner.update(cx, |view, cx| {
+        let id = view.documents.active.unwrap();
+        view.documents
+            .get_mut(id)
+            .unwrap()
+            .apply(
+                &Transaction::new(
+                    vec![Edit::new(0..6, "after")],
+                    SelectionSet::caret(0),
+                    SelectionSet::caret(5),
+                ),
+                EditKind::Isolated,
+                std::time::Duration::ZERO,
+            )
+            .unwrap();
+        view.save_document(id, cx);
+    });
+    cx.run_until_parked();
+    drain(&owner, cx);
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("file.txt")).unwrap(),
+        "after"
+    );
+    owner.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.git.state.entry_for(Path::new("file.txt")),
+            Some(Entry::Tracked {
+                index: Change::Unmodified,
+                worktree: Change::Modified,
+                ..
+            })
+        ));
+    });
+}
+
+#[gpui::test]
+fn a_file_created_in_the_dock_terminal_appears_as_unversioned(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    fixture.trust(&fixture.root);
+    let owner = open_project(&fixture, &fixture.root, cx);
+    await_ready(&owner, cx);
+    // The dock's shell reaches the Git session through these same filesystem events.
+    assert!(
+        Command::new("/bin/sh")
+            .args(["-c", "printf '%s\\n' contents > terminal.txt"])
+            .current_dir(&fixture.root)
+            .status()
+            .unwrap()
+            .success()
+    );
+    await_refresh(&owner, cx, |view| {
+        matches!(
+            view.git.state.entry_for(Path::new("terminal.txt")),
+            Some(Entry::Untracked { .. })
+        )
+    });
 }

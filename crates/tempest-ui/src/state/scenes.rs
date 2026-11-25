@@ -56,6 +56,7 @@ pub enum Step {
     TypeScriptPicker,
     TypeScriptPickerUntrusted,
     OpenRecentMenu,
+    Git(GitScene),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldScene {
@@ -69,6 +70,10 @@ pub enum FoldScene {
     Telex,
     CaretPlaceholder,
     Zoom,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitScene {
+    WorktreeTrust,
 }
 
 #[derive(Debug)]
@@ -922,6 +927,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::RevealFile],
     },
+    Scene {
+        name: "git-worktree-trust",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::WorktreeTrust)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1013,5 +1024,18 @@ mod tests {
             assert_eq!(find(name).unwrap().name, name);
             assert_eq!(registered.iter().filter(|&&entry| entry == name).count(), 1);
         }
+    }
+
+    #[test]
+    fn git_scenes_are_registered_with_steps() {
+        let scene = find("git-worktree-trust").unwrap();
+        assert_eq!(
+            scene.steps,
+            &[Step::ShowShell, Step::Git(GitScene::WorktreeTrust)]
+        );
+        assert_eq!(
+            names().iter().filter(|&&name| name == scene.name).count(),
+            1
+        );
     }
 }
