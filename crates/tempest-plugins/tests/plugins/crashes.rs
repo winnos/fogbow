@@ -1,8 +1,12 @@
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 use tempest_plugins::{
-    Crash, HostEvent, HostOptions, PluginHost, PluginId, PluginState, RestartPolicy, Timeouts,
+    Crash, HostError, HostEvent, HostOptions, PluginHost, PluginId, PluginState, RestartPolicy,
+    Timeouts,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -184,5 +188,40 @@ fn crash_of_one_plugin_leaves_the_other_running() {
         assert_eq!(unsafe { libc::kill(pid as libc::pid_t, 0) }, 0);
         host.shutdown().await;
         children.assert_gone().await;
+    });
+}
+
+#[test]
+fn crash_during_a_request_fails_it_promptly_and_leaves_no_child() {
+    run(async {
+        let dirs = PluginDirs::new();
+        let root = install(
+            &dirs.installed(),
+            ID,
+            json!({}),
+            json!({"on_execute": "crash", "spawn_descendant": true}),
+        );
+        let id = PluginId::parse(ID).unwrap();
+        let store = dirs.store();
+        store.enable(&id).unwrap();
+        let mut children = Children::new(1, 1);
+        children.record_pid_file(root.join("pids"));
+        let mut options = options(READY);
+        options.timeouts.request = READY;
+        let (host, mut events) = PluginHost::new(store, options);
+        start(&host, &mut events, &id, &mut children).await;
+        wait_for_state(&mut events, &id, |s| *s == PluginState::Running).await;
+
+        let started = Instant::now();
+        let result = host.execute_command(&id, "acme.crash.run", json!([])).await;
+        assert!(matches!(result, Err(HostError::Closed)), "{result:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the request waited {:?} for a crashed plugin",
+            started.elapsed()
+        );
+        crashed(&host, &mut events, &id, Crash::Exited).await;
+        children.assert_gone().await;
+        host.shutdown().await;
     });
 }

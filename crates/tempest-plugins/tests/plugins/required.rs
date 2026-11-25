@@ -260,3 +260,34 @@ fn unreadable_required_file_is_reported() {
         )
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn fifo_required_file_is_reported_without_blocking() {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt, sync::mpsc, time::Duration};
+
+    let project = tempfile::tempdir().unwrap();
+    let required = project.path().join(REQUIRED_FILE);
+    fs::create_dir_all(required.parent().unwrap()).unwrap();
+    let path = CString::new(required.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0);
+
+    let root = project.path().to_owned();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let registry = PluginDirs::new().store().discover();
+        let _ = send.send(suggestions(&root, &registry));
+    });
+    let result = receive.recv_timeout(Duration::from_secs(5));
+    if result.is_err() {
+        // Unblock the reader so the test process can exit.
+        let _ = fs::OpenOptions::new().write(true).open(&required);
+    }
+    assert_eq!(
+        result.expect("suggestions blocked on a FIFO in the project"),
+        (
+            vec![],
+            vec![RequiredError::Unreadable(io::ErrorKind::InvalidData)]
+        )
+    );
+}

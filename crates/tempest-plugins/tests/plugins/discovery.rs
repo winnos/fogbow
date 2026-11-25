@@ -178,3 +178,21 @@ fn discovery_sweeps_staging_leftovers() {
     assert!(!leftover.exists());
     assert!(lock_path.is_file());
 }
+
+#[cfg(unix)]
+#[test]
+fn staging_sweep_does_not_follow_a_symlinked_staging_directory() {
+    let dirs = PluginDirs::new();
+    let store = dirs.store();
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("victim");
+    fs::create_dir(&victim).unwrap();
+    fs::write(victim.join("data"), b"outside the store").unwrap();
+    fs::create_dir_all(store.plugins_dir()).unwrap();
+    // The sweep only runs once the lock file exists.
+    fs::File::create(store.plugins_dir().join("state.lock")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), store.plugins_dir().join(".staging")).unwrap();
+
+    store.discover();
+    assert_eq!(fs::read(victim.join("data")).unwrap(), b"outside the store");
+}

@@ -72,11 +72,13 @@ def serve(root):
     launches.write_text(f"{count}\n", encoding="utf-8")
 
     if scenario.get("spawn_descendant", False):
+        # Inheriting stdout and stderr keeps the plugin's pipes open after the leader exits.
+        output = None if scenario.get("descendant_inherits_stdio", False) else subprocess.DEVNULL
         descendant = subprocess.Popen(
             ["/bin/sleep", "600"],
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=output,
+            stderr=output,
         )
         append_line(root / "pids", f"child {descendant.pid}")
 

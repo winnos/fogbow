@@ -3,7 +3,7 @@ use std::{fs, path::PathBuf, time::Duration};
 use serde_json::{Value, json};
 use tempest_plugins::{
     Capability, Crash, Enablement, HostError, HostEvent, HostOptions, Notice, PluginHost, PluginId,
-    PluginState, REQUIRED_FILE, Refusal, RestartPolicy, Timeouts, suggestions,
+    PluginState, REQUIRED_FILE, Refusal, RestartPolicy, Source, StoreError, Timeouts, suggestions,
 };
 use tempest_project::TrustStore;
 use tokio::{
@@ -414,5 +414,157 @@ fn plugin_directory_inside_a_project_is_never_discovered_or_run() {
         }
         host.shutdown().await;
         children.assert_gone().await;
+    });
+}
+
+#[test]
+fn disable_through_the_store_during_backoff_prevents_the_relaunch() {
+    run(async {
+        let fixture = Fixture::new(json!({"crash_first": 5}));
+        let delay = Duration::from_millis(500);
+        let mut children = fixture.children(1);
+        let (host, mut events) = fixture.start(RestartPolicy {
+            base_delay: delay,
+            ..policy()
+        });
+        fixture.crashed(&mut events, &mut children).await;
+        fixture.restarting(&mut events, delay).await;
+        // Another process may change the state file, so the host is not told about this.
+        fixture.dirs.store().disable(&fixture.id).unwrap();
+        wait_for_state(&mut events, &fixture.id, |state| {
+            *state == PluginState::Stopped
+        })
+        .await;
+        assert_eq!(fixture.launches(), 1);
+        assert_eq!(fixture.enablement(), Enablement::Disabled);
+        children.assert_gone().await;
+        host.shutdown().await;
+    });
+}
+
+#[test]
+fn version_change_during_backoff_resets_the_crash_history() {
+    run(async {
+        let fixture = Fixture::new(json!({"crash_first": 5}));
+        let delay = Duration::from_millis(500);
+        let mut children = fixture.children(3);
+        let (host, mut events) = fixture.start(RestartPolicy {
+            max_crashes: 2,
+            base_delay: delay,
+            ..policy()
+        });
+        fixture.crashed(&mut events, &mut children).await;
+        fixture.restarting(&mut events, delay).await;
+        let manifest_path = fixture.root.join("tempest-plugin.json");
+        let mut manifest: Value =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        manifest["version"] = json!("1.0.1");
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        // Without the reset this second crash would reach max_crashes.
+        fixture.crashed(&mut events, &mut children).await;
+        fixture.restarting(&mut events, delay).await;
+        fixture.crashed(&mut events, &mut children).await;
+        wait_for_state(&mut events, &fixture.id, |state| {
+            *state == PluginState::CrashDisabled
+        })
+        .await;
+        assert_eq!(fixture.launches(), 3);
+        assert_eq!(fixture.enablement(), Enablement::CrashDisabled);
+        let state: Value = serde_json::from_slice(
+            &fs::read(fixture.dirs.store().plugins_dir().join("state.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(state["plugins"][ID]["crashDisabled"], "1.0.1");
+        children.assert_gone().await;
+        host.shutdown().await;
+    });
+}
+
+#[test]
+fn backoff_is_capped_at_30s_and_shutdown_interrupts_it() {
+    run(async {
+        let fixture = Fixture::new(json!({"crash_first": 5}));
+        let mut children = fixture.children(1);
+        let (host, mut events) = fixture.start(RestartPolicy {
+            base_delay: Duration::from_secs(3600),
+            ..policy()
+        });
+        fixture.crashed(&mut events, &mut children).await;
+        fixture
+            .restarting(&mut events, Duration::from_secs(30))
+            .await;
+        timeout(Duration::from_secs(5), host.shutdown())
+            .await
+            .expect("shutdown waited for the restart backoff");
+        wait_for_state(&mut events, &fixture.id, |state| {
+            *state == PluginState::Stopped
+        })
+        .await;
+        assert_eq!(fixture.launches(), 1);
+        assert_eq!(fixture.enablement(), Enablement::Enabled);
+        children.assert_gone().await;
+    });
+}
+
+const BUNDLED: &str = "tempest.bundled";
+
+fn bundled_fixture() -> (PluginDirs, PluginId, PathBuf) {
+    let dirs = PluginDirs::new();
+    let root = install(&dirs.bundled(), BUNDLED, json!({}), json!({}));
+    (dirs, PluginId::parse(BUNDLED).unwrap(), root)
+}
+
+#[test]
+fn host_uninstall_of_a_bundled_plugin_is_refused_and_keeps_it() {
+    run(async {
+        let (dirs, id, root) = bundled_fixture();
+        let mut children = Children::new(1, 0);
+        children.record_pid_file(root.join("pids"));
+        let (host, mut events) = PluginHost::new(dirs.store(), options(policy()));
+        host.start(&id).unwrap();
+        starting(&mut events, &id, &mut children).await;
+        wait_for_state(&mut events, &id, |state| *state == PluginState::Running).await;
+
+        assert!(matches!(
+            host.uninstall(&id).await,
+            Err(HostError::Store(StoreError::BundledNotUninstallable))
+        ));
+        assert!(root.join("tempest-plugin.json").is_file());
+        assert!(root.join("bin/plugin").is_file());
+        let registry = dirs.store().discover();
+        let plugin = registry.get(&id).unwrap();
+        assert_eq!(plugin.source, Source::Bundled);
+        assert_eq!(plugin.enablement, Enablement::Enabled);
+        host.shutdown().await;
+        children.assert_gone().await;
+    });
+}
+
+#[test]
+#[ignore = "bug: PluginHost::uninstall stops a running bundled plugin before the store refuses the uninstall"]
+fn refused_bundled_uninstall_leaves_the_plugin_running() {
+    run(async {
+        let (dirs, id, root) = bundled_fixture();
+        let mut children = Children::new(1, 0);
+        children.record_pid_file(root.join("pids"));
+        let (host, mut events) = PluginHost::new(dirs.store(), options(policy()));
+        host.start(&id).unwrap();
+        starting(&mut events, &id, &mut children).await;
+        wait_for_state(&mut events, &id, |state| *state == PluginState::Running).await;
+
+        let refused = host.uninstall(&id).await;
+        let state = host.state(&id);
+        host.shutdown().await;
+        children.assert_gone().await;
+        assert!(matches!(
+            refused,
+            Err(HostError::Store(StoreError::BundledNotUninstallable))
+        ));
+        assert_eq!(
+            state,
+            Some(PluginState::Running),
+            "a refused uninstall stopped the plugin"
+        );
     });
 }

@@ -656,3 +656,39 @@ fn uninstall_then_install_again_succeeds() {
     assert_eq!(plugin.enablement, Enablement::Disabled);
     assert!(plugin.granted.is_empty());
 }
+
+#[test]
+fn file_and_directory_with_the_same_name_are_rejected() {
+    for (first, second) in [
+        (b"bin".as_slice(), b"bin/tool".as_slice()),
+        (b"bin/tool", b"bin"),
+    ] {
+        let mut tar = raw_archive();
+        raw_entry(&mut tar, first, b'0', b"first");
+        raw_entry(&mut tar, second, b'0', b"second");
+        reject_raw(tar, |error| {
+            matches!(error, InstallError::DuplicateEntry { .. })
+        });
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_refuses_symlinked_staging_and_installed_directories() {
+    for link in [".staging", "installed"] {
+        let dirs = PluginDirs::new();
+        let store = dirs.store();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(store.plugins_dir()).unwrap();
+        std::os::unix::fs::symlink(outside.path(), store.plugins_dir().join(link)).unwrap();
+
+        let error = store
+            .install_archive(good_archive(USER).path(), &ArchiveLimits::default())
+            .unwrap_err();
+        assert!(matches!(error, InstallError::Io(_)), "{link}: {error:?}");
+        assert!(
+            fs::read_dir(outside.path()).unwrap().next().is_none(),
+            "{link}: install wrote through the symlink"
+        );
+    }
+}

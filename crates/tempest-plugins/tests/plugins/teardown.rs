@@ -11,8 +11,8 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
 use serde_json::{Value, json};
 use tempest_plugins::{
-    Capability, Enablement, HostError, HostEvent, HostOptions, PluginHost, PluginId, PluginState,
-    Refusal, Timeouts,
+    Capability, Crash, Enablement, HostError, HostEvent, HostOptions, PluginHost, PluginId,
+    PluginState, Refusal, RestartPolicy, Timeouts,
 };
 use tokio::{
     sync::mpsc::UnboundedReceiver,
@@ -452,4 +452,148 @@ fn reads_eof(fd: &OwnedFd, timeout: Duration) -> bool {
             }
         }
     }
+}
+
+fn crash_once_options(handshake: Duration) -> HostOptions {
+    HostOptions {
+        timeouts: Timeouts {
+            handshake,
+            ..Timeouts::default()
+        },
+        restart: RestartPolicy {
+            max_crashes: 1,
+            ..RestartPolicy::default()
+        },
+    }
+}
+
+// Each check runs before shutdown or drop, so it fails if only those paths killed the group.
+#[test]
+fn refusal_kills_a_same_group_descendant_before_shutdown() {
+    run(async {
+        let fixture = Fixture::new(json!({"handshake": "wrong_version", "spawn_descendant": true}));
+        let mut children = fixture.children(1);
+        let (host, mut events) = fixture.host(options());
+        host.start(&fixture.id).unwrap();
+        record_start(&mut events, &fixture.id, &mut children).await;
+        let refused = PluginState::Refused(Refusal::IncompatibleProtocol);
+        wait_for_state(&mut events, &fixture.id, |s| *s == refused).await;
+        children.assert_gone().await;
+        host.shutdown().await;
+    });
+}
+
+#[test]
+fn exit_during_handshake_kills_a_same_group_descendant_before_shutdown() {
+    run(async {
+        let fixture = Fixture::new(json!({"handshake": "exit", "spawn_descendant": true}));
+        let mut children = fixture.children(1);
+        let (host, mut events) = fixture.host(crash_once_options(READY));
+        host.start(&fixture.id).unwrap();
+        record_start(&mut events, &fixture.id, &mut children).await;
+        wait_for_state(&mut events, &fixture.id, |s| {
+            matches!(
+                s,
+                PluginState::Crashed {
+                    reason: Crash::Exited,
+                    ..
+                }
+            )
+        })
+        .await;
+        wait_for_state(&mut events, &fixture.id, |s| {
+            *s == PluginState::CrashDisabled
+        })
+        .await;
+        children.assert_gone().await;
+        host.shutdown().await;
+    });
+}
+
+#[test]
+fn handshake_timeout_kills_a_same_group_descendant_before_shutdown() {
+    run(async {
+        let fixture = Fixture::new(json!({"handshake": "never", "spawn_descendant": true}));
+        let mut children = fixture.children(1);
+        // Long enough for a cold fake to write its markers before the timeout fires.
+        let (host, mut events) = fixture.host(crash_once_options(Duration::from_secs(10)));
+        fixture
+            .start_handshake(&host, &mut events, &mut children)
+            .await;
+        wait_for_state(&mut events, &fixture.id, |s| {
+            matches!(
+                s,
+                PluginState::Crashed {
+                    reason: Crash::HandshakeTimeout,
+                    ..
+                }
+            )
+        })
+        .await;
+        wait_for_state(&mut events, &fixture.id, |s| {
+            *s == PluginState::CrashDisabled
+        })
+        .await;
+        children.assert_gone().await;
+        host.shutdown().await;
+    });
+}
+
+#[test]
+fn crash_with_a_descendant_holding_the_pipes_is_reported_and_leaves_no_child() {
+    run(async {
+        let fixture = Fixture::new(json!({
+            "crash_first": 1,
+            "spawn_descendant": true,
+            "descendant_inherits_stdio": true,
+        }));
+        let mut children = fixture.children(1);
+        let (host, mut events) = fixture.host(crash_once_options(READY));
+        fixture
+            .start_running(&host, &mut events, &mut children)
+            .await;
+        let crashed = timeout(
+            Duration::from_secs(10),
+            wait_for_state(&mut events, &fixture.id, |s| {
+                matches!(s, PluginState::Crashed { .. })
+            }),
+        )
+        .await
+        .expect("an open pipe held by a descendant delayed the crash report");
+        let PluginState::Crashed { reason, stderr } = crashed else {
+            unreachable!();
+        };
+        assert_eq!(reason, Crash::Exited);
+        assert!(
+            stderr.contains("crash after initialized on launch 1"),
+            "{stderr:?}"
+        );
+        wait_for_state(&mut events, &fixture.id, |s| {
+            *s == PluginState::CrashDisabled
+        })
+        .await;
+        children.assert_gone().await;
+        host.shutdown().await;
+    });
+}
+
+#[test]
+fn stop_with_a_descendant_holding_the_pipes_leaves_no_child() {
+    run(async {
+        let fixture = Fixture::new(json!({
+            "spawn_descendant": true,
+            "descendant_inherits_stdio": true,
+        }));
+        let mut children = fixture.children(1);
+        let (host, mut events) = fixture.host(options());
+        fixture
+            .start_running(&host, &mut events, &mut children)
+            .await;
+        timeout(Duration::from_secs(10), host.stop(&fixture.id))
+            .await
+            .expect("stop waited on a pipe held by a descendant");
+        assert_eq!(host.state(&fixture.id), Some(PluginState::Stopped));
+        children.assert_gone().await;
+        host.shutdown().await;
+    });
 }

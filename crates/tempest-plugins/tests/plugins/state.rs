@@ -247,3 +247,20 @@ fn crash_flag_is_read_from_state_and_cleared_by_enable_disable_or_a_new_version(
     write_manifest(&installed, &newer);
     assert_eq!(enablement(&dirs, USER), Enablement::Enabled);
 }
+
+#[cfg(unix)]
+#[test]
+fn uninstall_refuses_a_symlinked_staging_directory() {
+    let dirs = PluginDirs::new();
+    let installed = dirs.plugin(Source::User, USER);
+    let store = dirs.store();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), store.plugins_dir().join(".staging")).unwrap();
+
+    assert!(matches!(
+        store.uninstall(&PluginId::parse(USER).unwrap()),
+        Err(StoreError::Io(_))
+    ));
+    assert!(installed.join(tempest_plugins::MANIFEST_FILE).is_file());
+    assert!(fs::read_dir(outside.path()).unwrap().next().is_none());
+}
