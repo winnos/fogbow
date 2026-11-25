@@ -19,33 +19,60 @@ pub(crate) struct Fixture {
 // macOS checks every newly written executable before its first run, one file at
 // a time across the system, about 0.4 s each. A fresh server executable per test
 // queued parallel tests behind each other until their readiness waits ran out.
-// Every fixture links this one launcher instead, so only its first run is
-// checked, and the launcher runs the fixture's script through the interpreter.
-// The path names the test process, so a concurrent run from another checkout
-// never rewrites the launcher under this one.
+// Every fixture links this launcher, which runs the fixture's script through
+// the interpreter. Warm it once before any fixture's protocol watchdog starts.
 fn launcher() -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    static LAUNCHER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    LAUNCHER
-        .get_or_init(|| {
-            const SOURCE: &str =
-                "#!/bin/sh\nexec /usr/bin/python3 \"${PATH%%:*}/fake-server.py\" \"$@\"\n";
-            let path = std::env::temp_dir().join(format!(
-                "tempest-fake-server-launcher-{}",
-                std::process::id()
-            ));
-            let current = std::fs::metadata(&path)
-                .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-                && std::fs::read_to_string(&path).is_ok_and(|text| text == SOURCE);
-            if !current {
-                let partial = path.with_extension(std::process::id().to_string());
-                std::fs::write(&partial, SOURCE).unwrap();
-                std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).unwrap();
-                std::fs::rename(&partial, &path).unwrap();
+    use std::{io::Write, os::unix::fs::PermissionsExt, sync::OnceLock, time::Instant};
+
+    static DIRECTORY: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let directory = DIRECTORY.get_or_init(|| {
+        let directory = tempfile::Builder::new()
+            .prefix("tempest-fake-server-launcher-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .unwrap();
+        let launcher = directory.path().join("server");
+        let mut staged = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+        staged
+            .write_all(
+                b"#!/bin/sh\n\
+                if [ \"$1\" = --warm-launcher ]; then\n\
+                    printf 'ready\\n' >> warm-starts\n\
+                    exit 0\n\
+                fi\n\
+                exec /usr/bin/python3 \"${PATH%%:*}/fake-server.py\" \"$@\"\n",
+            )
+            .unwrap();
+        staged
+            .as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o500))
+            .unwrap();
+        staged.persist(&launcher).unwrap();
+
+        let started = Instant::now();
+        let mut child = std::process::Command::new(&launcher)
+            .arg("--warm-launcher")
+            .current_dir(directory.path())
+            .spawn()
+            .unwrap();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(
+                    status.success(),
+                    "fake server launcher warm-up failed: {status}"
+                );
+                break;
             }
-            path
-        })
-        .clone()
+            if started.elapsed() >= Duration::from_secs(60) {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("fake server launcher warm-up timed out");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        directory
+    });
+    directory.path().join("server")
 }
 impl Fixture {
     pub fn new(silent: bool) -> Self {
@@ -103,11 +130,33 @@ fn state_event(state: State) -> Event {
     }
 }
 #[test]
-fn the_fake_server_launcher_belongs_to_this_test_process() {
-    let name = launcher().file_name().unwrap().to_owned();
+fn fake_servers_share_one_privately_staged_and_warmed_launcher() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let first = Fixture::new(false);
+    let link = |fixture: &Fixture| fixture.server.with_file_name("typescript-language-server");
+    let first_file = std::fs::File::open(link(&first)).unwrap();
+    let second = Fixture::new(true);
+    let first_meta = first_file.metadata().unwrap();
+    let second_meta = std::fs::metadata(link(&second)).unwrap();
+    assert_ne!(first.server, second.server);
     assert_eq!(
-        name.to_str(),
-        Some(format!("tempest-fake-server-launcher-{}", std::process::id()).as_str())
+        (first_meta.dev(), first_meta.ino()),
+        (second_meta.dev(), second_meta.ino())
+    );
+    assert_eq!(first_meta.permissions().mode() & 0o777, 0o500);
+    let path = link(&first).read_link().unwrap();
+    let setup = path.parent().unwrap();
+    assert_eq!(
+        setup.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::read_to_string(setup.join("warm-starts"))
+            .as_deref()
+            .ok(),
+        Some("ready\n"),
+        "the shared launcher must execute exactly once before either fixture enters the protocol"
     );
 }
 #[test]
