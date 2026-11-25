@@ -160,7 +160,7 @@ fn kill_removes_the_foreground_job_when_the_shell_exits_before_the_pid_write() {
     session
         .write(
             b"printf '%s\\n' \"$$\" > shell.pid; /bin/sh -c \
-              'printf \"%s\\n\" \"$$\" > fg.pid; printf \"job-started\\n\"; read -r line; \
+              'printf \"%s\\n\" \"$$\" > fg.pid; printf \"job-started\\n\"; read -r line || exit; \
               trap \"\" HUP; printf \"job-ready\\n\"; exec /bin/sleep 300'\n",
         )
         .unwrap();

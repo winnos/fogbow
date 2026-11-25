@@ -200,44 +200,70 @@ fn read_pid(path: &Path) -> libc::pid_t {
     pid
 }
 
+#[derive(Default)]
+struct ProcessCleanup {
+    pid: Option<libc::pid_t>,
+    group: Option<libc::pid_t>,
+}
+
+impl ProcessCleanup {
+    fn arm(&mut self, pid: libc::pid_t) {
+        self.pid = Some(pid);
+        self.group = Some(-pid);
+    }
+
+    fn verify_gone(&mut self, what: &str, timeout: Duration) {
+        for target in [&mut self.pid, &mut self.group] {
+            let pid = target.unwrap();
+            wait_until(what, timeout, || gone(pid));
+            *target = None;
+        }
+    }
+}
+
+impl Drop for ProcessCleanup {
+    fn drop(&mut self) {
+        for target in [self.group, self.pid].into_iter().flatten() {
+            if gone(target).is_err() {
+                unsafe { libc::kill(target, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
 /// An interactive bash running a foreground job in its own group.
-fn foreground_job(dir: &Path, ignore_hup: bool) -> (Session, libc::pid_t, libc::pid_t) {
+fn foreground_job(dir: &Path, ignore_hup: bool) -> (Session, ProcessCleanup, ProcessCleanup) {
     let _ = fs::remove_file(dir.join("shell.pid"));
     let _ = fs::remove_file(dir.join("fg.pid"));
+    let mut shell = ProcessCleanup::default();
+    let mut foreground = ProcessCleanup::default();
     let session = spawn(
         &spec(dir, "/bin/bash", &["--noprofile", "--norc", "-i"]),
         SIZE,
     )
     .unwrap();
     output_until(&session, b"pty-test> ");
+    session
+        .write(b"printf '%s\\n' \"$$\" > shell.pid\n")
+        .unwrap();
+    shell.arm(read_pid(&dir.join("shell.pid")));
     let trap = if ignore_hup { "trap \"\" HUP; " } else { "" };
     session
         .write(
             format!(
-                "printf '%s\\n' \"$$\" > shell.pid; /bin/sh -c '{trap}printf \"%s\\n\" \"$$\" > fg.pid; \
-                 printf \"job-ready\\n\"; exec /bin/sleep 300'\n"
+                "/bin/sh -c 'printf \"%s\\n\" \"$$\" > fg.pid; read -r line || exit; \
+                 {trap}printf \"job-ready\\n\"; exec /bin/sleep 300'\n"
             )
             .as_bytes(),
         )
         .unwrap();
+    let pid = read_pid(&dir.join("fg.pid"));
+    foreground.arm(pid);
+    assert_eq!(unsafe { libc::getpgid(pid) }, pid);
+    // The job cannot ignore HUP or enter its long sleep until cleanup is armed.
+    session.write(b"continue\n").unwrap();
     output_until(&session, b"\r\njob-ready\r\n");
-    let shell = read_pid(&dir.join("shell.pid"));
-    let foreground = read_pid(&dir.join("fg.pid"));
-    assert_eq!(unsafe { libc::getpgid(foreground) }, foreground);
     (session, shell, foreground)
-}
-
-fn kill_group_on_failure(pids: &[libc::pid_t]) -> impl Drop + '_ {
-    struct Kill<'a>(&'a [libc::pid_t]);
-    impl Drop for Kill<'_> {
-        fn drop(&mut self) {
-            for &pid in self.0 {
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
-                unsafe { libc::kill(pid, libc::SIGKILL) };
-            }
-        }
-    }
-    Kill(pids)
 }
 
 /// One pass through every way a session ends.
@@ -271,13 +297,11 @@ fn every_ending(dir: &Path, with_job: bool) {
     );
 
     if with_job {
-        let (session, shell, foreground) = foreground_job(dir, false);
-        let _cleanup = [shell, foreground];
-        let _kill = kill_group_on_failure(&_cleanup);
+        let (session, mut shell, mut foreground) = foreground_job(dir, false);
         session.kill();
         finish(&session, Duration::from_secs(5));
-        wait_until("shell", Duration::from_secs(5), || gone(shell));
-        wait_until("job", Duration::from_secs(5), || gone(foreground));
+        shell.verify_gone("shell", Duration::from_secs(5));
+        foreground.verify_gone("job", Duration::from_secs(5));
     }
 }
 
@@ -401,21 +425,23 @@ fn kill_racing_a_natural_exit_reports_exactly_one_exit() {
 fn a_hangup_ignoring_leader_is_killed_only_after_the_grace() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
+    let mut shell = ProcessCleanup::default();
     let session = spawn(
         &spec(
             dir.path(),
             "/bin/sh",
             &[
                 "-c",
-                "trap '' HUP; printf '%s\\n' \"$$\" > shell.pid; printf ready; exec /bin/sleep 300",
+                "printf '%s\\n' \"$$\" > shell.pid; read -r line || exit; \
+                 trap '' HUP; printf ready; exec /bin/sleep 300",
             ],
         ),
         SIZE,
     )
     .unwrap();
+    shell.arm(read_pid(&dir.path().join("shell.pid")));
+    session.write(b"continue\n").unwrap();
     output_until(&session, b"ready");
-    let shell = read_pid(&dir.path().join("shell.pid"));
-    let _kill = kill_group_on_failure(std::slice::from_ref(&shell));
     let killed = Instant::now();
     session.kill();
     assert!(killed.elapsed() < Duration::from_millis(100));
@@ -426,7 +452,7 @@ fn a_hangup_ignoring_leader_is_killed_only_after_the_grace() {
         (KILL_GRACE..KILL_GRACE + Duration::from_secs(1)).contains(&exited),
         "Exited after {exited:?}"
     );
-    wait_until("shell", Duration::from_secs(5), || gone(-shell));
+    shell.verify_gone("shell", Duration::from_secs(5));
     assert_nothing_survives();
 }
 
@@ -434,22 +460,19 @@ fn a_hangup_ignoring_leader_is_killed_only_after_the_grace() {
 fn drop_with_a_pinned_hangup_ignoring_job_is_prompt_and_removes_everything() {
     let _serial = serial();
     let dir = tempfile::tempdir().unwrap();
-    let (session, shell, foreground) = foreground_job(dir.path(), true);
-    let pids = [shell, foreground];
-    let _kill = kill_group_on_failure(&pids);
+    let (session, mut shell, mut foreground) = foreground_job(dir.path(), true);
     let started = Instant::now();
     drop(session);
     assert!(started.elapsed() < Duration::from_millis(100));
     // The job ignores SIGHUP, so it must still be alive inside the grace.
     thread::sleep(Duration::from_millis(500));
     assert_eq!(
-        unsafe { libc::kill(foreground, 0) },
+        unsafe { libc::kill(foreground.pid.unwrap(), 0) },
         0,
         "job left before the grace"
     );
-    for target in [shell, foreground, -foreground] {
-        wait_until("teardown", KILL_GRACE * 3, || gone(target));
-    }
+    shell.verify_gone("shell teardown", KILL_GRACE * 3);
+    foreground.verify_gone("job teardown", KILL_GRACE * 3);
     assert_nothing_survives();
 }
 
