@@ -2,6 +2,7 @@
 use std::{
     cell::RefCell,
     cmp::Reverse,
+    collections::BTreeSet,
     ops::{Range, RangeInclusive},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
@@ -17,6 +18,25 @@ thread_local! {
     static FOLD_EDIT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FOLD_ADOPT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static FOLD_REVEAL_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FOLD_REVEAL_WORK: std::cell::Cell<FoldRevealWork> = Default::default();
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FoldRevealWork {
+    pub(crate) cloned: usize,
+    pub(crate) reindexed: usize,
+    pub(crate) rebuilt: usize,
+    pub(crate) updated: usize,
+}
+
+#[cfg(test)]
+fn count_fold_work(update: impl FnOnce(&mut FoldRevealWork)) {
+    FOLD_REVEAL_WORK.with(|counter| {
+        let mut work = counter.get();
+        update(&mut work);
+        counter.set(work);
+    });
 }
 
 fn probe() {
@@ -54,16 +74,36 @@ fn line_end(buffer: &Buffer, row: usize) -> usize {
     buffer.line_to_byte(row + 1) - usize::from(row + 1 < buffer.line_count())
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct DisplayMap {
     hidden: Vec<RangeInclusive<usize>>,
     before: Vec<usize>,
+    ranked: HiddenTree,
 }
+
+impl PartialEq for DisplayMap {
+    fn eq(&self, other: &Self) -> bool {
+        if self.ranked_view().is_none() && other.ranked_view().is_none() {
+            return self.hidden == other.hidden;
+        }
+        let end = [self, other]
+            .into_iter()
+            .filter_map(|map| map.ranked.as_ref().map(|root| root.span.end))
+            .max()
+            .unwrap_or(0);
+        let rows = self.display_rows(end);
+        rows == other.display_rows(end) && self.runs(0..rows).eq(other.runs(0..rows))
+    }
+}
+
+impl Eq for DisplayMap {}
 
 impl DisplayMap {
     fn build(folds: &[IndexedFold]) -> Self {
         #[cfg(test)]
         DISPLAY_MAP_BUILDS.with(|count| count.set(count.get() + 1));
+        #[cfg(test)]
+        count_fold_work(|work| work.rebuilt += folds.len());
         let mut map = Self::default();
         let mut hidden_rows = 0;
         for fold in folds {
@@ -81,7 +121,17 @@ impl DisplayMap {
             map.before.push(hidden_rows);
             hidden_rows += fold.last - fold.header;
         }
+        map.ranked = HiddenNode::from_ranges(&map.hidden);
         map
+    }
+
+    // A bulk map uses flat prefixes. A reveal edits only the affected rank-tree
+    // paths and shares the rest instead of copying and rewriting those prefixes.
+    fn ranked_view(&self) -> Option<&HiddenNode> {
+        self.hidden
+            .is_empty()
+            .then_some(self.ranked.as_deref())
+            .flatten()
     }
 
     fn hidden_through(&self, index: usize) -> usize {
@@ -90,6 +140,9 @@ impl DisplayMap {
     }
 
     pub fn display_rows(&self, line_count: usize) -> usize {
+        if let Some(root) = self.ranked_view() {
+            return line_count - root.hidden;
+        }
         line_count
             - self
                 .hidden
@@ -108,6 +161,10 @@ impl DisplayMap {
     }
 
     pub fn to_display(&self, row: usize) -> usize {
+        if let Some(root) = self.ranked_view() {
+            let (before, header) = root.find_row(row);
+            return header.unwrap_or(row) - before;
+        }
         let Some(index) = self.at_or_before(row) else {
             return row;
         };
@@ -135,6 +192,9 @@ impl DisplayMap {
     }
 
     pub fn to_buffer(&self, display: usize) -> usize {
+        if let Some(root) = self.ranked_view() {
+            return display + root.before_display(display, |_| {});
+        }
         let index = self.before_display(display);
         display
             + index
@@ -147,6 +207,9 @@ impl DisplayMap {
     }
 
     pub fn outer_header(&self, row: usize) -> Option<usize> {
+        if let Some(root) = self.ranked_view() {
+            return root.find_row(row).1;
+        }
         let range = &self.hidden[self.at_or_before(row)?];
         (row <= *range.end()).then(|| range.start() - 1)
     }
@@ -166,29 +229,234 @@ impl DisplayMap {
 
     pub fn runs(&self, display: Range<usize>) -> impl Iterator<Item = Range<usize>> + '_ {
         let mut remaining = display.end.saturating_sub(display.start);
-        let mut index = if remaining == 0 {
-            0
+        let (mut row, mut ranges) = if let Some(root) = self.ranked_view().filter(|_| remaining > 0)
+        {
+            let mut later = Vec::new();
+            let before = root.before_display(display.start, |node| later.push(node));
+            (display.start + before, HiddenRanges::Ranked(later))
         } else {
-            self.before_display(display.start)
-        };
-        let mut row = display.start
-            + index
+            let index = if remaining == 0 {
+                0
+            } else {
+                self.before_display(display.start)
+            };
+            let before = index
                 .checked_sub(1)
                 .map_or(0, |index| self.hidden_through(index));
+            (
+                display.start + before,
+                HiddenRanges::Bulk(self.hidden[index..].iter()),
+            )
+        };
         std::iter::from_fn(move || {
             if remaining == 0 {
                 return None;
             }
-            let next = self.hidden.get(index);
-            let len = next.map_or(remaining, |range| (range.start() - row).min(remaining));
+            let next = ranges.next();
+            let len = next
+                .as_ref()
+                .map_or(remaining, |range| (range.start - row).min(remaining));
             let run = row..row + len;
             remaining -= len;
             if let Some(next) = next {
-                row = next.end() + 1;
-                index += 1;
+                row = next.end;
             }
             Some(run)
         })
+    }
+}
+
+type HiddenTree = Option<Rc<HiddenNode>>;
+
+/// An immutable AVL tree of disjoint hidden runs. Subtree counts give the
+/// buffer/display rank in one descent. A reveal only replaces the paths whose
+/// coverage changes, so the committed and preview maps can share the others.
+#[derive(Debug)]
+struct HiddenNode {
+    span: Range<usize>,
+    hidden: usize,
+    height: usize,
+    children: Option<(Rc<Self>, Rc<Self>)>,
+}
+
+impl HiddenNode {
+    fn from_ranges(ranges: &[RangeInclusive<usize>]) -> HiddenTree {
+        match ranges {
+            [] => None,
+            [range] => {
+                visit_reveal_update();
+                let span = *range.start()..range.end() + 1;
+                Some(Rc::new(Self {
+                    hidden: span.len(),
+                    span,
+                    height: 1,
+                    children: None,
+                }))
+            }
+            _ => {
+                let (left, right) = ranges.split_at(ranges.len() / 2);
+                Some(Self::branch(
+                    Self::from_ranges(left).unwrap(),
+                    Self::from_ranges(right).unwrap(),
+                ))
+            }
+        }
+    }
+
+    fn branch(left: Rc<Self>, right: Rc<Self>) -> Rc<Self> {
+        visit_reveal_update();
+        Rc::new(Self {
+            span: left.span.start..right.span.end,
+            hidden: left.hidden + right.hidden,
+            height: 1 + left.height.max(right.height),
+            children: Some((left, right)),
+        })
+    }
+
+    fn join(left: HiddenTree, right: HiddenTree) -> HiddenTree {
+        match (left, right) {
+            (Some(left), Some(right)) => Some(Self::join_nonempty(left, right)),
+            (left, right) => left.or(right),
+        }
+    }
+
+    fn join_nonempty(left: Rc<Self>, right: Rc<Self>) -> Rc<Self> {
+        visit_reveal_update();
+        if left.height > right.height + 1 {
+            let (outer, inner) = left.children.as_ref().unwrap();
+            let middle = Self::join_nonempty(inner.clone(), right);
+            Self::balance(outer.clone(), middle)
+        } else if right.height > left.height + 1 {
+            let (inner, outer) = right.children.as_ref().unwrap();
+            let middle = Self::join_nonempty(left, inner.clone());
+            Self::balance(middle, outer.clone())
+        } else {
+            Self::branch(left, right)
+        }
+    }
+
+    fn balance(left: Rc<Self>, right: Rc<Self>) -> Rc<Self> {
+        if left.height > right.height + 1 {
+            let (outer, inner) = left.children.as_ref().unwrap();
+            if outer.height >= inner.height {
+                Self::branch(outer.clone(), Self::branch(inner.clone(), right))
+            } else {
+                let (middle_left, middle_right) = inner.children.as_ref().unwrap();
+                Self::branch(
+                    Self::branch(outer.clone(), middle_left.clone()),
+                    Self::branch(middle_right.clone(), right),
+                )
+            }
+        } else if right.height > left.height + 1 {
+            let (inner, outer) = right.children.as_ref().unwrap();
+            if outer.height >= inner.height {
+                Self::branch(Self::branch(left, inner.clone()), outer.clone())
+            } else {
+                let (middle_left, middle_right) = inner.children.as_ref().unwrap();
+                Self::branch(
+                    Self::branch(left, middle_left.clone()),
+                    Self::branch(middle_right.clone(), outer.clone()),
+                )
+            }
+        } else {
+            Self::branch(left, right)
+        }
+    }
+
+    fn replacing(&self, covered: Range<usize>, kept: Vec<RangeInclusive<usize>>) -> HiddenTree {
+        visit_reveal_update();
+        debug_assert!(self.span.start <= covered.start && covered.end <= self.span.end);
+        if let Some((left, right)) = &self.children {
+            if covered.end <= left.span.end {
+                return Self::join(left.replacing(covered, kept), Some(right.clone()));
+            }
+            return Self::join(Some(left.clone()), right.replacing(covered, kept));
+        }
+        let mut runs: Vec<RangeInclusive<usize>> = Vec::with_capacity(kept.len() + 2);
+        let mut append = |range: RangeInclusive<usize>| {
+            visit_reveal_update();
+            if let Some(previous) = runs.last_mut()
+                && *range.start() == previous.end() + 1
+            {
+                *previous = *previous.start()..=*range.end();
+            } else {
+                runs.push(range);
+            }
+        };
+        if self.span.start < covered.start {
+            append(self.span.start..=covered.start - 1);
+        }
+        for range in kept {
+            append(range);
+        }
+        if covered.end < self.span.end {
+            append(covered.end..=self.span.end - 1);
+        }
+        Self::from_ranges(&runs)
+    }
+
+    fn find_row(&self, row: usize) -> (usize, Option<usize>) {
+        probe();
+        if row < self.span.start {
+            (0, None)
+        } else if row >= self.span.end {
+            (self.hidden, None)
+        } else if let Some((left, right)) = &self.children {
+            if row < right.span.start {
+                left.find_row(row)
+            } else {
+                let (before, header) = right.find_row(row);
+                (left.hidden + before, header)
+            }
+        } else {
+            (0, Some(self.span.start - 1))
+        }
+    }
+
+    fn before_display<'a>(&'a self, display: usize, mut later: impl FnMut(&'a Self)) -> usize {
+        let mut node = self;
+        let mut hidden = 0;
+        loop {
+            probe();
+            if display >= node.span.end - node.hidden - hidden {
+                return hidden + node.hidden;
+            }
+            if display < node.span.start - hidden {
+                later(node);
+                return hidden;
+            }
+            let (left, right) = node.children.as_ref().expect("a leaf has no visible rows");
+            if display >= left.span.end - left.hidden - hidden {
+                hidden += left.hidden;
+                node = right;
+            } else {
+                later(right);
+                node = left;
+            }
+        }
+    }
+}
+
+enum HiddenRanges<'a> {
+    Bulk(std::slice::Iter<'a, RangeInclusive<usize>>),
+    Ranked(Vec<&'a HiddenNode>),
+}
+
+impl Iterator for HiddenRanges<'_> {
+    type Item = Range<usize>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Bulk(ranges) => ranges.next().map(|range| *range.start()..range.end() + 1),
+            Self::Ranked(later) => {
+                let mut node = later.pop()?;
+                while let Some((left, right)) = &node.children {
+                    later.push(right);
+                    node = left;
+                }
+                Some(node.span.clone())
+            }
+        }
     }
 }
 
@@ -236,13 +504,29 @@ impl EndAnchor {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct Folds {
     entries: Vec<IndexedFold>,
+    active: BTreeSet<usize>,
     by_end: Vec<EndAnchor>,
     map: DisplayMap,
     pub generation: u64,
     pub intent: u64,
+}
+
+impl Clone for Folds {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        count_fold_work(|work| work.cloned += self.entries.len());
+        Self {
+            entries: self.entries.clone(),
+            active: self.active.clone(),
+            by_end: self.by_end.clone(),
+            map: self.map.clone(),
+            generation: self.generation,
+            intent: self.intent,
+        }
+    }
 }
 
 impl Folds {
@@ -251,15 +535,15 @@ impl Folds {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.active.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.active.len()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Fold> {
-        self.entries.iter().map(|entry| &entry.fold)
+        self.active.iter().map(|&index| &self.entries[index].fold)
     }
 
     fn first_header_at_or_after(&self, row: usize, visit: fn()) -> usize {
@@ -270,7 +554,10 @@ impl Folds {
     }
 
     fn header_index(&self, row: usize) -> Option<usize> {
-        let index = self.first_header_at_or_after(row, probe);
+        let mut index = self.first_header_at_or_after(row, probe);
+        if self.active.len() != self.entries.len() {
+            index = *self.active.range(index..).next()?;
+        }
         (self.entries.get(index)?.header == row).then_some(index)
     }
 
@@ -321,11 +608,16 @@ impl Folds {
 
     fn reveal_from(&self, row: usize, removed: &mut Vec<usize>) -> usize {
         let after = self.first_header_at_or_after(row, visit_reveal);
-        let mut index = after.checked_sub(1);
+        let compact = self.active.len() == self.entries.len();
+        let mut index = if compact {
+            after.checked_sub(1)
+        } else {
+            self.active.range(..after).next_back().copied()
+        };
         while let Some(i) = index {
             visit_reveal();
             let entry = &self.entries[i];
-            if row <= entry.last {
+            if row <= entry.last && (compact || self.active.contains(&i)) {
                 removed.push(i);
             }
             index = entry.parent;
@@ -338,7 +630,7 @@ impl Folds {
         buffer: &Buffer,
         heads: impl Iterator<Item = usize>,
         current: Option<&Range<usize>>,
-    ) -> Option<Self> {
+    ) -> Option<FoldReveal> {
         let mut removed = Vec::new();
         for head in heads {
             self.reveal_from(buffer.byte_to_line(head), &mut removed);
@@ -347,33 +639,78 @@ impl Folds {
             let first = buffer.byte_to_line(range.start);
             let last = buffer.byte_to_line(range.end.saturating_sub(1).max(range.start));
             let after = self.reveal_from(first, &mut removed);
-            removed.extend(
-                self.entries[after..]
-                    .iter()
-                    .enumerate()
-                    .take_while(|(_, entry)| {
-                        visit_reveal();
-                        entry.header < last
-                    })
-                    .map(|(offset, _)| offset + after),
-            );
+            removed.extend(self.active.range(after..).copied().take_while(|&index| {
+                visit_reveal();
+                self.entries[index].header < last
+            }));
         }
         if removed.is_empty() {
             return None;
         }
         removed.sort_unstable();
         removed.dedup();
-        let mut removed = removed.into_iter().peekable();
-        let mut next = self.clone();
-        let mut index = 0;
-        next.entries.retain(|_| {
-            let keep = removed.next_if_eq(&index).is_none();
-            index += 1;
-            keep
-        });
-        next.reindex();
-        next.rebuild();
-        Some(next)
+        let mut ranked = self.map.ranked.clone();
+        let mut after_root = 0;
+        for &index in &removed {
+            visit_reveal_update();
+            if index < after_root {
+                continue;
+            }
+            let root = &self.entries[index];
+            after_root = self.after_descendants(root);
+            // All enclosing folds that hide a revealed row are removed. For
+            // each such root, only its surviving outer child ranges stay hidden.
+            let mut kept = Vec::new();
+            let mut child_start = index + 1;
+            while let Some(&child) = self.active.range(child_start..after_root).next() {
+                visit_reveal_update();
+                let entry = &self.entries[child];
+                if removed.binary_search(&child).is_ok() {
+                    child_start = child + 1;
+                } else {
+                    kept.push(entry.header + 1..=entry.last);
+                    child_start = self.after_descendants(entry);
+                }
+                if child_start >= after_root {
+                    break;
+                }
+            }
+            ranked = ranked
+                .expect("active fold has a hidden run")
+                .replacing(root.header + 1..root.last + 1, kept);
+        }
+        Some(FoldReveal {
+            source: self.generation,
+            generation: next_fold_generation(),
+            removed,
+            map: DisplayMap {
+                ranked,
+                ..DisplayMap::default()
+            },
+        })
+    }
+
+    fn after_descendants(&self, entry: &IndexedFold) -> usize {
+        self.entries.partition_point(|possible| {
+            visit_reveal_update();
+            possible.fold.start < entry.fold.end
+        })
+    }
+
+    pub(crate) fn apply_reveal(&mut self, reveal: &FoldReveal) {
+        if self.generation != reveal.source {
+            return;
+        }
+        for index in &reveal.removed {
+            visit_reveal_update();
+            self.active.remove(index);
+        }
+        if self.active.is_empty() {
+            self.entries.clear();
+            self.by_end.clear();
+        }
+        self.map = reveal.map.clone();
+        self.generation = reveal.generation;
     }
 
     pub fn insert(&mut self, buffer: &Buffer, fold: Fold) -> bool {
@@ -388,6 +725,7 @@ impl Folds {
         {
             return false;
         }
+        self.compact();
         if self.entries.iter().any(|entry| {
             let other = &entry.fold;
             (other.start < fold.start && fold.start < other.end && other.end < fold.end)
@@ -444,11 +782,11 @@ impl Folds {
             });
             parent = Some(entries.len() - 1);
         }
-        if self.entries.len() == entries.len()
-            && self.entries.iter().zip(&entries).all(|(old, new)| {
+        if self.len() == entries.len()
+            && self.iter().zip(&entries).all(|(old, new)| {
                 #[cfg(test)]
                 FOLD_ADOPT_VISITS.with(|count| count.set(count.get() + 1));
-                old.fold == new.fold
+                *old == new.fold
             })
         {
             return;
@@ -459,14 +797,16 @@ impl Folds {
     }
 
     pub(crate) fn clear(&mut self) {
-        if !self.entries.is_empty() {
+        if !self.is_empty() {
             self.entries.clear();
+            self.active.clear();
             self.by_end.clear();
             self.rebuild();
         }
     }
 
     pub fn remove(&mut self, header: usize) -> bool {
+        self.compact();
         let Some(index) = self.header_index(header) else {
             return false;
         };
@@ -477,6 +817,8 @@ impl Folds {
     }
 
     fn reindex(&mut self) {
+        #[cfg(test)]
+        count_fold_work(|work| work.reindexed += self.entries.len());
         self.by_end.clear();
         for (index, entry) in self.entries.iter().enumerate() {
             self.by_end.push(EndAnchor::End(index));
@@ -489,7 +831,23 @@ impl Folds {
         self.reparent();
     }
 
+    // Bulk anchor edits still use the two dense, ordered anchor indexes.
+    // Reveals leave slot numbers stable and only these operations compact them.
+    fn compact(&mut self) {
+        if self.active.len() != self.entries.len() {
+            #[cfg(test)]
+            count_fold_work(|work| work.cloned += self.active.len());
+            self.entries = self
+                .active
+                .iter()
+                .map(|&index| self.entries[index].clone())
+                .collect();
+            self.reindex();
+        }
+    }
+
     fn reparent(&mut self) {
+        self.active = (0..self.entries.len()).collect();
         let mut parent: Option<usize> = None;
         for index in 0..self.entries.len() {
             while let Some(above) = parent {
@@ -521,6 +879,7 @@ impl Folds {
     }
 
     fn edit(&mut self, record: &AppliedTransaction, preview: bool) {
+        self.compact();
         let Some(last) = self.by_end.last() else {
             return;
         };
@@ -719,13 +1078,41 @@ fn visit_reveal() {
     FOLD_REVEAL_VISITS.with(|count| count.set(count.get() + 1));
 }
 
+fn visit_reveal_update() {
+    #[cfg(test)]
+    count_fold_work(|work| work.updated += 1);
+}
+
+pub(crate) struct FoldReveal {
+    source: u64,
+    pub(crate) generation: u64,
+    removed: Vec<usize>,
+    pub(crate) map: DisplayMap,
+}
+
+impl FoldReveal {
+    pub(crate) fn header<'a>(&self, folds: &'a Folds, row: usize) -> Option<&'a Fold> {
+        let first = folds.first_header_at_or_after(row, probe);
+        folds
+            .active
+            .range(first..)
+            .take_while(|&&index| folds.entries[index].header == row)
+            .find(|&index| self.removed.binary_search(index).is_err())
+            .map(|&index| &folds.entries[index].fold)
+    }
+
+    pub(crate) fn is_empty(&self, folds: &Folds) -> bool {
+        folds.len() == self.removed.len()
+    }
+}
+
 type PreviewKey = (u64, u64, u64);
 
 struct EffectiveCache {
     key: PreviewKey,
     heads: Vec<usize>,
     current: Option<Range<usize>>,
-    folds: Option<Rc<Folds>>,
+    revealed: Option<Rc<FoldReveal>>,
 }
 
 #[derive(Default)]
@@ -735,7 +1122,7 @@ pub struct FoldCache {
 }
 
 impl FoldCache {
-    pub fn effective(
+    pub(crate) fn effective(
         &self,
         folds: &Folds,
         version: u64,
@@ -743,7 +1130,7 @@ impl FoldCache {
         buffer: &Buffer,
         selections: &SelectionSet,
         current: Option<Range<usize>>,
-    ) -> Option<Rc<Folds>> {
+    ) -> Option<Rc<FoldReveal>> {
         if folds.is_empty() {
             return None;
         }
@@ -755,7 +1142,7 @@ impl FoldCache {
             && cached.current == current
             && heads.clone().eq(cached.heads.iter().copied())
         {
-            return cached.folds.clone();
+            return cached.revealed.clone();
         }
         let effective = folds
             .effective(buffer, heads.clone(), current.as_ref())
@@ -764,7 +1151,7 @@ impl FoldCache {
             key,
             heads: heads.collect(),
             current,
-            folds: effective.clone(),
+            revealed: effective.clone(),
         });
         effective
     }
@@ -1018,6 +1405,49 @@ mod tests {
         assert!(folds.remove(0));
         assert_eq!(folds.map().hidden, [2..=4]);
         assert_eq!(folds.entries[1].parent, Some(0));
+    }
+
+    #[test]
+    fn incremental_reveals_keep_nested_children_and_split_touching_ranges() {
+        let buffer = Buffer::new(&"row\n".repeat(24));
+        let mut folds = Folds::default();
+        for (header, last) in [(0, 10), (0, 6), (2, 4), (6, 8), (12, 14), (14, 16)] {
+            add_rows(&mut folds, &buffer, header, last);
+        }
+        let mut rebuilt = folds.clone();
+        let count = buffer.line_count();
+        for (row, header) in [(9, 0), (2, 0), (13, 12), (16, 14)] {
+            let reveal = folds
+                .effective(&buffer, std::iter::once(buffer.line_to_byte(row)), None)
+                .expect("the head is inside a fold");
+            assert!(rebuilt.remove(header));
+            let reference = rebuilt.map();
+            let projected = &reveal.map;
+            assert_eq!(
+                projected, reference,
+                "changed merged hidden runs after revealing row {row}"
+            );
+            for physical in 0..count {
+                assert_eq!(
+                    projected.to_display(physical),
+                    reference.to_display(physical)
+                );
+                assert_eq!(
+                    projected.outer_header(physical),
+                    reference.outer_header(physical)
+                );
+                assert_eq!(reveal.header(&folds, physical), rebuilt.header(physical));
+            }
+            for display in 0..reference.display_rows(count) {
+                assert_eq!(projected.to_buffer(display), reference.to_buffer(display));
+            }
+            folds.apply_reveal(&reveal);
+            assert_eq!(
+                folds.iter().collect::<Vec<_>>(),
+                rebuilt.iter().collect::<Vec<_>>()
+            );
+            assert_eq!(folds.map(), rebuilt.map());
+        }
     }
 
     fn disjoint() -> Folds {

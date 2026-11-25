@@ -764,6 +764,67 @@ fn reveal_visits_are_bounded_and_zero_while_scrolling(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn go_to_line_reveals_one_of_ten_thousand_folds_with_indexed_work(cx: &mut TestAppContext) {
+    use crate::state::folds::{DISPLAY_MAP_BUILDS, FOLD_REVEAL_WORK};
+
+    let count = 10_000;
+    let source = "function f() {\n  body();\n}\n".repeat(count);
+    let (_temp, owner, mut visual) = setup(cx, source.as_bytes());
+    visual.simulate_keystrokes("alt-cmd-{");
+    visual.run_until_parked();
+    draw(&mut visual);
+    let body = (count / 2) * 3 + 1;
+    inspect(&owner, &visual, |doc| {
+        assert_eq!(doc.folds.len(), count);
+        assert!(doc.folds.map().is_hidden(body));
+    });
+
+    visual.simulate_keystrokes("ctrl-g");
+    visual.simulate_input(&(body + 1).to_string());
+    FOLD_REVEAL_VISITS.set(0);
+    FOLD_REVEAL_WORK.set(Default::default());
+    DISPLAY_MAP_BUILDS.set(0);
+    visual.simulate_keystrokes("enter");
+    draw(&mut visual);
+
+    let visits = FOLD_REVEAL_VISITS.get();
+    let work = FOLD_REVEAL_WORK.get();
+    let builds = DISPLAY_MAP_BUILDS.get();
+    println!(
+        "one reveal among {count} folds: {visits} lookup visits, {work:?}, {builds} full map builds"
+    );
+    inspect(&owner, &visual, |doc| {
+        let buffer = doc.buffer.as_ref().unwrap();
+        assert_eq!(
+            doc.selections,
+            SelectionSet::caret(buffer.line_to_byte(body))
+        );
+        assert_eq!(doc.folds.len(), count - 1);
+        assert!(doc.folds.header(body - 1).is_none());
+        assert!(!doc.folds.map().is_hidden(body));
+        assert!(doc.folds.map().is_hidden(body - 3));
+        assert!(doc.folds.map().is_hidden(body + 3));
+        let display = doc.folds.map().to_display(body);
+        assert_eq!(doc.folds.map().to_buffer(display), body);
+    });
+    assert_eq!(
+        (work.cloned, work.reindexed, work.rebuilt, builds),
+        (0, 0, 0, 0),
+        "a local reveal must not copy or rebuild the fold set"
+    );
+    let height = count.next_power_of_two().trailing_zeros() as usize + 1;
+    assert!(
+        visits > 0 && visits <= 2 * height + 4,
+        "{visits} lookup visits"
+    );
+    assert!(
+        work.updated > 0 && work.updated <= 12 * height,
+        "{} update visits",
+        work.updated
+    );
+}
+
+#[gpui::test]
 fn folding_works_in_a_read_only_file(cx: &mut TestAppContext) {
     let (_temp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
     owner.update(&mut visual, |view, cx| {

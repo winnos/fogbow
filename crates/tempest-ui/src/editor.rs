@@ -10,7 +10,7 @@ use crate::{
         diagnostics::Diagnostics,
         documents::DocumentId,
         editor::{Viewport, gutter_width, visible_lines},
-        folds::{DisplayMap, Fold, Folds},
+        folds::{DisplayMap, Fold, FoldReveal, Folds},
         snippet::VisibleSnippet,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -354,18 +354,46 @@ thread_local! {
     static FIND_BOUNDS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub(crate) enum DisplayMapSnapshot<'a> {
+enum FoldSetSnapshot<'a> {
     Committed(&'a Folds),
     Preview(Rc<Folds>),
-    Revealed(Rc<Folds>),
 }
 
-impl DisplayMapSnapshot<'_> {
+impl FoldSetSnapshot<'_> {
     fn folds(&self) -> &Folds {
         match self {
             Self::Committed(folds) => folds,
-            Self::Preview(folds) | Self::Revealed(folds) => folds,
+            Self::Preview(folds) => folds,
         }
+    }
+}
+
+pub(crate) struct DisplayMapSnapshot<'a> {
+    source: FoldSetSnapshot<'a>,
+    reveal: Option<Rc<FoldReveal>>,
+}
+
+impl DisplayMapSnapshot<'_> {
+    fn header(&self, row: usize) -> Option<&Fold> {
+        let folds = self.source.folds();
+        match &self.reveal {
+            Some(reveal) => reveal.header(folds, row),
+            None => folds.header(row),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        let folds = self.source.folds();
+        self.reveal
+            .as_ref()
+            .map_or_else(|| folds.is_empty(), |reveal| reveal.is_empty(folds))
+    }
+
+    fn generation(&self) -> u64 {
+        self.reveal.as_ref().map_or_else(
+            || self.source.folds().generation,
+            |reveal| reveal.generation,
+        )
     }
 }
 
@@ -373,7 +401,9 @@ impl std::ops::Deref for DisplayMapSnapshot<'_> {
     type Target = DisplayMap;
 
     fn deref(&self) -> &Self::Target {
-        self.folds().map()
+        self.reveal
+            .as_ref()
+            .map_or_else(|| self.source.folds().map(), |reveal| &reveal.map)
     }
 }
 
@@ -428,19 +458,19 @@ impl Foundation {
         selections: &SelectionSet,
         preview: Option<&AppliedTransaction>,
     ) -> DisplayMapSnapshot<'a> {
-        let map = match preview {
+        let source = match preview {
             Some(record) if !doc.folds.is_empty() => {
-                DisplayMapSnapshot::Preview(doc.fold_cache.previewed(
+                FoldSetSnapshot::Preview(doc.fold_cache.previewed(
                     &doc.folds,
                     doc.version,
                     self.input.composition_generation,
                     record,
                 ))
             }
-            _ => DisplayMapSnapshot::Committed(&doc.folds),
+            _ => FoldSetSnapshot::Committed(&doc.folds),
         };
-        if let Some(folds) = doc.fold_cache.effective(
-            map.folds(),
+        let reveal = doc.fold_cache.effective(
+            source.folds(),
             doc.version,
             self.input.composition_generation,
             buffer,
@@ -448,11 +478,8 @@ impl Foundation {
             self.find_reveal_pending()
                 .then(|| self.find_current(doc, preview))
                 .flatten(),
-        ) {
-            DisplayMapSnapshot::Revealed(folds)
-        } else {
-            map
-        }
+        );
+        DisplayMapSnapshot { source, reveal }
     }
 
     fn find_reveal_pending(&self) -> bool {
@@ -1116,7 +1143,7 @@ impl Foundation {
             let top = bounds.origin.y + length(scales.space.step_1 + display as f32 * line - v.y);
             let text_left = bounds.origin.x + length(gutter);
             let in_strip = chevron_strip(text_left, top, a).contains(&press);
-            if let Some(fold) = map.folds().header(row) {
+            if let Some(fold) = map.header(row) {
                 if in_strip {
                     return Some(FoldPress::Unfold(row));
                 }
@@ -1247,7 +1274,7 @@ impl Foundation {
             return None;
         }
         let (left, right) = if row != buffer_row {
-            let fold = map.folds().header(row).expect("hidden row has a header");
+            let fold = map.header(row).expect("hidden row has a header");
             let text_right = position_x(&buffer, fold.start, cell, &mut v, a, window);
             let header = folded_header_layout(&buffer, fold, text_right, a, window);
             let placeholder_start = f32::from(header.placeholder.origin.x);
@@ -1326,7 +1353,7 @@ impl Foundation {
             .floor() as usize;
         let display = row.min(map.display_rows(buffer.line_count()) - 1);
         let row = map.to_buffer(display);
-        if let Some(fold) = map.folds().header(row) {
+        if let Some(fold) = map.header(row) {
             let text_right = position_x(&buffer, fold.start, cell, &mut v, a, window);
             let header = folded_header_layout(&buffer, fold, text_right, a, window);
             if x >= header.text_right {
@@ -1562,19 +1589,16 @@ impl Element for EditorElement {
                         width,
                     )
                 };
-                let header = map
-                    .as_ref()
-                    .and_then(|map| map.folds().header(index))
-                    .map(|fold| {
-                        let text_right = parts
-                            .last()
-                            .filter(|part| part.source.end == len)
-                            .map_or_else(
-                                || position_x(&self.buffer, fold.start, cell, &mut v, a, window),
-                                |part| part.x_for_byte(len),
-                            );
-                        folded_header_layout(&self.buffer, fold, text_right, a, window)
-                    });
+                let header = map.as_ref().and_then(|map| map.header(index)).map(|fold| {
+                    let text_right = parts
+                        .last()
+                        .filter(|part| part.source.end == len)
+                        .map_or_else(
+                            || position_x(&self.buffer, fold.start, cell, &mut v, a, window),
+                            |part| part.x_for_byte(len),
+                        );
+                    folded_header_layout(&self.buffer, fold, text_right, a, window)
+                });
                 let right = header
                     .as_ref()
                     .map_or(width, |header| f32::from(header.placeholder.right()));
@@ -1629,8 +1653,7 @@ impl Element for EditorElement {
         let lane_height = (v.height - s.metric.scrollbar_inset * 2.).max(0.);
         let marks = if let Some(map) = &map {
             let mut cache = owner.problems.borrow_mut();
-            let folds = map.folds();
-            if self.usages.preview.is_none() && folds.is_empty() {
+            if self.usages.preview.is_none() && map.is_empty() {
                 cache.marks(
                     self.document,
                     &self.diagnostics,
@@ -1644,7 +1667,7 @@ impl Element for EditorElement {
                     &self.diagnostics,
                     &self.buffer,
                     display_map,
-                    (self.version.0, self.version.1, folds.generation),
+                    (self.version.0, self.version.1, map.generation()),
                     lane_height,
                     mark_height,
                 )
@@ -1696,20 +1719,15 @@ impl Element for EditorElement {
             .get(self.document)
             .is_some_and(|doc| self.marked.is_none() && doc.syntax.ready(self.version.0, &ranges));
         if self.usages.preview.is_none() {
-            let revealed = match map {
-                Some(DisplayMapSnapshot::Revealed(revealed)) => Some(revealed),
-                _ => None,
-            };
+            let revealed = map.and_then(|snapshot| snapshot.reveal);
             self.owner.update(cx, |this, cx| {
                 if let Some(find) = &this.find {
                     find.reveal_current.set(false);
                 }
-                if let Some(folds) = revealed
+                if let Some(reveal) = revealed
                     && let Some(doc) = this.documents.get_mut(self.document)
                 {
-                    let intent = doc.folds.intent;
-                    doc.folds = (*folds).clone();
-                    doc.folds.intent = intent;
+                    doc.folds.apply_reveal(&reveal);
                 }
                 if let Some(doc) = this.documents.get_mut(self.document) {
                     doc.syntax.set_header_windows(header_windows);
