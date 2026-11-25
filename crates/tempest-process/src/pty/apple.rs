@@ -427,13 +427,9 @@ pub(super) enum GuardExit {
 }
 
 impl GuardExit {
-    pub(super) fn watch(pid: libc::pid_t) -> Self {
-        let result = queue().and_then(|queue| {
-            change(queue.as_raw_fd(), &[watch_process(pid, libc::NOTE_EXIT)])?;
-            Ok(queue)
-        });
-        match result {
-            Ok(queue) => Self::Watching(queue),
+    pub(super) fn watch(queue: OwnedFd, pid: libc::pid_t) -> Self {
+        match change(queue.as_raw_fd(), &[watch_process(pid, libc::NOTE_EXIT)]) {
+            Ok(()) => Self::Watching(queue),
             Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Self::Exited,
             Err(_) => Self::Unavailable,
         }
@@ -473,7 +469,7 @@ impl GuardExit {
     }
 }
 
-fn queue() -> io::Result<OwnedFd> {
+pub(super) fn queue() -> io::Result<OwnedFd> {
     let fd = unsafe { libc::kqueue() };
     check(fd)?;
     // Darwin kqueues are close-on-exec and are not inherited by fork.

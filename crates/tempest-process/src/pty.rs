@@ -83,6 +83,8 @@ struct Terminal {
     foreground: UnixStream,
     #[cfg(target_os = "macos")]
     guard: libc::pid_t,
+    #[cfg(target_os = "macos")]
+    guard_queue: OwnedFd,
 }
 
 impl Session {
@@ -139,7 +141,7 @@ impl Session {
         #[cfg(target_os = "macos")]
         let foreground = if fg > 0 && fg != shell as libc::pid_t {
             // Register before giving the guard a group to signal.
-            let wait = GuardExit::watch(terminal.guard);
+            let wait = GuardExit::watch(terminal.guard_queue, terminal.guard);
             terminal
                 .foreground
                 .write_all(&fg.to_ne_bytes())
@@ -180,6 +182,9 @@ impl Drop for Session {
 pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
     let (master, slave) = open(size).map_err(ProcessError::Io)?;
     let (wake, stop) = wake_channel().map_err(ProcessError::Io)?;
+    // Teardown must be able to watch the guard even at the descriptor limit.
+    #[cfg(target_os = "macos")]
+    let guard_queue = apple::queue().map_err(ProcessError::Io)?;
     let (foreground, guard) = UnixStream::pair().map_err(ProcessError::Io)?;
     let guard_fd = guard.as_raw_fd();
     let fd_limit = fd_limit().map_err(ProcessError::Io)?;
@@ -212,6 +217,8 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
             foreground,
             #[cfg(target_os = "macos")]
             guard: child.guard,
+            #[cfg(target_os = "macos")]
+            guard_queue,
         }),
         escalation: None,
     }));
