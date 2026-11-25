@@ -1087,3 +1087,94 @@ is inferred. The 10 ms completion-keystroke and 50 ms completion-filter targets
 and all 16/500 ms CL.5 comparisons remain unevaluated. Physical-key p95,
 Gõ Nhanh/Telex, ⌃Space and candidate-window behavior remain pending-user in
 [the PR-6 visual record](visual-review.md#pr-6-completion-review--2026-11-24).
+
+## PR-P record — 2026-11-25, formal batches NOT RUN
+
+The final PR-P release was built at source
+`714fa7c73b122e2daf136a66fda37520f76adb7e`. The archived executable is
+`<plans>/reports/cook-b52-evidence/prp-final-tempest`.
+Its SHA-256 was
+`44c4d108c6557e0f30543db3ac8962197d0b75684e55a616bf7e5fdd5f4fa9f5`
+before and after the read-only preflight. The build record and full
+preflight inventory are in the same evidence directory.
+
+The built-in Color LCD (3024 × 1964 Retina) was main and reported no fixed
+refresh rate. The DELL P2425H was secondary at 1920 × 1080, 100 Hz. The
+DELL P2319H was secondary at 1920 × 1080, 60 Hz. The three formal slots
+are deferred to the final M2 review and carry the display reason.
+
+| Formal slot | Status |
+|---|---|
+| prp-a | NOT RUN (deferred to final review; display) |
+| prp-b | NOT RUN (deferred to final review; display) |
+| prp-c | NOT RUN (deferred to final review; display) |
+
+### Formal measurements
+
+All 33 approved limits are listed in target-file order. Each `NOT RUN`
+cell inherits both reasons above and contributes no reading or verdict.
+First-acceptance rows require 3/3 at their limit. Regression rows have a
+measured 3/3 record in the [M1 final set](#latest-final-record--2026-11-19)
+and allow at most one miss in the current three batches. Reported M1
+misses stay visible. The physical-key row remains pending user input.
+
+| Metric | Limit | PG class | prp-a | prp-b | prp-c |
+|---|---|---|---|---|---|
+| `folder_interactive` | 400 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `folder_over_sample` | 50 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `folder_listings_before_interactive` | 1 count | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `huge_directory_expand` | 250 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `input_frame_max` | 50 ms | Reported M1 miss | NOT RUN | NOT RUN | NOT RUN |
+| `checker_open` | 150 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `typescript_open` | 300 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `minified_open` | 300 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `huge_open` | 800 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `checker_coloured` | 3000 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `typescript_coloured` | 10000 ms | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `scroll_frame_p95` | 10 ms | Reported M1 miss | NOT RUN | NOT RUN | NOT RUN |
+| `scroll_frame_max` | 20 ms | Reported M1 miss | NOT RUN | NOT RUN | NOT RUN |
+| `scroll_ticks_missed` | 1 percent | Reported M1 miss | NOT RUN | NOT RUN | NOT RUN |
+| `idle_resident` | 300 MB | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `idle_resident_over_sample` | 30 MB | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `source_tabs_resident` | 700 MB | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `performance_tabs_resident` | 1200 MB | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `closed_tabs_resident_over_idle` | 100 MB | Reported M1 miss | NOT RUN | NOT RUN | NOT RUN |
+| `tsserver_memory_default` | 4096 MB | Regression · M1 | NOT RUN | NOT RUN | NOT RUN |
+| `keystroke_submitted_p95` | 10 ms | Pending user · physical keys | NOT RUN | NOT RUN | NOT RUN |
+| `palette_keystroke_p95` | 10 ms | First acceptance · PR-2 | NOT RUN | NOT RUN | NOT RUN |
+| `quick_open_keystroke_p95` | 10 ms | First acceptance · PR-2 | NOT RUN | NOT RUN | NOT RUN |
+| `quick_open_results_p95` | 150 ms | First acceptance · PR-2 | NOT RUN | NOT RUN | NOT RUN |
+| `multi_caret_keystroke_p95` | 10 ms | First acceptance · PR-3 | NOT RUN | NOT RUN | NOT RUN |
+| `find_keystroke_p95` | 10 ms | First acceptance · PR-4 | NOT RUN | NOT RUN | NOT RUN |
+| `find_results_p95` | 50 ms | First acceptance · PR-4 | NOT RUN | NOT RUN | NOT RUN |
+| `signature_keystroke_p95` | 10 ms | First acceptance · PR-5 | NOT RUN | NOT RUN | NOT RUN |
+| `usage_keystroke_p95` | 10 ms | First acceptance · PR-5 | NOT RUN | NOT RUN | NOT RUN |
+| `symbol_keystroke_p95` | 10 ms | First acceptance · PR-5 | NOT RUN | NOT RUN | NOT RUN |
+| `structure_results_p95` | 150 ms | First acceptance · PR-5 | NOT RUN | NOT RUN | NOT RUN |
+| `completion_keystroke_p95` | 10 ms | First acceptance · PR-6 | NOT RUN | NOT RUN | NOT RUN |
+| `completion_filter_p95` | 50 ms | First acceptance · PR-6 | NOT RUN | NOT RUN | NOT RUN |
+
+### Deferred smokes and diagnosis
+
+The latest completion and `perf-lsp` smoke requests stopped before
+launch when the guard could not determine the Color LCD cadence. Their
+native reruns, the scroll and closed-tab RSS diagnosis (B50), and the
+conditional provisional changes (B51) are deferred with the display
+reason. CP-PB's verdict for both diagnoses is **no ship, cause not
+established**. The M1 scroll and RSS limits still apply. No provisional
+candidate was committed, so there is no candidate-specific confirmatory
+gate or revert.
+
+The earlier separate snippet smoke on GIGABYTE G24F main at 60 Hz recorded
+100 carets and 100 matched strokes. The informational readings were
+4.524 ms keystroke p95, 7.755 ms accept, and 2.674 ms Tab. These belong to
+the earlier B49b release; all three formal slots have no snippet readings.
+
+For the final review, make the DELL P2425H the main display at 100 Hz.
+The PR-P section of
+`<plans>/261119-1733-m2-daily-coding/manual-checks.md`
+has the smoke, diagnosis and formal set commands, attempt-counting rules,
+and A/B thresholds. There is one full re-run available after a complete,
+valid set fails. If a later pixel check uses a 2× display, retain the
+untouched PNGs and capture metadata and record the actual scale and
+pixel dimensions.
