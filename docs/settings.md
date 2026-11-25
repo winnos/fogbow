@@ -327,6 +327,7 @@ expanded when recent projects are available.
 | `PreviousDockTab` | Previous Dock Tab | `Unbound` | Built |
 | `Stop` | Stop | `cmd-f2` | Built |
 | `Rerun` | Rerun | `cmd-r` | Built |
+| `NpmScripts` | npm Scripts | `Unbound` | Built |
 
 <!-- /actions -->
 

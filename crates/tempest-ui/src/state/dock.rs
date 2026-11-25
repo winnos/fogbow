@@ -8,6 +8,7 @@ use super::{
 pub enum ToolWindowId {
     Terminal,
     Run,
+    NpmScripts,
 }
 
 pub struct ToolWindowSpec {
@@ -32,6 +33,13 @@ pub const TOOL_WINDOWS: &[ToolWindowSpec] = &[
         title: "Run",
         target: "dock-tab-run",
         empty: "No runs yet",
+    },
+    ToolWindowSpec {
+        id: ToolWindowId::NpmScripts,
+        action: ActionId::NpmScripts,
+        title: "npm Scripts",
+        target: "dock-tab-npm-scripts",
+        empty: "No npm scripts found",
     },
 ];
 
@@ -204,7 +212,7 @@ mod tests {
 
     #[test]
     fn every_tool_window_names_a_distinct_action_and_target() {
-        assert_eq!(TOOL_WINDOWS.len(), 2);
+        assert_eq!(TOOL_WINDOWS.len(), 3);
         for (index, spec) in TOOL_WINDOWS.iter().enumerate() {
             assert!(!spec.target.is_empty());
             for earlier in &TOOL_WINDOWS[..index] {

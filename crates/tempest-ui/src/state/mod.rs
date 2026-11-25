@@ -71,6 +71,7 @@ pub mod symbols;
 pub mod dock;
 
 pub mod label;
+pub(crate) mod npm_scripts;
 pub(crate) mod run_environment;
 pub(crate) mod runs;
 pub mod terminal;

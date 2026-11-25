@@ -45,6 +45,8 @@ pub(crate) fn owns(step: Step) -> bool {
             | Step::DockTerminalSelection
             | Step::RunRunning
             | Step::RunFailed
+            | Step::NpmScripts
+            | Step::NpmScriptsUntrusted
     )
 }
 
@@ -93,6 +95,10 @@ impl Foundation {
             Step::RunRunning | Step::RunFailed => {
                 self.seed_run_scene(step, cx);
                 ToolWindowId::Run
+            }
+            Step::NpmScripts | Step::NpmScriptsUntrusted => {
+                self.seed_npm_scripts_scene(step, cx);
+                ToolWindowId::NpmScripts
             }
             _ => return false,
         };
@@ -355,5 +361,41 @@ mod run_console_tests {
                 }
             }
         }
+    }
+}
+
+impl Foundation {
+    fn seed_npm_scripts_scene(&mut self, step: Step, cx: &mut Context<Self>) {
+        use tempest_run::{Package, Script};
+
+        if self.npm_scripts.scene == Some(step) {
+            return;
+        }
+        let root = self.project_root.clone().unwrap_or_default();
+        let scripts = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| Script {
+                    name: (*name).into(),
+                    command: String::new(),
+                })
+                .collect()
+        };
+        let packages = vec![
+            Package {
+                dir: root.clone(),
+                name: Some("ts-sample".into()),
+                scripts: scripts(&["dev", "build", "test"]),
+            },
+            Package {
+                dir: root.join("packages/demo"),
+                name: Some("@sample/demo".into()),
+                scripts: scripts(&["dev", "preview"]),
+            },
+        ];
+        self.npm_scripts = Default::default();
+        self.npm_scripts.scene = Some(step);
+        self.npm_scripts.model.replace(&root, packages);
+        cx.notify();
     }
 }

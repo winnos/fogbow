@@ -138,6 +138,7 @@ macro_rules! action_table {
             PreviousDockTab, "PreviousDockTab", "Previous Dock Tab", None, None, 4, Some(dock_focus), false;
             Stop, "Stop", "Stop", None, key("f2", CMD), 4, Some(run_stop), true;
             Rerun, "Rerun", "Rerun", None, key("r", CMD), 4, Some(run_rerun), true;
+            NpmScripts, "NpmScripts", "npm Scripts", None, None, 4, Some(always), true;
         }
     };
 }

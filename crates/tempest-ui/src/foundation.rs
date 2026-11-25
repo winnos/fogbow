@@ -186,6 +186,7 @@ pub struct Foundation {
     pub(crate) terminal: Option<Entity<crate::terminal::TerminalPanel>>,
     pub(crate) terminal_environment: crate::terminal::Environment,
     pub(crate) runs: crate::run::RunPanel,
+    pub(crate) npm_scripts: crate::npm_scripts::Panel,
     pub(crate) run_environment: Option<std::ffi::OsString>,
     pub(crate) terminal_scene: Option<crate::state::scenes::Step>,
     pub(crate) project_switch_waiting: bool,
@@ -336,6 +337,7 @@ impl Foundation {
             terminal: None,
             terminal_environment: Default::default(),
             runs: Default::default(),
+            npm_scripts: Default::default(),
             run_environment: None,
             terminal_scene: None,
             project_switch_waiting: false,
@@ -1616,6 +1618,7 @@ impl Render for Foundation {
             self.terminal_panel(cx);
         }
         self.sync_run_header_timer(cx);
+        self.ensure_npm_scripts(cx);
         let a = cx.global::<ThemeAdapter>();
         if self.specimen {
             if !self.font_sample_recorded {
@@ -1959,6 +1962,11 @@ impl Render for Foundation {
                     }
                 }))
             })
+            .when(ActionId::NpmScripts.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::NpmScripts, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::NpmScripts, window, cx)
+                }))
+            })
             .when(ActionId::Run.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Run, window, cx| {
                     this.toggle_tool_window(ToolWindowId::Run, window, cx)
@@ -2176,7 +2184,7 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
-                if this.dock_key(event, window, cx) {
+                if this.npm_scripts_key(event, window, cx) || this.dock_key(event, window, cx) {
                     cx.stop_propagation();
                     return;
                 }

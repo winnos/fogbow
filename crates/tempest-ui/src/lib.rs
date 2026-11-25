@@ -107,6 +107,9 @@ mod dock_panels;
 #[cfg(test)]
 mod dock_tests;
 mod grid;
+mod npm_scripts;
+#[cfg(test)]
+mod npm_scripts_tests;
 mod run;
 mod run_environment;
 mod run_panel;
