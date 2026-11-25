@@ -40,6 +40,7 @@ pub mod navigation;
 pub mod popup;
 pub mod problems;
 pub mod recent;
+pub mod recent_projects;
 pub mod requests;
 pub mod settings;
 pub(crate) mod settings_write;

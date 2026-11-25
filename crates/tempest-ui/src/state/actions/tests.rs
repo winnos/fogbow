@@ -223,6 +223,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         RevealInFinder,
         Rename,
         MoveToTrash,
+        OpenRecent,
     ]
     .into_iter()
     .collect();
@@ -349,6 +350,8 @@ fn enabled_rule_table() {
         NewFolder,
         Rename,
         MoveToTrash,
+        OpenFolder,
+        OpenRecent,
         SelectTypeScriptVersion,
         CloseOthers,
         CloseAll,
@@ -377,6 +380,8 @@ fn enabled_rule_table() {
         NewFolder,
         Rename,
         MoveToTrash,
+        OpenFolder,
+        OpenRecent,
         SelectTypeScriptVersion,
     ]
     .into_iter()
@@ -728,6 +733,14 @@ fn tooltip_lines_for_live_and_future_actions() {
         ["Run configurations", "Coming in milestone 4"]
     );
     assert_eq!(ActionId::About.spec().tooltip_lines(), ["About Tempest"]);
+}
+
+#[test]
+fn open_folder_is_built_and_listed_and_open_recent_is_built_but_not_listed() {
+    let folder = ActionId::OpenFolder.spec();
+    let recent = ActionId::OpenRecent.spec();
+    assert!(folder.is_built() && folder.palette_listable);
+    assert!(recent.is_built() && !recent.palette_listable);
 }
 
 #[test]

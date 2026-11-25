@@ -89,6 +89,8 @@ pub struct Foundation {
     font_sample_recorded: bool,
     editor_font: Option<(SharedString, f32, f32)>,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
+    pub(crate) pending_project: Option<PathBuf>,
+    pub(crate) project_prompt_open: bool,
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
     pub(crate) hover_documentation: crate::state::hover::Hover,
     pub(crate) hover_request: Option<Task<()>>,
@@ -112,6 +114,7 @@ pub struct Foundation {
     pub(crate) save_batch: Option<crate::state::documents::SaveBatch>,
     pub(crate) close_targets: Option<Vec<crate::state::documents::DocumentId>>,
     pub(crate) quit_started: bool,
+    _app_quit: Subscription,
     pub(crate) navigation: crate::state::navigation::Navigation,
     pub(crate) lsp_environment: crate::state::lsp::Environment,
     pub(crate) lsp_shutdown_started: bool,
@@ -173,6 +176,14 @@ impl Foundation {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        let app_quit = cx.on_app_quit(|this, _| {
+            let session = this.take_language_server_for_shutdown();
+            async move {
+                if let Some(session) = session {
+                    session.shutdown().await;
+                }
+            }
+        });
         let mut shell = Self {
             problems: Default::default(),
             occurrences: None,
@@ -203,6 +214,8 @@ impl Foundation {
             document_scene: None,
             document_scene_ready: false,
             dialog: None,
+            pending_project: None,
+            project_prompt_open: false,
             folder_trust: None,
             lsp_environment: Default::default(),
             navigation: Default::default(),
@@ -211,6 +224,7 @@ impl Foundation {
             save_batch: None,
             close_targets: None,
             quit_started: false,
+            _app_quit: app_quit,
             definition_pending: 0,
             definition_scene: Default::default(),
             diagnostic_hover: Default::default(),
@@ -268,15 +282,6 @@ impl Foundation {
             let _ = weak.update(cx, |this, cx| this.request_quit(cx));
             false
         });
-        cx.on_app_quit(|this, _| {
-            let session = this.take_language_server_for_shutdown();
-            async move {
-                if let Some(session) = session {
-                    session.shutdown().await;
-                }
-            }
-        })
-        .detach();
         shell.show_shell(cx);
         shell
     }
@@ -1240,6 +1245,7 @@ impl Render for Foundation {
             self.cancel_tree_edit(cx);
         }
         self.clear_replaced_trash_prompt();
+        self.sync_project_switch(window, cx);
         self.sync_popup(cx);
         self.sync_find(window, cx);
         if let Some(id) = self.popup_action.take() {
@@ -1288,6 +1294,24 @@ impl Render for Foundation {
             .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
+            .when(
+                self.can_switch_project(ActionId::OpenFolder.spec(), cx),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::OpenFolder, window, cx| {
+                        this.prompt_for_project(window, cx);
+                    }))
+                },
+            )
+            .when(
+                self.can_switch_project(ActionId::OpenRecent.spec(), cx),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, action: &crate::project_switch::OpenRecentProject, window, cx| {
+                            this.request_project_switch(action.path.clone(), window, cx);
+                        },
+                    ))
+                },
+            )
             .when(
                 ActionId::CommandPalette.spec().enabled(&context, true),
                 |el| {

@@ -16,6 +16,7 @@ pub mod theme_adapter;
 pub mod tooltip;
 
 mod file_ops;
+pub mod project_switch;
 #[cfg(test)]
 mod reveal_tests;
 mod trash;

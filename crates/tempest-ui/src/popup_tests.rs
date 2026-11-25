@@ -213,6 +213,8 @@ fn palette_lists_built_actions_only_with_their_shortcuts(cx: &mut TestAppContext
             .enabled
         );
     });
+    v.simulate_input(ActionId::Copy.spec().title);
+    v.run_until_parked();
     assert!(v.debug_bounds("picker-shortcut-⌘C").is_some());
     assert_eq!(
         ActionId::CommandPalette.spec().shortcut.unwrap().text(),
@@ -687,7 +689,7 @@ fn enter_reopens_a_closed_recent_file(cx: &mut TestAppContext) {
         assert!(view.popup.is_none());
         assert_eq!(view.documents.active().unwrap().name(), "view.tsx");
         assert_eq!(view.documents.tabs.len(), 3);
-        assert!(!ActionId::OpenRecent.spec().is_built());
+        assert!(ActionId::OpenRecent.spec().is_built());
     });
 }
 #[gpui::test]

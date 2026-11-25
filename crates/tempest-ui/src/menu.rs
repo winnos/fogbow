@@ -301,8 +301,25 @@ impl Foundation {
         self.clear_menu(cx);
         self.menu_generation += 1;
         self.project_menu_target = true;
+        let mut rows = crate::state::toolbar::project_rows();
+        for row in &mut rows {
+            match row.action {
+                Some(ActionId::OpenRecent) => {
+                    row.children = crate::project_switch::recent_projects(cx)
+                        .iter()
+                        .map(|path| Row::recent_project(path))
+                        .collect();
+                    row.enabled = !row.children.is_empty()
+                        && self.can_switch_project(ActionId::OpenRecent.spec(), cx);
+                }
+                Some(ActionId::OpenFolder) => {
+                    row.enabled = self.can_switch_project(ActionId::OpenFolder.spec(), cx);
+                }
+                _ => {}
+            }
+        }
         self.menu = Some(Session {
-            state: MenuState::new(crate::state::toolbar::project_rows()),
+            state: MenuState::new(rows),
             anchor: self.project_widget_bounds.get(),
             protected: None,
             widget: true,
@@ -320,6 +337,7 @@ impl Foundation {
     ) {
         match effect {
             Effect::Close => self.dismiss_menu(cx),
+            Effect::OpenRecent(path) => self.request_project_switch(path, window, cx),
             Effect::Run(id) => {
                 // Keep the target until the one action handler consumes it.
                 self.menu = None;
@@ -445,7 +463,7 @@ impl Foundation {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
             for (index, row) in level.rows.iter().enumerate() {
-                if row.action.is_none() {
+                if row.action.is_none() && row.project_path.is_none() {
                     panel = panel.child(
                         div()
                             .my(length(s.metric.menu_separator_gap))
@@ -522,7 +540,7 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> AnyElement {
         let s = &a.scales;
-        let id = row.action.unwrap();
+        let id = row.action;
         let bounds = self.menu.as_ref().unwrap().bounds.clone();
         let mut el = div()
             .id(("menu-row", depth * 32 + index))
@@ -555,7 +573,7 @@ impl Foundation {
                 div()
                     .min_w(length(s.space.step_0))
                     .text_ellipsis()
-                    .child(row.title()),
+                    .child(SharedString::new(row.title())),
             )
             .child(
                 canvas(
@@ -586,7 +604,9 @@ impl Foundation {
                         a.theme.color.text_disabled
                     })),
             );
-        } else if let Some(shortcut) = crate::actions::effective_keymap(cx).effective_shortcut(id) {
+        } else if let Some(id) = id
+            && let Some(shortcut) = crate::actions::effective_keymap(cx).effective_shortcut(id)
+        {
             let text = shortcut.text();
             let selector = format!("menu-shortcut-{text}");
             el = el.child(
@@ -611,7 +631,9 @@ impl Foundation {
                     this.menu_effect(effect, window, cx);
                 }
             }));
-        } else if !id.spec().is_built() {
+        } else if let Some(id) = id
+            && !id.spec().is_built()
+        {
             el = self
                 .tooltips
                 .anchor(&format!("menu-{depth}-{index}"), Content::Action(id), el, a);

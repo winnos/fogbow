@@ -1,0 +1,482 @@
+use super::*;
+use crate::{
+    actions,
+    state::{
+        dialog::Choice,
+        lsp::tests::{Fixture, process_group_alive},
+        recent_projects::label,
+        theme::Appearance,
+    },
+    theme_adapter::ThemeAdapter,
+};
+use gpui::{AnyWindowHandle, MenuItem, TestAppContext, VisualTestContext, WindowHandle};
+use std::{
+    fs,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    time::{Duration, Instant},
+};
+use tempest_text::{EditCommand, EditKind};
+
+#[derive(Default)]
+struct Refreshes(usize);
+impl gpui::Global for Refreshes {}
+
+struct Workbench {
+    _temp: tempfile::TempDir,
+    old: PathBuf,
+    new: PathBuf,
+    directory: PathBuf,
+    window: WindowHandle<Root>,
+}
+
+impl Workbench {
+    fn new(cx: &mut TestAppContext) -> Self {
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let old = root.join("old");
+        let new = root.join("new");
+        let directory = root.join("support");
+        fs::create_dir(&old).unwrap();
+        fs::create_dir(&new).unwrap();
+        tempest_project::TrustStore::load(&directory)
+            .trust(&old)
+            .unwrap();
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            app.set_global(Refreshes::default());
+            app.bind_keys(actions::key_bindings(app));
+            install(
+                directory.clone(),
+                &old,
+                |app| app.global_mut::<Refreshes>().0 += 1,
+                app,
+            );
+        });
+        let window = cx.add_window(|window, cx| {
+            let view = build_root(
+                window,
+                cx,
+                old.clone(),
+                None,
+                directory.clone(),
+                Ok(Settings::default()),
+            );
+            window.set_window_title(&window_title(&old));
+            window.activate_window();
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        Self {
+            _temp: temp,
+            old,
+            new,
+            directory,
+            window,
+        }
+    }
+
+    fn foundation(&self, cx: &mut TestAppContext) -> Entity<Foundation> {
+        self.window.root(cx).unwrap().read_with(cx, |root, _| {
+            root.view().clone().downcast::<Foundation>().unwrap()
+        })
+    }
+
+    fn switch(&self, path: &Path, cx: &TestAppContext) {
+        cx.update(|cx| {
+            cx.dispatch_action(&OpenRecentProject { path: path.into() });
+        });
+    }
+
+    fn draw(&self, cx: &mut TestAppContext) {
+        AnyWindowHandle::from(self.window)
+            .update(cx, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+    }
+
+    fn assert_project(&self, root: &Path, cx: &mut TestAppContext) {
+        self.foundation(cx).read_with(cx, |view, _| {
+            assert_eq!(view.project_root.as_deref(), Some(root));
+        });
+        let mut visual = VisualTestContext::from_window(self.window.into(), cx);
+        assert_eq!(visual.window_title().unwrap(), window_title(root));
+        cx.update(|cx| assert_eq!(cx.windows().len(), 1));
+    }
+
+    fn edit(&self, name: &str, cx: &mut TestAppContext) -> PathBuf {
+        let path = self.old.join(name);
+        fs::write(&path, "before").unwrap();
+        let view = self.foundation(cx);
+        view.update(cx, |view, cx| view.open_document(path.clone(), cx));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            view.edit(EditCommand::Insert("edited "), EditKind::Isolated, cx);
+            assert!(view.documents.active().unwrap().dirty);
+        });
+        cx.run_until_parked();
+        path
+    }
+}
+
+#[gpui::test]
+fn switching_replaces_the_root_and_drops_the_old_foundation(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let path = workbench.old.join("old.txt");
+    fs::write(&path, "old document").unwrap();
+    let view = workbench.foundation(cx);
+    view.update(cx, |view, cx| view.open_document(path, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.documents.tabs.len()), 1);
+    let weak = view.downgrade();
+    drop(view);
+
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    workbench.draw(cx);
+    cx.run_until_parked();
+    assert!(weak.upgrade().is_none());
+    workbench.assert_project(&workbench.new, cx);
+}
+
+#[gpui::test]
+fn the_recent_project_action_is_available_and_reaches_the_window(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let MenuItem::Action { action, .. } = MenuItem::action(
+        "Recent project",
+        OpenRecentProject {
+            path: workbench.new.clone(),
+        },
+    ) else {
+        panic!("expected an action row");
+    };
+
+    cx.update(|cx| {
+        assert!(cx.is_action_available(action.as_ref()));
+        cx.dispatch_action(action.boxed_clone().as_ref());
+    });
+    cx.run_until_parked();
+    workbench.assert_project(&workbench.new, cx);
+}
+
+#[gpui::test]
+fn choosing_a_folder_switches_the_project(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    cx.simulate_keystrokes(workbench.window.into(), "cmd-o");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.directories && !options.files && !options.multiple);
+        Some(vec![workbench.new.clone()])
+    });
+    cx.run_until_parked();
+    workbench.assert_project(&workbench.new, cx);
+    workbench.foundation(cx).read_with(cx, |view, _| {
+        assert!(view.documents.tabs.is_empty());
+    });
+    assert_eq!(
+        Store::load(workbench.directory).paths(),
+        [workbench.new, workbench.old]
+    );
+}
+
+#[gpui::test]
+fn cancelling_the_folder_chooser_changes_nothing(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let view = workbench.foundation(cx);
+    cx.dispatch_action(workbench.window.into(), actions::OpenFolder);
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert_eq!(workbench.foundation(cx), view);
+    assert_eq!(Store::load(workbench.directory).paths(), [workbench.old]);
+}
+
+#[gpui::test]
+fn switching_to_the_same_root_does_nothing(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let view = workbench.foundation(cx);
+    let alias = workbench.directory.join("alias");
+    std::os::unix::fs::symlink(&workbench.old, &alias).unwrap();
+    workbench.switch(&alias, cx);
+    cx.run_until_parked();
+    assert_eq!(workbench.foundation(cx), view);
+    cx.update(|cx| assert_eq!(cx.global::<Refreshes>().0, 0));
+}
+
+#[gpui::test]
+fn switching_with_dirty_tabs_asks_once_and_cancel_keeps_the_project(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    workbench.edit("one.txt", cx);
+    workbench.edit("two.txt", cx);
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    let view = workbench.foundation(cx);
+    view.update(cx, |view, cx| {
+        assert!(view.quit_dialog_visible());
+        assert_eq!(view.dialog.as_ref().unwrap().body, Dialog::unsaved(2).body);
+        assert_eq!(view.close_targets.as_ref().unwrap().len(), 2);
+        assert_eq!(view.pending_project.as_ref(), Some(&workbench.new));
+        view.respond_dialog(Choice::Cancel, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(workbench.foundation(cx), view);
+    view.read_with(cx, |view, _| {
+        assert!(view.dialog.is_none());
+        assert!(view.pending_project.is_none());
+        assert_eq!(view.documents.tabs.len(), 2);
+        assert!(view.documents.tabs.iter().all(|tab| tab.dirty));
+    });
+    assert_eq!(Store::load(workbench.directory).paths(), [workbench.old]);
+}
+
+#[gpui::test]
+fn save_all_then_switch_writes_the_files_first(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let first = workbench.edit("one.txt", cx);
+    let second = workbench.edit("two.txt", cx);
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    workbench.foundation(cx).update(cx, |view, cx| {
+        view.respond_dialog(Choice::SaveAll, cx);
+    });
+    workbench.draw(cx);
+    workbench.assert_project(&workbench.old, cx);
+    cx.run_until_parked();
+    workbench.assert_project(&workbench.new, cx);
+    for path in [first, second] {
+        assert_eq!(fs::read_to_string(path).unwrap(), "edited before");
+    }
+}
+
+#[gpui::test]
+fn discard_switches_without_saving(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    let path = workbench.edit("dirty.txt", cx);
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    workbench.foundation(cx).update(cx, |view, cx| {
+        assert!(view.quit_dialog_visible());
+        view.respond_dialog(Choice::DontSave, cx);
+    });
+    cx.run_until_parked();
+    workbench.assert_project(&workbench.new, cx);
+    assert_eq!(fs::read_to_string(path).unwrap(), "before");
+}
+
+#[gpui::test]
+fn an_open_in_flight_cannot_land_in_the_new_project(cx: &mut TestAppContext) {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let workbench = Workbench::new(cx);
+    let fifo = workbench.old.join("delayed.txt");
+    let name = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let old = workbench.foundation(cx);
+    let weak = old.downgrade();
+    old.update(cx, |view, cx| {
+        view.open_document(fifo.clone(), cx);
+        assert!(view.documents.active().unwrap().buffer.is_none());
+    });
+    drop(old);
+    // Draw the production continuation before driving the queued document read.
+    workbench.switch(&workbench.new, cx);
+    workbench.draw(cx);
+    workbench.draw(cx);
+    workbench.assert_project(&workbench.new, cx);
+    assert!(weak.upgrade().is_none());
+    let writer = std::thread::spawn(move || fs::write(fifo, b"late old-project text").unwrap());
+    cx.run_until_parked();
+    writer.join().unwrap();
+    workbench.foundation(cx).read_with(cx, |view, _| {
+        assert!(view.documents.tabs.is_empty());
+    });
+}
+
+#[gpui::test]
+fn the_new_folder_gets_its_own_trust_prompt(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    let path = workbench.new.join("new.ts");
+    fs::write(&path, "export const n = 1;").unwrap();
+    let view = workbench.foundation(cx);
+    view.update(cx, |view, cx| {
+        view.lsp_environment.path = Default::default();
+        view.open_document(path, cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert!(view.trust_dialog_visible());
+        assert_eq!(view.server_trust(), None);
+        assert!(view.documents_ready());
+        assert!(view.lsp_session.is_none());
+    });
+}
+
+#[gpui::test]
+fn a_missing_recent_folder_shows_a_notice_and_is_removed(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    cx.update(|cx| {
+        cx.global_mut::<ProjectSwitch>()
+            .recent
+            .record(&workbench.new)
+            .unwrap()
+    });
+    fs::remove_dir(&workbench.new).unwrap();
+    workbench.switch(&workbench.new, cx);
+    cx.run_until_parked();
+    workbench.assert_project(&workbench.old, cx);
+    workbench.foundation(cx).read_with(cx, |view, cx| {
+        let notice = view.dialog.as_ref().unwrap();
+        assert_eq!(notice.title, "Project folder is unavailable");
+        assert_eq!(notice.body, workbench.new.display().to_string());
+        assert_eq!(recent_projects(cx), [workbench.old.clone()]);
+        assert_eq!(cx.global::<Refreshes>().0, 1);
+    });
+    assert_eq!(Store::load(workbench.directory).paths(), [workbench.old]);
+}
+
+#[gpui::test]
+fn the_toolbar_menu_lists_recent_projects_under_open_recent(cx: &mut TestAppContext) {
+    let workbench = Workbench::new(cx);
+    cx.update(|cx| {
+        cx.global_mut::<ProjectSwitch>()
+            .recent
+            .record(&workbench.new)
+            .unwrap()
+    });
+    cx.dispatch_action(workbench.window.into(), actions::ProjectMenu);
+    workbench.foundation(cx).read_with(cx, |view, _| {
+        let row = view.menu.as_ref().unwrap().state.levels[0]
+            .rows
+            .iter()
+            .find(|row| row.action == Some(ActionId::OpenRecent))
+            .unwrap();
+        assert!(row.enabled);
+        assert_eq!(row.children.len(), 2);
+        for (row, path) in row.children.iter().zip([&workbench.new, &workbench.old]) {
+            assert_eq!(row.title(), label(path));
+            assert_eq!(row.project_path.as_ref(), Some(path));
+        }
+    });
+    cx.simulate_keystrokes(workbench.window.into(), "down down down down right enter");
+    cx.run_until_parked();
+    workbench.assert_project(&workbench.new, cx);
+}
+
+fn wait_for(cx: &TestAppContext, check: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        cx.run_until_parked();
+        if check() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "language server did not settle");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn with_server(
+    cx: &mut TestAppContext,
+    delayed_shutdown: bool,
+    run: impl FnOnce(&Workbench, &Fixture, &mut TestAppContext),
+) {
+    let workbench = Workbench::new(cx);
+    let fixture = Fixture::new(false);
+    if delayed_shutdown {
+        let script = fs::read_to_string(&fixture.server).unwrap().replace(
+            "if method == 'shutdown': ",
+            "if method == 'shutdown': __import__('time').sleep(0.5); ",
+        );
+        fs::write(&fixture.server, script).unwrap();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let path = workbench.old.join("server.ts");
+        fs::write(&path, "export const n = 1;").unwrap();
+        let view = workbench.foundation(cx);
+        view.update(cx, |view, cx| {
+            view.lsp_environment = fixture.environment.clone();
+            view.open_document(path, cx);
+        });
+        wait_for(cx, || {
+            view.read_with(cx, |view, _| view.language_server_ready())
+        });
+        assert_eq!(fixture.pids().len(), 1);
+        assert!(process_group_alive(fixture.pids()[0]));
+        drop(view);
+        run(&workbench, &fixture, cx);
+    }));
+    cx.quit();
+    let live: Vec<_> = fixture
+        .pids()
+        .into_iter()
+        .filter(|&pid| process_group_alive(pid))
+        .collect();
+    for &pid in &live {
+        unsafe { libc::killpg(pid, libc::SIGKILL) };
+    }
+    wait_for(cx, || {
+        fixture
+            .pids()
+            .into_iter()
+            .all(|pid| !process_group_alive(pid))
+    });
+    assert!(live.is_empty(), "process groups survived quit: {live:?}");
+    if let Err(panic) = result {
+        resume_unwind(panic);
+    }
+}
+
+#[gpui::test]
+fn switching_shuts_the_old_language_server_down(cx: &mut TestAppContext) {
+    with_server(cx, false, |workbench, fixture, cx| {
+        let pid = fixture.pids()[0];
+        workbench.switch(&workbench.new, cx);
+        cx.run_until_parked();
+        workbench.assert_project(&workbench.new, cx);
+        wait_for(cx, || !process_group_alive(pid));
+        assert!(fixture.messages().iter().any(|m| m["method"] == "shutdown"));
+    });
+}
+
+#[gpui::test]
+fn quitting_immediately_after_a_switch_waits_for_the_old_language_server(cx: &mut TestAppContext) {
+    with_server(cx, true, |workbench, fixture, cx| {
+        let pid = fixture.pids()[0];
+        workbench.switch(&workbench.new, cx);
+        workbench.draw(cx);
+        workbench.assert_project(&workbench.new, cx);
+        assert!(process_group_alive(pid));
+        cx.quit();
+        assert!(!process_group_alive(pid));
+        assert!(fixture.messages().iter().any(|m| m["method"] == "exit"));
+    });
+}
+
+#[gpui::test]
+fn quitting_after_a_switch_shuts_the_new_language_server_down(cx: &mut TestAppContext) {
+    with_server(cx, false, |workbench, fixture, cx| {
+        let old = fixture.pids()[0];
+        workbench.switch(&workbench.new, cx);
+        cx.run_until_parked();
+        workbench.assert_project(&workbench.new, cx);
+        let path = workbench.new.join("new-server.ts");
+        fs::write(&path, "export const n = 2;").unwrap();
+        let view = workbench.foundation(cx);
+        view.update(cx, |view, cx| {
+            view.lsp_environment = fixture.environment.clone();
+            view.answer_folder_trust(true, cx);
+            view.open_document(path, cx);
+        });
+        wait_for(cx, || {
+            view.read_with(cx, |view, _| view.language_server_ready())
+        });
+        let pids = fixture.pids();
+        assert_eq!(pids.len(), 2);
+        assert_ne!(pids[1], old);
+        assert!(process_group_alive(pids[1]));
+        cx.dispatch_action(workbench.window.into(), actions::Quit);
+        assert!(view.read_with(cx, |view, _| view.quit_started));
+        wait_for(cx, || pids.iter().all(|&pid| !process_group_alive(pid)));
+    });
+}

@@ -10,6 +10,8 @@ pub struct Row {
     pub action: Option<ActionId>,
     pub enabled: bool,
     pub children: Vec<Row>,
+    pub label: Option<String>,
+    pub project_path: Option<PathBuf>,
 }
 impl Row {
     pub fn action(action: ActionId, context: &ActionContext, handler: bool) -> Self {
@@ -17,6 +19,8 @@ impl Row {
             action: Some(action),
             enabled: action.spec().enabled(context, handler),
             children: vec![],
+            label: None,
+            project_path: None,
         }
     }
     pub fn separator() -> Self {
@@ -24,11 +28,23 @@ impl Row {
             action: None,
             enabled: false,
             children: vec![],
+            label: None,
+            project_path: None,
         }
     }
-    pub fn title(&self) -> &'static str {
-        self.action
-            .map_or("", |id| id.spec().context_title.unwrap_or(id.spec().title))
+    pub fn recent_project(path: &Path) -> Self {
+        Self {
+            enabled: true,
+            label: Some(super::recent_projects::label(path)),
+            project_path: Some(path.to_owned()),
+            ..Self::separator()
+        }
+    }
+    pub fn title(&self) -> &str {
+        self.label.as_deref().unwrap_or_else(|| {
+            self.action
+                .map_or("", |id| id.spec().context_title.unwrap_or(id.spec().title))
+        })
     }
     pub fn has_submenu(&self) -> bool {
         !self.children.is_empty() || self.action == Some(ActionId::OpenRecent)
@@ -104,10 +120,11 @@ pub struct MenuState {
     pub levels: Vec<Level>,
     hover: Option<(usize, usize, u64)>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
     Run(ActionId),
+    OpenRecent(PathBuf),
     Close,
 }
 impl MenuState {
@@ -162,6 +179,8 @@ impl MenuState {
         if item.has_submenu() {
             self.open_submenu(depth, row);
             Effect::None
+        } else if let Some(path) = &item.project_path {
+            Effect::OpenRecent(path.clone())
         } else {
             item.action.map_or(Effect::None, Effect::Run)
         }

@@ -191,8 +191,8 @@ closed with Escape or a selection.
 | `Settings` | Settings… | `cmd-,` | Built |
 | `Quit` | Quit Tempest | `cmd-q` | Built |
 | `NewFile` | New File | `cmd-n` | Built |
-| `OpenFolder` | Open Folder… | `cmd-o` | Not built |
-| `OpenRecent` | Open Recent | `Unbound` | Not built |
+| `OpenFolder` | Open Folder… | `cmd-o` | Built |
+| `OpenRecent` | Open Recent | `Unbound` | Built |
 | `Save` | Save | `cmd-s` | Built |
 | `SaveAll` | Save All | `alt-cmd-s` | Built |
 | `CloseTab` | Close Tab | `cmd-w` | Built |

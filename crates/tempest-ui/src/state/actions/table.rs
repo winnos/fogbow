@@ -6,8 +6,8 @@ macro_rules! action_table {
             Settings, "Settings", "Settings…", None, key(",", CMD), 2, Some(always), true;
             Quit, "Quit", "Quit Tempest", None, key("q", CMD), 1, Some(always), true;
             NewFile, "NewFile", "New File", Some("File…"), key("n", CMD), 2, Some(always), true;
-            OpenFolder, "OpenFolder", "Open Folder…", None, key("o", CMD), 2, None, true;
-            OpenRecent, "OpenRecent", "Open Recent", None, None, 2, None, true;
+            OpenFolder, "OpenFolder", "Open Folder…", None, key("o", CMD), 2, Some(always), true;
+            OpenRecent, "OpenRecent", "Open Recent", None, None, 2, Some(always), false;
             Save, "Save", "Save", None, key("s", CMD), 1, Some(save), true;
             SaveAll, "SaveAll", "Save All", None, key("s", ALT | CMD), 1, Some(dirty), true;
             CloseTab, "CloseTab", "Close Tab", Some("Close"), key("w", CMD), 1, Some(active), true;

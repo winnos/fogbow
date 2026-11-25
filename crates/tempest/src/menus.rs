@@ -1,12 +1,15 @@
 //! The native adapter; AppKit owns the presentation and validates actions
 //! against the current dispatch tree whenever a menu opens.
 use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType};
+use std::path::PathBuf;
 use tempest_ui::{
     actions,
+    project_switch::{OpenRecentProject, recent_projects},
     state::{
         actions::{ActionContext, ActionId, ActionSpec},
         keymap::Keymap,
-        menus::{MENUS, Row, SystemItem},
+        menus::{Heading, MENUS, Row, SystemItem},
+        recent_projects::label,
     },
 };
 
@@ -37,10 +40,11 @@ pub fn install(cx: &mut App) {
 pub fn refresh(cx: &mut App) {
     with_native_menu_bindings(cx, |cx| {
         let keymap = actions::effective_keymap(cx);
+        let recent = recent_projects(cx);
         cx.set_menus(
             MENUS
                 .iter()
-                .map(|menu| Menu::new(menu.title).items(rows(menu.rows, &keymap))),
+                .map(|menu| Menu::new(menu.title).items(rows(menu.rows, &keymap, recent))),
         );
     });
 }
@@ -55,7 +59,7 @@ fn with_native_menu_bindings(cx: &App, set_menus: impl FnOnce(&App)) {
     keys.replace(dispatch_keys);
 }
 
-fn rows(model: &[Row], keymap: &Keymap) -> Vec<MenuItem> {
+fn rows(model: &[Row], keymap: &Keymap, recent: &[PathBuf]) -> Vec<MenuItem> {
     // AppKit appends its automatic groups with their own leading separator.
     // Keep the specification's system rows, but do not hand AppKit a trailing
     // separator after those rows have been omitted from the native model.
@@ -78,11 +82,21 @@ fn rows(model: &[Row], keymap: &Keymap) -> Vec<MenuItem> {
             Row::Separator => MenuItem::separator(),
             Row::Action(id) => action_row(id.spec(), keymap),
             Row::Submenu {
+                title: Heading::Action(ActionId::OpenRecent),
+                ..
+            } => MenuItem::submenu(
+                Menu::new(ActionId::OpenRecent.spec().title)
+                    .items(recent.iter().map(|path| {
+                        MenuItem::action(label(path), OpenRecentProject { path: path.clone() })
+                    }))
+                    .disabled(recent.is_empty()),
+            ),
+            Row::Submenu {
                 title,
                 rows: children,
             } => MenuItem::submenu(
                 Menu::new(title.title())
-                    .items(rows(children, keymap))
+                    .items(rows(children, keymap, recent))
                     .disabled(!title.enabled(&ActionContext::default())),
             ),
             Row::System(item) => match item {
@@ -137,14 +151,14 @@ mod tests {
     #[test]
     fn view_keeps_separator_before_automatic_full_screen() {
         assert!(matches!(
-            rows(MENUS[3].rows, &Keymap::default()).last(),
+            rows(MENUS[3].rows, &Keymap::default(), &[]).last(),
             Some(MenuItem::Separator)
         ));
     }
     #[test]
     fn automatic_system_menu_groups_supply_their_own_separator() {
         for menu in MENUS {
-            let native = rows(menu.rows, &Keymap::default());
+            let native = rows(menu.rows, &Keymap::default(), &[]);
             assert!(
                 menu.title == "View" || !matches!(native.last(), Some(MenuItem::Separator)),
                 "{} must not leave a separator before AppKit's automatic items",
@@ -212,7 +226,11 @@ mod tests {
                     }
                     (Row::Submenu { title, rows }, MenuItem::Submenu(menu)) => {
                         assert_eq!(menu.name.as_ref(), title.title());
-                        assert_eq!(menu.disabled, !title.enabled(&ActionContext::default()));
+                        let empty_recent = matches!(title, Heading::Action(ActionId::OpenRecent));
+                        assert_eq!(
+                            menu.disabled,
+                            empty_recent || !title.enabled(&ActionContext::default())
+                        );
                         check(rows, &menu.items);
                     }
                     (Row::Separator, MenuItem::Separator) => (),
@@ -223,8 +241,60 @@ mod tests {
             }
         }
         for menu in MENUS {
-            check(menu.rows, &rows(menu.rows, &Keymap::default()));
+            check(menu.rows, &rows(menu.rows, &Keymap::default(), &[]));
         }
+    }
+
+    #[test]
+    fn open_recent_lists_the_stored_folders_as_payload_actions() {
+        let recent = [
+            PathBuf::from("/opt/code/new"),
+            PathBuf::from("/opt/code/old"),
+        ];
+        let file = rows(MENUS[1].rows, &Keymap::default(), &recent);
+        let MenuItem::Submenu(menu) = &file[2] else {
+            panic!("expected Open Recent submenu");
+        };
+        assert_eq!(menu.name.as_ref(), "Open Recent");
+        assert!(!menu.disabled);
+        assert_eq!(menu.items.len(), recent.len());
+        for ((row, path), expected_label) in menu
+            .items
+            .iter()
+            .zip(recent)
+            .zip(["new — /opt/code", "old — /opt/code"])
+        {
+            let MenuItem::Action {
+                name,
+                action,
+                disabled,
+                ..
+            } = row
+            else {
+                panic!("expected a recent project action");
+            };
+            assert_eq!(name.as_ref(), expected_label);
+            assert!(!disabled);
+            assert_eq!(
+                action
+                    .as_any()
+                    .downcast_ref::<OpenRecentProject>()
+                    .unwrap()
+                    .path,
+                path
+            );
+        }
+    }
+
+    #[test]
+    fn open_recent_is_disabled_when_the_list_is_empty() {
+        let file = rows(MENUS[1].rows, &Keymap::default(), &[]);
+        let MenuItem::Submenu(menu) = &file[2] else {
+            panic!("expected Open Recent submenu");
+        };
+        assert_eq!(menu.name.as_ref(), "Open Recent");
+        assert!(menu.items.is_empty());
+        assert!(menu.disabled);
     }
 }
 
@@ -268,6 +338,7 @@ mod keymap_tests {
             let native = rows(
                 &[Row::Action(ActionId::Save)],
                 &actions::effective_keymap(cx),
+                &[],
             );
             let MenuItem::Action {
                 name,
@@ -306,6 +377,7 @@ mod keymap_tests {
             let native = rows(
                 &[Row::Action(ActionId::Save)],
                 &actions::effective_keymap(cx),
+                &[],
             );
             assert!(matches!(&native[0], MenuItem::Action { name, .. } if name.as_ref() == "Save"));
         });
