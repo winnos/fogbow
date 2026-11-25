@@ -75,7 +75,7 @@ impl Fixture {
         events: &mut UnboundedReceiver<HostEvent>,
         children: &mut Children,
     ) -> Vec<HostEvent> {
-        host.start(&self.id).unwrap();
+        host.start(&self.id).await.unwrap();
         let PluginState::Starting { pid } = wait_for_state(events, &self.id, |state| {
             matches!(state, PluginState::Starting { .. })
         })

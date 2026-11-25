@@ -50,9 +50,9 @@ impl Fixture {
         Self { dirs, id, root }
     }
 
-    fn start(&self, restart: RestartPolicy) -> (PluginHost, UnboundedReceiver<HostEvent>) {
+    async fn start(&self, restart: RestartPolicy) -> (PluginHost, UnboundedReceiver<HostEvent>) {
         let (host, events) = PluginHost::new(self.dirs.store(), options(restart));
-        host.start(&self.id).unwrap();
+        host.start(&self.id).await.unwrap();
         (host, events)
     }
 
@@ -147,12 +147,12 @@ fn crash_loop_ends_crash_disabled_and_persists_the_flag() {
     run(async {
         let fixture = Fixture::new(json!({"crash_first": 5}));
         let mut children = fixture.children(3);
-        let (host, mut events) = fixture.start(policy());
+        let (host, mut events) = fixture.start(policy()).await;
         fixture.crash_loop(&mut events, &mut children).await;
         assert_eq!(host.state(&fixture.id), Some(PluginState::CrashDisabled));
         assert_eq!(fixture.enablement(), Enablement::CrashDisabled);
         assert!(matches!(
-            host.start(&fixture.id),
+            host.start(&fixture.id).await,
             Err(HostError::NotEnabled)
         ));
         assert_eq!(fixture.launches(), 3);
@@ -166,7 +166,7 @@ fn crash_then_healthy_restarts_and_runs() {
     run(async {
         let fixture = Fixture::new(json!({"crash_first": 1}));
         let mut children = fixture.children(2);
-        let (host, mut events) = fixture.start(policy());
+        let (host, mut events) = fixture.start(policy()).await;
         fixture.crashed(&mut events, &mut children).await;
         fixture.restarting(&mut events, BASE).await;
         fixture.running(&mut events, &mut children).await;
@@ -182,10 +182,12 @@ fn crashes_outside_the_window_do_not_accumulate() {
     run(async {
         let fixture = Fixture::new(json!({"crash_first": 4}));
         let mut children = fixture.children(5);
-        let (host, mut events) = fixture.start(RestartPolicy {
-            window: Duration::from_millis(10),
-            ..policy()
-        });
+        let (host, mut events) = fixture
+            .start(RestartPolicy {
+                window: Duration::from_millis(10),
+                ..policy()
+            })
+            .await;
         for _ in 0..4 {
             fixture.crashed(&mut events, &mut children).await;
             fixture.restarting(&mut events, BASE).await;
@@ -203,7 +205,7 @@ fn enable_clears_the_crash_flag_and_restarts() {
     run(async {
         let fixture = Fixture::new(json!({"crash_first": 3}));
         let mut children = fixture.children(4);
-        let (host, mut events) = fixture.start(policy());
+        let (host, mut events) = fixture.start(policy()).await;
         fixture.crash_loop(&mut events, &mut children).await;
         assert_eq!(fixture.enablement(), Enablement::CrashDisabled);
 
@@ -223,7 +225,7 @@ fn disable_and_uninstall_stop_a_running_plugin() {
         let mut first = fixture.children(1);
         // Uninstall removes the PID log, so track this instance using Starting.
         let mut last = Children::new(1, 0);
-        let (host, mut events) = fixture.start(policy());
+        let (host, mut events) = fixture.start(policy()).await;
         fixture.running(&mut events, &mut first).await;
         host.disable(&fixture.id).await.unwrap();
         wait_for_state(&mut events, &fixture.id, |state| {
@@ -248,11 +250,54 @@ fn disable_and_uninstall_stop_a_running_plugin() {
 }
 
 #[test]
+fn concurrent_start_cannot_relaunch_during_disable() {
+    run(async {
+        let fixture = Fixture::new(json!({}));
+        let mut first = fixture.children(1);
+        let (host, mut events) = fixture.start(policy()).await;
+        fixture.running(&mut events, &mut first).await;
+
+        let mut disable = std::pin::pin!(host.disable(&fixture.id));
+        assert!(futures_util::poll!(disable.as_mut()).is_pending());
+        wait_for_state(&mut events, &fixture.id, |state| {
+            *state == PluginState::Stopped
+        })
+        .await;
+        first.assert_gone().await;
+
+        // The supervisor has vacated its slot, but disable has not written state yet.
+        let mut start = std::pin::pin!(host.start(&fixture.id));
+        let mut extra = None;
+        let attempted = futures_util::poll!(start.as_mut());
+        if matches!(attempted, std::task::Poll::Ready(Ok(()))) {
+            let mut children = Children::new(1, 0);
+            fixture.running(&mut events, &mut children).await;
+            extra = Some(children);
+        }
+        disable.await.unwrap();
+        let result = match attempted {
+            std::task::Poll::Ready(result) => result,
+            std::task::Poll::Pending => start.await,
+        };
+        let state = host.state(&fixture.id);
+        let launches = fixture.launches();
+        assert_eq!(fixture.enablement(), Enablement::Disabled);
+        host.stop(&fixture.id).await;
+        if let Some(children) = extra {
+            children.assert_gone().await;
+        }
+        assert_eq!(state, Some(PluginState::Stopped));
+        assert_eq!(launches, 1);
+        assert!(matches!(result, Err(HostError::NotEnabled)));
+    });
+}
+
+#[test]
 fn refused_plugin_is_not_restarted() {
     run(async {
         let fixture = Fixture::new(json!({"handshake": "wrong_version"}));
         let mut children = fixture.children(1);
-        let (host, mut events) = fixture.start(policy());
+        let (host, mut events) = fixture.start(policy()).await;
         starting(&mut events, &fixture.id, &mut children).await;
         wait_for_state(&mut events, &fixture.id, |state| {
             *state == PluginState::Refused(Refusal::IncompatibleProtocol)
@@ -284,10 +329,12 @@ fn dropping_the_host_during_restart_backoff_spawns_nothing() {
         let fixture = Fixture::new(json!({"crash_first": 5}));
         let delay = Duration::from_secs(2);
         let mut children = fixture.children(1);
-        let (host, mut events) = fixture.start(RestartPolicy {
-            base_delay: delay,
-            ..policy()
-        });
+        let (host, mut events) = fixture
+            .start(RestartPolicy {
+                base_delay: delay,
+                ..policy()
+            })
+            .await;
         fixture.crashed(&mut events, &mut children).await;
         fixture.restarting(&mut events, delay).await;
         drop(host);
@@ -303,10 +350,12 @@ fn enable_during_restarting_wins_over_the_crash_loop() {
     run(async {
         let fixture = Fixture::new(json!({"crash_first": 2}));
         let mut children = fixture.children(3);
-        let (host, mut events) = fixture.start(RestartPolicy {
-            max_crashes: 2,
-            ..policy()
-        });
+        let (host, mut events) = fixture
+            .start(RestartPolicy {
+                max_crashes: 2,
+                ..policy()
+            })
+            .await;
         fixture.crashed(&mut events, &mut children).await;
         fixture.restarting(&mut events, BASE).await;
         host.enable(&fixture.id).await.unwrap();
@@ -335,10 +384,12 @@ fn stop_interrupts_crash_disable_waiting_for_the_state_lock() {
             .unwrap();
         lock.lock().unwrap();
         let mut children = fixture.children(1);
-        let (host, mut events) = fixture.start(RestartPolicy {
-            max_crashes: 1,
-            ..policy()
-        });
+        let (host, mut events) = fixture
+            .start(RestartPolicy {
+                max_crashes: 1,
+                ..policy()
+            })
+            .await;
         fixture.crashed(&mut events, &mut children).await;
         assert!(timeout(BASE * 2, events.recv()).await.is_err());
         timeout(Duration::from_secs(2), host.stop(&fixture.id))
@@ -388,7 +439,7 @@ fn plugin_directory_inside_a_project_is_never_discovered_or_run() {
                 json!({"required": [name]}).to_string(),
             )
             .unwrap();
-            let registry = host.start_enabled();
+            let registry = host.start_enabled().await;
             assert!(registry.get(&id).is_none());
             assert_eq!(
                 suggestions(project, &registry),
@@ -405,7 +456,7 @@ fn plugin_directory_inside_a_project_is_never_discovered_or_run() {
             children.record_pid_file(installed.join("pids"));
             store.enable(&id).unwrap();
             store.grant(&id, &[Capability::Notifications]).unwrap();
-            let registry = host.start_enabled();
+            let registry = host.start_enabled().await;
             assert_eq!(suggestions(project, &registry), (vec![], vec![]));
             starting(&mut events, &id, &mut children).await;
             wait_for_state(&mut events, &id, |state| *state == PluginState::Running).await;
@@ -423,10 +474,12 @@ fn disable_through_the_store_during_backoff_prevents_the_relaunch() {
         let fixture = Fixture::new(json!({"crash_first": 5}));
         let delay = Duration::from_millis(500);
         let mut children = fixture.children(1);
-        let (host, mut events) = fixture.start(RestartPolicy {
-            base_delay: delay,
-            ..policy()
-        });
+        let (host, mut events) = fixture
+            .start(RestartPolicy {
+                base_delay: delay,
+                ..policy()
+            })
+            .await;
         fixture.crashed(&mut events, &mut children).await;
         fixture.restarting(&mut events, delay).await;
         // Another process may change the state file, so the host is not told about this.
@@ -448,11 +501,13 @@ fn version_change_during_backoff_resets_the_crash_history() {
         let fixture = Fixture::new(json!({"crash_first": 5}));
         let delay = Duration::from_millis(500);
         let mut children = fixture.children(3);
-        let (host, mut events) = fixture.start(RestartPolicy {
-            max_crashes: 2,
-            base_delay: delay,
-            ..policy()
-        });
+        let (host, mut events) = fixture
+            .start(RestartPolicy {
+                max_crashes: 2,
+                base_delay: delay,
+                ..policy()
+            })
+            .await;
         fixture.crashed(&mut events, &mut children).await;
         fixture.restarting(&mut events, delay).await;
         let manifest_path = fixture.root.join("tempest-plugin.json");
@@ -486,10 +541,12 @@ fn backoff_is_capped_at_30s_and_shutdown_interrupts_it() {
     run(async {
         let fixture = Fixture::new(json!({"crash_first": 5}));
         let mut children = fixture.children(1);
-        let (host, mut events) = fixture.start(RestartPolicy {
-            base_delay: Duration::from_secs(3600),
-            ..policy()
-        });
+        let (host, mut events) = fixture
+            .start(RestartPolicy {
+                base_delay: Duration::from_secs(3600),
+                ..policy()
+            })
+            .await;
         fixture.crashed(&mut events, &mut children).await;
         fixture
             .restarting(&mut events, Duration::from_secs(30))
@@ -522,7 +579,7 @@ fn host_uninstall_of_a_bundled_plugin_is_refused_and_keeps_it() {
         let mut children = Children::new(1, 0);
         children.record_pid_file(root.join("pids"));
         let (host, mut events) = PluginHost::new(dirs.store(), options(policy()));
-        host.start(&id).unwrap();
+        host.start(&id).await.unwrap();
         starting(&mut events, &id, &mut children).await;
         wait_for_state(&mut events, &id, |state| *state == PluginState::Running).await;
 
@@ -548,7 +605,7 @@ fn refused_bundled_uninstall_leaves_the_plugin_running() {
         let mut children = Children::new(1, 0);
         children.record_pid_file(root.join("pids"));
         let (host, mut events) = PluginHost::new(dirs.store(), options(policy()));
-        host.start(&id).unwrap();
+        host.start(&id).await.unwrap();
         starting(&mut events, &id, &mut children).await;
         wait_for_state(&mut events, &id, |state| *state == PluginState::Running).await;
 

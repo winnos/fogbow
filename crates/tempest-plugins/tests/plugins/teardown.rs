@@ -1,7 +1,6 @@
 use std::{
     fs, io,
     path::PathBuf,
-    sync::Barrier,
     thread,
     time::{Duration, Instant},
 };
@@ -55,7 +54,7 @@ impl Fixture {
         events: &mut UnboundedReceiver<HostEvent>,
         children: &mut Children,
     ) -> u32 {
-        host.start(&self.id).unwrap();
+        host.start(&self.id).await.unwrap();
         let pid = record_start(events, &self.id, children).await;
         wait_for_state(events, &self.id, |s| *s == PluginState::Running).await;
         pid
@@ -67,7 +66,7 @@ impl Fixture {
         events: &mut UnboundedReceiver<HostEvent>,
         children: &mut Children,
     ) {
-        host.start(&self.id).unwrap();
+        host.start(&self.id).await.unwrap();
         record_start(events, &self.id, children).await;
         // The marker is written after the fake reads initialize and before it hangs.
         timeout(READY, async {
@@ -153,7 +152,7 @@ async fn assert_refused(handshake: &str) {
     let fixture = Fixture::new(json!({"handshake": handshake}));
     let mut children = fixture.children(0);
     let (host, mut events) = fixture.host(options());
-    host.start(&fixture.id).unwrap();
+    host.start(&fixture.id).await.unwrap();
     record_start(&mut events, &fixture.id, &mut children).await;
     let refused = PluginState::Refused(Refusal::IncompatibleProtocol);
     wait_for_state(&mut events, &fixture.id, |s| *s == refused).await;
@@ -240,9 +239,15 @@ fn disabled_and_declarative_plugins_are_never_spawned() {
         children.record_pid_file(disabled_root.join("pids"));
         children.record_pid_file(declarative_root.join("pids"));
         let (host, mut events) = PluginHost::new(store.clone(), options());
-        assert!(matches!(host.start(&disabled), Err(HostError::NotEnabled)));
-        assert!(matches!(host.start(&declarative), Err(HostError::NoMain)));
-        let registry = host.start_enabled();
+        assert!(matches!(
+            host.start(&disabled).await,
+            Err(HostError::NotEnabled)
+        ));
+        assert!(matches!(
+            host.start(&declarative).await,
+            Err(HostError::NoMain)
+        ));
+        let registry = host.start_enabled().await;
         assert_eq!(
             registry.get(&disabled).unwrap().enablement,
             Enablement::Disabled
@@ -265,7 +270,7 @@ fn disabled_and_declarative_plugins_are_never_spawned() {
         store
             .grant(&disabled, &[Capability::Notifications])
             .unwrap();
-        host.start_enabled();
+        host.start_enabled().await;
         record_start(&mut events, &disabled, &mut children).await;
         wait_for_state(&mut events, &disabled, |s| *s == PluginState::Running).await;
         assert!(disabled_root.join("pids").is_file());
@@ -372,16 +377,8 @@ fn second_start_is_already_running() {
         let fixture = Fixture::new(json!({}));
         let mut children = fixture.children(0);
         let (host, mut events) = fixture.host(options());
-        let barrier = Barrier::new(2);
-        let start = || {
-            barrier.wait();
-            host.start(&fixture.id)
-        };
-        let (first, second) = thread::scope(|scope| {
-            let first = scope.spawn(start);
-            let second = start();
-            (first.join().unwrap(), second)
-        });
+        let (first, second) =
+            futures_util::join!(host.start(&fixture.id), host.start(&fixture.id),);
         assert!(matches!(
             (first, second),
             (Ok(()), Err(HostError::AlreadyRunning)) | (Err(HostError::AlreadyRunning), Ok(()))
@@ -474,7 +471,7 @@ fn refusal_kills_a_same_group_descendant_before_shutdown() {
         let fixture = Fixture::new(json!({"handshake": "wrong_version", "spawn_descendant": true}));
         let mut children = fixture.children(1);
         let (host, mut events) = fixture.host(options());
-        host.start(&fixture.id).unwrap();
+        host.start(&fixture.id).await.unwrap();
         record_start(&mut events, &fixture.id, &mut children).await;
         let refused = PluginState::Refused(Refusal::IncompatibleProtocol);
         wait_for_state(&mut events, &fixture.id, |s| *s == refused).await;
@@ -489,7 +486,7 @@ fn exit_during_handshake_kills_a_same_group_descendant_before_shutdown() {
         let fixture = Fixture::new(json!({"handshake": "exit", "spawn_descendant": true}));
         let mut children = fixture.children(1);
         let (host, mut events) = fixture.host(crash_once_options(READY));
-        host.start(&fixture.id).unwrap();
+        host.start(&fixture.id).await.unwrap();
         record_start(&mut events, &fixture.id, &mut children).await;
         wait_for_state(&mut events, &fixture.id, |s| {
             matches!(

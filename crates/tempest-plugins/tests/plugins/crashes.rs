@@ -21,7 +21,7 @@ async fn start(
     id: &PluginId,
     children: &mut Children,
 ) -> u32 {
-    host.start(id).unwrap();
+    host.start(id).await.unwrap();
     let PluginState::Starting { pid } =
         wait_for_state(events, id, |s| matches!(s, PluginState::Starting { .. })).await
     else {

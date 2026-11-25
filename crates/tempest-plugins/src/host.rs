@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tempest_lsp::rpc::{self, Router};
 use tokio::{
     runtime::Handle,
-    sync::{mpsc, watch},
+    sync::{Mutex as AsyncMutex, mpsc, watch},
     task::AbortHandle,
     time::timeout,
 };
@@ -151,6 +151,7 @@ impl std::error::Error for HostError {
 
 pub struct PluginHost {
     store: Store,
+    lifecycle: AsyncMutex<()>,
     options: HostOptions,
     runtime: Handle,
     shared: Arc<Shared>,
@@ -230,6 +231,7 @@ impl PluginHost {
         let (events, receiver) = mpsc::unbounded_channel();
         let host = Self {
             store,
+            lifecycle: AsyncMutex::new(()),
             options,
             runtime: Handle::current(),
             shared: Arc::new(Shared {
@@ -241,13 +243,19 @@ impl PluginHost {
         (host, receiver)
     }
 
-    pub fn start(&self, id: &PluginId) -> Result<(), HostError> {
+    pub async fn start(&self, id: &PluginId) -> Result<(), HostError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        self.start_installed(id)
+    }
+
+    fn start_installed(&self, id: &PluginId) -> Result<(), HostError> {
         let registry = self.store.discover();
         let plugin = registry.get(id).ok_or(HostError::UnknownPlugin)?;
         self.start_plugin(plugin)
     }
 
-    pub fn start_enabled(&self) -> Registry {
+    pub async fn start_enabled(&self) -> Registry {
+        let _lifecycle = self.lifecycle.lock().await;
         let registry = self.store.discover();
         for plugin in registry.plugins() {
             let _ = self.start_plugin(plugin);
@@ -363,20 +371,23 @@ impl PluginHost {
     }
 
     pub async fn enable(&self, id: &PluginId) -> Result<(), HostError> {
+        let _lifecycle = self.lifecycle.lock().await;
         self.stop(id).await;
         self.store.enable(id).map_err(HostError::Store)?;
-        match self.start(id) {
+        match self.start_installed(id) {
             Err(HostError::NoMain) => Ok(()),
             result => result,
         }
     }
 
     pub async fn disable(&self, id: &PluginId) -> Result<(), HostError> {
+        let _lifecycle = self.lifecycle.lock().await;
         self.stop(id).await;
         self.store.disable(id).map_err(HostError::Store)
     }
 
     pub async fn uninstall(&self, id: &PluginId) -> Result<(), HostError> {
+        let _lifecycle = self.lifecycle.lock().await;
         if self
             .store
             .discover()
