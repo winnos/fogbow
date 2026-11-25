@@ -64,7 +64,10 @@
     "scrollbar.thumb": "#2E3542",
     "scrollbar.thumb-hover": "#3D4555",
     "picker.match": "#66B3FF",
-    "picker.match-disabled": "#6F7A90"
+    "picker.match-disabled": "#6F7A90",
+    "git.added": "#6FD08F",
+    "git.modified": "#6DB6F5",
+    "git.deleted": "#F47C86"
   },
   "syntax": {
     "keyword": {

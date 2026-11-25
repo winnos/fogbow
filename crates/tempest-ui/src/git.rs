@@ -51,6 +51,10 @@ pub(crate) struct Host {
     marker_epoch: u64,
     marker_task: Option<Task<()>>,
     marker_timer: Option<Task<()>>,
+    pub(crate) marker_root: Option<PathBuf>,
+    pub(crate) marker_press: Option<crate::editor::changes::MarkerPress>,
+    pub(crate) marker_selection:
+        Option<(crate::state::documents::DocumentId, std::ops::Range<usize>)>,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -388,6 +392,7 @@ impl Foundation {
             self.git.state.repo = Repo::Off(Off::NoRepository);
             return;
         };
+        self.git.marker_root = Some(found.worktree.clone());
         self.git.state.repo = Repo::Opening;
         let path_env = self.lsp_environment.path.clone();
         let task = cx.background_executor().spawn(async move {
@@ -471,6 +476,7 @@ impl Foundation {
         } = started;
         self.git.state = GitState::default();
         self.git.state.repo = Repo::Opening;
+        self.git.marker_root = Some(session.repo.worktree().to_owned());
         self.git.session = Some(session);
         self.git.event_task = Some(cx.spawn(async move |this, cx| {
             while let Some(event) = receiver.next().await {

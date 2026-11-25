@@ -252,6 +252,7 @@ pub fn start(
                     if view.trust_dialog_visible() {
                         view.answer_folder_trust(true, cx);
                     }
+                    view.advance_git_scene(kind, fixture, window, cx);
                     view.git_scene_ready(kind)
                 })).unwrap_or(false);
                 if !ready {

@@ -468,6 +468,15 @@ impl Theme {
                 minimum,
             );
         }
+        for (foreground, ink) in [
+            ("git.added", self.color.git_added),
+            ("git.modified", self.color.git_modified),
+            ("git.deleted", self.color.git_deleted),
+        ] {
+            for surface in ["surface.editor", "editor.current-line"] {
+                add(foreground, ink, surface, color(surface), 3.);
+            }
+        }
         pairs
     }
 }

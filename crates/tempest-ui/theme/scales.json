@@ -205,6 +205,8 @@
     "picker.top-fraction": 0.12,
     "switcher.width": 420,
     "go-to-line.width": 360,
-    "status.config-error.max-width": 480
+    "status.config-error.max-width": 480,
+    "gutter.change-lane": 6,
+    "gutter.change-bar": 3
   }
 }

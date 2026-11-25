@@ -884,15 +884,18 @@ and originals are in the capture archive.
 |---|---|---|---|
 | `git-worktree-trust` | pending-manager | pending-manager | The second trust prompt names the enclosing repository and explains that approval also trusts its root as a project folder. |
 | `dialog-trust` | pending-manager | pending-manager | The folder-trust body now mentions Git hooks and configuration. |
+| `git-gutter-markers` | pending-manager | pending-manager | Added, modified, deleted and staged runs are distinct. A marker, error dot and folded chevron share the refresh header. The flush header represents a hidden change. |
 
 ### Git bar sheet
 
 | Surface | Visual check | Result |
 |---|---|---|
 | Repository trust prompt | The repository path, folder-trust disclosure and focused Don't Trust button are legible in both Squall themes. | pending-manager |
+| Change gutter | The bar and hollow outline stay separate from right-aligned numbers, diagnostic dots and the full-row fold strip. The lane appears on repository discovery. | pending-manager |
 
 ### Git live input checklist
 
 | Live input or observation | User result |
 |---|---|
 | Open and trust a subfolder of an untrusted worktree. Check that the second prompt names the worktree root and that Escape declines it. | pending-user |
+| Compose “tiếng” on a changed row, then verify the mark, gutter bar and neighboring fold chevron stay aligned when the text commits. | pending-user |

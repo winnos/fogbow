@@ -75,6 +75,9 @@ tokens!(Colors {
     picker_match_disabled: Color => "picker.match-disabled",
     scrollbar_thumb: Color => "scrollbar.thumb",
     scrollbar_thumb_hover: Color => "scrollbar.thumb-hover",
+    git_added: Color => "git.added",
+    git_modified: Color => "git.modified",
+    git_deleted: Color => "git.deleted",
 });
 
 tokens!(Syntax {
@@ -276,6 +279,8 @@ tokens!(Metric {
     switcher_width: f32 => "switcher.width",
     go_to_line_width: f32 => "go-to-line.width",
     status_config_error_max_width: f32 => "status.config-error.max-width",
+    gutter_change_lane: f32 => "gutter.change-lane",
+    gutter_change_bar: f32 => "gutter.change-bar",
 
 });
 

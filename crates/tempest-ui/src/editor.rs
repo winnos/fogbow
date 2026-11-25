@@ -1,4 +1,5 @@
 //! Viewport-only editor layout over shared rope snapshots and bounded shaped segments.
+pub(crate) mod changes;
 mod diagnostics;
 
 use crate::state::editor::{
@@ -36,6 +37,7 @@ pub(crate) struct EditorElement {
     diagnostics: Diagnostics,
     find: Option<FindPaint>,
     usages: UsagePaint,
+    change_lane: f32,
 }
 struct UsagePaint {
     marks: crate::state::usages::Usages,
@@ -236,6 +238,7 @@ struct DisplayRow {
     header: Option<HeaderLayout>,
     hidden_severity: Option<Severity>,
     chevron: Option<Chevron>,
+    change: Option<changes::RowChange>,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -521,6 +524,7 @@ impl Foundation {
                 .map(|c| c.range.start..c.range.start + c.text.len()),
             syntax,
             diagnostics,
+            change_lane: self.change_lane_width(doc, cx.global::<ThemeAdapter>()),
             usages: UsagePaint {
                 marks: if doc.usages.version == doc.version {
                     doc.usages.clone()
@@ -1044,6 +1048,8 @@ impl Chevron {
         }
         #[cfg(test)]
         crate::fold_tests::observe_chevron(row, matches!(self, Self::Folded), strip, bounds);
+        #[cfg(test)]
+        crate::git_gutter_tests::observe_chevron(row, strip, bounds);
         #[cfg(not(test))]
         let _ = row;
     }
@@ -1127,7 +1133,8 @@ impl Foundation {
                 scales.metric.gutter_number_min_digits as usize,
                 scales.metric.gutter_pad_left
                     + scales.metric.gutter_marker_lane
-                    + scales.metric.gutter_pad_right,
+                    + scales.metric.gutter_pad_right
+                    + self.change_lane_width(doc, a),
             );
             let mut v = doc.viewport.borrow_mut();
             v.sync_segments(
@@ -1257,7 +1264,10 @@ impl Foundation {
             buffer.line_count(),
             cell,
             s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
+            s.metric.gutter_pad_left
+                + s.metric.gutter_marker_lane
+                + s.metric.gutter_pad_right
+                + self.change_lane_width(doc, a),
         );
         let start = buffer.utf16_offset_to_byte(range.start);
         let buffer_row = buffer.byte_to_line(start);
@@ -1343,7 +1353,10 @@ impl Foundation {
             buffer.line_count(),
             cell,
             s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
+            s.metric.gutter_pad_left
+                + s.metric.gutter_marker_lane
+                + s.metric.gutter_pad_right
+                + self.change_lane_width(doc, a),
         );
         let mut v = doc.viewport.borrow_mut();
         let key = (doc.version, self.input.composition_generation);
@@ -1486,7 +1499,10 @@ impl Element for EditorElement {
             self.buffer.line_count(),
             cell,
             s.metric.gutter_number_min_digits as usize,
-            s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
+            s.metric.gutter_pad_left
+                + s.metric.gutter_marker_lane
+                + s.metric.gutter_pad_right
+                + self.change_lane,
         );
         let owner = self.owner.read(cx);
         let map = owner.documents.get(self.document).map(|doc| {
@@ -1499,6 +1515,13 @@ impl Element for EditorElement {
         });
         let identity = DisplayMap::default();
         let display_map = map.as_deref().unwrap_or(&identity);
+        let doc = owner.documents.get(self.document);
+        let marker_preview = doc
+            .zip(self.usages.preview.as_ref())
+            .and_then(|(doc, record)| doc.changes.preview(record));
+        let change_markers = marker_preview
+            .as_ref()
+            .or_else(|| doc.map(|doc| &doc.changes));
         let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
@@ -1640,6 +1663,26 @@ impl Element for EditorElement {
                     header,
                     hidden_severity,
                     chevron,
+                    change: change_markers.and_then(|markers| {
+                        let mut change = changes::row_change(
+                            markers,
+                            index,
+                            fold.map(|_| display_map.to_buffer(display + 1)),
+                        )?;
+                        change.selected =
+                            owner
+                                .git
+                                .marker_selection
+                                .as_ref()
+                                .is_some_and(|(doc, rows)| {
+                                    *doc == self.document
+                                        && (change.marker.touches_hunk(rows)
+                                            || markers
+                                                .hidden_in(index + 1..change.represented_rows.end)
+                                                .any(|marker| marker.touches_hunk(rows)))
+                                });
+                        Some(change)
+                    }),
                     row: Row {
                         diagnostics: row_diagnostics,
                         index,
@@ -2112,13 +2155,27 @@ impl Element for EditorElement {
                         point(origin.x, y),
                         a,
                         window,
+                        #[cfg(test)]
+                        row.index,
                     );
+                    let strip = chevron_strip(text_left, y, a);
+                    if let Some(change) = row.change.as_ref().filter(|_| self.change_lane > 0.) {
+                        changes::paint_change(
+                            change,
+                            strip,
+                            self.change_lane,
+                            row.index,
+                            a,
+                            window,
+                        );
+                    }
+                    let number_right =
+                        text_left - length(s.metric.gutter_pad_right + self.change_lane);
+                    #[cfg(test)]
+                    crate::git_gutter_tests::observe_number(row.index, number_right);
                     row.number
                         .paint(
-                            point(
-                                text_left - length(s.metric.gutter_pad_right) - row.number.width(),
-                                y,
-                            ),
+                            point(number_right - row.number.width(), y),
                             length(layout.line_height),
                             TextAlign::Left,
                             None,
@@ -2127,7 +2184,6 @@ impl Element for EditorElement {
                         )
                         .expect("gutter paint");
                     if let Some(chevron) = row.chevron {
-                        let strip = chevron_strip(text_left, y, a);
                         chevron.paint(
                             strip,
                             row.index,
@@ -2287,6 +2343,7 @@ impl Element for EditorElement {
         let viewport = self.viewport.clone();
         let document = self.document;
         let gutter = layout.gutter;
+        let change_lane = self.change_lane;
         let top = layout.top;
         window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
             if phase != DispatchPhase::Bubble
@@ -2310,6 +2367,12 @@ impl Element for EditorElement {
                 row_top,
                 cx.global::<ThemeAdapter>(),
             );
+            let change_target = event.button == MouseButton::Left
+                && event.modifiers == Modifiers::default()
+                && within_row
+                && change_lane > 0.
+                && row.change.is_some()
+                && changes::change_hit_rect(strip, change_lane).contains(&event.position);
             let fold_target = event.button == MouseButton::Left
                 && !event.modifiers.control
                 && within_row
@@ -2326,6 +2389,13 @@ impl Element for EditorElement {
                     || this.menu.is_some()
                     || this.documents.active != Some(document)
                 {
+                    return;
+                }
+                if change_target {
+                    this.flush_pending_command(cx);
+                    this.commit_composition();
+                    this.change_press_at(event.position, bounds, window, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }
                 if fold_target {

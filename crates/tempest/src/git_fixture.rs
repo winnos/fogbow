@@ -17,5 +17,27 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             git(&worktree, &["commit", "-m", "Add demo app"])?;
             Ok(project)
         }
+        GitScene::GutterMarkers => {
+            let worktree = directory.join("gutter-repository");
+            fs::create_dir_all(&worktree)?;
+            let path = worktree.join("cache.ts");
+            let original = "const cacheName = 'default';\n\nfunction refresh(enabled: boolean) {\n  return enabled;\n}\n\nfunction flush() {\n  return 'old';\n}\n\nrefresh(true);\n\nconsole.info(cacheName);\n\nexport { refresh, flush };\n";
+            fs::write(&path, original)?;
+            git(&worktree, &["init", "-b", "main"])?;
+            git(&worktree, &["add", "--", "cache.ts"])?;
+            git(&worktree, &["commit", "-m", "Add cache example"])?;
+            let staged = original.replace("'default'", "'local'");
+            fs::write(&path, &staged)?;
+            git(&worktree, &["add", "--", "cache.ts"])?;
+            fs::write(
+                &path,
+                staged
+                    .replace("enabled: boolean", "enabled: MissingFlag")
+                    .replace("'old'", "'new'")
+                    .replace("console.info(cacheName);\n", "")
+                    .replace("export {", "const ready = true;\nexport {"),
+            )?;
+            worktree.canonicalize()
+        }
     }
 }

@@ -107,6 +107,8 @@ mod smart_key_tests;
 
 mod git;
 #[cfg(test)]
+mod git_gutter_tests;
+#[cfg(test)]
 mod git_test_support;
 #[cfg(test)]
 mod git_tests;

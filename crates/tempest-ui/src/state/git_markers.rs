@@ -23,6 +23,16 @@ impl Marker {
         self.rows.contains(&row) || (self.rows.is_empty() && self.rows.start == row)
     }
 
+    pub(crate) fn touches_hunk(&self, rows: &Range<usize>) -> bool {
+        if rows.is_empty() {
+            self.rows.start == rows.start
+        } else if self.rows.is_empty() {
+            rows.contains(&self.rows.start) || rows.end == self.rows.start
+        } else {
+            self.rows.start < rows.end && rows.start < self.rows.end
+        }
+    }
+
     fn display_end(&self) -> usize {
         self.rows.end.max(self.rows.start + 1)
     }
@@ -71,7 +81,7 @@ impl Markers {
             .partition_point(|marker| marker.display_end() <= range.start);
         self.rows[start..]
             .iter()
-            .take_while(move |marker| marker.rows.start < range.end)
+            .take_while(move |marker| !range.is_empty() && marker.rows.start < range.end)
     }
 
     pub(crate) fn publish(&mut self, generation: u64, rows: Vec<Marker>) -> bool {
@@ -81,6 +91,23 @@ impl Markers {
         self.rows = rows;
         self.computed = Some(generation);
         true
+    }
+
+    pub(crate) fn preview(&self, record: &AppliedTransaction) -> Option<Self> {
+        if self.rows.is_empty()
+            || record.edits.iter().all(|edit| {
+                edit.start_position.row == edit.old_end_position.row
+                    && edit.start_position.row == edit.new_end_position.row
+            })
+        {
+            return None;
+        }
+        let mut preview = Self {
+            rows: self.rows.clone(),
+            ..Self::default()
+        };
+        preview.edited(std::slice::from_ref(record));
+        Some(preview)
     }
 
     pub fn edited(&mut self, records: &[AppliedTransaction]) {

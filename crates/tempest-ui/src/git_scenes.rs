@@ -5,6 +5,8 @@ use gpui::{Context, Window};
 use crate::{
     foundation::Foundation,
     state::{
+        actions::ActionId,
+        diagnostics::{Diagnostic, Severity},
         dialog::Dialog,
         git::{Off, Repo},
         scenes::GitScene,
@@ -21,11 +23,63 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         match kind {
-            GitScene::WorktreeTrust => {
+            GitScene::WorktreeTrust | GitScene::GutterMarkers => {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
         }
+    }
+
+    pub fn advance_git_scene(
+        &mut self,
+        kind: GitScene,
+        fixture: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if kind != GitScene::GutterMarkers || !matches!(self.git.state.repo, Repo::Ready(_)) {
+            return;
+        }
+        let path = fixture.join("cache.ts");
+        let Some(doc) = self.documents.active().filter(|doc| doc.path == path) else {
+            self.open_document(path, cx);
+            return;
+        };
+        if doc.changes.rows().len() < 5 || !self.active_syntax_ready() || self.git_scene_ready(kind)
+        {
+            return;
+        }
+        let id = doc.id;
+        let Some(buffer) = &doc.buffer else { return };
+        let text = buffer.to_string();
+        let Some(error) = text.find("MissingFlag") else {
+            return;
+        };
+        let headers = ["function flush", "function refresh"];
+        self.focus_editor(window, cx);
+        for header in headers {
+            let Some(offset) = text.find(header) else {
+                return;
+            };
+            self.select_at(offset, false, false, cx);
+            self.editor_command(ActionId::Fold, window, cx);
+        }
+        let doc = self
+            .documents
+            .get_mut(id)
+            .expect("Git gutter scene document");
+        doc.diagnostics.entries = std::sync::Arc::new(vec![Diagnostic {
+            server: tempest_lsp::lifecycle::ServerId(0),
+            range: error..error + "MissingFlag".len(),
+            severity: Severity::Error,
+            unnecessary: false,
+            deprecated: false,
+            source: Some("ts".into()),
+            code: Some("2304".into()),
+            message: "Cannot find name 'MissingFlag'".into(),
+        }]);
+        doc.diagnostics.revision += 1;
+        cx.notify();
     }
 
     pub fn git_scene_ready(&self, kind: GitScene) -> bool {
@@ -37,6 +91,11 @@ impl Foundation {
                         .as_ref()
                         .is_some_and(Dialog::is_repository_trust)
             }
+            GitScene::GutterMarkers => self.documents.active().is_some_and(|doc| {
+                doc.changes.rows().len() >= 5
+                    && doc.folds.iter().count() >= 2
+                    && !doc.diagnostics.entries.is_empty()
+            }),
         }
     }
 }

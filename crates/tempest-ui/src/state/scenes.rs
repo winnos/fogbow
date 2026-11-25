@@ -74,6 +74,7 @@ pub enum FoldScene {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GitScene {
     WorktreeTrust,
+    GutterMarkers,
 }
 
 #[derive(Debug)]
@@ -933,6 +934,12 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::WorktreeTrust)],
     },
+    Scene {
+        name: "git-gutter-markers",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::GutterMarkers)],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1036,6 +1043,14 @@ mod tests {
         assert_eq!(
             names().iter().filter(|&&name| name == scene.name).count(),
             1
+        );
+    }
+
+    #[test]
+    fn git_gutter_scene_is_registered() {
+        assert_eq!(
+            find("git-gutter-markers").unwrap().steps,
+            &[Step::ShowShell, Step::Git(GitScene::GutterMarkers)]
         );
     }
 }

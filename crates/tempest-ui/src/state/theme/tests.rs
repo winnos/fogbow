@@ -461,3 +461,32 @@ fn find_match_pairs_are_listed() {
         );
     }
 }
+
+#[test]
+fn git_tokens_match_the_approved_delta() {
+    for (appearance, added, modified, deleted) in [
+        (Appearance::Dark, "#6FD08F", "#6DB6F5", "#F47C86"),
+        (Appearance::Light, "#227A43", "#1F64B8", "#C8303F"),
+    ] {
+        let theme = Theme::load(appearance).unwrap();
+        let pairs = theme.contrast_pairs();
+        for (name, ink, hex) in [
+            ("git.added", theme.color.git_added, added),
+            ("git.modified", theme.color.git_modified, modified),
+            ("git.deleted", theme.color.git_deleted, deleted),
+        ] {
+            assert_eq!(ink, Color::parse(hex).unwrap());
+            for background in ["surface.editor", "editor.current-line"] {
+                assert!(pairs.iter().any(|p| {
+                    p.foreground == name
+                        && p.background == background
+                        && p.minimum == 3.
+                        && p.ratio >= 3.
+                }));
+            }
+        }
+    }
+    let scale = Scales::load().unwrap();
+    assert_eq!(scale.metric.gutter_change_lane, 6.);
+    assert_eq!(scale.metric.gutter_change_bar, 3.);
+}

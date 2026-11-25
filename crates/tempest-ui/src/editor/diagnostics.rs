@@ -116,6 +116,7 @@ pub(super) fn paint_marker(
     origin: Point<Pixels>,
     a: &ThemeAdapter,
     window: &mut Window,
+    #[cfg(test)] row_index: usize,
 ) {
     let Some(severity) = row
         .iter()
@@ -127,25 +128,28 @@ pub(super) fn paint_marker(
     };
     let s = &a.scales;
     let ink = color(severity.color(&a.theme.color));
-    window.paint_quad(quad(
-        Bounds::new(
-            origin
-                + point(
-                    length(
-                        s.metric.gutter_pad_left
-                            + (s.metric.gutter_marker_lane - s.metric.gutter_marker_dot) / 2.,
-                    ),
-                    length((s.typography.code_md.line - s.metric.gutter_marker_dot) / 2.),
+    let bounds = Bounds::new(
+        origin
+            + point(
+                length(
+                    s.metric.gutter_pad_left
+                        + (s.metric.gutter_marker_lane - s.metric.gutter_marker_dot) / 2.,
                 ),
-            size(
-                length(s.metric.gutter_marker_dot),
-                length(s.metric.gutter_marker_dot),
+                length((s.typography.code_md.line - s.metric.gutter_marker_dot) / 2.),
             ),
+        size(
+            length(s.metric.gutter_marker_dot),
+            length(s.metric.gutter_marker_dot),
         ),
+    );
+    window.paint_quad(quad(
+        bounds,
         length(s.metric.gutter_marker_dot / 2.),
         ink,
         length(s.space.step_0),
         ink,
         BorderStyle::Solid,
     ));
+    #[cfg(test)]
+    crate::git_gutter_tests::observe_diagnostic(row_index, bounds);
 }
