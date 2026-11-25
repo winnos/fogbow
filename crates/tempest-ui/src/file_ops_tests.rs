@@ -344,6 +344,61 @@ fn an_invalid_name_keeps_the_row_open_with_its_message(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_collision_message_fits_at_the_default_tree_width(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("src/session");
+    fs::create_dir_all(&folder).unwrap();
+    let source = folder.join("source.ts");
+    fs::write(&source, "source").unwrap();
+    fs::write(folder.join("taken.ts"), "existing").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    for path in ["src", "src/session"] {
+        work.update(|view, _, cx| {
+            view.project
+                .as_ref()
+                .unwrap()
+                .update(cx, |tree, cx| tree.expand_path(path, cx));
+        });
+        work.settle();
+    }
+    work.tree_menu(&source, "down down down down down down enter");
+    work.set_name("taken.ts");
+    work.keys("enter");
+    let label = work.visual.debug_bounds("tree-name-error").unwrap();
+    work.read(|view, _| {
+        assert_eq!(
+            view.tooltips.content_for("tree-name-error"),
+            Some(crate::state::tooltip::Content::Text(
+                file_ops::NAME_COLLISION.into()
+            ))
+        );
+    });
+    work.visual.update(|window, app| {
+        let a = app.global::<ThemeAdapter>();
+        let text = super::COLLISION_LABEL;
+        let font = gpui::font(a.ui_family());
+        let width = window
+            .text_system()
+            .shape_line(
+                text.into(),
+                gpui::px(a.scales.typography.ui_sm.size),
+                &[gpui::TextRun {
+                    len: text.len(),
+                    font,
+                    ..Default::default()
+                }],
+                None,
+            )
+            .width;
+        let available = label.size.width - gpui::px(a.scales.space.step_1_5 * 2.);
+        assert!(
+            width <= available,
+            "collision message is {width:?} wide with {available:?} available"
+        );
+    });
+}
+
+#[gpui::test]
 fn clicking_away_commits_a_valid_changed_name_only(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("old.ts");

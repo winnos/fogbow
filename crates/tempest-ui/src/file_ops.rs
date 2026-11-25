@@ -177,26 +177,45 @@ pub(crate) fn edit_row(
         .into_any_element()
 }
 
-pub(crate) fn edit_error(error: SharedString, depth: usize, a: &ThemeAdapter) -> AnyElement {
+const COLLISION_LABEL: &str = "Name already exists";
+
+pub(crate) fn edit_error(
+    error: SharedString,
+    depth: usize,
+    tooltips: &crate::tooltip::TooltipHost,
+    a: &ThemeAdapter,
+) -> AnyElement {
     let s = &a.scales;
+    let label = if error.as_ref() == file_ops::NAME_COLLISION {
+        SharedString::new_static(COLLISION_LABEL)
+    } else {
+        error.clone()
+    };
+    let message = div()
+        .id("tree-name-error")
+        .debug_selector(|| "tree-name-error".into())
+        .w_full()
+        .px(length(s.space.step_1_5))
+        .rounded(length(s.radius.sm))
+        .bg(color(a.theme.color.surface_overlay))
+        .text_size(length(s.typography.ui_sm.size))
+        .line_height(length(s.typography.ui_sm.line))
+        .text_color(color(a.theme.color.diag_error))
+        .truncate()
+        .child(label);
+    let message = tooltips.anchor(
+        "tree-name-error",
+        crate::state::tooltip::Content::Text(error.to_string()),
+        message,
+        a,
+    );
     div()
         .h(length(s.metric.tree_row_height))
         .pl(edit_padding(depth, a))
         .pr(length(s.space.step_3))
         .flex()
         .items_center()
-        .child(
-            div()
-                .w_full()
-                .px(length(s.space.step_1_5))
-                .rounded(length(s.radius.sm))
-                .bg(color(a.theme.color.surface_overlay))
-                .text_size(length(s.typography.ui_sm.size))
-                .line_height(length(s.typography.ui_sm.line))
-                .text_color(color(a.theme.color.diag_error))
-                .truncate()
-                .child(error),
-        )
+        .child(message)
         .into_any_element()
 }
 

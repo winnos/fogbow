@@ -63,19 +63,28 @@ pub fn label(path: &Path) -> String {
 }
 
 fn label_with_home(path: &Path, home: Option<&Path>) -> String {
+    let (name, parent) = parts(path, home);
+    match parent {
+        Some(parent) => format!("{name} — {parent}"),
+        None => name,
+    }
+}
+
+pub(crate) fn parts(path: &Path, home: Option<&Path>) -> (String, Option<String>) {
     let name = path
         .file_name()
         .unwrap_or(path.as_os_str())
-        .to_string_lossy();
-    let Some(parent) = path.parent() else {
-        return name.into_owned();
-    };
-    let relative = home.and_then(|home| parent.strip_prefix(home).ok());
-    match relative {
-        Some(relative) if relative.as_os_str().is_empty() => format!("{name} — ~"),
-        Some(relative) => format!("{name} — ~/{}", relative.display()),
-        None => format!("{name} — {}", parent.display()),
-    }
+        .to_string_lossy()
+        .into_owned();
+    let parent = path.parent().map(|parent| {
+        let relative = home.and_then(|home| parent.strip_prefix(home).ok());
+        match relative {
+            Some(relative) if relative.as_os_str().is_empty() => "~".into(),
+            Some(relative) => format!("~/{}", relative.display()),
+            None => parent.display().to_string(),
+        }
+    });
+    (name, parent)
 }
 
 #[cfg(test)]

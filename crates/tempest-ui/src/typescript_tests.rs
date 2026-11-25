@@ -38,12 +38,13 @@ fn the_picker_lists_automatic_project_and_server_typescript_with_versions() {
         rows.iter()
             .map(|row| row.item.text.as_str())
             .collect::<Vec<_>>(),
-        [
-            "Automatic",
-            "Project — node_modules/typescript (5.9.3)",
-            "Language server's TypeScript (5.9.3)",
-        ]
+        ["Automatic", "Project", "Language server’s TypeScript",]
     );
+    assert_eq!(
+        rows[1].metadata.as_deref(),
+        Some("node_modules/typescript (5.9.3)")
+    );
+    assert_eq!(rows[2].metadata.as_deref(), Some("5.9.3"));
     assert_eq!(rows.iter().position(|row| row.current), Some(1));
     assert_eq!(rows.iter().filter(|row| row.current).count(), 1);
     let custom = typescript::rows(Some(&root), true, &path, "~/other sdk/lib");

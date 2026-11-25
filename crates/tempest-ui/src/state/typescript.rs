@@ -13,6 +13,7 @@ pub(crate) struct Row {
     pub tsdk: String,
     pub current: bool,
     pub reason: Option<&'static str>,
+    pub metadata: Option<String>,
 }
 
 impl Row {
@@ -39,7 +40,7 @@ pub(crate) fn expand_tsdk(value: &str) -> Option<PathBuf> {
 
 pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &str) -> Vec<Row> {
     let mut rows = Vec::new();
-    let mut add = |text, tsdk, reason: Option<&'static str>| {
+    let mut add = |text, tsdk, metadata, reason: Option<&'static str>| {
         let is_current = current == tsdk && !rows.iter().any(|row: &Row| row.current);
         rows.push(Row {
             item: Item {
@@ -49,9 +50,10 @@ pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &s
             tsdk,
             current: is_current,
             reason,
+            metadata,
         });
     };
-    add("Automatic".into(), String::new(), None);
+    add("Automatic".into(), String::new(), None, None);
     if let Some(root) = root.and_then(|root| root.canonicalize().ok()) {
         let project = root.join(PROJECT_TSDK);
         if project
@@ -59,10 +61,13 @@ pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &s
             .canonicalize()
             .is_ok_and(|file| file.starts_with(&root) && file.is_file())
         {
-            let text = with_version("Project — node_modules/typescript", &project);
+            let path = "node_modules/typescript";
+            let metadata = version(&project)
+                .map_or_else(|| path.into(), |version| format!("{path} ({version})"));
             add(
-                text,
+                "Project".into(),
                 PROJECT_TSDK.into(),
+                Some(metadata),
                 (!trusted).then_some(TRUST_REQUIRED),
             );
         }
@@ -70,8 +75,12 @@ pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &s
             && let Some(lib) = file.parent()
             && let Some(tsdk) = lib.strip_prefix(&root).unwrap_or(lib).to_str()
         {
-            let text = with_version("Language server's TypeScript", lib);
-            add(text, tsdk.into(), None);
+            add(
+                "Language server’s TypeScript".into(),
+                tsdk.into(),
+                version(lib),
+                None,
+            );
         }
     }
     if !rows.iter().any(|row| row.current) {
@@ -83,16 +92,15 @@ pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &s
             tsdk: current.into(),
             current: true,
             reason: None,
+            metadata: None,
         });
     }
     rows
 }
 
-fn with_version(title: &str, lib: &Path) -> String {
-    let version = lib
-        .parent()
+fn version(lib: &Path) -> Option<String> {
+    lib.parent()
         .and_then(|package| fs::read(package.join("package.json")).ok())
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|json| json["version"].as_str().map(str::to_owned));
-    version.map_or_else(|| title.into(), |version| format!("{title} ({version})"))
+        .and_then(|json| json["version"].as_str().map(str::to_owned))
 }

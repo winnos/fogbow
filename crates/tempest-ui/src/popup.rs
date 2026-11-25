@@ -799,6 +799,24 @@ impl Foundation {
                         tab.is_some_and(|doc| doc.read_only_reason.is_some()),
                         a,
                     )
+                } else if let Some(metadata) = version_row.and_then(|row| row.metadata.as_ref()) {
+                    div()
+                        .flex()
+                        .min_w(length(s.space.step_0))
+                        .gap(length(s.space.step_2))
+                        .child(div().flex_shrink_0().child(item.text.clone()))
+                        .child(
+                            div()
+                                .min_w(length(s.space.step_0))
+                                .truncate()
+                                .text_color(color(if item.enabled {
+                                    c.text_secondary
+                                } else {
+                                    c.text_disabled
+                                }))
+                                .child(metadata.clone()),
+                        )
+                        .into_any_element()
                 } else {
                     highlight(&item.text, &matched.matched.positions, item.enabled, a)
                         .into_any_element()

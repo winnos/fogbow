@@ -4,7 +4,6 @@ use crate::{
     state::{
         dialog::Choice,
         lsp::tests::{Fixture, process_group_alive},
-        recent_projects::label,
         theme::Appearance,
     },
     theme_adapter::ThemeAdapter,
@@ -377,7 +376,11 @@ fn the_toolbar_menu_lists_recent_projects_under_open_recent(cx: &mut TestAppCont
         assert!(row.enabled);
         assert_eq!(row.children.len(), 2);
         for (row, path) in row.children.iter().zip([&workbench.new, &workbench.old]) {
-            assert_eq!(row.title(), label(path));
+            assert_eq!(row.title(), path.file_name().unwrap().to_str().unwrap());
+            assert_eq!(
+                row.parent_label.as_deref(),
+                Some(path.parent().unwrap().to_str().unwrap())
+            );
             assert_eq!(row.project_path.as_ref(), Some(path));
         }
     });

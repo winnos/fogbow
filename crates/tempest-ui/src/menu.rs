@@ -599,6 +599,9 @@ impl Foundation {
                 .left(length(s.space.step_0))
                 .size_full(),
             );
+        if let Some(parent) = &row.parent_label {
+            el = el.child(recent_path_label(StyledText::new(parent.clone()), a));
+        }
         if row.has_submenu() {
             el = el.child(
                 svg()
@@ -647,6 +650,19 @@ impl Foundation {
         }
         el.into_any_element()
     }
+}
+
+fn recent_path_label(text: StyledText, a: &ThemeAdapter) -> Div {
+    let s = &a.scales;
+    div()
+        .debug_selector(|| "recent-project-parent".into())
+        .min_w(length(s.space.step_0))
+        .text_ellipsis_start()
+        .overflow_hidden()
+        .text_size(length(s.typography.ui_sm.size))
+        .line_height(length(s.typography.ui_sm.line))
+        .text_color(color(a.theme.color.text_muted))
+        .child(text)
 }
 
 struct MenuLayer {
@@ -755,6 +771,42 @@ mod tests {
         theme_adapter::ThemeAdapter,
     };
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn recent_project_parent_label_preserves_the_path_tail(cx: &mut TestAppContext) {
+        use super::*;
+
+        struct ParentLabel(Rc<RefCell<Option<TextLayout>>>);
+        impl Render for ParentLabel {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let a = cx.global::<ThemeAdapter>();
+                let path = format!("/{}/distinct-tail", "long-directory/".repeat(12));
+                let text = StyledText::new(path);
+                self.0.replace(Some(text.layout().clone()));
+                div()
+                    .flex()
+                    .w(length(a.scales.metric.menu_min_width))
+                    .font_family(a.ui_family())
+                    .text_size(length(a.scales.typography.ui_md.size))
+                    .child(div().flex_shrink_0().child("same-project"))
+                    .child(recent_path_label(text, a))
+            }
+        }
+
+        init(cx);
+        let layout = Rc::new(RefCell::new(None));
+        let window = cx.add_window(|_, _| ParentLabel(layout.clone()));
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let label = visual.debug_bounds("recent-project-parent").unwrap();
+        let text = layout.borrow().as_ref().unwrap().text();
+        assert!(label.size.width > Pixels::default());
+        assert!(
+            text.starts_with('…') && text.ends_with("/distinct-tail"),
+            "{text}"
+        );
+    }
+
     fn init(cx: &mut TestAppContext) {
         cx.update(|app| {
             gpui_component::init(app);

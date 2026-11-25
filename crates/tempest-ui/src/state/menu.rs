@@ -12,6 +12,7 @@ pub struct Row {
     pub children: Vec<Row>,
     pub label: Option<String>,
     pub project_path: Option<PathBuf>,
+    pub parent_label: Option<String>,
 }
 impl Row {
     pub fn action(action: ActionId, context: &ActionContext, handler: bool) -> Self {
@@ -21,6 +22,7 @@ impl Row {
             children: vec![],
             label: None,
             project_path: None,
+            parent_label: None,
         }
     }
     pub fn separator() -> Self {
@@ -30,13 +32,17 @@ impl Row {
             children: vec![],
             label: None,
             project_path: None,
+            parent_label: None,
         }
     }
     pub fn recent_project(path: &Path) -> Self {
+        let (name, parent_label) =
+            super::recent_projects::parts(path, std::env::home_dir().as_deref());
         Self {
             enabled: true,
-            label: Some(super::recent_projects::label(path)),
+            label: Some(name),
             project_path: Some(path.to_owned()),
+            parent_label,
             ..Self::separator()
         }
     }

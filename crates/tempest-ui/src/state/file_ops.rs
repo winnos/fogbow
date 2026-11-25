@@ -16,6 +16,8 @@ pub(crate) enum EditKind {
     Rename,
 }
 
+pub(crate) const NAME_COLLISION: &str = "An item with this name already exists";
+
 pub(crate) fn validate_name<'a>(
     text: &'a str,
     original: Option<&OsStr>,
@@ -50,7 +52,7 @@ pub(crate) fn validate_name<'a>(
                     }))
         })
     }) {
-        return Err("An item with this name already exists");
+        return Err(NAME_COLLISION);
     }
     Ok(Some(name))
 }

@@ -1075,6 +1075,7 @@ impl Render for ProjectTree {
                                                 return crate::file_ops::edit_error(
                                                     error.clone(),
                                                     edit.depth,
+                                                    &edit.owner.read(cx).tooltips,
                                                     a,
                                                 );
                                             }
