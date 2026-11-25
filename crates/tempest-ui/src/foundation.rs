@@ -1697,6 +1697,13 @@ impl Render for Foundation {
                             .flex()
                             .items_center()
                             .gap(length(a.scales.space.step_4))
+                            .children(self.input.selection_cap.as_ref().map(|_| {
+                                div()
+                                    .debug_selector(|| "selection-cap-note".into())
+                                    .child("Stopped at 1000 selections")
+                            }))
+                            .children(self.configuration_error(a))
+                            .children(self.file_status_elements(a))
                             .children(
                                 self.documents
                                     .active()
@@ -1707,12 +1714,6 @@ impl Render for Foundation {
                                             .child(text)
                                     }),
                             )
-                            .children(self.input.selection_cap.as_ref().map(|_| {
-                                div()
-                                    .debug_selector(|| "selection-cap-note".into())
-                                    .child("Stopped at 1000 selections")
-                            }))
-                            .children(self.configuration_error(a))
                             .children(self.caret_position().map(|text| {
                                 div()
                                     .debug_selector(|| "caret-position".into())

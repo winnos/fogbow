@@ -63,6 +63,9 @@ mod save_tests;
 #[cfg(test)]
 mod tab_menu_tests;
 
+mod status;
+#[cfg(test)]
+mod status_file_tests;
 #[cfg(test)]
 mod status_tests;
 mod tab_closing;
