@@ -179,6 +179,52 @@ pub fn import_group_at(tree: &TreeSnapshot, byte: usize) -> Option<FoldCandidate
     }
 }
 
+/// The header owns its outermost candidate. In the body, prefer the import
+/// group or the innermost eligible enclosing node.
+pub fn fold_at(
+    tree: &TreeSnapshot,
+    buffer: &Buffer,
+    language: &str,
+    byte: usize,
+) -> Option<FoldCandidate> {
+    let kinds = FoldKinds::for_language(language)?;
+    let row = buffer.byte_to_line(byte);
+    let start = buffer.line_to_byte(row);
+    let line = buffer.line(row)?.to_string();
+    let tail = line
+        .trim_end()
+        .char_indices()
+        .next_back()
+        .map_or(start, |(offset, _)| start + offset);
+    let ancestors = |byte| {
+        let mut node = tree
+            .0
+            .root_node()
+            .named_descendant_for_byte_range(byte, byte);
+        std::iter::from_fn(move || {
+            let current = node?;
+            visit_node();
+            node = current.parent();
+            Some(current)
+        })
+    };
+    let group = import_group_at(tree, byte).or_else(|| import_group_at(tree, tail));
+    eligible_row_candidate(
+        buffer,
+        row,
+        ancestors(byte)
+            .chain(ancestors(tail))
+            .filter_map(|node| node_candidate(&kinds, node, buffer))
+            .chain(group.iter().cloned()),
+    )
+    .or_else(|| group.filter(|group| group.start <= byte && byte < group.end))
+    .or_else(|| {
+        ancestors(byte)
+            .filter_map(|node| node_candidate(&kinds, node, buffer))
+            .find(|candidate| byte < candidate.end && eligible(candidate, buffer))
+    })
+}
+
 /// Candidates whose header rows intersect the supplied full-row windows.
 pub fn fold_candidates(
     tree: &TreeSnapshot,
@@ -606,6 +652,21 @@ mod fold_tests {
         assert_eq!(candidates.len(), 1);
         assert_eq!(candidates[0].start, source.find("{").unwrap());
         assert_eq!(candidates[0].end, source.len());
+    }
+
+    #[test]
+    fn a_body_caret_folds_the_innermost_eligible_node_on_a_shared_header() {
+        let source = "const o = { a: {\n  b: 1\n},\n  c: 2\n}";
+        let buffer = Buffer::new(source);
+        let language = crate::language_for_path("a.ts").unwrap();
+        let tree = crate::SyntaxState::new(language, &buffer)
+            .unwrap()
+            .snapshot();
+        let candidate = fold_at(&tree, &buffer, language.id, source.find("b:").unwrap()).unwrap();
+        assert_eq!(candidate.start, source.rfind('{').unwrap());
+        let close = source.find('}').unwrap();
+        assert_eq!(candidate.closer, Some(close..close + 1));
+        assert_eq!(candidate.hidden_rows(&buffer), Some((0, 1)));
     }
 
     #[test]

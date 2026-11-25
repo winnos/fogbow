@@ -28,6 +28,7 @@ macro_rules! syntax_commands {
 syntax_commands! {
     ReindentLines,
     ToggleComment,
+    Fold,
     ToggleBlockComment,
     MoveToMatchingBracket,
     MoveToBlockStart,
@@ -441,6 +442,9 @@ impl super::documents::Document {
         let mut changed = false;
         let before = self.selections.clone();
         match id {
+            SyntaxCommand::Fold => {
+                self.fold_at_carets();
+            }
             SyntaxCommand::ReindentLines => {
                 if let Some(tx) = Some(&*self).and_then(|doc| {
                     let buffer = doc.buffer.as_ref()?;

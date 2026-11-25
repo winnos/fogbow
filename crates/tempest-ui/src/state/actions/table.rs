@@ -79,6 +79,8 @@ macro_rules! action_table {
             ReindentLines, "ReindentLines", "Reindent Lines", None, key("i", CTRL | ALT), 2, Some(text_command), true;
             ToggleBlockComment, "ToggleBlockComment", "Toggle Block Comment", None, key("a", ALT | SHIFT), 2, Some(comment), true;
             ToggleComment, "ToggleComment", "Toggle Comment", None, key("/", CMD), 2, Some(comment), true;
+            Fold, "Fold", "Fold", None, key("[", ALT | CMD), 2, Some(caret_command), true;
+            Unfold, "Unfold", "Unfold", None, key("]", ALT | CMD), 2, Some(caret_command), true;
             Project, "Project", "Project", None, key("1", CMD), 1, Some(always), true;
             Structure, "Structure", "Structure", None, key("7", CMD), 4, None, true;
             Git, "Git", "Git", None, key("9", CMD), 4, None, true;

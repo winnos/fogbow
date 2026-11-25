@@ -6,13 +6,14 @@ use std::{
 };
 
 use tempest_syntax::FoldCandidate;
-use tempest_text::{AppliedTransaction, Buffer};
+use tempest_text::{AppliedTransaction, Buffer, Selection, SelectionSet};
 
 #[cfg(test)]
 thread_local! {
     static DISPLAY_MAP_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static DISPLAY_MAP_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FOLD_EDIT_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static FOLD_REVEAL_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn probe() {
@@ -265,6 +266,103 @@ impl Folds {
         self.map.outer_header(row)
     }
 
+    pub fn relocate_heads(&self, buffer: &Buffer, selections: &mut SelectionSet) -> bool {
+        let header_end = |byte| {
+            self.outer_header(buffer.byte_to_line(byte))
+                .map(|row| line_end(buffer, row))
+        };
+        if !selections
+            .selections
+            .iter()
+            .any(|s| header_end(s.head).is_some())
+        {
+            return false;
+        }
+        for selection in &mut selections.selections {
+            if let Some(end) = header_end(selection.head) {
+                *selection = Selection::caret(end);
+            }
+        }
+        selections.normalize();
+        for selection in &mut selections.selections {
+            if let Some(end) = header_end(selection.head) {
+                if header_end(selection.anchor).is_none() {
+                    std::mem::swap(&mut selection.anchor, &mut selection.head);
+                } else {
+                    *selection = Selection::caret(end);
+                }
+            }
+        }
+        selections.normalize();
+        debug_assert!(
+            selections
+                .selections
+                .iter()
+                .all(|s| header_end(s.head).is_none())
+        );
+        true
+    }
+
+    fn reveal_from(&self, row: usize, removed: &mut Vec<usize>) -> usize {
+        let after = self.entries.partition_point(|entry| {
+            visit_reveal();
+            entry.header < row
+        });
+        let mut index = after.checked_sub(1);
+        while let Some(i) = index {
+            visit_reveal();
+            let entry = &self.entries[i];
+            if row <= entry.last {
+                removed.push(i);
+            }
+            index = entry.parent;
+        }
+        after
+    }
+
+    fn effective(
+        &self,
+        buffer: &Buffer,
+        heads: impl Iterator<Item = usize>,
+        current: Option<&Range<usize>>,
+    ) -> Option<Self> {
+        let mut removed = Vec::new();
+        for head in heads {
+            self.reveal_from(buffer.byte_to_line(head), &mut removed);
+        }
+        if let Some(range) = current {
+            let first = buffer.byte_to_line(range.start);
+            let last = buffer.byte_to_line(range.end.saturating_sub(1).max(range.start));
+            let after = self.reveal_from(first, &mut removed);
+            removed.extend(
+                self.entries[after..]
+                    .iter()
+                    .enumerate()
+                    .take_while(|(_, entry)| {
+                        visit_reveal();
+                        entry.header < last
+                    })
+                    .map(|(offset, _)| offset + after),
+            );
+        }
+        if removed.is_empty() {
+            return None;
+        }
+        removed.sort_unstable();
+        removed.dedup();
+        let mut removed = removed.into_iter().peekable();
+        let mut next = self.clone();
+        let mut index = 0;
+        next.entries.retain(|_| {
+            let keep = removed.next_if_eq(&index).is_none();
+            index += 1;
+            keep
+        });
+        next.reindex();
+        next.rebuild();
+        Some(next)
+    }
+
     pub fn insert(&mut self, buffer: &Buffer, fold: Fold) -> bool {
         let header = buffer.byte_to_line(fold.start);
         let last = buffer.byte_to_line(fold.end);
@@ -503,19 +601,107 @@ impl Folds {
     }
 }
 
+impl super::documents::Document {
+    pub(crate) fn fold_at_carets(&mut self) {
+        if !self.mode.language_features_enabled() {
+            return;
+        }
+        let Some((buffer, tree, language)) = self.buffer.as_ref().and_then(|buffer| {
+            Some((
+                buffer,
+                self.syntax.tree(self.version)?,
+                tempest_syntax::language_for_path(&self.path)?,
+            ))
+        }) else {
+            return;
+        };
+        for selection in &self.selections.selections {
+            let candidate =
+                tempest_syntax::structure::fold_at(tree, buffer, language.id, selection.head);
+            if let Some(fold) =
+                candidate.and_then(|candidate| Fold::from_candidate(buffer, &candidate))
+            {
+                self.folds.insert(buffer, fold);
+            }
+        }
+        if self.folds.relocate_heads(buffer, &mut self.selections) {
+            self.history.break_group();
+            self.viewport.borrow_mut().reveal_caret = true;
+            self.sync_fold_snippet();
+        }
+    }
+
+    pub(crate) fn sync_fold_snippet(&mut self) {
+        if self
+            .snippet
+            .as_ref()
+            .is_some_and(|session| !session.mirror_complete(&self.selections))
+        {
+            self.snippet = None;
+        }
+    }
+}
+
 fn visit_edit() {
     #[cfg(test)]
     FOLD_EDIT_VISITS.with(|count| count.set(count.get() + 1));
 }
 
+fn visit_reveal() {
+    #[cfg(test)]
+    FOLD_REVEAL_VISITS.with(|count| count.set(count.get() + 1));
+}
+
 type PreviewKey = (u64, u64, u64);
+
+struct EffectiveCache {
+    key: PreviewKey,
+    heads: Vec<usize>,
+    current: Option<Range<usize>>,
+    folds: Option<Rc<Folds>>,
+}
 
 #[derive(Default)]
 pub struct FoldCache {
     preview: Rc<RefCell<Option<(PreviewKey, Rc<Folds>)>>>,
+    effective: Rc<RefCell<Option<EffectiveCache>>>,
 }
 
 impl FoldCache {
+    pub fn effective(
+        &self,
+        folds: &Folds,
+        version: u64,
+        composition_generation: u64,
+        buffer: &Buffer,
+        selections: &SelectionSet,
+        current: Option<Range<usize>>,
+    ) -> Option<Rc<Folds>> {
+        if folds.is_empty() {
+            return None;
+        }
+        let key = (version, composition_generation, folds.generation);
+        let heads = selections.selections.iter().map(|selection| selection.head);
+        let mut cache = self.effective.borrow_mut();
+        if let Some(cached) = cache.as_ref()
+            && cached.key == key
+            && cached.current == current
+            && heads.clone().eq(cached.heads.iter().copied())
+        {
+            return cached.folds.clone();
+        }
+        let effective = folds
+            .effective(buffer, heads.clone(), current.as_ref())
+            .map(Rc::new);
+        *cache = Some(EffectiveCache {
+            key,
+            heads: heads.collect(),
+            current,
+            folds: effective.clone(),
+        });
+        effective
+    }
+
     pub fn previewed(
         &self,
         folds: &Folds,

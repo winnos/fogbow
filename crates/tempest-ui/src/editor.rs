@@ -9,7 +9,7 @@ use crate::{
     state::{
         documents::DocumentId,
         editor::{Viewport, gutter_width, visible_lines},
-        folds::{DisplayMap, Folds},
+        folds::{DisplayMap, Fold, Folds},
         snippet::VisibleSnippet,
     },
     theme_adapter::{ThemeAdapter, color, length},
@@ -122,7 +122,6 @@ struct FindPaint {
     current: Option<std::ops::Range<usize>>,
     scope: Vec<std::ops::Range<usize>>,
     preview: Option<tempest_text::AppliedTransaction>,
-    reveal: bool,
 }
 impl FindPaint {
     fn visible(&self, bytes: std::ops::Range<usize>) -> crate::state::find::Marks {
@@ -233,6 +232,7 @@ impl Row {
 struct DisplayRow {
     display: usize,
     row: Row,
+    header: Option<HeaderLayout>,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -352,18 +352,25 @@ thread_local! {
 }
 
 pub(crate) enum DisplayMapSnapshot<'a> {
-    Committed(&'a DisplayMap),
+    Committed(&'a Folds),
     Preview(Rc<Folds>),
+    Revealed(Rc<Folds>),
+}
+
+impl DisplayMapSnapshot<'_> {
+    fn folds(&self) -> &Folds {
+        match self {
+            Self::Committed(folds) => folds,
+            Self::Preview(folds) | Self::Revealed(folds) => folds,
+        }
+    }
 }
 
 impl std::ops::Deref for DisplayMapSnapshot<'_> {
     type Target = DisplayMap;
 
     fn deref(&self) -> &Self::Target {
-        match self {
-            Self::Committed(map) => map,
-            Self::Preview(folds) => folds.map(),
-        }
+        self.folds().map()
     }
 }
 
@@ -388,7 +395,40 @@ impl Foundation {
         preview: Option<&AppliedTransaction>,
     ) -> Option<DisplayMapSnapshot<'_>> {
         let doc = self.documents.active()?;
-        Some(match preview {
+        if preview.is_some() {
+            let (buffer, selections, _) = self.editor_snapshot()?;
+            Some(self.display_map_for(doc, &buffer, &selections, preview))
+        } else {
+            Some(self.display_map_for(doc, doc.buffer.as_ref()?, &doc.selections, None))
+        }
+    }
+
+    fn find_current(
+        &self,
+        doc: &crate::state::documents::Document,
+        preview: Option<&AppliedTransaction>,
+    ) -> Option<Range<usize>> {
+        if !self.find_open() {
+            return None;
+        }
+        let mut current = crate::state::find::Marks {
+            current: doc.find.current.clone(),
+            ..Default::default()
+        };
+        if let Some(record) = preview {
+            current.edited(std::slice::from_ref(record));
+        }
+        current.current
+    }
+
+    fn display_map_for<'a>(
+        &self,
+        doc: &'a crate::state::documents::Document,
+        buffer: &Buffer,
+        selections: &SelectionSet,
+        preview: Option<&AppliedTransaction>,
+    ) -> DisplayMapSnapshot<'a> {
+        let map = match preview {
             Some(record) if !doc.folds.is_empty() => {
                 DisplayMapSnapshot::Preview(doc.fold_cache.previewed(
                     &doc.folds,
@@ -397,8 +437,26 @@ impl Foundation {
                     record,
                 ))
             }
-            _ => DisplayMapSnapshot::Committed(doc.folds.map()),
-        })
+            _ => DisplayMapSnapshot::Committed(&doc.folds),
+        };
+        if let Some(folds) = doc.fold_cache.effective(
+            map.folds(),
+            doc.version,
+            self.input.composition_generation,
+            buffer,
+            selections,
+            self.find_current(doc, preview),
+        ) {
+            DisplayMapSnapshot::Revealed(folds)
+        } else {
+            map
+        }
+    }
+
+    fn take_find_reveal(&self) -> bool {
+        self.find
+            .as_ref()
+            .is_some_and(|find| find.reveal_current.replace(false))
     }
 
     pub(crate) fn editor(&self, focused: bool, cx: &Context<Self>) -> Option<EditorElement> {
@@ -442,21 +500,11 @@ impl Foundation {
                 },
                 preview: preview.clone(),
             },
-            find: self.find_open().then(|| {
-                let mut current = crate::state::find::Marks {
-                    current: doc.find.current.clone(),
-                    ..Default::default()
-                };
-                if let Some(record) = &preview {
-                    current.edited(std::slice::from_ref(record));
-                }
-                FindPaint {
-                    ranges: doc.find.ranges.clone(),
-                    current: current.current,
-                    scope: doc.find.scope.clone(),
-                    preview,
-                    reveal: self.find.as_ref().unwrap().reveal_current.replace(false),
-                }
+            find: self.find_open().then(|| FindPaint {
+                ranges: doc.find.ranges.clone(),
+                current: self.find_current(doc, preview.as_ref()),
+                scope: doc.find.scope.clone(),
+                preview,
             }),
         })
     }
@@ -786,6 +834,143 @@ fn position_x(
         )
     }
 }
+
+pub(crate) fn fold_zoom(a: &ThemeAdapter) -> f32 {
+    static BASE_CODE_SIZE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+        crate::state::theme::Scales::load()
+            .expect("embedded Squall scales")
+            .typography
+            .code_md
+            .size
+    });
+    a.scales.typography.code_md.size / *BASE_CODE_SIZE
+}
+
+#[derive(Clone)]
+struct HeaderLayout {
+    text_right: f32,
+    placeholder: Bounds<Pixels>,
+    ellipsis: ShapedLine,
+    closer: Option<ShapedLine>,
+}
+
+fn folded_header_layout(
+    buffer: &Buffer,
+    fold: &Fold,
+    text_right: f32,
+    a: &ThemeAdapter,
+    window: &Window,
+) -> HeaderLayout {
+    let s = &a.scales;
+    let zoom = fold_zoom(a);
+    let ink = color(a.theme.color.editor_fold_placeholder_text);
+    let ellipsis = shape("⋯".into(), ink, a, window);
+    let closer = fold.closer.as_ref().and_then(|range| {
+        let token = buffer.slice(range.clone()).ok()?.to_string();
+        let text = if let Some((end, _)) = token.grapheme_indices(true).nth(16) {
+            format!("{}…", &token[..end])
+        } else {
+            token
+        };
+        Some(shape(text, ink, a, window))
+    });
+    let pad = s.metric.fold_placeholder_pad_x * zoom;
+    let width = pad * 2.
+        + f32::from(ellipsis.width())
+        + closer.as_ref().map_or(0., |text| {
+            s.metric.fold_placeholder_closer_gap * zoom + f32::from(text.width())
+        });
+    let height = s
+        .typography
+        .code_md
+        .line
+        .min(s.typography.code_md.size + s.space.step_0_5 * zoom * 2.);
+    let placeholder = Bounds::new(
+        point(
+            length(text_right + s.metric.fold_placeholder_gap * zoom),
+            length((s.typography.code_md.line - height) / 2.),
+        ),
+        size(length(width), length(height)),
+    );
+    HeaderLayout {
+        text_right,
+        placeholder,
+        ellipsis,
+        closer,
+    }
+}
+
+impl HeaderLayout {
+    fn paint(&self, origin: Point<Pixels>, a: &ThemeAdapter, window: &mut Window, cx: &mut App) {
+        let s = &a.scales;
+        let zoom = fold_zoom(a);
+        let mut bounds = self.placeholder;
+        bounds.origin += origin;
+        window.paint_quad(
+            fill(bounds, color(a.theme.color.editor_fold_placeholder))
+                .corner_radii(length(s.radius.full)),
+        );
+        let ellipsis = point(
+            bounds.origin.x + length(s.metric.fold_placeholder_pad_x * zoom),
+            origin.y,
+        );
+        let line = length(s.typography.code_md.line);
+        self.ellipsis
+            .paint(ellipsis, line, TextAlign::Left, None, window, cx)
+            .expect("fold placeholder paint");
+        if let Some(closer) = &self.closer {
+            let x = ellipsis.x
+                + self.ellipsis.width()
+                + length(s.metric.fold_placeholder_closer_gap * zoom);
+            closer
+                .paint(
+                    point(x, ellipsis.y),
+                    line,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                )
+                .expect("fold closer paint");
+        }
+    }
+}
+
+fn settle_viewport(
+    v: &mut Viewport,
+    buffer: &Buffer,
+    map: &DisplayMap,
+    head: usize,
+    find_reveal: Option<usize>,
+    cell: f32,
+    a: &ThemeAdapter,
+    window: &Window,
+) {
+    let line = a.scales.typography.code_md.line;
+    v.content_height = map.display_rows(buffer.line_count()) as f32 * line;
+    v.scroll_to(v.x, v.y);
+    if v.last_head
+        .replace(head)
+        .is_some_and(|previous| previous != head)
+    {
+        v.reveal_caret = true;
+    }
+    for byte in v
+        .reveal_caret
+        .then_some(head)
+        .into_iter()
+        .chain(find_reveal)
+    {
+        let x = position_x(buffer, byte, cell, v, a, window);
+        v.content_width = v.content_width.max(x + line);
+        v.reveal(
+            x,
+            map.to_display(buffer.byte_to_line(byte)) as f32 * line,
+            line,
+        );
+    }
+}
+
 impl Foundation {
     pub(crate) fn input_range_bounds(
         &self,
@@ -795,8 +980,8 @@ impl Foundation {
         cx: &App,
     ) -> Option<Bounds<Pixels>> {
         let doc = self.documents.active()?;
-        let (buffer, _, preview) = self.editor_snapshot()?;
-        let map = self.visible_display_map(preview.as_ref())?;
+        let (buffer, selections, preview) = self.editor_snapshot()?;
+        let map = self.display_map_for(doc, &buffer, &selections, preview.as_ref());
         let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
         let cell =
@@ -820,16 +1005,10 @@ impl Foundation {
         let key = (doc.version, self.input.composition_generation);
         v.sync_segments(key, doc.indentation(&self.settings).tab_width);
         let (left, right) = if row != buffer_row {
-            let header_end = position_x(&buffer, row_end, cell, &mut v, a, window);
-            static BASE_CODE_SIZE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
-                crate::state::theme::Scales::load()
-                    .expect("embedded Squall scales")
-                    .typography
-                    .code_md
-                    .size
-            });
-            let zoom = s.typography.code_md.size / *BASE_CODE_SIZE;
-            let placeholder_start = header_end + s.metric.fold_placeholder_gap * zoom;
+            let fold = map.folds().header(row).expect("hidden row has a header");
+            let text_right = position_x(&buffer, fold.start, cell, &mut v, a, window);
+            let header = folded_header_layout(&buffer, fold, text_right, a, window);
+            let placeholder_start = f32::from(header.placeholder.origin.x);
             (placeholder_start, placeholder_start)
         } else {
             let end = buffer
@@ -864,8 +1043,8 @@ impl Foundation {
         if document != doc.id {
             return None;
         }
-        let (buffer, _, preview) = self.editor_snapshot()?;
-        let map = self.visible_display_map(preview.as_ref())?;
+        let (buffer, selections, preview) = self.editor_snapshot()?;
+        let map = self.display_map_for(doc, &buffer, &selections, preview.as_ref());
         let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
         let cell =
@@ -884,6 +1063,13 @@ impl Foundation {
             / s.typography.code_md.line)
             .floor() as usize;
         let row = map.to_buffer(row.min(map.display_rows(buffer.line_count()) - 1));
+        if let Some(fold) = map.folds().header(row) {
+            let text_right = position_x(&buffer, fold.start, cell, &mut v, a, window);
+            let header = folded_header_layout(&buffer, fold, text_right, a, window);
+            if x >= header.text_right {
+                return Some(buffer.byte_to_utf16_offset(fold.start));
+            }
+        }
         let start = buffer.line_to_byte(row);
         let byte = if let Some(index) = line_index(&buffer, row, cell, &mut v, a, window) {
             let parts = &index.parts[index.visible(x, 0.)];
@@ -996,51 +1182,43 @@ impl Element for EditorElement {
             s.metric.gutter_number_min_digits as usize,
             s.metric.gutter_pad_left + s.metric.gutter_marker_lane + s.metric.gutter_pad_right,
         );
+        let owner = self.owner.read(cx);
+        let map = owner.documents.get(self.document).map(|doc| {
+            owner.display_map_for(
+                doc,
+                &self.buffer,
+                &self.selections,
+                self.usages.preview.as_ref(),
+            )
+        });
         let identity = DisplayMap::default();
-        let map = self
-            .owner
-            .read(cx)
-            .visible_display_map(self.usages.preview.as_ref());
         let display_map = map.as_deref().unwrap_or(&identity);
         let display_rows = display_map.display_rows(self.buffer.line_count());
         let mut v = self.viewport.borrow_mut();
         v.sync_segments(self.version, self.tab_width);
         v.width = (f32::from(bounds.size.width) - gutter).max(0.);
         v.height = (f32::from(bounds.size.height) - s.space.step_1).max(0.);
-        v.content_height = display_rows as f32 * line_height;
-        let (x, y) = (v.x, v.y);
-        v.scroll_to(x, y);
-        let selection = self.selections.selections[0];
-        let caret_row = self.buffer.byte_to_line(selection.head);
+        let head = self.selections.selections[0].head;
+        let caret_row = self.buffer.byte_to_line(head);
         let caret_display = display_map.to_display(caret_row);
-        if v.last_head
-            .replace(selection.head)
-            .is_some_and(|previous| previous != selection.head)
-        {
-            v.reveal_caret = true;
-        }
-        // Reveal only after a caret move, never in response to a scroll.
-        if v.reveal_caret {
-            let x = position_x(&self.buffer, selection.head, cell, &mut v, a, window);
-            v.content_width = v.content_width.max(x + line_height);
-            v.reveal(x, caret_display as f32 * line_height, line_height);
-        }
-        if let Some(find) = &self.find
-            && find.reveal
-            && let Some(current) = &find.current
-        {
-            let x = position_x(&self.buffer, current.start, cell, &mut v, a, window);
-            v.content_width = v.content_width.max(x + line_height);
-            v.reveal(
-                x,
-                display_map.to_display(self.buffer.byte_to_line(current.start)) as f32
-                    * line_height,
-                line_height,
-            );
-        }
+        let find_reveal = self
+            .find
+            .as_ref()
+            .filter(|_| owner.take_find_reveal())
+            .and_then(|find| find.current.as_ref())
+            .map(|range| range.start);
+        settle_viewport(
+            &mut v,
+            &self.buffer,
+            display_map,
+            head,
+            find_reveal,
+            cell,
+            a,
+            window,
+        );
         v.visible = visible_lines(v.y, v.height, line_height, display_rows);
         let buffer_runs = display_map.runs(v.visible.clone()).collect::<Vec<_>>();
-        drop(map);
         let row_diagnostics = crate::state::diagnostics::visible_diagnostics_in_runs(
             &self.diagnostics,
             &self.buffer,
@@ -1096,9 +1274,26 @@ impl Element for EditorElement {
                         width,
                     )
                 };
-                v.content_width = v.content_width.max(width + s.space.step_4);
+                let header = map
+                    .as_ref()
+                    .and_then(|map| map.folds().header(index))
+                    .map(|fold| {
+                        let text_right = parts
+                            .last()
+                            .filter(|part| part.source.end == len)
+                            .map_or_else(
+                                || position_x(&self.buffer, fold.start, cell, &mut v, a, window),
+                                |part| part.x_for_byte(len),
+                            );
+                        folded_header_layout(&self.buffer, fold, text_right, a, window)
+                    });
+                let right = header
+                    .as_ref()
+                    .map_or(width, |header| f32::from(header.placeholder.right()));
+                v.content_width = v.content_width.max(right + s.space.step_4);
                 DisplayRow {
                     display,
+                    header,
                     row: Row {
                         diagnostics: row_diagnostics,
                         index,
@@ -1176,9 +1371,20 @@ impl Element for EditorElement {
             .documents
             .get(self.document)
             .is_some_and(|doc| self.marked.is_none() && doc.syntax.ready(self.version.0, &ranges));
-        if self.marked.is_none() {
+        if self.usages.preview.is_none() {
+            let revealed = match map {
+                Some(DisplayMapSnapshot::Revealed(revealed)) => Some(revealed),
+                _ => None,
+            };
             self.owner.update(cx, |this, cx| {
-                this.request_syntax(self.document, ranges, cx)
+                if let Some(folds) = revealed
+                    && let Some(doc) = this.documents.get_mut(self.document)
+                {
+                    let intent = doc.folds.intent;
+                    doc.folds = (*folds).clone();
+                    doc.folds.intent = intent;
+                }
+                this.request_syntax(self.document, ranges, cx);
             });
         }
         #[cfg(test)]
@@ -1437,6 +1643,9 @@ impl Element for EditorElement {
                                         cx,
                                     )
                                     .expect("editor glyph paint");
+                            }
+                            if let Some(header) = &row.header {
+                                header.paint(point(x, y), a, window, cx);
                             }
                             diagnostic_targets.extend(diagnostics::paint_row(
                                 row,

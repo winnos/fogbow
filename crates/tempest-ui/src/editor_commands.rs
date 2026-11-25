@@ -14,6 +14,7 @@ use tempest_text::{EditCommand, EditKind, Movement, move_selections};
 enum Command {
     Move(Movement, bool),
     Syntax(SyntaxCommand),
+    Unfold,
     LastEdit,
     Edit(EditCommand<'static>),
     Indent(bool),
@@ -56,6 +57,8 @@ commands! {
     LastEditLocation => Command::LastEdit,
     ReindentLines => Command::Syntax(SyntaxCommand::ReindentLines),
     ToggleComment => Command::Syntax(SyntaxCommand::ToggleComment),
+    Fold => Command::Syntax(SyntaxCommand::Fold),
+    Unfold => Command::Unfold,
     ToggleBlockComment => Command::Syntax(SyntaxCommand::ToggleBlockComment),
     MoveToMatchingBracket => Command::Syntax(SyntaxCommand::MoveToMatchingBracket),
     MoveToBlockStart => Command::Syntax(SyntaxCommand::MoveToBlockStart),
@@ -181,6 +184,9 @@ impl Foundation {
             self.flush_pending_syntax(cx);
         }
         self.commit_composition();
+        if id == ActionId::Fold {
+            self.record_fold_intent();
+        }
         if id == ActionId::LastEditLocation {
             self.focus_editor(window, cx);
         }
@@ -208,26 +214,39 @@ impl Foundation {
         self.commit_document_composition();
         match command {
             Command::LastEdit => self.navigate_location(None, cx),
+            Command::Unfold => self.unfold_at_carets(cx),
             Command::Syntax(command) => {
                 let now = self.input_now();
+                let mut relocated = false;
                 if let Some(doc) = self
                     .documents
                     .active
                     .and_then(|id| self.documents.get_mut(id))
                 {
+                    let before = (command == SyntaxCommand::Fold).then(|| doc.selections.clone());
                     let changed = doc.run_syntax_command(
                         command,
                         &self.settings,
                         self.config_comment_paths.as_ref(),
                         now,
                     );
-                    doc.viewport.borrow_mut().reveal_caret = true;
+                    relocated = before.is_some_and(|before| before != doc.selections);
+                    if command != SyntaxCommand::Fold {
+                        doc.viewport.borrow_mut().reveal_caret = true;
+                    }
                     if changed {
                         self.record_edit(start);
                     }
                 }
-                self.input.goal = None;
-                self.reset_caret(cx);
+                if relocated {
+                    self.input.drag = None;
+                }
+                if command != SyntaxCommand::Fold || relocated {
+                    self.input.goal = None;
+                    self.reset_caret(cx);
+                } else {
+                    cx.notify();
+                }
             }
             Command::Lines(command) => {
                 if let Some(tx) = self.documents.active().and_then(|doc| {
