@@ -1,8 +1,9 @@
 //! Toolkit identities and bindings generated from the shared action table.
 //! Behavior handlers are registered only by the item owning that behavior.
 use crate::state::actions::{ActionContext, ActionId, action_table};
-use crate::state::keymap::Keymap;
-use gpui::{Action, App, KeyBinding};
+use crate::state::keymap::{CONTEXT_DEFAULTS, Keymap};
+use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction};
+use std::rc::Rc;
 use tempest_project::jsonc::ConfigError;
 
 macro_rules! define_actions {
@@ -71,29 +72,112 @@ fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigE
         KeyBinding::new("tab", gpui::NoAction, Some("Tempest")),
         KeyBinding::new("shift-tab", gpui::NoAction, Some("Tempest")),
     ];
-    bindings.extend(
-        keymap
-            .bindings
-            .iter()
-            .map(|binding| {
-                KeyBinding::load(
-                    &binding.keystroke(),
-                    action(binding.action),
-                    None,
-                    false,
-                    None,
-                    cx,
-                )
-                .map_err(|error| ConfigError {
+    let mut dock_bindings = Vec::new();
+    let dock_context = Rc::new(KeyBindingContextPredicate::Identifier("Dock".into()));
+    let outside_terminal = Rc::new(KeyBindingContextPredicate::Not(Box::new(
+        KeyBindingContextPredicate::Identifier("Terminal".into()),
+    )));
+    for binding in &keymap.bindings {
+        let keystroke = binding.keystroke();
+        let load = |action, context| {
+            KeyBinding::load(&keystroke, action, context, false, None, cx).map_err(|error| {
+                ConfigError {
                     file: "keymap.json".into(),
                     line: binding.line,
                     column: binding.column,
                     message: error.to_string(),
-                })
+                }
             })
-            .collect::<Result<Vec<_>, _>>()?,
-    );
+        };
+        // A complete NoAction cannot erase a pending prefix in GPUI's keymap.
+        let context = (binding.keystrokes.len() > 1 && binding.terminal_passthrough().is_some())
+            .then(|| outside_terminal.clone());
+        bindings.push(load(action(binding.action), context)?);
+        if matches!(
+            binding.action,
+            ActionId::Undo
+                | ActionId::Redo
+                | ActionId::Cut
+                | ActionId::Copy
+                | ActionId::Paste
+                | ActionId::SelectAll
+        ) {
+            dock_bindings.push(load(Box::new(NoAction), Some(dock_context.clone()))?);
+        }
+    }
+    bindings.extend(dock_bindings);
+    for stroke in keymap.terminal_passthrough() {
+        bindings.push(context_binding(
+            stroke.keystroke(),
+            Box::new(NoAction),
+            "Terminal",
+            cx,
+        )?);
+    }
+    for &(id, stroke, context) in CONTEXT_DEFAULTS {
+        if matches!(
+            id,
+            ActionId::NewTerminalSession | ActionId::CloseTerminalSession
+        ) {
+            // If a session action is unavailable, keep the terminal key reserved.
+            bindings.push(context_binding(
+                stroke.keystroke(),
+                Box::new(NoAction),
+                context,
+                cx,
+            )?);
+        }
+        bindings.push(context_binding(
+            stroke.keystroke(),
+            action(id),
+            context,
+            cx,
+        )?);
+    }
     Ok(bindings)
+}
+
+fn context_binding(
+    key: String,
+    action: Box<dyn Action>,
+    context: &str,
+    cx: &App,
+) -> Result<KeyBinding, ConfigError> {
+    KeyBinding::load(
+        &key,
+        action,
+        Some(Rc::new(KeyBindingContextPredicate::Identifier(
+            context.to_owned().into(),
+        ))),
+        false,
+        None,
+        cx,
+    )
+    .map_err(|error| ConfigError {
+        file: "keymap.json".into(),
+        line: 1,
+        column: 1,
+        message: error.to_string(),
+    })
+}
+
+pub(crate) fn dock_blocks_keystroke(keystroke: &Keystroke, cx: &App) -> bool {
+    blocks_keystroke(keystroke, "Dock", cx)
+}
+
+pub(crate) fn terminal_blocks_keystroke(keystroke: &Keystroke, cx: &App) -> bool {
+    blocks_keystroke(keystroke, "Terminal", cx)
+}
+
+fn blocks_keystroke(keystroke: &Keystroke, context: &str, cx: &App) -> bool {
+    cx.key_bindings().borrow().bindings().rev().any(|binding| {
+        gpui::is_no_action(binding.action())
+            && matches!(
+                binding.predicate().as_deref(),
+                Some(KeyBindingContextPredicate::Identifier(name)) if name.as_ref() == context
+            )
+            && binding.match_keystrokes(std::slice::from_ref(keystroke)) == Some(false)
+    })
 }
 
 pub fn reload_keymap(result: Result<Keymap, ConfigError>, cx: &mut App) -> Result<(), ConfigError> {

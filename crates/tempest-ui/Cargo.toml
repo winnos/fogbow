@@ -22,13 +22,17 @@ serde.workspace = true
 serde_json.workspace = true
 gpui.workspace = true
 gpui-component.workspace = true
+alacritty_terminal = "=0.26.0"
+tempest-process = { path = "../tempest-process" }
+tempest-run = { path = "../tempest-run" }
+tempest-runany = { path = "../tempest-runany" }
 tempest-git = { path = "../tempest-git" }
 tempest-diff = { path = "../tempest-diff" }
 tempest-history = { path = "../tempest-history" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSError", "NSString"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSFileManager", "NSLocale", "NSURL", "NSError", "NSString"] }
 
 [dev-dependencies]
 tempest-text = { path = "../tempest-text", features = ["test-support"] }
@@ -36,3 +40,6 @@ tempest-syntax = { path = "../tempest-syntax", features = ["test-support"] }
 tempfile = "=3.27.0"
 sha2 = "=0.10.9"
 gpui = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui-apple = { package = "gpui-pre-apple", version = "=0.3.12", features = ["font-kit"] }

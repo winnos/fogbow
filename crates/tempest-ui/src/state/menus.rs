@@ -145,6 +145,9 @@ pub const MENUS: &[Menu] = &[
                     A(Terminal),
                     A(Run),
                     A(Debug),
+                    A(HideToolWindow),
+                    A(NpmScripts),
+                    A(Services),
                 ],
             },
             S,
@@ -176,6 +179,19 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
+        title: "Run",
+        rows: &[
+            A(RunSelected),
+            A(Stop),
+            A(Rerun),
+            S,
+            A(EditConfigurations),
+            A(SaveConfiguration),
+            S,
+            A(OpenInBrowser),
+        ],
+    },
+    Menu {
         title: "Window",
         rows: &[System(SystemItem::Minimize), System(SystemItem::Zoom)],
     },
@@ -197,11 +213,11 @@ mod tests {
         }
     }
     #[test]
-    fn menu_model_has_the_seven_menus_in_order() {
+    fn menu_model_has_the_eight_menus_in_order() {
         assert_eq!(
             MENUS.iter().map(|m| m.title).collect::<Vec<_>>(),
             [
-                "Tempest", "File", "Edit", "View", "Navigate", "Window", "Help"
+                "Tempest", "File", "Edit", "View", "Navigate", "Run", "Window", "Help"
             ]
         );
         assert!(matches!(
@@ -281,6 +297,9 @@ mod tests {
                 Terminal,
                 Run,
                 Debug,
+                HideToolWindow,
+                NpmScripts,
+                Services,
                 CommandPalette,
                 ZoomIn,
                 ZoomOut,
@@ -297,6 +316,12 @@ mod tests {
                 RecentFiles,
                 NextProblem,
                 PreviousProblem,
+                RunSelected,
+                Stop,
+                Rerun,
+                EditConfigurations,
+                SaveConfiguration,
+                OpenInBrowser,
                 KeyboardShortcuts
             ]
         );

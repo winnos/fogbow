@@ -52,14 +52,25 @@ impl std::error::Error for RunError {
 
 /// Run a declared script from a package inside a trusted project.
 pub fn run_script(request: &RunRequest<'_>, trust: &TrustStore) -> Result<Running, RunError> {
+    run_script_with_env(request, &[], trust)
+}
+
+/// Run a declared script with additional environment variables. The request's PATH takes precedence.
+pub fn run_script_with_env(
+    request: &RunRequest<'_>,
+    extra_env: &[(OsString, OsString)],
+    trust: &TrustStore,
+) -> Result<Running, RunError> {
     let script = prepare_script(request, trust)?;
     let program = find_executable_in(OsStr::new(script.program), request.path_env, &script.cwd)
         .ok_or(RunError::ManagerNotFound(script.manager))?;
+    let mut env = extra_env.to_vec();
+    env.push(("PATH".into(), request.path_env.to_owned()));
     let spec = Spec {
         program,
         args: script.args,
         cwd: script.cwd,
-        env: vec![("PATH".into(), request.path_env.to_owned())],
+        env,
         env_remove: Vec::new(),
     };
     require_trust(trust, &script.project_root)?;

@@ -504,6 +504,33 @@ fn quitting_immediately_after_a_switch_waits_for_the_old_language_server(cx: &mu
     });
 }
 
+#[gpui::test]
+fn quit_awaits_language_server_shutdown_past_the_process_exit_limit(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let result = ready.clone();
+    cx.update(|app| {
+        super::install(temp.path().to_path_buf(), temp.path(), |_| {}, app);
+        let (send, receive) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            std::thread::sleep(super::EXIT_LIMIT + std::time::Duration::from_millis(200));
+            let _ = send.send(());
+        });
+        drop(super::track(
+            futures::FutureExt::shared(futures::FutureExt::boxed(async move {
+                receive.await.unwrap();
+                result.store(true, std::sync::atomic::Ordering::SeqCst);
+            })),
+            app,
+        ));
+    });
+    cx.quit();
+    assert!(
+        ready.load(std::sync::atomic::Ordering::SeqCst),
+        "quit cut off a language-server shutdown after three seconds"
+    );
+}
+
 fn switched_server_pid(old: libc::pid_t, pids: &[libc::pid_t]) -> libc::pid_t {
     assert_eq!(pids.len(), 2);
     assert!(

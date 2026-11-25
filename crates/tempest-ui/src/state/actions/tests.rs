@@ -224,6 +224,13 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         Rename,
         MoveToTrash,
         OpenRecent,
+        CloseTerminalSession,
+        ClearTerminal,
+        TerminalCopy,
+        TerminalPaste,
+        TerminalSelectAll,
+        NextDockTab,
+        PreviousDockTab,
     ]
     .into_iter()
     .collect();
@@ -359,6 +366,13 @@ fn enabled_rule_table() {
         SelectTypeScriptVersion,
         CloseOthers,
         CloseAll,
+        Terminal,
+        Run,
+        NewTerminalSession,
+        NpmScripts,
+        EditConfigurations,
+        RunConfigurations,
+        Services,
     ]
     .into_iter()
     .collect();
@@ -387,6 +401,13 @@ fn enabled_rule_table() {
         OpenFolder,
         OpenRecent,
         SelectTypeScriptVersion,
+        Terminal,
+        Run,
+        NewTerminalSession,
+        NpmScripts,
+        EditConfigurations,
+        RunConfigurations,
+        Services,
     ]
     .into_iter()
     .collect();
@@ -721,6 +742,19 @@ fn enabled_rule_table() {
             ShowHover,
             SignatureHelp,
             RevealInProjectTree,
+            HideToolWindow,
+            CloseTerminalSession,
+            ClearTerminal,
+            TerminalCopy,
+            TerminalPaste,
+            TerminalSelectAll,
+            NextDockTab,
+            PreviousDockTab,
+            Stop,
+            Rerun,
+            RunSelected,
+            SaveConfiguration,
+            OpenInBrowser,
             ShowChangeAtCaret,
             RollbackHunk,
             StageHunk,
@@ -790,8 +824,8 @@ fn shortcut_text_uses_glyphs_in_modifier_order() {
 fn tooltip_lines_for_live_and_future_actions() {
     assert_eq!(ActionId::Back.spec().tooltip_lines(), ["Back (⌘[)"]);
     assert_eq!(
-        ActionId::Run.spec().tooltip_lines(),
-        ["Run (⌘4)", "Coming in milestone 4"]
+        ActionId::Debug.spec().tooltip_lines(),
+        ["Debug (⌘5)", "Coming in milestone 5"]
     );
     assert_eq!(
         ActionId::Settings.spec().tooltip_lines(),
@@ -799,7 +833,7 @@ fn tooltip_lines_for_live_and_future_actions() {
     );
     assert_eq!(
         ActionId::RunConfigurations.spec().tooltip_lines(),
-        ["Run configurations", "Coming in milestone 4"]
+        ["Run configurations (⌃⌥R)"]
     );
     assert_eq!(ActionId::About.spec().tooltip_lines(), ["About Tempest"]);
 }
@@ -944,6 +978,23 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RevealInProjectTree,
         CloseOthers,
         CloseAll,
+        HideToolWindow,
+        RunSelected,
+        NewTerminalSession,
+        CloseTerminalSession,
+        ClearTerminal,
+        TerminalCopy,
+        TerminalPaste,
+        TerminalSelectAll,
+        NextDockTab,
+        PreviousDockTab,
+        Stop,
+        Rerun,
+        NpmScripts,
+        EditConfigurations,
+        SaveConfiguration,
+        OpenInBrowser,
+        Services,
         ShowChangeAtCaret,
         RollbackHunk,
         StageHunk,

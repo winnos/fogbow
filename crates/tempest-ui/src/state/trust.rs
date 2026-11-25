@@ -17,6 +17,9 @@ impl FolderTrust {
             answer,
         }
     }
+    pub fn store(&self) -> &TrustStore {
+        &self.store
+    }
     pub fn answer(&self) -> Option<bool> {
         self.answer
     }

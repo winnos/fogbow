@@ -4,6 +4,7 @@ use crate::{
     actions, specimen,
     state::{
         actions::{ActionContext, ActionId},
+        dock::{Dock, TOOL_WINDOWS, ToolWindowId},
         focus::{FocusRegion, FocusState},
         stripe::{BUTTONS, Button, Group, ProjectPanel},
         tooltip::Content,
@@ -73,7 +74,7 @@ pub struct Foundation {
         tempest_project::watch::ConfigFile,
         tempest_project::jsonc::ConfigError,
     >,
-    focus: FocusState,
+    pub(crate) focus: FocusState,
     pub(crate) input: crate::input::EditorInput,
     pub(crate) line_input: Option<crate::state::line_input::LineInput>,
     pub(crate) tree_edit: Option<crate::file_ops::InlineEdit>,
@@ -101,6 +102,13 @@ pub struct Foundation {
     font_sample_recorded: bool,
     editor_font: Option<(SharedString, f32, f32)>,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
+    pub(crate) run_configs: crate::state::run_configs::Configs,
+    pub(crate) run_config_error: Option<crate::state::run_configs::Invalid>,
+    pub(crate) run_selector_scene: bool,
+    pub(crate) run_config_packages: Vec<tempest_run::Package>,
+    pub(crate) run_config_load: Option<Task<()>>,
+    pub(crate) run_config_file: Option<tempest_run::ConfigurationFile>,
+    pub(crate) run_dialog: Option<crate::run_dialog::Form>,
     pub(crate) pending_project: Option<PathBuf>,
     pub(crate) project_prompt_open: bool,
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
@@ -179,8 +187,20 @@ pub struct Foundation {
     pub(crate) tab_menu_target: Option<crate::state::documents::DocumentId>,
     pub(crate) menu_generation: usize,
     pub(crate) project_menu_target: bool,
+    pub(crate) run_menu_target: bool,
+    pub(crate) run_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
     pub(crate) panel: ProjectPanel,
+    pub(crate) dock: Dock,
+    pub(crate) terminal: Option<Entity<crate::terminal::TerminalPanel>>,
+    pub(crate) terminal_environment: crate::terminal::Environment,
+    pub(crate) runs: crate::run::RunPanel,
+    pub(crate) npm_scripts: crate::npm_scripts::Panel,
+    pub(crate) services: crate::services::Panel,
+    pub(crate) run_environment: Option<std::ffi::OsString>,
+    pub(crate) terminal_scene: Option<crate::state::scenes::Step>,
+    pub(crate) project_switch_waiting: bool,
+    pub(crate) child_exits: Vec<futures::future::BoxFuture<'static, ()>>,
     pub(crate) document_scene: Option<bool>,
     pub(crate) document_scene_ready: bool,
     pub(crate) git: crate::git::Host,
@@ -193,7 +213,22 @@ impl Foundation {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        let app_quit = cx.on_app_quit(|this, _| {
+        cx.on_blur(&focus_handle, window, |this, window, cx| {
+            this.deactivate_dock_panel(window, cx);
+            this.commit_run_dialog_mark(window, cx);
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.deactivate_dock_panel(window, cx);
+                this.commit_run_dialog_mark(window, cx);
+            }
+        })
+        .detach();
+        let app_quit = cx.on_app_quit(|this, cx| {
+            let mut exits = std::mem::take(&mut this.child_exits);
+            exits.extend(this.kill_child_processes(cx));
+            crate::project_switch::block_on_exits(exits, crate::project_switch::EXIT_LIMIT);
             let session = this.take_language_server_for_shutdown();
             async move {
                 if let Some(session) = session {
@@ -201,6 +236,11 @@ impl Foundation {
                 }
             }
         });
+        // The platform can retain the terminal input handler after the workbench is released.
+        cx.on_release(|this, cx| {
+            drop(this.kill_child_processes(cx));
+        })
+        .detach();
         let mut shell = Self {
             problems: Default::default(),
             occurrences: None,
@@ -242,6 +282,13 @@ impl Foundation {
             document_scene: None,
             document_scene_ready: false,
             dialog: None,
+            run_configs: Default::default(),
+            run_config_error: None,
+            run_selector_scene: false,
+            run_config_packages: Vec::new(),
+            run_config_load: None,
+            run_config_file: None,
+            run_dialog: None,
             pending_project: None,
             project_prompt_open: false,
             folder_trust: None,
@@ -302,8 +349,25 @@ impl Foundation {
             tab_bounds: Default::default(),
             menu_generation: 0,
             project_menu_target: false,
+            run_menu_target: false,
+            run_widget_bounds: Default::default(),
             project_widget_bounds: Default::default(),
             panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
+            dock: Dock::new(
+                cx.global::<ThemeAdapter>()
+                    .scales
+                    .metric
+                    .dock_height_default,
+            ),
+            terminal: None,
+            terminal_environment: Default::default(),
+            runs: Default::default(),
+            npm_scripts: Default::default(),
+            services: Default::default(),
+            run_environment: None,
+            terminal_scene: None,
+            project_switch_waiting: false,
+            child_exits: Vec::new(),
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
             git: Default::default(),
             hunk_popup: None,
@@ -500,6 +564,9 @@ impl Foundation {
     }
 
     fn open_configuration(&mut self, file: &'static str, defaults: String, cx: &mut Context<Self>) {
+        if self.project_switch_waiting {
+            return;
+        }
         let Some(directory) = self.config_directory.clone() else {
             return;
         };
@@ -592,6 +659,9 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if region != FocusRegion::Dock && self.focus.owns(FocusRegion::Dock) {
+            self.deactivate_dock_panel(window, cx);
+        }
         self.break_edit_run();
         self.focus.set(region);
         if let Some(project) = &self.project {
@@ -616,6 +686,7 @@ impl Foundation {
     ) {
         self.cancel_tree_edit(cx);
         self.canonical_file_operation_root = root.canonicalize().ok();
+        self.load_run_configurations(root.clone(), cx);
         self.project_root = Some(root);
         if let Some(generation) = self.active_reveal.take()
             && let Some(old) = &self.project
@@ -805,6 +876,7 @@ impl Foundation {
                     })
             }
             Step::OpenRecentMenu => self.arrange_workbench_recent_menu(cx),
+            step if crate::run_scenes::owns(step) => self.arrange_run_scene(step, window, cx),
             _ => false,
         }
     }
@@ -1181,8 +1253,10 @@ impl Foundation {
         self.line_input.is_none()
             && self.focus.owns(FocusRegion::Editor)
             && !self.quit_started
+            && !self.project_switch_waiting
             && !self.active_document_is_trashing()
             && self.dialog.is_none()
+            && self.run_dialog.is_none()
             && self.menu.is_none()
     }
     pub(crate) fn find_focused(&self) -> bool {
@@ -1316,8 +1390,13 @@ impl Foundation {
     }
 
     fn stripe_button(&mut self, button: &Button, a: &ThemeAdapter) -> AnyElement {
-        let live = button.action == ActionId::Project;
-        let open = live && self.panel.visible;
+        let action = button.action;
+        let live = action.spec().is_built();
+        let open = (action == ActionId::Project && self.panel.visible)
+            || (self.dock.visible
+                && TOOL_WINDOWS
+                    .iter()
+                    .any(|spec| spec.action == action && spec.id == self.dock.active));
         let mut element = div()
             .id(button.target)
             .debug_selector({
@@ -1350,7 +1429,7 @@ impl Foundation {
                     el.hover(|style| style.bg(color(a.theme.color.fill_hover)))
                 })
                 .active(|style| style.bg(color(a.theme.color.fill_active)))
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(actions::Project), cx));
+                .on_click(move |_, window, cx| window.dispatch_action(actions::action(action), cx));
         }
         self.tooltips
             .anchor(button.target, Content::Action(button.action), element, a)
@@ -1407,7 +1486,14 @@ impl Foundation {
                 .popup
                 .as_ref()
                 .is_some_and(|popup| popup.tabs.is_some()),
-            dialog_open: self.dialog.is_some() || self.save_batch.is_some() || self.quit_started,
+            dialog_open: self.dialog.is_some()
+                || self.run_dialog.is_some()
+                || self.save_batch.is_some()
+                || self.quit_started,
+            run_dialog_text: self.run_dialog.is_some()
+                && self.dialog.is_none()
+                && self.menu.is_none()
+                && self.line_input.is_some(),
             has_active_tab: self.documents.active.is_some(),
             read_only: trash_locked
                 || self
@@ -1463,6 +1549,8 @@ impl Foundation {
             tab_count: self.documents.tabs.len(),
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
             can_reveal: self.can_reveal,
+            dock_visible: self.dock.visible,
+            dock_focused: self.dock_focused(),
             ..Default::default()
         };
         if let Some(connection) = &self.lsp_status.connection {
@@ -1484,6 +1572,7 @@ impl Foundation {
             && !self.lsp_shutdown_started
             && self.lsp_session.is_some()
             && !self.lsp_restart_running;
+        self.run_action_context(&mut context);
         crate::state::find::line_action_context(&mut context, self.text_target());
         self.hunk_action_context(&mut context);
         self.diff_action_context(&mut context);
@@ -1575,10 +1664,22 @@ impl Render for Foundation {
         self.sync_project_switch(window, cx);
         self.sync_popup(cx);
         self.sync_find(window, cx);
+        if self.dialog.is_some() {
+            self.commit_run_dialog_mark(window, cx);
+        }
+        self.sync_run_dialog_text();
         if let Some(id) = self.popup_action.take() {
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
         }
+        if !self.dock_focused() {
+            self.deactivate_dock_panel(window, cx);
+        }
         let _span = crate::measurement::WorkSpan::new("shell.build");
+        if self.dock.visible && self.dock.active == ToolWindowId::Terminal {
+            self.terminal_panel(cx);
+        }
+        self.sync_run_header_timer(cx);
+        self.ensure_npm_scripts(cx);
         let a = cx.global::<ThemeAdapter>();
         if self.specimen {
             if !self.font_sample_recorded {
@@ -1587,7 +1688,8 @@ impl Render for Foundation {
             }
             return specimen::render(a).into_any_element();
         }
-        let context = self.action_context();
+        let mut context = self.action_context();
+        self.terminal_action_context(&mut context, cx);
         let measuring = crate::measurement::enabled();
         self.tooltips.begin_frame();
         let signature_panel = self.render_signature(a, window, cx);
@@ -1617,7 +1719,13 @@ impl Render for Foundation {
             .id("app-shell")
             .relative()
             .track_focus(&self.focus_handle)
-            .key_context("Tempest")
+            .key_context(if self.terminal_focused() {
+                "Tempest Dock Terminal"
+            } else if context.dock_focused {
+                "Tempest Dock"
+            } else {
+                "Tempest"
+            })
             .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
             .map(|el| crate::git::register(el, &context, cx))
@@ -1625,6 +1733,19 @@ impl Render for Foundation {
             .map(|el| crate::diff_view::register(el, &context, cx))
             .map(|el| crate::merge_view::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
+            .map(|el| self.register_terminal_actions(el, &context, cx))
+            .map(|el| self.register_run_actions(el, &context, cx))
+            .when(
+                self.can_edit_configurations()
+                    && ActionId::EditConfigurations.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::EditConfigurations, window, cx| {
+                            this.open_run_dialog(window, cx);
+                        },
+                    ))
+                },
+            )
             .when(
                 self.can_switch_project(ActionId::OpenFolder.spec(), cx),
                 |el| {
@@ -1907,11 +2028,44 @@ impl Render for Foundation {
                 },
             )
             .when(
-                self.project_root.is_some() && self.dialog.is_none() && self.popup.is_none(),
+                self.project_root.is_some() && !context.dialog_open && self.popup.is_none(),
                 |el| {
                     el.on_action(cx.listener(|this, _: &actions::ProjectMenu, _, cx| {
                         this.toggle_project_menu(cx)
                     }))
+                },
+            )
+            .when(ActionId::Terminal.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Terminal, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Terminal, window, cx);
+                    if this.dock.visible {
+                        this.ensure_shell_session(window, cx);
+                    }
+                }))
+            })
+            .when(ActionId::NpmScripts.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::NpmScripts, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::NpmScripts, window, cx)
+                }))
+            })
+            .when(ActionId::Services.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Services, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Services, window, cx)
+                }))
+            })
+            .when(ActionId::Run.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Run, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Run, window, cx)
+                }))
+            })
+            .when(
+                ActionId::HideToolWindow.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(
+                        cx.listener(|this, _: &actions::HideToolWindow, window, cx| {
+                            this.hide_tool_window(window, cx)
+                        }),
+                    )
                 },
             )
             .when(measuring, |el| {
@@ -1987,7 +2141,7 @@ impl Render for Foundation {
                 {
                     popup.query_dragging = false;
                 }
-                if this.dialog.is_some() {
+                if this.dialog.is_some() || this.run_dialog.is_some() {
                     return;
                 }
                 if event.pressed_button == Some(MouseButton::Left)
@@ -2063,7 +2217,7 @@ impl Render for Foundation {
                 this.tooltips.hide_on_input();
                 this.diagnostic_hover.hide();
                 cx.notify();
-                if this.menu.is_some() {
+                if this.menu.is_some() && this.dialog.is_none() {
                     let effect = this.menu.as_mut().unwrap().state.key(&event.keystroke.key);
                     this.menu_effect(effect, window, cx);
                     cx.stop_propagation();
@@ -2086,6 +2240,12 @@ impl Render for Foundation {
                         this.respond_workbench_dialog(choice, cx);
                     }
                     cx.stop_propagation();
+                    return;
+                }
+                if this.run_dialog.is_some() {
+                    if this.run_dialog_key(event, window, cx) {
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 if this.hunk_popup_key(event, cx) {
@@ -2132,6 +2292,13 @@ impl Render for Foundation {
                         }
                     }
                     window.notify_text_input_changed(&this.focus_handle);
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.npm_scripts_key(event, window, cx)
+                    || this.services_key(event, cx)
+                    || this.dock_key(event, window, cx)
+                {
                     cx.stop_propagation();
                     return;
                 }
@@ -2263,6 +2430,7 @@ impl Render for Foundation {
                             ),
                     ),
             )
+            .children(self.dock_view(a, window, cx))
             .child(
                 div()
                     .id("statusbar")
@@ -2313,14 +2481,18 @@ impl Render for Foundation {
                     ),
             )
             .when(
-                self.line_input.is_some() && self.popup.is_none() && self.tree_edit.is_none(),
+                self.line_input.is_some()
+                    && self.popup.is_none()
+                    && self.tree_edit.is_none()
+                    && self.run_dialog.is_none(),
                 |el| el.child(self.line_input_element(cx)),
             )
             .children(caret_panels)
             .children(self.render_hunk_popup(a, window, cx))
             .children(hover_panel)
             .children(self.render_popup(a, window, cx))
-            .children(self.render_menu(a, cx))
+            .children(self.render_run_dialog(a, cx))
+            .children(self.render_menu(a, window, cx))
             .when_some(
                 self.tooltips.render(a, &actions::effective_keymap(cx)),
                 |el, tooltip| el.child(tooltip),
@@ -2343,7 +2515,7 @@ mod stripe_tests {
     use crate::state::theme::Appearance;
     use crate::{
         actions,
-        state::{actions::ActionId, focus::FocusRegion, stripe::BUTTONS},
+        state::{focus::FocusRegion, stripe::BUTTONS},
         theme_adapter::ThemeAdapter,
     };
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
@@ -2413,14 +2585,14 @@ mod stripe_tests {
         let shell = window.root(cx).unwrap();
         cx.run_until_parked();
         let mut visual = VisualTestContext::from_window(window.into(), cx);
-        let terminal = visual.debug_bounds("stripe-terminal").unwrap();
-        visual.simulate_mouse_down(terminal.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_mouse_up(terminal.center(), MouseButton::Left, Modifiers::default());
-        visual.simulate_keystrokes("alt-f12");
+        let debug = visual.debug_bounds("stripe-debug").unwrap();
+        visual.simulate_mouse_down(debug.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(debug.center(), MouseButton::Left, Modifiers::default());
+        visual.simulate_keystrokes("cmd-5");
         visual.run_until_parked();
         assert!(shell.read_with(&visual, |shell, _| shell.panel.visible));
         visual.update(|window, app| {
-            for button in BUTTONS.iter().filter(|b| b.action != ActionId::Project) {
+            for button in BUTTONS.iter().filter(|b| !b.action.spec().is_built()) {
                 assert!(!window.is_action_available(actions::action(button.action).as_ref(), app));
             }
         });

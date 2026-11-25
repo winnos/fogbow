@@ -1,4 +1,4 @@
-//! Quit and Save All share the document save flow and never wait on the UI thread.
+//! Quit and Save All share the document save flow.
 use crate::{
     foundation::Foundation,
     state::{
@@ -9,7 +9,11 @@ use crate::{
 use gpui::Context;
 impl Foundation {
     pub fn request_quit(&mut self, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.save_batch.is_some() || self.quit_started {
+        if self.dialog.is_some()
+            || self.run_dialog.is_some()
+            || self.save_batch.is_some()
+            || self.quit_started
+        {
             return;
         }
         self.flush_pending_command(cx);
@@ -25,7 +29,11 @@ impl Foundation {
         }
     }
     pub fn save_all(&mut self, cx: &mut Context<Self>) {
-        if self.dialog.is_some() || self.save_batch.is_some() || self.quit_started {
+        if self.dialog.is_some()
+            || self.run_dialog.is_some()
+            || self.save_batch.is_some()
+            || self.quit_started
+        {
             return;
         }
         self.break_edit_run();
@@ -112,6 +120,7 @@ impl Foundation {
             return;
         }
         self.quit_started = true;
+        self.child_exits = self.kill_child_processes(cx);
         let session = self.take_language_server_for_shutdown();
         cx.spawn(async move |this, cx| {
             if let Some(session) = session {

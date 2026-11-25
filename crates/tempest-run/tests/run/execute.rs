@@ -10,7 +10,7 @@ use std::{
 
 use tempest_process::{Event, ExitStatus, Running, find_executable};
 use tempest_project::TrustStore;
-use tempest_run::{PackageManager, RunError, RunRequest, run_script};
+use tempest_run::{PackageManager, RunError, RunRequest, run_script, run_script_with_env};
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -308,4 +308,113 @@ impl Drop for Descendant {
             unsafe { libc::kill(pid, libc::SIGKILL) };
         }
     }
+}
+
+struct EnvRunFixture {
+    fixture: Fixture,
+}
+
+impl EnvRunFixture {
+    fn new(body: &str) -> Self {
+        let fixture = Fixture::new(r#"{"scripts":{"build":"exit 0"}}"#);
+        let launcher = fixture.bin.join("npm");
+        fs::write(
+            &launcher,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$$\" > manager.pid\n{body}\n"),
+        )
+        .unwrap();
+        Self { fixture }
+    }
+
+    fn start(&self, env: &[(OsString, OsString)]) -> Result<Running, RunError> {
+        run_script_with_env(&self.fixture.request("build"), env, &self.fixture.trust)
+    }
+
+    fn pids(&self) -> Vec<libc::pid_t> {
+        ["manager.pid", "child.pid"]
+            .into_iter()
+            .filter_map(|name| fs::read_to_string(self.fixture.package.join(name)).ok())
+            .map(|data| data.trim_end().parse().unwrap())
+            .filter(|&pid| pid > 1)
+            .collect()
+    }
+
+    fn assert_gone(&self, expected: usize) {
+        let pids = self.pids();
+        assert_eq!(pids.len(), expected);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        for pid in pids.iter().copied().chain(pids.first().map(|pid| -pid)) {
+            while unsafe { libc::kill(pid, 0) } == 0
+                || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+            {
+                assert!(Instant::now() < deadline, "fixture PID {pid} survived");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+}
+
+impl Drop for EnvRunFixture {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            let pids = self.pids();
+            for pid in pids.iter().copied().chain(pids.first().map(|pid| -pid)) {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }
+    }
+}
+
+#[test]
+fn run_script_with_env_sets_the_variable_for_the_script() {
+    let mut f = EnvRunFixture::new(r#"printf '%s' "$FORCE_COLOR""#);
+    f.fixture.approve();
+    let run = f.start(&[("FORCE_COLOR".into(), "1".into())]).unwrap();
+    assert_eq!(
+        until_exit(&run),
+        (b"1".to_vec(), vec![], ExitStatus::Code(0))
+    );
+    f.assert_gone(1);
+}
+
+#[test]
+fn extra_environment_cannot_replace_the_request_path() {
+    let mut f = EnvRunFixture::new(r#"printf '%s' "$PATH""#);
+    f.fixture.approve();
+    let run = f.start(&[("PATH".into(), "/missing".into())]).unwrap();
+    let (stdout, _, status) = until_exit(&run);
+    assert_eq!(status, ExitStatus::Code(0));
+    assert_eq!(stdout, f.fixture.path.as_encoded_bytes());
+    f.assert_gone(1);
+}
+
+#[test]
+fn run_script_with_env_is_refused_in_an_untrusted_project() {
+    let f = EnvRunFixture::new("exit 0");
+    let run = f.start(&[("FORCE_COLOR".into(), "1".into())]);
+    if let Ok(running) = &run {
+        until_exit(running);
+    }
+    f.assert_gone(0);
+    assert!(matches!(run, Err(RunError::Untrusted)));
+}
+
+#[test]
+fn dropping_an_env_run_kills_the_script_group() {
+    let mut f = EnvRunFixture::new(
+        r#"trap 'wait "$child"; exit 143' TERM
+/bin/sleep 60 &
+child=$!
+printf '%s\n' "$child" > child.pid
+wait "$child""#,
+    );
+    f.fixture.approve();
+    let running = f.start(&[("FORCE_COLOR".into(), "1".into())]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while f.pids().len() < 2 {
+        assert!(Instant::now() < deadline, "missing fixture PIDs");
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(running);
+    f.assert_gone(2);
 }

@@ -110,6 +110,9 @@ pub(crate) fn read_document(
 
 impl Foundation {
     pub fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.project_switch_waiting {
+            return;
+        }
         if self.rename_destination_reserved(&path) {
             let request = self.navigation.checkpoint(&self.documents, 0);
             let activation = self.documents.active().map(|doc| doc.last_activation);

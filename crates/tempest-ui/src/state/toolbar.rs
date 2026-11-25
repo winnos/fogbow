@@ -74,29 +74,31 @@ pub fn project_rows() -> Vec<Row> {
         a(OpenRecent),
     ]
 }
+pub const ADD_CONFIGURATION: &str = "Add Configuration…";
+
 #[derive(Clone, Copy)]
-pub struct FutureControl {
+pub struct ToolbarControl {
     pub action: ActionId,
     pub target: &'static str,
     pub icon: Option<&'static str>,
 }
-pub const FUTURE: &[FutureControl] = &[
-    FutureControl {
+pub const CONTROLS: &[ToolbarControl] = &[
+    ToolbarControl {
         action: ActionId::RunConfigurations,
         target: "toolbar-configurations",
         icon: None,
     },
-    FutureControl {
-        action: ActionId::Run,
+    ToolbarControl {
+        action: ActionId::RunSelected,
         target: "toolbar-run",
         icon: Some("icons/play.svg"),
     },
-    FutureControl {
+    ToolbarControl {
         action: ActionId::Debug,
         target: "toolbar-debug",
         icon: Some("icons/bug.svg"),
     },
-    FutureControl {
+    ToolbarControl {
         action: ActionId::Settings,
         target: "toolbar-settings",
         icon: Some("icons/settings.svg"),
@@ -173,34 +175,21 @@ mod tests {
         assert!(rows[4].has_submenu());
     }
     #[test]
-    fn future_toolbar_controls_have_no_handler() {
+    fn run_controls_and_settings_are_built_and_debug_is_future() {
         assert_eq!(
-            FUTURE.iter().map(|c| c.action).collect::<Vec<_>>(),
+            CONTROLS.iter().map(|c| c.action).collect::<Vec<_>>(),
             [
                 ActionId::RunConfigurations,
-                ActionId::Run,
+                ActionId::RunSelected,
                 ActionId::Debug,
                 ActionId::Settings
             ]
         );
-        for control in FUTURE {
-            if control.action == ActionId::Settings {
-                assert!(
-                    control
-                        .action
-                        .spec()
-                        .enabled(&ActionContext::default(), true)
-                );
-                assert!(control.action.spec().is_built());
-                continue;
-            }
-            assert!(
-                !control
-                    .action
-                    .spec()
-                    .enabled(&ActionContext::default(), true)
+        for control in CONTROLS {
+            assert_eq!(
+                control.action.spec().is_built(),
+                control.action != ActionId::Debug
             );
-            assert!(!control.action.spec().is_built());
         }
     }
 }

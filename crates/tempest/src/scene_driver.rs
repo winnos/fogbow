@@ -354,7 +354,22 @@ fn arrange(
             | Step::StatusFileReadOnly
             | Step::TypeScriptPicker
             | Step::TypeScriptPickerUntrusted
-            | Step::OpenRecentMenu => {
+            | Step::OpenRecentMenu
+            | Step::DockEmpty
+            | Step::DockTerminal
+            | Step::DockTerminalUntrusted
+            | Step::DockTerminalTelex
+            | Step::DockTerminalSelection
+            | Step::RunRunning
+            | Step::RunFailed
+            | Step::NpmScripts
+            | Step::NpmScriptsUntrusted
+            | Step::RunDialogScript
+            | Step::RunDialogCommandInvalid
+            | Step::RunDialogTelex
+            | Step::RunSelectorMenu
+            | Step::RunDevServer
+            | Step::Services => {
                 view.start_workbench_scene(*step, crate::menus::refresh, window, cx)
             }
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
@@ -484,6 +499,21 @@ fn workbench_step(
                 | Step::TypeScriptPicker
                 | Step::TypeScriptPickerUntrusted
                 | Step::OpenRecentMenu
+                | Step::DockEmpty
+                | Step::DockTerminal
+                | Step::DockTerminalUntrusted
+                | Step::DockTerminalTelex
+                | Step::DockTerminalSelection
+                | Step::RunRunning
+                | Step::RunFailed
+                | Step::NpmScripts
+                | Step::NpmScriptsUntrusted
+                | Step::RunDialogScript
+                | Step::RunDialogCommandInvalid
+                | Step::RunDialogTelex
+                | Step::RunSelectorMenu
+                | Step::RunDevServer
+                | Step::Services
         )
     })
 }
@@ -492,7 +522,19 @@ fn workbench_trusted(step: tempest_ui::state::scenes::Step) -> bool {
     use tempest_ui::state::scenes::Step;
     matches!(
         step,
-        Step::StatusFile | Step::StatusFileReadOnly | Step::TypeScriptPicker
+        Step::StatusFile
+            | Step::StatusFileReadOnly
+            | Step::TypeScriptPicker
+            | Step::DockEmpty
+            | Step::DockTerminal
+            | Step::DockTerminalTelex
+            | Step::DockTerminalSelection
+            | Step::RunRunning
+            | Step::RunFailed
+            | Step::NpmScripts
+            | Step::RunSelectorMenu
+            | Step::RunDevServer
+            | Step::Services
     )
 }
 

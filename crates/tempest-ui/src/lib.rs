@@ -105,6 +105,31 @@ mod syntax_command_tests;
 #[cfg(test)]
 mod smart_key_tests;
 
+mod dock;
+mod dock_panels;
+#[cfg(test)]
+mod dock_tests;
+mod grid;
+mod npm_scripts;
+#[cfg(test)]
+mod npm_scripts_tests;
+mod run;
+mod run_dialog;
+#[cfg(test)]
+mod run_dialog_tests;
+mod run_environment;
+mod run_panel;
+mod run_scenes;
+#[cfg(test)]
+mod run_tests;
+mod services;
+#[cfg(test)]
+mod services_tests;
+mod terminal;
+mod terminal_input;
+#[cfg(test)]
+mod terminal_tests;
+
 mod git;
 #[cfg(test)]
 mod git_gutter_tests;

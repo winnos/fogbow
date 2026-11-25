@@ -230,7 +230,7 @@ impl Foundation {
         let (Some(root), Some(tree)) = (self.project_root.clone(), self.project.clone()) else {
             return;
         };
-        if self.file_operation {
+        if self.file_operation || (id == ActionId::NewFile && self.project_switch_waiting) {
             return;
         }
         let kind = match id {

@@ -61,3 +61,9 @@ Complete upstream TTFs, never the mock-only woff2 subsets. IBM Plex source commi
 | icons/symbol-keyword.svg | Drawn for this project; design/pr6/build_mock.py NEW_GLYPHS | 1 | 9c93ad0475a65a7368900d708aaa6161bb3ab69c8c8d517ecbebba291c5299b9 | MIT OR Apache-2.0; approved 24-unit outline |
 | icons/symbol-snippet.svg | Drawn for this project; design/pr6/build_mock.py NEW_GLYPHS | 1 | 52e643a66f4a9283da22d8f5ef07e57b6b2ce20124935568e53f6916ded6dbde | MIT OR Apache-2.0; approved 24-unit outline |
 | icons/symbol-text.svg | Drawn for this project; design/pr6/build_mock.py NEW_GLYPHS | 1 | 3b68f45bf372fd6fdad8269bc550220cb8b89f4d724ecc6821db5b69efee7296 | MIT OR Apache-2.0; approved 24-unit outline |
+| icons/square.svg | https://unpkg.com/lucide-static@1.74.0/icons/square.svg | lucide-static 1.74.0 | aa94186037f175f2bc2f3c24f93290f3f1395343b584812502b172c6c0809695 | ISC + MIT; stroke-width 2 → 1.5 only |
+| icons/plus.svg | https://unpkg.com/lucide-static@1.74.0/icons/plus.svg | lucide-static 1.74.0 | 12cad34bd32a5c88d982aa0263027b6227987f40a3145cb93cfe65ff067184e9 | ISC + MIT; stroke-width 2 → 1.5 only |
+| icons/minus.svg | https://unpkg.com/lucide-static@1.74.0/icons/minus.svg | lucide-static 1.74.0 | 9a520c221f16ee9f9a7c3e6ee06c6bea1b685f59a41acf6d77b0ff009c552333 | ISC + MIT; stroke-width 2 → 1.5 only |
+| icons/globe.svg | https://unpkg.com/lucide-static@1.74.0/icons/globe.svg | lucide-static 1.74.0 | e043daada4de1a299f72b7c3840c55a10c595bb5b96c5a648d53a13b0bb82a58 | ISC + MIT; stroke-width 2 → 1.5 only |
+| icons/package.svg | https://unpkg.com/lucide-static@1.74.0/icons/package.svg | lucide-static 1.74.0 | 8d31ea9fcbad6b2ae4d32eea4b044e2466f2c6e4ba969377a6a61e9ec4e4f074 | ISC + MIT; stroke-width 2 → 1.5 only |
+| icons/layers.svg | https://unpkg.com/lucide-static@1.74.0/icons/layers.svg | lucide-static 1.74.0 | 4eda01e563653c5456347c7c28fe767701fe0f4b6794eee4e8e2ec9fb319877a | ISC + MIT; stroke-width 2 → 1.5 only |

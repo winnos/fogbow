@@ -66,6 +66,11 @@
       "size": 12,
       "line": 16,
       "weight": 600
+    },
+    "ui.md.medium": {
+      "size": 13,
+      "line": 18,
+      "weight": 500
     }
   },
   "space": {
@@ -206,6 +211,21 @@
     "switcher.width": 420,
     "go-to-line.width": 360,
     "status.config-error.max-width": 480,
+    "dock.height.default": 304,
+    "dock.height.min": 160,
+    "dock.editor.min-height": 200,
+    "dock.tabstrip.height": 32,
+    "dock.tab.padding-x": 12,
+    "dock.resize.handle": 4,
+    "terminal.padding-x": 12,
+    "terminal.padding-y": 8,
+    "run.header.height": 36,
+    "run-dialog.width": 720,
+    "run-dialog.height": 400,
+    "run-dialog.list.width": 212,
+    "toolbar.selector.max-width": 240,
+    "services.list.width": 336,
+    "toolbar.selector.min-width": 56,
     "gutter.change-lane": 6,
     "gutter.change-bar": 3,
     "hunk-popup.max-rows": 12,

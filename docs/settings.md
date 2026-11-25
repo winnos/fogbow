@@ -276,8 +276,8 @@ expanded when recent projects are available.
 | `Structure` | Structure | `cmd-7` | Not built |
 | `Git` | Git | `cmd-9` | Not built |
 | `Problems` | Problems | `cmd-6` | Not built |
-| `Terminal` | Terminal | `alt-f12` | Not built |
-| `Run` | Run | `cmd-4` | Not built |
+| `Terminal` | Terminal | `alt-f12` | Built |
+| `Run` | Run | `cmd-4` | Built |
 | `Debug` | Debug | `cmd-5` | Not built |
 | `CommandPalette` | Command Palette… | `shift-cmd-p` | Built |
 | `ZoomIn` | Zoom In | `cmd-=` | Built |
@@ -304,7 +304,7 @@ expanded when recent projects are available.
 | `PreviousProblem` | Previous Problem | `shift-f8` | Built |
 | `KeyboardShortcuts` | Keyboard Shortcuts | `Unbound` | Built |
 | `ProjectMenu` | Project menu | `Unbound` | Built |
-| `RunConfigurations` | Run configurations | `Unbound` | Not built |
+| `RunConfigurations` | Run configurations | `ctrl-alt-r` | Built |
 | `Open` | Open | `Unbound` | Built |
 | `Expand` | Expand | `Unbound` | Built |
 | `Collapse` | Collapse | `Unbound` | Built |
@@ -319,6 +319,23 @@ expanded when recent projects are available.
 | `RevealInProjectTree` | Reveal in Project Tree | `alt-f1` | Built |
 | `CloseOthers` | Close Others | `Unbound` | Built |
 | `CloseAll` | Close All | `Unbound` | Built |
+| `HideToolWindow` | Hide Tool Window | `shift-escape` | Built |
+| `RunSelected` | Run Configuration | `shift-f10` | Built |
+| `NewTerminalSession` | New Terminal Session | `Unbound` | Built |
+| `CloseTerminalSession` | Close Terminal Session | `Unbound` | Built |
+| `ClearTerminal` | Clear Terminal | `Unbound` | Built |
+| `TerminalCopy` | Copy from Terminal | `Unbound` | Built |
+| `TerminalPaste` | Paste into Terminal | `Unbound` | Built |
+| `TerminalSelectAll` | Select All in Terminal | `Unbound` | Built |
+| `NextDockTab` | Next Dock Tab | `Unbound` | Built |
+| `PreviousDockTab` | Previous Dock Tab | `Unbound` | Built |
+| `Stop` | Stop | `cmd-f2` | Built |
+| `Rerun` | Rerun | `cmd-r` | Built |
+| `NpmScripts` | npm Scripts | `Unbound` | Built |
+| `EditConfigurations` | Edit Configurations… | `Unbound` | Built |
+| `SaveConfiguration` | Save Configuration | `Unbound` | Built |
+| `OpenInBrowser` | Open in Browser | `Unbound` | Built |
+| `Services` | Services | `cmd-8` | Built |
 | `ShowChangeAtCaret` | Show Change at Caret | `Unbound` | Built |
 | `RollbackHunk` | Rollback Hunk | `Unbound` | Built |
 | `StageHunk` | Stage Hunk | `Unbound` | Built |
@@ -354,3 +371,18 @@ text fallback.
 Toggle Block Comment uses `alt-shift-a`; this binding replaces the character `Å` that the key types on a US layout. It wraps selections with `/* … */` (or `{/* … */}` among JSX children), and toggles an exact enclosing wrapper off.
 
 Reindent Lines rewrites the leading whitespace of the selected lines (or each caret’s line) in one undo step, using the document’s indentation settings. A current tree supplies nesting levels and protects template-string and block-comment contents; without one, bracket depth supplies the level.
+
+## Terminal and dock bindings
+
+With Terminal focused, ⌘T opens a session, ⌘W closes the current session and
+⌘K clears it. ⌘C, ⌘V and ⌘A copy, paste and select all in the terminal. In
+Terminal or Run, ⇧⌘] and ⇧⌘[ switch to the next or previous session or result
+tab. These defaults apply in their tool-window contexts.
+
+While the dock has focus, the Undo, Redo, Cut, Copy, Paste and Select All
+keystrokes leave the editor alone. In Terminal, bindings whose first stroke
+has no Command modifier yield to terminal input, except Terminal and Hide
+Tool Window. The terminal consumes these strokes even when it has no bytes
+to send, so they cannot trigger matching native menu shortcuts. Esc goes to
+the shell when no composition is active. Use ⌥F12 or ⇧Esc to hide the dock
+and return focus to the editor.

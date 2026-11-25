@@ -5,7 +5,7 @@ use tempest_process::{ExitStatus, ProcessError};
 use tempest_run::{PackageManager, RunError};
 use tempest_runany::{
     Catalog, EntryKind, ExecuteError, ExecuteRequest, History, HistoryEntry, Query,
-    RunConfiguration, Source, Suggestion, Target, execute, suggest,
+    RunConfiguration, Source, Suggestion, Target, execute, execute_with_env, suggest,
 };
 
 use crate::support::{Fixture, until_exit};
@@ -459,4 +459,54 @@ fn refuses_a_root_removed_after_suggesting_and_a_file_as_directory() {
     assert!(matches!(fixture.run(&typed), Err(ExecuteError::Untrusted)));
     assert!(fixture.history.entries().is_empty());
     fixture.pids.assert_gone(0);
+}
+
+#[test]
+fn execute_with_env_sets_the_variable_for_a_command() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let suggestion = typed(&fixture, r#"printf '%s\n%s' "$FORCE_COLOR" "$PATH""#);
+    let request = fixture.request(&suggestion);
+    let started = execute_with_env(
+        &request,
+        &[
+            ("FORCE_COLOR".into(), "1".into()),
+            ("PATH".into(), "/missing".into()),
+        ],
+        &fixture.trust,
+    )
+    .unwrap();
+    fixture.pids.expect_process();
+    let (stdout, _, status) = until_exit(&started.running);
+    assert_eq!(status, ExitStatus::Code(0));
+    assert_eq!(
+        stdout,
+        [b"1\n", request.path_env.as_encoded_bytes()].concat()
+    );
+    fixture.pids.assert_gone(1);
+}
+
+#[test]
+fn dropping_an_env_command_kills_its_group() {
+    let mut fixture = Fixture::new();
+    fixture.approve();
+    let child_marker = fixture.pids.mark_pid("$child");
+    let suggestion = typed(
+        &fixture,
+        &format!(
+            r#"trap 'wait "$child"; exit 143' TERM; /bin/sleep 60 & child=$!; {child_marker}; wait "$child""#
+        ),
+    );
+    let started = execute_with_env(
+        &fixture.request(&suggestion),
+        &[("FORCE_COLOR".into(), "1".into())],
+        &fixture.trust,
+    )
+    .unwrap();
+    fixture.pids.expect_process();
+    fixture.pids.expect_process();
+    let pids = fixture.pids.wait_for_pids(2);
+    assert_ne!(pids[0], pids[1]);
+    drop(started.running);
+    fixture.pids.assert_gone(2);
 }

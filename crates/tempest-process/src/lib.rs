@@ -13,7 +13,7 @@ mod unix;
 
 use std::{ffi::OsString, fmt, io, path::PathBuf, process::Command};
 
-pub use collect::{Collected, Limits, Termination, collect};
+pub use collect::{Collected, Limits, Termination, collect, collect_cancellable};
 pub use path::{find_executable, find_executable_in};
 #[cfg(unix)]
 pub use spawn::{ChildPid, PipedChild, SpawnStdin, spawn_clean};

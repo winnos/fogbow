@@ -876,6 +876,92 @@ and originals are in the capture archive.
 | **New Line Below.** Run it on a folded header and check that it unfolds and opens the new line directly beneath the header. | pending-user |
 | **Look approval.** Compare both themes of all ten scenes with the approved mocks, then review the pending native 2× set when available. | pending-user |
 
+## M4 run surfaces review — 2026-11-26
+
+Compare all 15 scenes in Squall Dark and Squall Light using the same release
+binary. The mocks are under `plans/261126-0010-m4-ui-terminal-run/design/` in
+the main checkout, named `tempest-m4-{dark,light}-<scene>.png`. The scenes use
+fixed transcripts and UI state. Live process and input checks follow below.
+[Scene registry](../crates/tempest-ui/src/state/scenes.rs) · [Capture script](../scripts/shots.py)
+
+### M4 scene inventory
+
+| Scene | Squall Dark | Squall Light | Visible check |
+|---|---|---|---|
+| `dock-empty` | pending-user | pending-user | Run opens below the editor with a readable empty state. |
+| `dock-terminal` | pending-user | pending-user | One shell tab, prompt, coloured listing, cursor and all 16 ANSI colours. |
+| `dock-terminal-untrusted` | pending-user | pending-user | The terminal header shows **Untrusted folder · shell only**. |
+| `dock-terminal-telex` | pending-user | pending-user | The marked `tiếng` is underlined at the terminal caret. |
+| `dock-terminal-selection` | pending-user | pending-user | Two session tabs and a continuous selection across multiple rows. |
+| `run-running` | pending-user | pending-user | Running `build` shows a frozen elapsed time, ANSI output and enabled Stop. |
+| `run-failed` | pending-user | pending-user | Successful `build` tab and selected `test` tab showing **Exited 1** and failure output. |
+| `npm-scripts` | pending-user | pending-user | Two package groups, a selected script and available run controls. |
+| `npm-scripts-untrusted` | pending-user | pending-user | Scripts remain visible with disabled run controls and a readable trust notice. |
+| `run-dialog-script` | pending-user | pending-user | A Script entry is selected, with Name, Package and Script controls. |
+| `run-dialog-command-invalid` | pending-user | pending-user | The Command entry has a blank command line, error icon and validation message. |
+| `run-dialog-telex` | pending-user | pending-user | The Name field shows the underlined mark `chạy thử`. |
+| `run-selector-menu` | pending-user | pending-user | Saved `build`, dimmed temporary `dev`, Edit Configurations and Save Configuration. |
+| `run-dev-server` | pending-user | pending-user | Vite banner in the console, `http://localhost:5173/` in the header and Open in Browser. |
+| `services` | pending-user | pending-user | npm scripts and Commands groups, different run states, selected dev server URL and embedded console. |
+
+### M4 bar sheet
+
+| Surface | Check in both themes | User verdict |
+|---|---|---|
+| Dock | Compare the full-width dock above the status bar. Check alignment of the resize edge, tool tabs, selected tab indicator and hide control. Check that the editor remains usable at both height limits. | pending-user |
+| Terminal | Check cell alignment, all ANSI swatches, cursor, selection and marked-text underline against the mocks. At fractional scale, look for seams between adjoining cell backgrounds. Check Vietnamese, CJK and emoji alignment live. | pending-user |
+| Run | Check that the active tab, elapsed time, exit state, Stop and Rerun are easy to identify. Compare progress redraw and colour from both streams live. | pending-user |
+| npm Scripts | Check package hierarchy, selected script and action alignment. In the untrusted scene, check the disabled controls and trust notice. | pending-user |
+| Configurations | Check the modal, selected entry, field focus, validation icon and readable error. Check the toolbar menu’s selected row and the temporary row’s quieter treatment. Native candidate position and focus changes are live checks. | pending-user |
+| Dev server and Services | Check the URL against the console transcript. Check group headings, status text, selected row, row controls and console alignment. | pending-user |
+
+### Existing scene baselines
+
+Compare the selector label and the nine-button stripe wherever the existing
+scenes show the workbench. Check `tooltip-disabled` for the Run tooltip on the
+`toolbar-run` control. Check `specimen` for the 16 added ANSI swatches and six
+added icons.
+
+| Existing captures | Scenes |
+|---|---|
+| Workbench and project | `shell`, `main`, `tree-stress`, `tree-long-name`, `project-hidden`, `tree-new-file`, `tree-rename`, `tree-rename-telex`, `tree-rename-error`, `tree-reveal`, `status-file`, `status-file-readonly`, `status-not-found`, `syntax-tsx`, `large-file` |
+| Navigation and editing | `hover-doc`, `signature`, `usages`, `file-structure`, `file-structure-query`, `workspace-symbols`, `targets`, `problems`, `deprecated`, `find-bar`, `replace`, `find-no-results`, `find-invalid-regex`, `find-in-selection`, `multi-caret`, `occurrences` |
+| Pickers and completion | `palette`, `quick-open`, `recent-files`, `go-to-line`, `switcher`, `completion-member`, `completion-doc`, `completion-doc-narrow`, `completion-flip`, `completion-with-signature`, `completion-auto-import`, `completion-deprecated`, `completion-long`, `completion-telex`, `completion-multi-caret`, `snippet-session`, `completion-tsx`, `completion-empty`, `typescript-picker`, `typescript-picker-untrusted` |
+| Menus, dialogs and tooltips | `settings-error`, `menu-project`, `menu-open-recent`, `menu-context-tab`, `menu-context-editor`, `menu-context-tree`, `dialog-trust`, `dialog-quit`, `dialog-conflict`, `dialog-dirty-close`, `dialog-trash`, `tooltip-live`, `tooltip-disabled` |
+| Theme specimen | `specimen` |
+
+### M4 live input checklist
+
+These lines mirror the main checkout’s milestone `manual-checks.md`. Record
+Approve, Fix or pending-user.
+
+| Live input or observation | User result |
+|---|---|
+| 2. **Dock** — Try ⌥F12, ⌘4 and ⇧Esc from the editor, tree and find bar. Drag the top edge to both limits and resize the window with the dock tall. Check focus after each key. | pending-user |
+| 3. **Terminal output** — Launch from Finder and check the interactive login shell’s `.zshrc` PATH. Try `ls -G`, `git log --color`, `vim`, `htop` and `less` for ANSI, alternate-screen behaviour and resize reflow. Switch to an untrusted folder with Terminal visible. Check the notice and New session button before explicitly starting the shell. | pending-user |
+| 4. **Throughput** — Run `yes` for ten seconds and `cat` a file of at least 100 MB. Check frame drops, dock resize, terminal scroll, editor typing and the 10,000-line scrollback cap. | pending-user |
+| 5. **Teardown** — Run a foreground `sleep 1000` in a fresh session for each attempt. Close the session, switch folders and quit. Verify the sleep process is gone after each. | pending-user |
+| 6. **Terminal with Gõ Nhanh** — Launch the release from Finder and compose `echo tiếng việt`. Check the underline and candidate position at the cursor. Enter with a mark commits the text and the command stays on the prompt until the next Enter. Try Esc with a mark and focus loss with a fresh mark, which should commit once. Check the native `insertText:` and `insertNewline:` path. | pending-user |
+| 7. **Terminal with Telex** — Repeat line 6 with macOS Telex. Include a word that uses Backspace replacement and check that the replacement arrives in order. | pending-user |
+| 8. **Shell keys** — Try ⌃R, ⌃C, ⌃D, ⌃Z, ⌥←, ⌥→, ⌘← and ⌘→. Check Esc in vim and less and function keys in htop. | pending-user |
+| 9. **Leave Terminal** — Try ⇧Esc and ⌥F12. Check that focus returns to the editor. Record the physical keys needed on a laptop without fn-lock. | pending-user |
+| 9a. **Menu fall-through** — While Terminal has focus, press ⇧F8, F8, F12, ⌃G, ⌃R and ⌥F1. Verify nothing changes outside Terminal. | pending-user |
+| 10. **Clipboard and scroll** — Drag across terminal rows and copy into the editor. Paste a multiline command into zsh and check it waits for submission. Check wheel scrolling in history and arrow events in the alternate screen. | pending-user |
+| 11. **Menu equivalents** — In Terminal, try ⌘T, ⇧⌘], ⇧⌘[, ⌘K, ⌘C and ⌘W. Check that editor tabs and selection stay in place. In Run, verify ⌘C, ⌘V and ⌘A leave the editor alone. | pending-user |
+| 12. **PATH from Finder** — Launch the release from Finder with nvm in `.zshrc` and verify npm is found. Try a shell profile that exceeds five seconds and check the fallback PATH notice. | pending-user |
+| 13. **Run colour** — Run real npm, pnpm, Vite and webpack scripts. Check colour on stdout and stderr and progress bars redrawing in place. | pending-user |
+| 14. **Stop and Rerun** — Use ⌘F2 and ⌘R. Check that the same Run tab clears, shows elapsed time and then exit status. Close a running result and check its process group is gone. | pending-user |
+| 15. **npm Scripts** — Check workspace package grouping and run by Enter and double-click. In an untrusted folder, check that scripts stay visible and the disabled play button’s tooltip explains trust. | pending-user |
+| 16. **Configuration Name IME** — With Gõ Nhanh and Telex, compose `chạy thử`. Check underline and candidate position. Enter with a mark commits once and leaves the dialog open. Esc with a fresh mark clears it before closing the dialog. | pending-user |
+| 17. **Command line IME** — With both input methods, compose `echo tiếng Việt`. Check underline and candidate position. Enter commits once and leaves the dialog open. Repeat with Tab and check focus moves to Working directory. | pending-user |
+| 18. **Working directory IME** — With both input methods, compose `thư mục`. Check underline and candidate position. Enter commits once and leaves the dialog open. Repeat with Tab, ⇧Tab and a click on another field. | pending-user |
+| 19. **Configuration file** — Create, edit and delete entries. Check OK saves and closes, Apply saves and stays open, and Cancel preserves the last saved bytes. Check malformed input shows a position and stays untouched until save. Verify a JSONC save rewrites the file and drops comments. | pending-user |
+| 20. **Toolbar run** — Launch a selection with ▶ and ⇧F10. Run it again while active and check the same tab restarts. Run an npm script, check its dimmed Temporary row and persist it with Save Configuration. Check trust tooltips on the play button and configuration rows in an untrusted folder. | pending-user |
+| 21. **Physical run shortcuts** — Verify ⌃⌥R and ⇧F10 reach Tempest on the laptop keyboard. | pending-user |
+| 22. **Dev server** — Start Vite and webpack-dev-server one at a time. Check the Run URL, Open in Browser and HMR after editing a file. Record the server PID, group and port. Press ⌘F2 and verify the group is gone and the port can be bound again. | pending-user |
+| 23. **Services** — Start two scripts, a command and a dev server. Open Services with ⌘8 and check grouping, states and the selected console. Use the server row’s Open in Browser, Stop and Rerun. Repeat Stop for Vite and webpack-dev-server and check the recorded groups are gone and ports are free. | pending-user |
+| 24. **Existing scenes** — Compare the pre-M4 release originals with the new ones for the toolbar selector, stripe and Run tooltip. | pending-user |
+
 ## M4 Git UI review — 2026-11-26
 
 ### Git scene inventory
