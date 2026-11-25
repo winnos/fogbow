@@ -598,7 +598,11 @@ impl Foundation {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .debug_selector(move || format!("menu-row-title-{depth}-{index}"))
                     .min_w(length(s.space.step_0))
+                    .when(row.parent_label.is_some(), |el| {
+                        el.flex_shrink_0().max_w(length(s.metric.menu_min_width))
+                    })
                     .text_ellipsis()
                     .child(SharedString::new(row.title())),
             )
@@ -620,7 +624,10 @@ impl Foundation {
                 .size_full(),
             );
         if let Some(parent) = &row.parent_label {
-            el = el.child(recent_path_label(StyledText::new(parent.clone()), a));
+            el = el.child(
+                recent_path_label(StyledText::new(parent.clone()), a)
+                    .debug_selector(move || format!("recent-project-parent-{index}")),
+            );
         }
         if row.has_submenu() {
             el = el.child(
@@ -675,7 +682,6 @@ impl Foundation {
 fn recent_path_label(text: StyledText, a: &ThemeAdapter) -> Div {
     let s = &a.scales;
     div()
-        .debug_selector(|| "recent-project-parent".into())
         .min_w(length(s.space.step_0))
         .text_ellipsis_start()
         .overflow_hidden()
@@ -793,38 +799,102 @@ mod tests {
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
     #[gpui::test]
-    fn recent_project_parent_label_preserves_the_path_tail(cx: &mut TestAppContext) {
+    fn recent_project_rows_keep_full_names_and_truncate_paths(cx: &mut TestAppContext) {
         use super::*;
 
-        struct ParentLabel(Rc<RefCell<Option<TextLayout>>>);
-        impl Render for ParentLabel {
-            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-                let a = cx.global::<ThemeAdapter>();
-                let path = format!("/{}/distinct-tail", "long-directory/".repeat(12));
-                let text = StyledText::new(path);
-                self.0.replace(Some(text.layout().clone()));
-                div()
-                    .flex()
-                    .w(length(a.scales.metric.menu_min_width))
-                    .font_family(a.ui_family())
-                    .text_size(length(a.scales.typography.ui_md.size))
-                    .child(div().flex_shrink_0().child("same-project"))
-                    .child(recent_path_label(text, a))
-            }
-        }
+        let names = ["jest-sample", "cypress-sample", "karma-sample"];
+        // Reproduce the screenshot checkout path even when tests run in a shorter checkout.
+        let fixtures = std::env::home_dir()
+            .unwrap_or_else(|| "/".into())
+            .join("projects/workspaces/tempest-checkout/samples/fixtures");
+        let config = tempfile::tempdir().unwrap();
 
         init(cx);
-        let layout = Rc::new(RefCell::new(None));
-        let window = cx.add_window(|_, _| ParentLabel(layout.clone()));
+        cx.update(|app| {
+            let mut recent = crate::state::recent_projects::Store::load(config.path().into());
+            for name in names.into_iter().rev() {
+                recent.record(&fixtures.join(name)).unwrap();
+            }
+            crate::project_switch::install(
+                config.path().into(),
+                &fixtures.join(names[0]),
+                |_| {},
+                app,
+            );
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.expand_open_recent_menu(cx);
+            shell
+        });
         let mut visual = VisualTestContext::from_window(window.into(), cx);
         visual.run_until_parked();
-        let label = visual.debug_bounds("recent-project-parent").unwrap();
-        let text = layout.borrow().as_ref().unwrap().text();
-        assert!(label.size.width > Pixels::default());
-        assert!(
-            text.starts_with('…') && text.ends_with("/distinct-tail"),
-            "{text}"
+        let panel = visual.debug_bounds("menu-panel-1").unwrap();
+        assert_eq!(
+            panel.size.width,
+            visual.read(|app| length(app.global::<ThemeAdapter>().scales.metric.menu_max_width))
         );
+        let paths = [
+            "recent-project-parent-0",
+            "recent-project-parent-1",
+            "recent-project-parent-2",
+        ]
+        .map(|selector| visual.debug_bounds(selector).unwrap());
+        for ((name, selector), path) in names
+            .into_iter()
+            .zip([
+                "menu-row-title-1-0",
+                "menu-row-title-1-1",
+                "menu-row-title-1-2",
+            ])
+            .zip(paths)
+        {
+            let title = visual.debug_bounds(selector).unwrap();
+            let natural_width = visual.update(|window, app| {
+                let a = app.global::<ThemeAdapter>();
+                window
+                    .text_system()
+                    .shape_line(
+                        name.into(),
+                        length(a.scales.typography.ui_md.size),
+                        &[TextRun {
+                            len: name.len(),
+                            font: font(a.ui_family()),
+                            ..Default::default()
+                        }],
+                        None,
+                    )
+                    .width
+            });
+            assert!(
+                title.size.width >= natural_width,
+                "{name} has {} available but needs {natural_width}",
+                title.size.width,
+            );
+            assert!(path.origin.x >= title.right() && path.right() <= panel.right());
+
+            let parent = Row::recent_project(&fixtures.join(name))
+                .parent_label
+                .unwrap();
+            let text = StyledText::new(parent);
+            let layout = text.layout().clone();
+            visual.draw(
+                path.origin,
+                path.size.map(AvailableSpace::Definite),
+                |_, app| {
+                    let a = app.global::<ThemeAdapter>();
+                    div()
+                        .size_full()
+                        .font_family(a.ui_family())
+                        .child(recent_path_label(text, a))
+                },
+            );
+            let text = layout.text();
+            assert!(
+                text.starts_with('…') && text.ends_with("/fixtures"),
+                "{text}"
+            );
+        }
     }
 
     fn init(cx: &mut TestAppContext) {
