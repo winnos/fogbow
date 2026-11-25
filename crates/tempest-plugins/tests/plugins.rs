@@ -2,6 +2,9 @@
 mod archive;
 #[path = "plugins/discovery.rs"]
 mod discovery;
+#[cfg(unix)]
+#[path = "plugins/fake.rs"]
+mod fake;
 #[path = "plugins/grants.rs"]
 mod grants;
 #[path = "plugins/manifest.rs"]

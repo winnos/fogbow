@@ -7,6 +7,20 @@ use serde_json::{Value, json};
 use tempest_plugins::{Source, Store, Version};
 use tempfile::TempDir;
 
+#[cfg(unix)]
+pub mod children;
+#[cfg(unix)]
+pub mod fake;
+
+#[cfg(unix)]
+pub fn run<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
 pub fn plugin_dir(manifest: &Value) -> TempDir {
     let dir = tempfile::tempdir().unwrap();
     write_manifest(dir.path(), manifest);
