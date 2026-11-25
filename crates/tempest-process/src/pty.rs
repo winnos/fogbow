@@ -21,10 +21,9 @@ use std::{
 
 use crate::{
     ExitStatus, ProcessError, Spec,
-    unix::{KILL_GRACE, observe_exit, signal_group},
+    unix::{KILL_GRACE, close_inherited_fds, fd_limit, observe_exit, signal_group},
 };
 
-const FD_SWEEP_LIMIT: libc::rlim_t = 10240;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const INPUT_CAPACITY: usize = 16;
 const OUTPUT_CAPACITY: usize = 64;
@@ -160,7 +159,7 @@ pub fn spawn(spec: &Spec, size: Size) -> Result<Session, ProcessError> {
             reset_signals()?;
             check(libc::setsid())?;
             check(libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0))?;
-            close_inherited_fds(fd_limit.min(FD_SWEEP_LIMIT as RawFd));
+            close_inherited_fds(fd_limit);
             start_foreground_guard(guard_fd, fd_limit)
         });
     }
@@ -274,14 +273,6 @@ fn cloexec(fd: &OwnedFd) -> io::Result<()> {
     check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) })
 }
 
-fn fd_limit() -> io::Result<RawFd> {
-    let mut limit = mem::MaybeUninit::<libc::rlimit>::uninit();
-    unsafe {
-        check(libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()))?;
-        Ok(limit.assume_init().rlim_cur.min(RawFd::MAX as _) as RawFd)
-    }
-}
-
 fn start_foreground_guard(socket: RawFd, fd_limit: RawFd) -> io::Result<()> {
     // The guard must survive a hangup of the shell group before it joins the
     // foreground group. Restore the original mask in the exec'ing shell.
@@ -384,16 +375,6 @@ fn reset_signals() -> io::Result<()> {
             check(libc::sigaction(signal, &action, ptr::null_mut()))?;
         }
         Ok(())
-    }
-}
-
-fn close_inherited_fds(limit: RawFd) {
-    for fd in 3..limit {
-        // Leave CLOEXEC descriptors, including Command's exec-error pipe, for exec.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-        if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
-            unsafe { libc::close(fd) };
-        }
     }
 }
 
