@@ -122,8 +122,9 @@ fn redact_url_userinfo(line: &str, redacted: &mut String) {
         // The scheme can start within this run when punctuation such as an
         // ellipsis is attached to the front of a URL in a diagnostic.
         if scheme.contains(|c: char| c.is_ascii_alphabetic()) {
+            // A malformed URL may contain a raw '?' or '#' in its password.
             let end = url
-                .find(|c: char| c.is_whitespace() || "/?#\"'".contains(c))
+                .find(|c: char| c.is_whitespace() || "/\"'".contains(c))
                 .unwrap_or(url.len());
             if let Some(at) = url[..end].rfind('@') {
                 redacted.push_str("***@");
@@ -304,6 +305,27 @@ mod tests {
         ] {
             assert_eq!(redact(input), expected);
         }
+    }
+
+    #[test]
+    fn regression_redacts_userinfo_with_raw_query_or_fragment_delimiters() {
+        let urls = [
+            "https://u:pa?ss@h/r",
+            "https://u:pa#ss@h/r",
+            "https://u:pa?ss@h?query=value#fragment",
+            "https://u:pa#ss@h/r?query=@b#fragment",
+            "https://h?query=value#fragment",
+        ];
+        assert_eq!(
+            urls.map(redact),
+            [
+                "https://***@h/r",
+                "https://***@h/r",
+                "https://***@h?query=value#fragment",
+                "https://***@h/r?query=@b#fragment",
+                "https://h?query=value#fragment",
+            ]
+        );
     }
 
     #[test]
