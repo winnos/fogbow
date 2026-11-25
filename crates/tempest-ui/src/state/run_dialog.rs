@@ -41,11 +41,13 @@ pub enum Kind {
     Command,
 }
 
+#[derive(Clone)]
 enum DraftTarget {
     Script { package: PathBuf, script: String },
     Command { line: String, directory: String },
 }
 
+#[derive(Clone)]
 pub struct Draft {
     pub name: String,
     target: DraftTarget,
@@ -139,6 +141,7 @@ impl Draft {
     }
 }
 
+#[derive(Clone)]
 pub struct Dialog {
     pub entries: Vec<Draft>,
     pub selected: Option<usize>,

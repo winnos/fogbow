@@ -31,6 +31,7 @@ pub(crate) struct Form {
     pub model: Dialog,
     previous_focus: FocusRegion,
     errors: Vec<Option<Invalid>>,
+    changed: bool,
     save_error: Option<String>,
     revision: u64,
     generation: u64,
@@ -40,17 +41,37 @@ pub(crate) struct Form {
 }
 
 impl Form {
-    fn revalidate(&mut self, packages: &[Package], root: &Path) {
-        self.errors = self
-            .model
-            .validate(packages, root)
-            .into_iter()
-            .map(Result::err)
-            .collect();
+    fn revalidate(&mut self, packages: &[Package], root: &Path, saved: &[RunConfiguration]) {
+        let draft = self.model.validate(packages, root);
+        self.changed = draft.len() != saved.len()
+            || draft
+                .iter()
+                .zip(saved)
+                .any(|(draft, saved)| draft.as_ref() != Ok(saved));
+        self.errors = draft.into_iter().map(Result::err).collect();
     }
 
     fn can_save(&self) -> bool {
         self.errors.iter().all(Option::is_none)
+    }
+
+    fn can_apply(
+        &self,
+        line: Option<&LineInput>,
+        packages: &[Package],
+        root: &Path,
+        saved: &[RunConfiguration],
+    ) -> bool {
+        if let Focus::Text(field) = self.model.focus
+            && let Some(line) = line.filter(|line| line.composition().is_some())
+        {
+            let mut preview = self.model.clone();
+            preview.set_text(field, line.text());
+            return preview
+                .apply(packages, root)
+                .is_some_and(|draft| draft != saved);
+        }
+        self.can_save() && self.changed
     }
 }
 
@@ -169,6 +190,7 @@ impl Foundation {
             model: Dialog::new(&self.run_configs.saved, selected, root),
             previous_focus: self.focus.owner(),
             errors: Vec::new(),
+            changed: false,
             save_error: None,
             revision: 0,
             generation: 0,
@@ -179,7 +201,7 @@ impl Foundation {
         if add {
             form.model.add(&self.run_config_packages, root);
         }
-        form.revalidate(&self.run_config_packages, root);
+        form.revalidate(&self.run_config_packages, root, &self.run_configs.saved);
         self.run_dialog = Some(form);
         self.focus_region(FocusRegion::Query, window, cx);
         self.load_run_dialog_text(window, cx);
@@ -208,7 +230,7 @@ impl Foundation {
         {
             form.model.set_text(field, input.buffer.serialize());
             form.revision = input.revision;
-            form.revalidate(&self.run_config_packages, root);
+            form.revalidate(&self.run_config_packages, root, &self.run_configs.saved);
         }
     }
 
@@ -260,7 +282,7 @@ impl Foundation {
         let root = self.canonical_file_operation_root.as_deref().unwrap();
         let form = self.run_dialog.as_mut().unwrap();
         change(&mut form.model, &self.run_config_packages, root);
-        form.revalidate(&self.run_config_packages, root);
+        form.revalidate(&self.run_config_packages, root, &self.run_configs.saved);
         self.load_run_dialog_text(window, cx);
     }
 
@@ -359,7 +381,7 @@ impl Foundation {
         let Some(saved) = form.model.apply(&self.run_config_packages, root) else {
             return;
         };
-        if button == Button::Apply && !form.model.dirty {
+        if button == Button::Apply && saved == self.run_configs.saved {
             return;
         }
         let Some(file) = &mut self.run_config_file else {
@@ -375,6 +397,7 @@ impl Foundation {
                 self.run_configs.load_error = None;
                 form.save_error = None;
                 form.model.dirty = false;
+                form.changed = false;
                 self.recheck_run_selection();
                 if button == Button::Ok {
                     self.close_run_dialog(window, cx);
@@ -560,7 +583,18 @@ impl Foundation {
             }
         }
         let can_save = form.can_save() && self.run_configs.load_error.is_none();
-        let can_apply = can_save && model.dirty;
+        let can_apply = self.run_configs.load_error.is_none()
+            && self
+                .canonical_file_operation_root
+                .as_deref()
+                .is_some_and(|root| {
+                    form.can_apply(
+                        self.line_input.as_ref(),
+                        &self.run_config_packages,
+                        root,
+                        &self.run_configs.saved,
+                    )
+                });
         let message = form.save_error.as_ref().cloned().or_else(|| {
             self.run_configs
                 .load_error
@@ -691,11 +725,6 @@ impl Foundation {
             .flex()
             .items_center()
             .justify_center()
-            .text_color(color(if enabled {
-                c.text_secondary
-            } else {
-                c.text_disabled
-            }))
             .child(
                 svg()
                     .path(if add {
@@ -703,7 +732,13 @@ impl Foundation {
                     } else {
                         "icons/minus.svg"
                     })
-                    .size(length(s.metric.icon_md)),
+                    .debug_selector(move || format!("{id}-icon"))
+                    .size(length(s.metric.icon_md))
+                    .text_color(color(if enabled {
+                        c.text_secondary
+                    } else {
+                        c.text_disabled
+                    })),
             )
             .when(enabled, |el| {
                 el.cursor_pointer()
@@ -755,6 +790,8 @@ impl Foundation {
                 c.focus_ring
             } else if primary {
                 c.accent_base
+            } else if enabled && button == Button::Apply {
+                c.border_strong
             } else {
                 c.border_default
             }))
@@ -896,6 +933,7 @@ impl Foundation {
         let s = &a.scales;
         let control = field_control(form.model.focus == Focus::Choice(choice), invalid, a)
             .id(("run-dialog-choice", choice as usize))
+            .debug_selector(move || format!("run-dialog-choice-{}", choice as usize))
             .relative()
             .cursor_pointer()
             .justify_between()
@@ -904,8 +942,12 @@ impl Foundation {
             .child(
                 svg()
                     .path("icons/chevron-down.svg")
+                    .debug_selector(move || {
+                        format!("run-dialog-choice-chevron-{}", choice as usize)
+                    })
                     .size(length(s.metric.icon_sm))
-                    .flex_shrink_0(),
+                    .flex_shrink_0()
+                    .text_color(color(a.theme.color.text_primary)),
             )
             .child(
                 canvas(

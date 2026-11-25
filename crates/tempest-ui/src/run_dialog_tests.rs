@@ -319,6 +319,71 @@ fn marked_text_in_the_name_field_is_previewed_and_enter_commits_only_the_mark(
 }
 
 #[gpui::test]
+fn run_dialog_look_apply_saves_a_pending_name(cx: &mut TestAppContext) {
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let mut app = Workbench::new(
+            cx,
+            Some(
+                r#"{"configurations":[{"name":"dev","type":"script","package":".","script":"dev"}]}"#,
+            ),
+            appearance,
+        );
+        app.open();
+        app.mark("chạy thử");
+        let apply = app.visual.debug_bounds("run-dialog-apply").unwrap();
+        let bordered = app.visual.update(|window, cx| {
+            let a = cx.global::<ThemeAdapter>();
+            let scale = window.scale_factor();
+            window.painted_quads().iter().any(|quad| {
+                quad.bounds == apply.scale(scale)
+                    && quad.border_color == crate::theme_adapter::color(a.theme.color.border_strong)
+                    && quad.border_widths.top
+                        == crate::theme_adapter::length(a.scales.border.hairline).scale(scale)
+            })
+        });
+        app.click("run-dialog-apply");
+        assert_eq!(load_configurations(&app.root).unwrap()[0].name, "chạy thử");
+        app.committed(Field::Name, "chạy thử");
+        assert!(bordered, "the enabled Apply paints the strong outline");
+
+        app.visual.simulate_keystrokes("cmd-a");
+        app.visual.simulate_input("another name");
+        app.mark("chạy thử");
+        app.click("run-dialog-apply");
+        app.read(|view, _| {
+            assert!(view.line_input.as_ref().unwrap().composition().is_some());
+        });
+    }
+}
+
+#[gpui::test]
+fn run_dialog_look_places_list_controls_and_choice_chevrons(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    app.open();
+    let add = app.visual.debug_bounds("run-dialog-add-icon").unwrap();
+    let remove = app.visual.debug_bounds("run-dialog-remove-icon").unwrap();
+    assert!(add.right() <= remove.left());
+    assert_eq!(add.center().y, remove.center().y);
+    app.click("run-dialog-add");
+    assert_eq!(
+        app.read(|view, _| view.run_dialog.as_ref().unwrap().model.entries.len()),
+        1
+    );
+    for (field, arrow) in [
+        ("run-dialog-choice-0", "run-dialog-choice-chevron-0"),
+        ("run-dialog-choice-1", "run-dialog-choice-chevron-1"),
+        ("run-dialog-choice-2", "run-dialog-choice-chevron-2"),
+    ] {
+        let bounds = app.visual.debug_bounds(field).unwrap();
+        let chevron = app.visual.debug_bounds(arrow).unwrap();
+        assert!(chevron.left() > bounds.center().x && chevron.right() <= bounds.right());
+        assert_eq!(chevron.center().y, bounds.center().y);
+    }
+    app.click("run-dialog-remove");
+    assert!(app.read(|view, _| view.run_dialog.as_ref().unwrap().model.entries.is_empty()));
+}
+
+#[gpui::test]
 fn marked_text_in_the_command_field_is_previewed_and_enter_commits_only_the_mark(
     cx: &mut TestAppContext,
 ) {
