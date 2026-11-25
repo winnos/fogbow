@@ -46,6 +46,7 @@ pub(super) struct Entry<'s> {
     pub(super) parent: Option<usize>,
     pub(super) range: Range<usize>,
     pub(super) data: Data<'s>,
+    pub(super) closed: bool,
 }
 
 pub(super) enum Data<'s> {
@@ -175,6 +176,7 @@ impl RetainedTree {
                     data,
                     range: entry.range,
                     parent: entry.parent,
+                    closed: entry.closed,
                 }
             })
             .collect();
@@ -330,6 +332,10 @@ impl<'d> Node<'d> {
 
     pub(crate) fn id(&self) -> usize {
         self.id
+    }
+
+    pub(crate) fn is_closed_container(&self) -> bool {
+        self.entry().closed
     }
 
     fn node(&self, id: usize) -> Node<'d> {

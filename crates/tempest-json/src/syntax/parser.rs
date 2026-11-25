@@ -131,6 +131,7 @@ impl<'s> Parser<'s> {
             parent,
             range,
             data,
+            closed: false,
         });
         id
     }
@@ -160,7 +161,8 @@ impl<'s> Parser<'s> {
             } else {
                 Kind::RBracket
             };
-            let end = if self.kind() == Some(close) {
+            let closed = self.kind() == Some(close);
+            let end = if closed {
                 self.take().range.end
             } else {
                 let offset = self.offset();
@@ -177,6 +179,7 @@ impl<'s> Parser<'s> {
             let entry = &mut self.document.nodes[id];
             entry.range.end = end;
             entry.data = data;
+            entry.closed = closed;
             return id;
         }
         let text = &self.document.source[range.clone()];

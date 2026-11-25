@@ -183,7 +183,7 @@ fn scan_identifier(source: &str) -> (usize, bool) {
 
 /// Returns the consumed bytes, whether a closing quote was found, and whether
 /// each escape was valid in the superset.
-pub(super) fn scan_string(source: &str) -> (usize, bool, bool) {
+pub(crate) fn scan_string(source: &str) -> (usize, bool, bool) {
     let quote = source.as_bytes()[0];
     let mut offset = 1;
     let mut valid = true;

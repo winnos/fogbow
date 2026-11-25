@@ -1,9 +1,11 @@
 //! JSON language services for Tempest.
 
+mod complete;
 mod diagnostic;
 mod schema;
 pub mod syntax;
 
+pub use complete::{CompletionItem, CompletionKind, Documentation, complete};
 pub use diagnostic::{Diagnostic, Severity};
 pub use schema::{Draft, SchemaError, SchemaId, SchemaSet};
 pub use syntax::{

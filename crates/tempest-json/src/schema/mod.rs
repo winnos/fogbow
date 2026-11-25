@@ -1,4 +1,4 @@
-mod compile;
+pub(crate) mod compile;
 mod refs;
 
 use std::collections::{BTreeMap, HashMap};
