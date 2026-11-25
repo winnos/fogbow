@@ -640,6 +640,8 @@ pub struct Measurement {
     pub completion_accept_ms: Vec<f64>,
     pub completion_resolve_ms: Vec<f64>,
     pub completion_doc_show_ms: Vec<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_informational_failure: Option<String>,
     #[serde(skip)]
     pub completion_phase: Option<usize>,
     #[serde(skip)]

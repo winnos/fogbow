@@ -936,41 +936,50 @@ async fn run_completion(
         fail("complete revision-tagged completion filter phase");
     }
     measurement::record(|m| m.completion_phase = None);
-    // The gated strokes can leave the selected row's resolve in a terminal state.
-    let gated_list = cx
-        .update(|window, cx| {
-            require_foreground(window);
-            let gated_list = view.read(cx).completion_state().map(|state| state.list);
-            window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx);
-            gated_list
-        })
-        .unwrap();
-    language_wait(
-        &view,
-        cx,
-        phase_deadline,
-        |view| {
-            view.completion_state().is_some_and(|state| {
-                Some(state.list) != gated_list && state.visible && state.resolved
+    let timed_out = |waiting| format!("timed out waiting for {waiting}");
+    let informational = async {
+        // The gated strokes can leave the selected row's resolve in a terminal state.
+        let gated_list = cx
+            .update(|window, cx| {
+                require_foreground(window);
+                let gated_list = view.read(cx).completion_state().map(|state| state.list);
+                window.dispatch_action(Box::new(tempest_ui::actions::TriggerCompletion), cx);
+                gated_list
             })
-        },
-        "resolved completion row for informational accept",
-    )
+            .map_err(|error| format!("re-trigger completion: {error}"))?;
+        wait_for_language(
+            &view,
+            cx,
+            phase_deadline.into(),
+            |view| {
+                view.completion_state().is_some_and(|state| {
+                    Some(state.list) != gated_list && state.visible && state.resolved
+                })
+            },
+            "resolved completion row for informational accept",
+        )
+        .await
+        .map_err(timed_out)?;
+        cx.update(|window, cx| {
+            require_foreground(window);
+            window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
+        })
+        .map_err(|error| format!("accept resolved completion: {error}"))?;
+        wait_for_language(
+            &view,
+            cx,
+            phase_deadline.into(),
+            |_| measurement::record(|m| !m.completion_accept_ms.is_empty()).unwrap_or(false),
+            "resolved completion accept submission",
+        )
+        .await
+        .map_err(timed_out)
+    }
     .await;
-    cx.update(|window, cx| {
-        require_foreground(window);
-        window.dispatch_keystroke(gpui::Keystroke::parse("enter").unwrap(), cx);
-    })
-    .unwrap();
-    language_wait(
-        &view,
-        cx,
-        phase_deadline,
-        |_| measurement::record(|m| !m.completion_accept_ms.is_empty()).unwrap_or(false),
-        "resolved completion accept submission",
-    )
-    .await;
-    cx.update(|_, cx| cx.quit()).ok();
+    if let Err(reason) = informational {
+        measurement::record(|m| m.completion_informational_failure = Some(reason));
+    }
+    gpui::AsyncApp::update(cx, |cx| cx.quit());
 }
 
 const SNIPPET_LABEL: &str = "setCachedType";
@@ -1269,6 +1278,26 @@ mod tests {
             .expect("informational accept must re-trigger completion");
         assert!(capture.contains("completion_state().map(|state| state.list)"));
         assert!(wait.contains("Some(state.list) != gated_list && state.visible && state.resolved"));
+    }
+
+    #[test]
+    fn informational_completion_failure_preserves_the_gated_record() {
+        let (_, scenario) = include_str!("perf_driver.rs")
+            .split_once("async fn run_completion(")
+            .unwrap();
+        let (_, after_finish) = scenario.split_once("m.finish_completion_phase(1)").unwrap();
+        let (_, informational) = after_finish
+            .split_once("m.completion_phase = None")
+            .unwrap();
+        let (informational, _) = informational.split_once("const SNIPPET_LABEL").unwrap();
+        for hard_exit in ["fail(", "language_wait(", "process::exit("] {
+            assert!(
+                !informational.contains(hard_exit),
+                "{hard_exit} loses the gated record"
+            );
+        }
+        let (record, _) = informational.split_once("cx.quit()").unwrap();
+        assert!(record.contains("m.completion_informational_failure = Some(reason)"));
     }
 
     #[test]
@@ -1816,16 +1845,17 @@ impl From<LanguageBudget> for WaitBudget {
 }
 
 impl WaitBudget {
-    fn check(&self, waiting: &str) {
+    fn overrun(&self, waiting: &str) -> Option<String> {
         let now = Instant::now();
         match self {
-            Self::Scenario(until) if now >= *until => fail(waiting),
-            Self::Language(budget) => {
-                if let Some(overrun) = budget.overrun(now, waiting) {
-                    fail(&overrun);
-                }
-            }
-            _ => {}
+            Self::Scenario(until) => (now >= *until).then(|| waiting.to_owned()),
+            Self::Language(budget) => budget.overrun(now, waiting),
+        }
+    }
+
+    fn check(&self, waiting: &str) {
+        if let Some(overrun) = self.overrun(waiting) {
+            fail(&overrun);
         }
     }
 }
@@ -1837,7 +1867,18 @@ async fn language_wait(
     ready: impl Fn(&Foundation) -> bool,
     waiting: &str,
 ) {
-    let budget = budget.into();
+    if let Err(overrun) = wait_for_language(view, cx, budget.into(), ready, waiting).await {
+        fail(&overrun);
+    }
+}
+
+async fn wait_for_language(
+    view: &Entity<Foundation>,
+    cx: &mut gpui::AsyncWindowContext,
+    budget: WaitBudget,
+    ready: impl Fn(&Foundation) -> bool,
+    waiting: &str,
+) -> Result<(), String> {
     loop {
         cx.background_executor()
             .timer(Duration::from_millis(2))
@@ -1849,9 +1890,11 @@ async fn language_wait(
             })
             .unwrap_or(false)
         {
-            break;
+            return Ok(());
         }
-        budget.check(waiting);
+        if let Some(overrun) = budget.overrun(waiting) {
+            return Err(overrun);
+        }
     }
 }
 fn language_keys(

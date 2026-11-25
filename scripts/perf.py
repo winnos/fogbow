@@ -710,6 +710,12 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
             machine_path.write_text(json.dumps(context, indent=2) + '\n')
 
 
+COMPLETION_INFORMATIONAL_ROWS = {
+    'completion_response_ms': 500, 'completion_show_ms': 16, 'completion_accept_ms': 16,
+    'completion_resolve_ms': 500, 'completion_doc_show_ms': 16,
+}
+
+
 def completion_readings(record):
     def malformed(message):
         raise RuntimeError('malformed completion record: ' + message)
@@ -765,12 +771,20 @@ def completion_readings(record):
         if index == 1 and durations[-1] > 1000:
             raise RuntimeError('completion filter sample exceeded its 1 second deadline')
         values[name] = durations[(len(durations) * 95 + 99) // 100 - 1]
-    for name in ['completion_response_ms', 'completion_show_ms', 'completion_accept_ms',
-                 'completion_resolve_ms', 'completion_doc_show_ms']:
-        samples = numbers(record.get(name))
-        if not samples:
-            malformed('missing informational reading: ' + name)
-        values[name] = max(samples)
+    failure = record.get('completion_informational_failure')
+    statuses = {}
+    for name in COMPLETION_INFORMATIONAL_ROWS:
+        try:
+            samples = numbers(record.get(name, []))
+        except RuntimeError:
+            statuses[name] = 'FAILED (invalid informational samples)'
+        else:
+            if samples:
+                values[name] = max(samples)
+            else:
+                statuses[name] = f'FAILED ({failure})' if failure else 'NOT MEASURED'
+    if statuses:
+        values['completion_informational_statuses'] = statuses
     return values
 
 
@@ -1026,9 +1040,7 @@ def compare(limits, values, snippet=None):
                             ('usage_apply_ms', 16), ('usage_response_ms', 500),
                             ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),
                             ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000),
-                            ('completion_response_ms', 500), ('completion_show_ms', 16),
-                            ('completion_accept_ms', 16), ('completion_resolve_ms', 500),
-                            ('completion_doc_show_ms', 16)]:
+                            *COMPLETION_INFORMATIONAL_ROWS.items()]:
         if name in values:
             note = 'informational'
             if threshold is not None:
@@ -1036,6 +1048,8 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | {values[name]:.3f} ms | {note}')
         elif name in {'hover_show_ms', 'hover_show_large_ms', 'hover_sweep_frame_max'} and values.get('hover_not_run_reason'):
             rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
+        elif name in values.get('completion_informational_statuses', {}):
+            rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
             note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'

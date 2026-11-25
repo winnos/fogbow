@@ -128,6 +128,37 @@ class ComparatorTests(unittest.TestCase):
         self.assertEqual(sum('500 ms' in row for row in rows), 2)
         self.assertEqual(sum('16 ms' in row for row in rows), 3)
 
+    def test_a_failed_informational_accept_leaves_the_gated_rows(self):
+        record = self.completion_record()
+        reason = 'timed out waiting for resolved completion row for informational accept'
+        record['completion_informational_failure'] = reason
+        failed = ['completion_accept_ms', 'completion_resolve_ms', 'completion_doc_show_ms']
+        for name in failed:
+            record[name] = []
+        limits = {'completion_keystroke_p95': (10, 'ms'), 'completion_filter_p95': (50, 'ms')}
+        values = perf.readings(None, None, None, completion=record)
+        rows, missed = perf.compare(limits, values)
+        self.assertFalse(missed, rows)
+        self.assertIn('completion_keystroke_p95 | 10 ms | 2.000 ms | met', rows)
+        self.assertIn('completion_filter_p95 | 50 ms | 3.000 ms | met', rows)
+        for name in failed:
+            self.assertIn(f'{name} | informational | n/a | FAILED ({reason})', rows)
+        self.assertIn('completion_response_ms | informational | 4.000 ms | informational; report above 500 ms', rows)
+        limits['completion_keystroke_p95'] = (1, 'ms')
+        self.assertTrue(perf.compare(limits, values)[1])
+
+    def test_missing_and_invalid_informational_completion_readings_do_not_gate(self):
+        record = self.completion_record()
+        del record['completion_show_ms']
+        record['completion_doc_show_ms'] = []
+        record['completion_resolve_ms'] = [-1]
+        limits = {'completion_keystroke_p95': (10, 'ms'), 'completion_filter_p95': (50, 'ms')}
+        rows, missed = perf.compare(limits, perf.readings(None, None, None, completion=record))
+        self.assertFalse(missed, rows)
+        for name in ['completion_show_ms', 'completion_doc_show_ms']:
+            self.assertIn(f'{name} | informational | n/a | NOT MEASURED', rows)
+        self.assertIn('completion_resolve_ms | informational | n/a | FAILED (invalid informational samples)', rows)
+
     def test_incomplete_completion_phase_is_rejected(self):
         for index in range(2):
             record = self.completion_record()
