@@ -427,6 +427,61 @@ fn placeholder(visual: &mut VisualTestContext) -> Option<Bounds<gpui::ScaledPixe
     })
 }
 
+struct PaintedPlaceholderText {
+    capsule: Bounds<gpui::Pixels>,
+    ellipsis: Range<gpui::Pixels>,
+    closer: Range<gpui::Pixels>,
+}
+
+thread_local! {
+    static PAINTED_PLACEHOLDER_TEXT: std::cell::Cell<Option<PaintedPlaceholderText>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn observe_placeholder_text(
+    capsule: Bounds<gpui::Pixels>,
+    ellipsis: Range<gpui::Pixels>,
+    closer: Range<gpui::Pixels>,
+) {
+    PAINTED_PLACEHOLDER_TEXT.set(Some(PaintedPlaceholderText {
+        capsule,
+        ellipsis,
+        closer,
+    }));
+}
+
+#[gpui::test]
+fn painted_closer_has_the_zoomed_gap_and_equal_capsule_padding(cx: &mut TestAppContext) {
+    let (_temp, _owner, mut visual) = open_folded(cx);
+    for zoom_step in [None, Some(2)] {
+        let (zoom, minimum_gap) = visual.update(|_, app| {
+            crate::theme_adapter::zoom_editor(zoom_step, app);
+            let a = app.global::<ThemeAdapter>();
+            let zoom = crate::editor::fold_zoom(a);
+            (zoom, a.scales.metric.fold_placeholder_closer_gap * zoom)
+        });
+        if zoom_step.is_some() {
+            assert!(zoom > 1.);
+        }
+        PAINTED_PLACEHOLDER_TEXT.take();
+        draw(&mut visual);
+        let painted = PAINTED_PLACEHOLDER_TEXT
+            .take()
+            .expect("painted closer text");
+        assert!(placeholder(&mut visual).is_some());
+        let gap = f32::from(painted.closer.start - painted.ellipsis.end);
+        let left = f32::from(painted.ellipsis.start - painted.capsule.origin.x);
+        let right = f32::from(painted.capsule.right() - painted.closer.end);
+        assert!(
+            gap + 0.001 >= minimum_gap,
+            "painted gap {gap} is smaller than the zoomed token {minimum_gap}"
+        );
+        assert!(
+            (left - right).abs() < 0.001,
+            "painted inner paddings differ: {left} and {right}"
+        );
+    }
+}
+
 #[gpui::test]
 fn placeholder_shows_the_closer_token_when_the_end_row_is_hidden(cx: &mut TestAppContext) {
     let text = "const x = <div>\n  content\n  end</div>\n";

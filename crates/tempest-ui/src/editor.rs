@@ -923,6 +923,12 @@ impl HeaderLayout {
             let x = ellipsis.x
                 + self.ellipsis.width()
                 + length(s.metric.fold_placeholder_closer_gap * zoom);
+            #[cfg(test)]
+            crate::fold_tests::observe_placeholder_text(
+                bounds,
+                ellipsis.x..ellipsis.x + self.ellipsis.width(),
+                x..x + closer.width(),
+            );
             closer
                 .paint(
                     point(x, ellipsis.y),
