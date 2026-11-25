@@ -766,6 +766,61 @@ class GuardTests(unittest.TestCase):
         return {'hid_idle_ns': idle, 'frontmost_pid': front, 'onscreen': onscreen,
                 'higher_window_bounds_overlap_percent': overlap}
 
+    def observed_launches(self, exits, *, front=42):
+        import io
+        from unittest.mock import MagicMock
+
+        def launch(args, **options):
+            if '--watch' in args:
+                tick = self.tick(idle=50_250_000_000, front=front)
+                return MagicMock(stdout=io.StringIO(json.dumps(tick) + '\n'))
+            code, stderr = next(exits)
+            options['stderr'].write(stderr.encode())
+            options['stderr'].flush()
+            process = MagicMock(pid=42, returncode=code)
+            process.poll.return_value = code
+            return process
+
+        return launch
+
+    def test_driver_reported_focus_loss_retries_after_fresh_idle(self):
+        import os
+        import tempfile
+        from unittest.mock import MagicMock, patch
+
+        marker = 'tempest-perf-failed: foreground lost before scripted input\n'
+        sample = 'tempest-measure-json {"submission_errors":[],"refresh_ms":10}\n'
+        exits = iter([(1, marker), (0, sample), (0, sample)])
+        clock = [100.0]
+        window = MagicMock()
+        window.wait.side_effect = lambda seconds, _: clock.__setitem__(0, clock[0] + seconds)
+        state = {'load1': 20, 'hid_at_ns': 0, 'hid_idle_ns': 50_000_000_000,
+                 'monitor': self.tick(front=7)}
+
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True), \
+                patch.object(perf, 'launch_snapshot', return_value=state), \
+                patch.object(perf.subprocess, 'Popen', side_effect=self.observed_launches(exits)), \
+                patch.object(perf, 'terminate_group'), \
+                patch.object(perf.time, 'monotonic', side_effect=lambda: clock[0]):
+            destination = Path(root) / 'capture'
+            destination.mkdir()
+
+            def run(log, fresh):
+                return perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=window, fresh_since=fresh)
+
+            try:
+                result = perf.run_pair(run, destination, 'tree', window)
+            except RuntimeError as error:
+                self.fail(f'driver focus loss bypassed the idle retry: {error}')
+            self.assertEqual(result['refresh_ms'], 10)
+            window.wait.assert_called_once_with(45, 'idle')
+            window.record.assert_called_once_with('invalid', label='capture', set_label='capture',
+                                                  scenario='tree', status='INVALID (focus)')
+            self.assertEqual((destination / 'tree-1.stderr').read_text(), marker)
+            retry = destination.with_name('capture-i1')
+            self.assertTrue((retry / 'tree-1.record.json').is_file())
+            self.assertTrue((retry / 'tree-2.record.json').is_file())
+
     def test_postflight_rejects_hid_input_after_the_final_active_tick(self):
         import io
         import json

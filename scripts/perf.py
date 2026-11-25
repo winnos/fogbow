@@ -682,6 +682,9 @@ def run(scenario, fixture, log, identity, file=None, memory=None,
                         context['postflight_error'] = str(error)
                     stderr = err_path.read_text(errors='replace')
                     log.write_text(out_path.read_text(errors='replace') + stderr)
+            if (process.returncode == 1 and 'panicked at' not in stderr
+                    and 'tempest-perf-failed: foreground lost before scripted input' in stderr.splitlines()):
+                raise Interrupted('focus')
             if scenario == 'perf-lsp':
                 context['language_process_overhead_ms'] = language_process_overhead(
                     stderr, (context['process_end_ns'] - context['process_start_ns']) / 1e6)
