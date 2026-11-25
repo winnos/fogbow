@@ -14,3 +14,6 @@ mod required;
 #[path = "plugins/state.rs"]
 mod state;
 mod support;
+#[cfg(unix)]
+#[path = "plugins/teardown.rs"]
+mod teardown;

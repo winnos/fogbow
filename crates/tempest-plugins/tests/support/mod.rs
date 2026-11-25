@@ -14,11 +14,49 @@ pub mod fake;
 
 #[cfg(unix)]
 pub fn run<F: std::future::Future>(future: F) -> F::Output {
+    runtime().block_on(future)
+}
+
+#[cfg(unix)]
+pub fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
-        .block_on(future)
+}
+
+// Serialize test-only Command spawns with the macOS inheritable-fd test.
+#[cfg(target_os = "macos")]
+pub static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
+pub async fn wait_for_state(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<tempest_plugins::HostEvent>,
+    id: &tempest_plugins::PluginId,
+    expected: impl Fn(&tempest_plugins::PluginState) -> bool,
+) -> tempest_plugins::PluginState {
+    use tempest_plugins::HostEvent;
+    use tokio::time::timeout;
+
+    timeout(std::time::Duration::from_secs(35), async {
+        loop {
+            match events
+                .recv()
+                .await
+                .expect("plugin host event channel closed")
+            {
+                HostEvent::State { plugin, state } if &plugin == id && expected(&state) => {
+                    return state;
+                }
+                HostEvent::State { plugin, state } if &plugin == id => {
+                    panic!("unexpected plugin state for {id}: {state:?}");
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for plugin state")
 }
 
 pub fn plugin_dir(manifest: &Value) -> TempDir {

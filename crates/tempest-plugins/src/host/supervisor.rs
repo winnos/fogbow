@@ -1,0 +1,316 @@
+use std::{collections::VecDeque, future::Future, io, mem, path::PathBuf, sync::Arc, thread};
+
+use futures_util::{
+    FutureExt,
+    future::{Either, select},
+};
+use serde_json::{Value, json};
+use tempest_lsp::rpc::{self, Router};
+use tempest_process::{ChildPid, PipedChild, SpawnStdin, Spec, spawn_clean};
+use tokio::{
+    io::AsyncReadExt,
+    net::unix::pipe::{Receiver, Sender},
+    sync::{mpsc, oneshot},
+    task::JoinHandle,
+    time::timeout,
+};
+
+use super::{PluginState, Refusal, Shared, Timeouts};
+use crate::{
+    Main, Plugin, PluginId, Version,
+    protocol::{EXIT, INITIALIZE, INITIALIZED, PROTOCOL_VERSION, SHUTDOWN},
+};
+
+pub(super) fn initialize_params(plugin: &Plugin, host_version: &Version) -> Value {
+    let granted: Vec<_> = plugin.granted.iter().map(|cap| cap.as_str()).collect();
+    json!({
+        "protocolVersions": [PROTOCOL_VERSION],
+        "hostVersion": host_version.as_str(),
+        "pluginId": plugin.manifest.id.as_str(),
+        "grantedCapabilities": granted,
+    })
+}
+
+pub(super) async fn run(
+    shared: Arc<Shared>,
+    id: PluginId,
+    main: Main,
+    root: PathBuf,
+    initialize: Value,
+    timeouts: Timeouts,
+    mut quit: oneshot::Receiver<()>,
+) -> io::Result<PluginState> {
+    let spec = Spec {
+        program: main.command,
+        args: main.args.into_iter().map(Into::into).collect(),
+        cwd: root,
+        env: vec![],
+        env_remove: vec![],
+    };
+    let (mut process, stdin, stdout, stderr) = {
+        let mut slots = shared.lock();
+        if slots.closing || !matches!(quit.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+            return Ok(PluginState::Stopped);
+        }
+        let slot = slots.plugins.get_mut(&id).expect("reserved plugin slot");
+        let PipedChild {
+            pid,
+            stdin,
+            stdout,
+            stderr,
+        } = spawn_clean(&spec, SpawnStdin::Piped)?;
+        let leader = Leader::new(pid);
+        slot.pgid = Some(leader.pgid);
+        (
+            RegisteredLeader {
+                leader: Some(leader),
+                shared: &shared,
+                id: &id,
+            },
+            stdin,
+            stdout,
+            stderr,
+        )
+    };
+
+    let stdin = Sender::from_owned_fd(stdin.expect("piped plugin stdin"))?;
+    let stdout = Receiver::from_owned_fd(stdout)?;
+    let stderr = Receiver::from_owned_fd(stderr)?;
+    let pid = process.leader.as_ref().expect("live leader").pgid;
+    let exited = observe_exit(pid)?;
+    shared.update(&id, PluginState::Starting { pid }, false);
+    let stderr = tokio::spawn(read_stderr_tail(stderr));
+    let (router, mut events) = Router::start(stdout, stdin, None);
+    // Register any host request handlers here, before awaiting initialize.
+    let transport = Transport { router, stderr };
+    let router = &transport.router;
+
+    let initialized = async {
+        timeout(timeouts.handshake, handshake(router, initialize))
+            .await
+            .unwrap_or(Err(End::HandshakeTimeout))
+    };
+    let end = match phase(&mut quit, exited.clone(), initialized).await {
+        Ok(Ok(())) => {
+            shared.update(&id, PluginState::Running, false);
+            match phase(&mut quit, exited.clone(), transport_closed(&mut events)).await {
+                Ok(error) => End::Transport(error),
+                Err(end) => end,
+            }
+        }
+        Ok(Err(end)) | Err(end) => end,
+    };
+    let end = match end {
+        End::Transport(error) => {
+            // EOF can be visible before waitid can observe the exiting leader.
+            match select(&mut quit, Box::pin(timeout(timeouts.exit, exited.clone()))).await {
+                Either::Left(_) => End::Stop,
+                Either::Right((Ok(result), _)) => End::from_exit(result),
+                Either::Right((Err(_), _)) => End::Transport(error),
+            }
+        }
+        end => end,
+    };
+    let state = match end {
+        End::Stop => {
+            let _ = timeout(timeouts.shutdown, router.request(SHUTDOWN, Value::Null)).await;
+            let _ = timeout(timeouts.exit, async {
+                let _ = router.notify(EXIT, Value::Null).await;
+                exited.clone().await
+            })
+            .await;
+            PluginState::Stopped
+        }
+        End::Refused => PluginState::Refused(Refusal::IncompatibleProtocol),
+        End::Exited => PluginState::Failed("Plugin exited".into()),
+        End::Transport(error) => PluginState::Failed(format!("Plugin transport closed: {error}")),
+        End::HandshakeTimeout => PluginState::Failed("Plugin handshake timed out".into()),
+        End::ObserveFailed(error) => PluginState::Failed(error),
+    };
+    process.leader.as_ref().expect("live leader").kill();
+    drop(transport);
+    process.release(exited.await.is_ok());
+    Ok(state)
+}
+
+enum End {
+    Stop,
+    Refused,
+    Exited,
+    Transport(rpc::Error),
+    HandshakeTimeout,
+    ObserveFailed(String),
+}
+
+impl End {
+    fn from_exit(result: Result<(), String>) -> Self {
+        match result {
+            Ok(()) => Self::Exited,
+            Err(error) => Self::ObserveFailed(error),
+        }
+    }
+}
+
+async fn phase<T>(
+    quit: &mut oneshot::Receiver<()>,
+    exited: impl Future<Output = Result<(), String>>,
+    action: impl Future<Output = T>,
+) -> Result<T, End> {
+    match select(quit, select(Box::pin(exited), Box::pin(action))).await {
+        Either::Left(_) => Err(End::Stop),
+        Either::Right((Either::Left((exit, _)), _)) => Err(End::from_exit(exit)),
+        Either::Right((Either::Right((result, _)), _)) => Ok(result),
+    }
+}
+
+async fn handshake(router: &Router, initialize: Value) -> Result<(), End> {
+    let reply = match router.request(INITIALIZE, initialize).await {
+        Ok(value) => value,
+        Err(rpc::Error::Remote(_)) => return Err(End::Refused),
+        Err(error) => return Err(End::Transport(error)),
+    };
+    if reply.get("protocolVersion").and_then(Value::as_u64) != Some(u64::from(PROTOCOL_VERSION)) {
+        return Err(End::Refused);
+    }
+    router
+        .notify(INITIALIZED, json!({}))
+        .await
+        .map_err(End::Transport)
+}
+
+async fn transport_closed(events: &mut mpsc::UnboundedReceiver<rpc::Event>) -> rpc::Error {
+    while let Some(event) = events.recv().await {
+        if let rpc::Event::Closed(error) = event {
+            return error;
+        }
+    }
+    rpc::Error::Closed
+}
+
+struct Transport {
+    router: Router,
+    stderr: JoinHandle<VecDeque<u8>>,
+}
+
+impl Drop for Transport {
+    fn drop(&mut self) {
+        self.router.close();
+        self.stderr.abort();
+    }
+}
+
+async fn read_stderr_tail(mut stderr: Receiver) -> VecDeque<u8> {
+    const TAIL_BYTES: usize = 64 * 1024;
+    let mut tail = VecDeque::new();
+    let mut chunk = [0; 4096];
+    while let Ok(count @ 1..) = stderr.read(&mut chunk).await {
+        let excess = (tail.len() + count).saturating_sub(TAIL_BYTES);
+        tail.drain(..excess);
+        tail.extend(&chunk[..count]);
+    }
+    tail
+}
+
+struct Leader {
+    pid: Option<ChildPid>,
+    pgid: u32,
+}
+
+impl Leader {
+    fn new(pid: ChildPid) -> Self {
+        Self {
+            pgid: pid.id(),
+            pid: Some(pid),
+        }
+    }
+
+    fn kill(&self) {
+        if let Some(pid) = &self.pid {
+            kill_group(self.pgid);
+            // The unreaped ChildPid keeps the leader's PID reserved too.
+            unsafe { libc::kill(pid.id() as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+}
+
+impl Drop for Leader {
+    fn drop(&mut self) {
+        self.kill();
+        drop(self.pid.take());
+    }
+}
+
+pub(super) fn kill_group(pgid: u32) {
+    unsafe { libc::killpg(pgid as libc::pid_t, libc::SIGKILL) };
+}
+
+struct RegisteredLeader<'a> {
+    leader: Option<Leader>,
+    shared: &'a Shared,
+    id: &'a PluginId,
+}
+
+impl RegisteredLeader<'_> {
+    fn release(&mut self, exited: bool) {
+        let Some(mut leader) = self.leader.take() else {
+            return;
+        };
+        // Prevent the host's kill sweep from seeing this PGID after reap.
+        let mut slots = self.shared.lock();
+        if exited && let Some(pid) = leader.pid.take() {
+            // The group has been killed and the observer confirmed the leader exited.
+            let _ = pid.wait();
+        }
+        drop(leader);
+        slots
+            .plugins
+            .get_mut(self.id)
+            .expect("reserved plugin slot")
+            .pgid = None;
+    }
+}
+
+impl Drop for RegisteredLeader<'_> {
+    fn drop(&mut self) {
+        self.release(false);
+    }
+}
+
+fn observe_exit(pid: u32) -> io::Result<impl Future<Output = Result<(), String>> + Clone> {
+    let (send, receive) = oneshot::channel();
+    thread::Builder::new().spawn(move || {
+        let _ = send.send(wait_for_exit(pid));
+    })?;
+    Ok(async move {
+        receive
+            .await
+            .map_err(|error| format!("Plugin exit observer: {error}"))?
+            .map_err(|error| format!("Plugin exit observer: {error}"))
+    }
+    .shared())
+}
+
+fn wait_for_exit(pid: u32) -> io::Result<()> {
+    // Mirrors tempest_process::unix::observe_exit, which is crate-private.
+    // WNOWAIT preserves the leader until the whole group has been signalled.
+    loop {
+        let mut info: libc::siginfo_t = unsafe { mem::zeroed() };
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::ECHILD) => return Ok(()),
+            _ => return Err(error),
+        }
+    }
+}

@@ -15,6 +15,10 @@ use crate::support::{children::Children, fake::install, run};
 const READY: Duration = Duration::from_secs(30);
 
 fn spawn(path: &Path, args: &[String]) -> Child {
+    #[cfg(target_os = "macos")]
+    let _spawn = crate::support::SPAWN_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     Command::new(path)
         .args(args)
         .process_group(0)
@@ -153,12 +157,18 @@ fn fake_plugin_exits_when_stdin_closes() {
 #[should_panic(expected = "fixture processes survived")]
 fn children_guard_detects_a_surviving_process() {
     run(async {
-        let mut process = Command::new("/bin/sleep")
-            .arg("600")
-            .process_group(0)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+        let mut process = {
+            #[cfg(target_os = "macos")]
+            let _spawn = crate::support::SPAWN_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Command::new("/bin/sleep")
+                .arg("600")
+                .process_group(0)
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
         let failure = AssertUnwindSafe(async {
             let mut children = Children::new(1, 0);
             children.record_leader(process.id().unwrap());

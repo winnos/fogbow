@@ -7075,6 +7075,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tempest-lsp",
+ "tempest-process",
  "tempest-project",
  "tempfile",
  "tokio",
