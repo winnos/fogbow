@@ -1600,16 +1600,19 @@ impl Element for EditorElement {
                         width,
                     )
                 };
-                let fold = map.as_ref().and_then(|map| map.header(index));
-                let hidden_severity = fold.and_then(|fold| {
-                    let first = self.buffer.line_to_byte(index + 1);
-                    let after = self.buffer.byte_to_line(fold.end) + 1;
-                    let end = if after == self.buffer.line_count() {
-                        self.buffer.len_bytes() + 1
-                    } else {
-                        self.buffer.line_to_byte(after)
-                    };
-                    hidden_severity(&self.diagnostics.entries, &row_diagnostics, first..end)
+                let (fold, hidden_severity) = map.as_ref().map_or((None, None), |map| {
+                    let fold = map.header(index);
+                    let severity = fold.and_then(|_| {
+                        let first = self.buffer.line_to_byte(index + 1);
+                        let after = map.to_buffer(display + 1);
+                        let end = if after == self.buffer.line_count() {
+                            self.buffer.len_bytes() + 1
+                        } else {
+                            self.buffer.line_to_byte(after)
+                        };
+                        hidden_severity(&self.diagnostics.entries, &row_diagnostics, first..end)
+                    });
+                    (fold, severity)
                 });
                 let header = fold.map(|fold| {
                     let text_right = parts

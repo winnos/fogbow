@@ -14,6 +14,8 @@ use std::{ops::Range, sync::Arc};
 use tempest_text::{Buffer, Selection, SelectionSet};
 
 const SOURCE: &str = "function f() {\n  body();\n}\nbelow();\n";
+const CONNECTED_FOLDS: &str =
+    "import a from \"a\";\nimport b from \"b\"; function f() {\n  body();\n}\nbelow();\n";
 const SPACED_OPENER: &str = "function f() {  \n  body();\n}\nbelow();\n";
 const SHARED_HEADER: &str = "const o = { a: {\n  b: 1\n},\n  c: 2\n}";
 const FOLD: &str = "alt-cmd-[";
@@ -566,6 +568,20 @@ mod line_units {
     }
 
     #[gpui::test]
+    fn delete_on_a_connected_fold_header_removes_the_entire_hidden_run(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, CONNECTED_FOLDS.as_bytes());
+        visual.simulate_keystrokes("alt-cmd-{");
+        visual.run_until_parked();
+        draw(&mut visual);
+        assert_eq!(rows(&owner, &visual), [(0, 1), (1, 3)]);
+        assert!(inspect(&owner, &visual, |doc| {
+            (1..=3).all(|row| doc.folds.map().is_hidden(row))
+        }));
+        visual.simulate_keystrokes("shift-cmd-k");
+        assert_lines(&owner, &mut visual, "below();\n", &[]);
+    }
+
+    #[gpui::test]
     fn undo_of_a_folded_move_restores_text_unfolded(cx: &mut TestAppContext) {
         let (_temp, owner, mut visual) = open_folded(cx);
         visual.simulate_keystrokes("alt-down");
@@ -749,6 +765,27 @@ mod folded_diagnostics {
             assert_eq!(painted_capsules(&mut visual, Severity::Error), 0);
             assert_eq!(painted_capsules(&mut visual, Severity::Info), 0);
         }
+    }
+
+    #[gpui::test]
+    fn connected_folds_tint_the_capsule_with_the_worst_hidden_severity(cx: &mut TestAppContext) {
+        let (_temp, owner, mut visual) = setup(cx, CONNECTED_FOLDS.as_bytes());
+        visual.simulate_keystrokes("alt-cmd-{");
+        visual.run_until_parked();
+        assert_eq!(rows(&owner, &visual), [(0, 1), (1, 3)]);
+        let import = CONNECTED_FOLDS.find("import b").unwrap();
+        let body = CONNECTED_FOLDS.find("body").unwrap();
+        publish(
+            &owner,
+            &mut visual,
+            [
+                (import..import + 6, Severity::Warning),
+                (body..body + 4, Severity::Error),
+            ],
+        );
+        draw(&mut visual);
+        assert_eq!(painted_capsules(&mut visual, Severity::Error), 1);
+        assert_eq!(painted_capsules(&mut visual, Severity::Warning), 0);
     }
 
     #[gpui::test]

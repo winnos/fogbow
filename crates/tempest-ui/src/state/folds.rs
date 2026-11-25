@@ -582,9 +582,9 @@ impl Folds {
     }
 
     pub(crate) fn unit(&self, row: usize) -> RangeInclusive<usize> {
-        let header = self.outer_header(row).unwrap_or(row);
-        self.header_index(header)
-            .map_or(row..=row, |index| header..=self.entries[index].last)
+        // One displayed row can own the hidden rows of several connected folds.
+        let display = self.map.to_display(row);
+        self.map.to_buffer(display)..=self.map.to_buffer(display + 1) - 1
     }
 
     pub(crate) fn moved_folds(
