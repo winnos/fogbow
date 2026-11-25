@@ -349,7 +349,7 @@ impl ProjectTree {
     ) {
         match event {
             Ok(ProjectEvent::Changes(changes)) if changes.is_empty() => {
-                self.refresh(self.state.tracked_directories(), cx);
+                self.rebuild_matcher_and_refresh(cx);
                 #[cfg(test)]
                 {
                     self.watcher_ready = true;
@@ -362,12 +362,14 @@ impl ProjectTree {
                 self.refresh(paths, cx);
             }
             Ok(ProjectEvent::Changes(_)) => (), // The pending rescan refreshes all tracked directories.
-            Ok(ProjectEvent::Rescan) => {
-                self.rescan_pending = true;
-                self.build_matcher(cx);
-            }
+            Ok(ProjectEvent::Rescan) => self.rebuild_matcher_and_refresh(cx),
             Err(error) => eprintln!("tempest-project-tree: watcher: {error}"),
         }
+    }
+
+    fn rebuild_matcher_and_refresh(&mut self, cx: &mut Context<Self>) {
+        self.rescan_pending = true;
+        self.build_matcher(cx);
     }
 
     fn refresh(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
@@ -1185,6 +1187,31 @@ mod tests {
             Some((2, 1)),
             "superseded branch load recorded a listing"
         );
+    }
+
+    #[gpui::test]
+    fn watcher_readiness_reloads_ignore_rules_before_relisting(cx: &mut TestAppContext) {
+        let fixture = tempfile::tempdir().unwrap();
+        let file = fixture.path().join("hidden.ts");
+        std::fs::write(&file, "").unwrap();
+        let tree = cx.update(|app| {
+            use gpui::AppContext;
+            app.new(|cx| ProjectTree::new(fixture.path().into(), cx))
+        });
+        cx.run_until_parked();
+        std::fs::write(fixture.path().join(".gitignore"), "hidden.ts\n").unwrap();
+        tree.update(cx, |tree, cx| {
+            assert!(tree.matcher.is_some());
+            assert!(tree.state.key_for_path(&file).is_some());
+            tree.handle_watch_event(Ok(super::ProjectEvent::Changes(Vec::new())), cx);
+        });
+        cx.run_until_parked();
+        tree.read_with(cx, |tree, _| {
+            assert!(
+                tree.state.key_for_path(&file).is_none(),
+                "readiness relisted using the old ignore rules"
+            );
+        });
     }
 
     #[gpui::test]
