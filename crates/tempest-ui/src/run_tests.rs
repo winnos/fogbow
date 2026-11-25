@@ -996,7 +996,26 @@ mod selector {
                 cx.run_until_parked();
             }
             let mut visual = VisualTestContext::from_window(f.window.into(), cx);
-            assert!(visual.debug_bounds("menu-annotation-0-1").is_some());
+            let saved = visual.debug_bounds("menu-row-title-0-0").unwrap();
+            let row = visual.debug_bounds("menu-row-0-1").unwrap();
+            let icon = visual.debug_bounds("menu-annotation-icon-0-1").unwrap();
+            let name = visual.debug_bounds("menu-row-title-0-1").unwrap();
+            let annotation = visual.debug_bounds("menu-annotation-0-1").unwrap();
+            let (gap, padding) = visual.update(|_, cx| {
+                let s = &cx.global::<ThemeAdapter>().scales;
+                (
+                    crate::theme_adapter::length(s.space.step_2),
+                    crate::theme_adapter::length(s.metric.menu_row_padding_x),
+                )
+            });
+            assert_eq!(icon.left(), saved.left(), "the circle leads the row");
+            assert_eq!(
+                name.left() - icon.right(),
+                gap,
+                "the name sits next to the circle"
+            );
+            assert_eq!(annotation.right(), row.right() - padding);
+            assert!(name.right() <= annotation.left());
             assert!(!f.project.join(tempest_run::CONFIG_PATH).exists());
         }
     }

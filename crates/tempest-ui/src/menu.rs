@@ -713,7 +713,11 @@ impl Foundation {
             .flex()
             .items_center()
             .justify_between()
-            .gap(length(s.metric.menu_shortcut_gap))
+            .gap(length(if row.annotation.is_some() {
+                s.space.step_2
+            } else {
+                s.metric.menu_shortcut_gap
+            }))
             .text_color(color(if row.enabled && row.annotation.is_none() {
                 a.theme.color.text_primary
             } else {
@@ -732,15 +736,19 @@ impl Foundation {
                 el.child(
                     svg()
                         .path("icons/circle.svg")
+                        .debug_selector(move || format!("menu-annotation-icon-{depth}-{index}"))
                         .size(length(s.metric.icon_sm))
-                        .flex_shrink_0(),
+                        .flex_shrink_0()
+                        .text_color(color(a.theme.color.text_disabled)),
                 )
             })
             .child(
                 div()
                     .debug_selector(move || format!("menu-row-title-{depth}-{index}"))
                     .min_w(length(s.space.step_0))
-                    .when(row.annotation.is_some(), |el| el.flex_1())
+                    .when(row.annotation.is_some(), |el| {
+                        el.flex_1().truncate().text_left()
+                    })
                     .when(row.parent_label.is_some(), |el| {
                         el.flex_shrink_0().max_w(length(s.metric.menu_min_width))
                     })
@@ -776,6 +784,7 @@ impl Foundation {
                     .debug_selector(move || format!("menu-annotation-{depth}-{index}"))
                     .flex_shrink_0()
                     .text_size(length(s.typography.ui_sm.size))
+                    .text_right()
                     .child(annotation),
             );
         }
