@@ -569,3 +569,21 @@ fn standalone_save_conflict_cancels_pending_switch_and_close_targets(cx: &mut Te
         assert_eq!(view.pending_project.as_ref(), Some(&workbench.new));
     });
 }
+
+#[gpui::test]
+fn picker_restart_tracks_the_replaced_live_server_for_quit(cx: &mut TestAppContext) {
+    with_server(cx, false, |workbench, fixture, cx| {
+        let owner = workbench.foundation(cx);
+        let old = fixture.pids()[0];
+        let tracked = owner.update(cx, |view, cx| {
+            view.choose_typescript_version("node_modules/typescript/lib", cx);
+            assert!(view.lsp_restart_running);
+            assert!(process_group_alive(old));
+            cx.global::<ProjectSwitch>().shutdowns.len()
+        });
+        cx.quit();
+        // Let even the old detached implementation clean up before asserting the guard.
+        wait_for(cx, || !process_group_alive(old));
+        assert_eq!(tracked, 1, "quit cannot join the replaced server");
+    });
+}

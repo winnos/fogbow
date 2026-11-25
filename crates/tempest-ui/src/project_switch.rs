@@ -84,12 +84,14 @@ pub fn build_root(
     })
 }
 
-fn shutdown(session: Session, cx: &mut App) {
+pub(crate) fn track_shutdown(session: Session, cx: &mut App) -> Shutdown {
     let shutdown = session.shutdown().boxed().shared();
-    let state = cx.global_mut::<ProjectSwitch>();
-    state.shutdowns.retain(|task| task.peek().is_none());
-    state.shutdowns.push(shutdown.clone());
-    cx.background_spawn(shutdown).detach();
+    if cx.has_global::<ProjectSwitch>() {
+        let state = cx.global_mut::<ProjectSwitch>();
+        state.shutdowns.retain(|task| task.peek().is_none());
+        state.shutdowns.push(shutdown.clone());
+    }
+    shutdown
 }
 
 impl Foundation {
@@ -194,7 +196,8 @@ impl Foundation {
             return;
         }
         if let Some(session) = self.take_language_server_for_shutdown() {
-            shutdown(session, cx);
+            let shutdown = track_shutdown(session, cx);
+            cx.background_spawn(shutdown).detach();
         }
         window.defer(cx, move |window, cx| {
             let state = cx.global_mut::<ProjectSwitch>();
