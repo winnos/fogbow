@@ -121,6 +121,48 @@ fn regression_post_apply_mismatch_preserves_external_edit_and_restores_pre_state
 }
 
 #[test]
+fn regression_apply_race_preserves_the_edit_and_returns_stale_patch() {
+    let (fixture, repo, history) = changed_file("\n", false);
+    let diff = file_diff(&repo);
+    let before = contents(&[3, 18, 39], "\n", false);
+    let index = fixture.git(&["show", ":file"]);
+    let script = fixture.root.parent().unwrap().join("bin/git.body");
+    let script = fs::read_to_string(script).unwrap();
+    let (setup, real_git) = script.trim_end().rsplit_once("\nexec ").unwrap();
+    fixture.script(
+        "git",
+        &format!(
+            r#"{setup}
+apply=0; scratch=0
+for arg do
+    case "$arg" in apply) apply=1;; --work-tree) scratch=1;; esac
+done
+if [ "$apply" = 1 ] && [ "$scratch" = 0 ]; then
+    printf '!' >> file
+    printf '%s' "$$" > .git/stale-apply.pid
+fi
+exec {real_git}"#
+        ),
+    );
+    let launcher = SleepingHook::watch_pid(fixture.root.join(".git/stale-apply.pid"));
+    let rollback = repo.rollback_hunks(&history, &diff, &[2]);
+    launcher.assert_gone();
+
+    let path = fixture.root.join(FILE);
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(fixture.git(&["show", ":file"]), index);
+    let latest = history.revisions(&path).unwrap()[0].id;
+    assert_eq!(
+        history.content(&path, latest).unwrap(),
+        format!("{before}!").as_bytes()
+    );
+    assert!(
+        matches!(rollback, Err(RollbackError::Git(GitError::StalePatch))),
+        "{rollback:?}"
+    );
+}
+
+#[test]
 fn refuses_mixed_staged_and_unstaged_changes_without_mutation() {
     let (fixture, repo, history) = changed_file("\n", true);
     let path = fixture.root.join(FILE);

@@ -290,7 +290,11 @@ impl Repository {
             } else {
                 self.restore_index_blob(&path, &index)
             };
-            if restored_file.is_ok() && restored_index.is_ok() && unexpected_revision.is_none() {
+            if restored_file.is_ok()
+                && restored_index.is_ok()
+                && (unexpected_revision.is_none()
+                    || matches!(error, RollbackError::Git(GitError::StalePatch)))
+            {
                 return Err(error);
             }
             let (code, mut stderr) = match error {
