@@ -1532,6 +1532,7 @@ pub fn navigation_button(id: ActionId, enabled: bool, adapter: &ThemeAdapter) ->
 impl Render for Foundation {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.show_pending_git_trust(cx);
+        self.sync_git_markers(cx);
         let adapter = cx.global::<ThemeAdapter>();
         let font = (
             adapter.code_family(),

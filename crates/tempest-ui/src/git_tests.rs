@@ -681,3 +681,123 @@ fn a_file_created_in_the_dock_terminal_appears_as_unversioned(cx: &mut TestAppCo
         )
     });
 }
+
+mod git_markers {
+    use super::*;
+    use crate::state::git_markers::{ChangeKind, Marker};
+    use std::time::Duration;
+    use tempest_text::{Change as Edit, EditKind, SelectionSet, Transaction};
+
+    fn open_tracked(fixture: &Fixture, name: &str, cx: &mut TestAppContext) -> Entity<Foundation> {
+        let owner = mount(fixture, cx);
+        owner.update(cx, |view, cx| {
+            view.open_document(fixture.root.join(name), cx)
+        });
+        cx.run_until_parked();
+        owner
+    }
+
+    fn edit(owner: &Entity<Foundation>, cx: &mut TestAppContext, start: usize, end: usize) {
+        owner.update(cx, |view, cx| {
+            let before = view.documents.active().unwrap().selections.clone();
+            view.apply_editor_transaction(
+                Transaction::new(
+                    vec![Edit::new(start..end, "new")],
+                    before,
+                    SelectionSet::caret(start + 3),
+                ),
+                EditKind::Typing,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(120));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn typing_in_a_tracked_file_produces_markers_without_saving(cx: &mut TestAppContext) {
+        let fixture = Fixture::new();
+        fixture.commit_file("file.txt", "same\nold\nlast\n");
+        let owner = open_tracked(&fixture, "file.txt", cx);
+        edit(&owner, cx, 5, 8);
+        owner.read_with(cx, |view, _| {
+            let doc = view.documents.active().unwrap();
+            assert!(doc.dirty);
+            assert_eq!(
+                doc.changes.rows(),
+                [Marker {
+                    rows: 1..2,
+                    kind: ChangeKind::Modified,
+                    staged: false
+                }]
+            );
+        });
+        assert_eq!(
+            fs::read(fixture.root.join("file.txt")).unwrap(),
+            b"same\nold\nlast\n"
+        );
+    }
+
+    #[gpui::test]
+    fn markers_follow_a_commit_made_outside_the_ide(cx: &mut TestAppContext) {
+        let fixture = Fixture::new();
+        fixture.commit_file("file.txt", "old\n");
+        let owner = open_tracked(&fixture, "file.txt", cx);
+        edit(&owner, cx, 0, 3);
+        owner.read_with(cx, |view, _| {
+            assert!(!view.documents.active().unwrap().changes.rows().is_empty());
+        });
+        let head = fixture.commit_file("file.txt", "new\n");
+        await_refresh(
+            &owner,
+            cx,
+            |view| matches!(&view.git.state.repo, Repo::Ready(ready) if ready.head.oid.as_ref() == Some(&head)),
+        );
+        owner.read_with(cx, |view, _| {
+            let doc = view.documents.active().unwrap();
+            assert!(doc.changes.tracked());
+            assert!(doc.changes.rows().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_crlf_file_with_one_edit_has_one_marker(cx: &mut TestAppContext) {
+        let fixture = Fixture::new();
+        fixture.git(&["config", "core.autocrlf", "false"]);
+        fixture.commit_file("file.txt", "same\r\nold\r\nlast");
+        let owner = open_tracked(&fixture, "file.txt", cx);
+        edit(&owner, cx, 5, 8);
+        owner.read_with(cx, |view, _| {
+            let doc = view.documents.active().unwrap();
+            assert_eq!(
+                doc.buffer.as_ref().unwrap().serialize(),
+                "same\r\nnew\r\nlast"
+            );
+            assert_eq!(
+                doc.changes.rows(),
+                [Marker {
+                    rows: 1..2,
+                    kind: ChangeKind::Modified,
+                    staged: false
+                }]
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_filtered_file_shows_the_notice_instead_of_markers(cx: &mut TestAppContext) {
+        let fixture = Fixture::new();
+        fixture.commit_file(".gitattributes", "file.txt filter=example\n");
+        fixture.commit_file("file.txt", "old\n");
+        fs::write(fixture.root.join("file.txt"), "new\n").unwrap();
+        let owner = open_tracked(&fixture, "file.txt", cx);
+        owner.read_with(cx, |view, _| {
+            assert_eq!(
+                view.dialog.as_ref().unwrap().title,
+                "Changes unavailable for filtered files"
+            );
+            assert!(view.documents.active().unwrap().changes.rows().is_empty());
+        });
+    }
+}

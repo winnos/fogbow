@@ -12,6 +12,35 @@ pub enum Revision {
 }
 
 impl Repository {
+    /// Check whether Git applies a named content filter to this path.
+    pub fn has_content_filter(&self, path: &Path) -> Result<bool, GitError> {
+        let attributes = self.git.invoke(
+            &[
+                "check-attr".into(),
+                "-z".into(),
+                "filter".into(),
+                "--".into(),
+                self.pathspec(path),
+            ],
+            &[],
+            Mode::Read,
+            None,
+        )?;
+        let mut fields = attributes.split(|&byte| byte == 0);
+        match (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) {
+            (Some(_), Some(b"filter"), Some(value), Some(b""), None) => {
+                Ok(!matches!(value, b"unspecified" | b"unset" | b"set" | b""))
+            }
+            _ => Err(GitError::Parse("invalid filter attribute record".into())),
+        }
+    }
+
     /// Read the stored blob at a worktree-relative or absolute path.
     /// An unborn HEAD or an index without a stage-zero entry has no blob.
     pub fn read_blob(&self, revision: Revision, path: &Path) -> Result<Option<Vec<u8>>, GitError> {

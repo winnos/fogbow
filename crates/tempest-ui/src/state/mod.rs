@@ -70,3 +70,4 @@ pub mod indent;
 pub mod symbols;
 
 pub mod git;
+pub mod git_markers;

@@ -61,6 +61,7 @@ pub struct Document {
     pub snippet: Option<super::snippet::SnippetSession>,
     pub(crate) lsp_edits: Option<Vec<AppliedTransaction>>,
     pub(crate) editorconfig: Option<EditorConfig>,
+    pub changes: super::git_markers::Markers,
 }
 pub struct Indentation {
     pub size: usize,
@@ -153,6 +154,7 @@ impl Document {
             self.diagnostics.edited(&records);
             self.folds.edited(&records);
             self.find.edited(&records);
+            self.changes.edited(&records);
             self.usages.edited(&records, self.version);
             self.completion.edited(&records, self.version);
             if self
@@ -338,6 +340,7 @@ impl Documents {
             snippet: None,
             lsp_edits: None,
             editorconfig: None,
+            changes: Default::default(),
         });
         debug_assert!(self.tabs.windows(2).all(|pair| pair[0].id < pair[1].id));
         self.switch(id);

@@ -15,7 +15,9 @@ use std::{
 
 use futures::{StreamExt, channel::mpsc as events};
 use gpui::{Context, Div, InteractiveElement as _, Stateful, Task};
-use tempest_git::{Cancel, GitError, GitWatcher, Progress, Repository, Sequence, discover};
+use tempest_git::{
+    Cancel, GitError, GitWatcher, Progress, Repository, Revision, Sequence, discover,
+};
 use tempest_history::{HistoryStore, Retention};
 use tempest_project::{ProjectWatcher, TrustStore};
 
@@ -26,6 +28,7 @@ use crate::{
         actions::{ActionContext, ActionId},
         dialog::Dialog,
         git::{GitState, Off, Ready, Repo},
+        git_markers::{Base, classify},
     },
 };
 
@@ -33,6 +36,7 @@ const REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
 // Give the Git metadata and project watchers time to deliver their own debounced batch.
 const AFTER_WRITE: Duration = Duration::from_millis(250);
 const INDEX_BUSY: &str = "Another Git command is using the repository — try again";
+const MARKER_DEBOUNCE: Duration = Duration::from_millis(120);
 
 #[derive(Default)]
 pub(crate) struct Host {
@@ -44,6 +48,9 @@ pub(crate) struct Host {
     trust_directory: Option<PathBuf>,
     opening_task: Option<Task<()>>,
     pending_trust_prompt: Option<PathBuf>,
+    marker_epoch: u64,
+    marker_task: Option<Task<()>>,
+    marker_timer: Option<Task<()>>,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -496,9 +503,14 @@ impl Foundation {
                 self.git.state.result_line = done.error;
                 self.apply_git_snapshot(snapshot);
                 (done.callback)(self, cx);
+                self.git.marker_epoch += 1;
+                self.sync_git_markers(cx);
             }
             Event::Status(snapshot) => {
-                if !self.apply_git_snapshot(snapshot) {
+                let changed = self.apply_git_snapshot(snapshot);
+                self.git.marker_epoch += 1;
+                self.sync_git_markers(cx);
+                if !changed {
                     return;
                 }
             }
@@ -519,6 +531,137 @@ impl Foundation {
         let changed = self.git.state.repo != repo;
         self.git.state.repo = repo;
         changed
+    }
+
+    pub(crate) fn sync_git_markers(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self
+            .git
+            .session
+            .as_ref()
+            .map(|session| Arc::clone(&session.repo))
+            .filter(|_| matches!(self.git.state.repo, Repo::Ready(_)))
+        else {
+            for doc in &mut self.documents.tabs {
+                if doc.changes.path.is_some() {
+                    doc.changes = Default::default();
+                }
+            }
+            return;
+        };
+        let mut edited = false;
+        let mut notice = false;
+        let active = self.documents.active;
+        for doc in &mut self.documents.tabs {
+            let path = doc
+                .key()
+                .filter(|key| doc.valid_utf8 && key.path().starts_with(repo.worktree()))
+                .and_then(|key| key.path().strip_prefix(repo.worktree()).ok());
+            if doc.changes.path.as_deref() != path {
+                let path = path.map(Path::to_owned);
+                doc.changes = Default::default();
+                doc.changes.path = path;
+            }
+            let changes = &mut doc.changes;
+            if changes.generation != changes.queued {
+                changes.queued = changes.generation;
+                edited |= changes.tracked();
+            }
+            if active == Some(doc.id)
+                && !changes.filter_noticed
+                && self.dialog.is_none()
+                && self.save_batch.is_none()
+                && !self.quit_started
+                && changes.base.as_ref().is_some_and(|base| base.filtered)
+            {
+                changes.filter_noticed = true;
+                notice = true;
+            }
+        }
+        if notice {
+            self.replace_dialog(Some(Dialog::notice(
+                "Changes unavailable for filtered files".into(),
+                "Git stores a filtered version of this file.".into(),
+            )));
+            cx.notify();
+        }
+        if edited {
+            let timer = cx.background_executor().timer(MARKER_DEBOUNCE);
+            self.git.marker_timer = Some(cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |this, cx| {
+                    this.git.marker_timer = None;
+                    this.sync_git_markers(cx);
+                });
+            }));
+        }
+        if self.git.marker_task.is_some() || self.git.marker_timer.is_some() {
+            return;
+        }
+        let epoch = self.git.marker_epoch;
+        let Some((id, path, generation, base, buffer, refresh_base)) =
+            self.documents.tabs.iter().find_map(|doc| {
+                let changes = &doc.changes;
+                let path = changes.path.as_ref()?;
+                let refresh = changes.base_epoch != epoch;
+                if !refresh && (!changes.tracked() || changes.computed == Some(changes.generation))
+                {
+                    return None;
+                }
+                Some((
+                    doc.id,
+                    path.clone(),
+                    changes.generation,
+                    changes.base.clone(),
+                    doc.buffer.as_ref()?.snapshot(),
+                    refresh,
+                ))
+            })
+        else {
+            return;
+        };
+        let work_repo = Arc::clone(&repo);
+        let work_path = path.clone();
+        let work = cx.background_executor().spawn(async move {
+            let base = if refresh_base {
+                load_marker_base(&work_repo, &work_path, base.as_deref()).map(Arc::new)
+            } else {
+                Ok(base.unwrap_or_default())
+            }?;
+            let rows = if !base.filtered && (base.head.is_some() || base.index.is_some()) {
+                classify(
+                    base.head.as_deref(),
+                    base.index.as_deref(),
+                    buffer.to_string().as_bytes(),
+                )
+            } else {
+                Vec::new()
+            };
+            Ok::<_, GitError>((base, rows))
+        });
+        self.git.marker_task = Some(cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.git.marker_task = None;
+                if this.git.marker_epoch == epoch
+                    && let Some(doc) = this.documents.get_mut(id)
+                    && doc.changes.path.as_ref() == Some(&path)
+                    && doc
+                        .key()
+                        .is_some_and(|key| key.path() == repo.worktree().join(&path))
+                {
+                    let (base, rows) = result.unwrap_or_else(|error| {
+                        log::warn!("Could not read Git marker base: {error}");
+                        (Arc::default(), Vec::new())
+                    });
+                    doc.changes.base_epoch = epoch;
+                    doc.changes.base = Some(base);
+                    if doc.changes.publish(generation, rows) {
+                        cx.notify();
+                    }
+                }
+                this.sync_git_markers(cx);
+            });
+        }));
     }
 
     pub(crate) fn git_write<T, E>(
@@ -622,6 +765,28 @@ impl Foundation {
         }
         busy
     }
+}
+
+fn load_marker_base(
+    repo: &Repository,
+    path: &Path,
+    current: Option<&Base>,
+) -> Result<Base, GitError> {
+    let filtered = match current {
+        Some(base) => base.filtered,
+        None => repo.has_content_filter(path)?,
+    };
+    if filtered {
+        return Ok(Base {
+            filtered,
+            ..Base::default()
+        });
+    }
+    Ok(Base {
+        head: repo.read_blob(Revision::Head, path)?,
+        index: repo.read_blob(Revision::Index, path)?,
+        filtered,
+    })
 }
 
 pub(crate) fn register(
