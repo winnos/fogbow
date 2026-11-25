@@ -81,6 +81,8 @@ unreadable source directories or entries. Discovery continues with readable
 entries and treats a missing source as empty. Bundled plugins default to
 enabled and can be disabled. Uninstall is available for user plugins, which
 default to disabled.
+Discovery deliberately follows symlinks placed inside the user's own
+`installed/` directory, where projects cannot create store entries.
 
 `state.json` is a JSON object with `version` set to `1` and a `plugins` map
 keyed by ID. Each entry can contain `enabled` (boolean), `granted` (capability
