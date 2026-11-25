@@ -295,3 +295,197 @@ pub(crate) fn hold_walk() -> (
     });
     (started, release)
 }
+
+impl Foundation {
+    pub fn arrange_fold_scene(
+        &mut self,
+        kind: crate::state::scenes::FoldScene,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::{actions::ActionId, scenes::FoldScene::*};
+        use gpui::EntityInputHandler;
+        use tempest_text::{Selection, SelectionSet};
+
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        let Some(buffer) = &doc.buffer else {
+            return false;
+        };
+        if doc.syntax.tree(doc.version).is_none()
+            || !self.active_syntax_ready()
+            || self.input.bounds.is_none_or(|(id, _)| id != doc.id)
+        {
+            return false;
+        }
+        let diagnostic = if matches!(kind, ChevronsHover | Diagnostic) {
+            let Some(diagnostic) = doc.diagnostics.entries.iter().find(|entry| {
+                entry.code.as_deref() == Some("2322")
+                    && entry.severity == crate::state::diagnostics::Severity::Error
+            }) else {
+                return false;
+            };
+            Some(diagnostic.range.start)
+        } else {
+            None
+        };
+        let headers: &[&str] = match kind {
+            Collapsed | Zoom => &["function join", "const options", "if (items"],
+            ChevronsHover => &[
+                "import { readFile",
+                "export interface StoreOptions",
+                "evictExpired(",
+            ],
+            CloserOnBodyRow => &["function run"],
+            Nested => &["function collect", "for (const entry"],
+            JsxImportsComment => &["import {", "/**", "export const view"],
+            Diagnostic => &["async load("],
+            Selection | Telex | CaretPlaceholder => &["function openSession"],
+        };
+        let id = doc.id;
+        let text = buffer
+            .slice(0..buffer.len_bytes())
+            .expect("scene buffer")
+            .to_string();
+        let offsets: Vec<_> = headers
+            .iter()
+            .map(|header| text.find(header).expect("fold scene header"))
+            .collect();
+
+        self.begin_perf_fold().expect("fold submission journal");
+        self.focus_editor(window, cx);
+        if kind == Zoom {
+            let max = crate::state::settings::SETTINGS
+                .iter()
+                .find(|spec| spec.key == "editor.fontSize")
+                .and_then(|spec| spec.range)
+                .expect("editor font size range")
+                .1;
+            crate::theme_adapter::zoom_editor(Some(max as i32), cx);
+        }
+        for &offset in offsets.iter().rev() {
+            self.select_at(offset, false, false, cx);
+            self.editor_command(ActionId::Fold, window, cx);
+        }
+        let remaining = if kind == Nested {
+            self.select_at(offsets[0], false, false, cx);
+            self.editor_command(ActionId::Unfold, window, cx);
+            &offsets[1..]
+        } else {
+            &offsets[..]
+        };
+
+        let doc = self.documents.get_mut(id).expect("active fold scene");
+        let buffer = doc.buffer.as_ref().expect("scene buffer");
+        assert_eq!(
+            doc.folds
+                .iter()
+                .map(|fold| buffer.byte_to_line(fold.start))
+                .collect::<Vec<_>>(),
+            remaining
+                .iter()
+                .map(|&offset| buffer.byte_to_line(offset))
+                .collect::<Vec<_>>(),
+            "folded headers for {kind:?}"
+        );
+        match kind {
+            Diagnostic | ChevronsHover => {
+                let byte = diagnostic.expect("TypeScript fixture diagnostic");
+                assert_eq!(
+                    doc.folds.map().is_hidden(buffer.byte_to_line(byte)),
+                    kind == Diagnostic,
+                    "diagnostic visibility for {kind:?}"
+                );
+                if kind == ChevronsHover {
+                    self.select_at(byte, false, false, cx);
+                    assert!(self.show_hover(cx), "caret-anchored diagnostic");
+                }
+            }
+            Selection => {
+                let head = text.find("const caption = title;").expect("selection head")
+                    + "const caption = title;".len();
+                doc.selections = SelectionSet {
+                    selections: vec![
+                        Selection::caret(text.find("console.log").expect("primary caret row")),
+                        Selection { anchor: 0, head },
+                    ],
+                };
+                doc.viewport.borrow_mut().reveal_caret = true;
+                self.reset_caret(cx);
+            }
+            Telex | CaretPlaceholder => {
+                let end = doc.folds.iter().next().expect("folded header").start;
+                self.select_at(end, false, false, cx);
+                if kind == Telex {
+                    self.replace_and_mark_text_in_range(None, "tiế", Some(3..3), window, cx);
+                }
+            }
+            _ => {}
+        }
+        self.document_scene_ready = true;
+        cx.notify();
+        true
+    }
+
+    pub fn arrange_fold_hover_point(
+        &self,
+        kind: crate::state::scenes::FoldScene,
+        window: &gpui::Window,
+        cx: &gpui::App,
+    ) -> Option<gpui::Point<gpui::Pixels>> {
+        use crate::state::scenes::FoldScene::*;
+
+        let header = match kind {
+            ChevronsHover => "async load(",
+            Nested => "function next",
+            _ => return None,
+        };
+        let buffer = self.documents.active()?.buffer.as_ref()?;
+        let text = buffer.slice(0..buffer.len_bytes()).ok()?.to_string();
+        let row = buffer.byte_to_line(text.find(header)?);
+        let start = buffer.byte_to_utf16_offset(buffer.line_to_byte(row));
+        let (_, bounds) = self.input.bounds?;
+        let row = self.input_range_bounds(start..start, bounds, window, cx)?;
+        let gutter_pad_right = cx.global::<ThemeAdapter>().scales.metric.gutter_pad_right;
+        Some(gpui::point(
+            row.origin.x - crate::theme_adapter::length(gutter_pad_right / 2.),
+            row.center().y,
+        ))
+    }
+
+    pub fn arrange_fold_scene_revision(
+        &self,
+        kind: crate::state::scenes::FoldScene,
+    ) -> Option<crate::state::measurement::FoldRevision> {
+        use crate::state::{measurement::FoldRevision, scenes::FoldScene::*};
+
+        let doc = self.documents.active()?;
+        if doc.folds.is_empty()
+            || doc.syntax.tree(doc.version).is_none()
+            || (matches!(kind, ChevronsHover | Nested) && !doc.viewport.borrow().hovered)
+            || (kind == ChevronsHover && !self.diagnostic_hover_visible())
+        {
+            return None;
+        }
+        let generation = if kind == Telex {
+            let (_, _, preview) = self.editor_snapshot()?;
+            // The scene's caret is visible and there is no find reveal.
+            doc.fold_cache
+                .previewed(
+                    &doc.folds,
+                    doc.version,
+                    self.input.composition_generation,
+                    &preview?,
+                )
+                .generation
+        } else {
+            doc.folds.generation
+        };
+        Some(FoldRevision {
+            document: doc.id,
+            version: doc.version,
+            generation,
+        })
+    }
+}

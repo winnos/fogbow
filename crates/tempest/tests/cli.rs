@@ -25,6 +25,23 @@ fn scene_inventory_is_available_without_a_folder() {
     let scenes = std::str::from_utf8(&output.stdout).unwrap();
     let (_, after_multi_caret) = scenes.split_once("\nmulti-caret\n").unwrap();
     let fold = "perf-fold\n";
+    let fold_scenes = [
+        concat!(
+            "fold-collapsed\n",
+            "fold-closer-on-body-row\n",
+            "fold-chevrons-hover\n",
+            "fold-nested\n",
+            "fold-jsx-imports-comment\n",
+            "fold-diagnostic\n",
+            "fold-selection\n",
+            "fold-telex\n",
+            "fold-caret-placeholder\n",
+            "fold-zoom\n",
+        ),
+        fold,
+    ]
+    .concat();
+    let fold = fold_scenes.as_str();
     assert!(after_multi_caret.starts_with(fold));
     let start = scenes.len() - after_multi_caret.len();
     output.stdout.drain(start..start + fold.len());
