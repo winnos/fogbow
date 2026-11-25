@@ -636,6 +636,15 @@ mod line_units {
     }
 
     #[gpui::test]
+    fn duplicate_of_a_fold_at_eof_keeps_the_original_folded(cx: &mut TestAppContext) {
+        let text = BLOCK.trim_end_matches('\n');
+        let (_temp, owner, mut visual) = open_folded_text(cx, text);
+        visual.simulate_keystrokes("alt-shift-down");
+        assert_lines(&owner, &mut visual, &format!("{text}\n{text}"), &[(0, 2)]);
+        assert_eq!(state(&owner, &visual).1, Selection::caret(text.len() + 1));
+    }
+
+    #[gpui::test]
     fn undo_of_a_folded_move_restores_text_unfolded(cx: &mut TestAppContext) {
         let (_temp, owner, mut visual) = open_folded(cx);
         visual.simulate_keystrokes("alt-down");

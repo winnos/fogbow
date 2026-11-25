@@ -477,6 +477,11 @@ pub(crate) struct MovedFold {
     suspect: bool,
 }
 
+pub(crate) struct EofDuplicate {
+    appended_bytes: usize,
+    suspect_offsets: BTreeSet<usize>,
+}
+
 /// The end index also orders the real tokens associated with those ends.
 /// A whitespace edit between a token and its anchor can move just the anchor.
 #[derive(Clone, Copy, Debug)]
@@ -585,6 +590,50 @@ impl Folds {
         // One displayed row can own the hidden rows of several connected folds.
         let display = self.map.to_display(row);
         self.map.to_buffer(display)..=self.map.to_buffer(display + 1) - 1
+    }
+
+    pub(crate) fn duplicate_at_eof(&self, eof: usize, append: &Change) -> Option<EofDuplicate> {
+        if append.range != (eof..eof) || !append.text().starts_with('\n') {
+            return None;
+        }
+        let first = self
+            .by_end
+            .partition_point(|end| end.point(&self.entries) < eof);
+        let mut folds = self.by_end[first..]
+            .iter()
+            .filter(|end| self.active.contains(&end.index()))
+            .map(|end| &self.entries[end.index()])
+            .peekable();
+        folds.peek()?;
+        Some(EofDuplicate {
+            appended_bytes: append.text().len(),
+            suspect_offsets: folds
+                .filter(|entry| entry.suspect)
+                .map(|entry| eof - entry.fold.start)
+                .collect(),
+        })
+    }
+
+    pub(crate) fn finish_eof_duplicate(&mut self, buffer: &Buffer, duplicate: EofDuplicate) {
+        let eof = buffer.len_bytes();
+        let end = eof - duplicate.appended_bytes;
+        let last = buffer.byte_to_line(end);
+        let first = self
+            .by_end
+            .partition_point(|end| end.point(&self.entries) < eof);
+        // The separator is now the last LF of the original. Earlier copies
+        // shift the original header and separator by the same amount.
+        for anchor in &self.by_end[first..] {
+            let entry = &mut self.entries[anchor.index()];
+            entry.fold.end = end;
+            entry.last = last;
+            entry.suspect = duplicate
+                .suspect_offsets
+                .contains(&(end - entry.fold.start));
+        }
+        self.needs_validation = self.entries.iter().any(|entry| entry.suspect);
+        // All other end and closer anchors already precede the separator.
+        self.rebuild();
     }
 
     pub(crate) fn moved_folds(

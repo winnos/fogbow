@@ -341,28 +341,42 @@ impl Foundation {
                 }
             }
             Command::Lines(command) => {
-                if let Some((id, version, tx, moved)) = self.documents.active().and_then(|doc| {
-                    let tx = line_command_transaction(doc, command)?;
-                    let moved = if !doc.folds.is_empty()
-                        && matches!(command, LineCommand::MoveUp | LineCommand::MoveDown)
-                    {
-                        doc.folds.moved_folds(
-                            doc.buffer.as_ref()?,
-                            &tx.changes,
-                            command == LineCommand::MoveDown,
-                        )
-                    } else {
-                        Vec::new()
-                    };
-                    Some((doc.id, doc.version, tx, moved))
-                }) {
+                if let Some((id, version, tx, moved, duplicate)) =
+                    self.documents.active().and_then(|doc| {
+                        let tx = line_command_transaction(doc, command)?;
+                        let buffer = doc.buffer.as_ref()?;
+                        let moved = if !doc.folds.is_empty()
+                            && matches!(command, LineCommand::MoveUp | LineCommand::MoveDown)
+                        {
+                            doc.folds.moved_folds(
+                                buffer,
+                                &tx.changes,
+                                command == LineCommand::MoveDown,
+                            )
+                        } else {
+                            Vec::new()
+                        };
+                        let duplicate = if command == LineCommand::Duplicate {
+                            tx.changes.last().and_then(|append| {
+                                doc.folds.duplicate_at_eof(buffer.len_bytes(), append)
+                            })
+                        } else {
+                            None
+                        };
+                        Some((doc.id, doc.version, tx, moved, duplicate))
+                    })
+                {
                     self.apply_editor_transaction(tx, EditKind::Isolated, cx);
-                    if !moved.is_empty()
+                    if (!moved.is_empty() || duplicate.is_some())
                         && let Some(doc) = self.documents.get_mut(id)
                         && doc.version != version
                         && let Some(buffer) = &doc.buffer
                     {
-                        doc.folds.restore_moved(buffer, moved);
+                        if let Some(duplicate) = duplicate {
+                            doc.folds.finish_eof_duplicate(buffer, duplicate);
+                        } else {
+                            doc.folds.restore_moved(buffer, moved);
+                        }
                     }
                 }
             }
