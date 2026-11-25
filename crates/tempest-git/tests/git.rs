@@ -47,5 +47,7 @@ mod support;
 mod sync_fetch;
 #[path = "git/sync_push.rs"]
 mod sync_push;
+#[path = "git/sync_push_force.rs"]
+mod sync_push_force;
 #[path = "git/sync_remote.rs"]
 mod sync_remote;

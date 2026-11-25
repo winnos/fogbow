@@ -9,6 +9,7 @@ use tempest_process::{Collected, Event, ExitStatus, ProcessError, Stream};
 use crate::{
     Cancel, GitError, Progress, Repository,
     invoke::Mode,
+    log::valid_oid,
     progress::{Lines, parse, redact},
 };
 
@@ -74,6 +75,16 @@ pub struct Upstream {
 pub struct PushOptions {
     pub remote: Option<String>,
     pub set_upstream: bool,
+    pub force_with_lease: bool,
+    pub tags: Tags,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tags {
+    #[default]
+    None,
+    All,
+    CurrentBranch,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -106,6 +117,7 @@ pub enum RefStatus {
 pub enum Reject {
     NonFastForward { fetch_first: bool },
     StaleLease,
+    NotIntegrated,
     AlreadyExists,
     Other(String),
 }
@@ -210,34 +222,128 @@ impl Repository {
                 &upstream.remote
             }
         };
-        let remote_branch = upstream
+        let matching_upstream = upstream
             .as_ref()
-            .filter(|upstream| upstream.remote == remote)
-            .map_or(branch.as_str(), |upstream| upstream.branch.as_str());
+            .filter(|upstream| upstream.remote == remote);
+        let remote_branch =
+            matching_upstream.map_or(branch.as_str(), |upstream| upstream.branch.as_str());
         let destination = format!("refs/heads/{remote_branch}");
         let set_upstream = options.set_upstream || upstream.is_none();
-        let refspec = format!("{source}:{destination}");
-        let mut args = vec!["push", "--porcelain", "--progress"];
-        if set_upstream {
-            args.push("-u");
-        }
-        args.extend([remote, &refspec]);
-        let args = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+        let mut report = PushReport {
+            remote: redact(remote),
+            branch: branch.to_owned(),
+            refs: Vec::new(),
+            upstream_set: false,
+        };
+        let lease = if options.force_with_lease {
+            let tracking_ref = match matching_upstream {
+                Some(upstream) => Some(upstream.tracking_ref.clone()),
+                None => self.push_tracking_ref(remote, &destination)?,
+            };
+            let oid = match tracking_ref {
+                Some(reference) => self.resolve_commit(&reference)?,
+                None => None,
+            };
+            if let Some(oid) = &oid
+                && !self.lease_is_integrated(oid, &source)?
+            {
+                if cancel.is_cancelled() {
+                    return Err(SyncError::Cancelled);
+                }
+                report.refs.push(PushedRef {
+                    source: Some(source),
+                    destination,
+                    status: RefStatus::Rejected(Reject::NotIntegrated),
+                });
+                return Ok(report);
+            }
+            Some(oid.unwrap_or_default())
+        } else {
+            None
+        };
+        let args = push_args(
+            remote,
+            &source,
+            &destination,
+            set_upstream,
+            lease.as_deref(),
+            options.tags,
+        );
         let output = self.run_streamed(remote, &args, progress, cancel)?;
-        let refs = parse_push(&String::from_utf8_lossy(&output.stdout));
-        if refs.is_empty() {
+        report.refs = parse_push(&String::from_utf8_lossy(&output.stdout));
+        if report.refs.is_empty() {
             return Err(failure(remote, &output));
         }
-        let upstream_set = set_upstream
+        report.upstream_set = set_upstream
             && self.branch_upstream(&source)?.is_some_and(|upstream| {
                 upstream.remote == remote && upstream.branch == remote_branch
             });
-        Ok(PushReport {
-            remote: redact(remote),
-            branch,
-            refs,
-            upstream_set,
-        })
+        Ok(report)
+    }
+
+    fn push_tracking_ref(
+        &self,
+        remote: &str,
+        destination: &str,
+    ) -> Result<Option<String>, GitError> {
+        let key = format!("remote.{remote}.fetch");
+        let args = ["config", "--null", "--get-all", &key].map(OsString::from);
+        let output = self.git.invoke_raw(&args, &[], Mode::Read, None)?;
+        if output.code == Some(1) && output.stderr.is_empty() {
+            return Ok(None);
+        }
+        Ok(read_result(output)?
+            .split_terminator('\0')
+            .find_map(|refspec| tracking_destination(refspec, destination)))
+    }
+
+    fn lease_is_integrated(&self, oid: &str, source: &str) -> Result<bool, GitError> {
+        if self.is_ancestor(oid, "HEAD")? {
+            return Ok(true);
+        }
+        let args = [
+            "reflog",
+            "show",
+            "--format=%H",
+            "--no-show-signature",
+            "--no-notes",
+            "--no-patch",
+            "--no-color",
+            source,
+            "--",
+        ]
+        .map(OsString::from);
+        let tips = read_result(self.git.invoke_raw(&args, &[], Mode::Read, None)?)?;
+        if !tips.lines().all(valid_oid) {
+            return Err(GitError::Parse("invalid branch reflog commit ID".into()));
+        }
+        if tips.is_empty() {
+            return Ok(false);
+        }
+        // An explicit Git lease disables --force-if-includes. Check whether
+        // the lease is reachable from any previous tip of the branch.
+        let mut excluded = String::with_capacity(tips.len() + tips.lines().count());
+        for tip in tips.lines() {
+            excluded.push('^');
+            excluded.push_str(tip);
+            excluded.push('\n');
+        }
+        let args = ["rev-list", "--max-count=1", oid, "--stdin"].map(OsString::from);
+        let missing =
+            read_result(
+                self.git
+                    .invoke_raw(&args, excluded.as_bytes(), Mode::Read, None)?,
+            )?;
+        Ok(missing.is_empty())
+    }
+
+    fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, GitError> {
+        let args = ["merge-base", "--is-ancestor", ancestor, descendant].map(OsString::from);
+        let output = self.git.invoke_raw(&args, &[], Mode::Read, None)?;
+        if output.code == Some(1) && output.stderr.is_empty() {
+            return Ok(false);
+        }
+        read_result(output).map(|_| true)
     }
 
     /// Fetch the configured remote, streaming progress until Git exits.
@@ -325,6 +431,49 @@ impl Repository {
             }
         }
         Ok(skipped)
+    }
+}
+
+fn push_args(
+    remote: &str,
+    source: &str,
+    destination: &str,
+    set_upstream: bool,
+    lease: Option<&str>,
+    tags: Tags,
+) -> Vec<OsString> {
+    let mut args = ["push", "--porcelain", "--progress"]
+        .map(OsString::from)
+        .to_vec();
+    if set_upstream {
+        args.push("-u".into());
+    }
+    if let Some(oid) = lease {
+        args.push(format!("--force-with-lease={destination}:{oid}").into());
+    }
+    args.push(
+        match tags {
+            Tags::None => "--no-follow-tags",
+            Tags::All => "--tags",
+            Tags::CurrentBranch => "--follow-tags",
+        }
+        .into(),
+    );
+    args.extend([remote.into(), format!("{source}:{destination}").into()]);
+    args
+}
+
+fn tracking_destination(refspec: &str, branch_ref: &str) -> Option<String> {
+    let refspec = refspec.strip_prefix('+').unwrap_or(refspec);
+    let (source, tracking) = refspec.split_once(':')?;
+    if tracking.is_empty() {
+        return None;
+    }
+    if let Some((prefix, suffix)) = source.split_once('*') {
+        let matched = branch_ref.strip_prefix(prefix)?.strip_suffix(suffix)?;
+        Some(tracking.replace('*', matched))
+    } else {
+        (source == branch_ref).then(|| tracking.to_owned())
     }
 }
 
@@ -484,6 +633,39 @@ mod tests {
         lock_hook_fixture,
         test_support::{Fixture, SleepingHook},
     };
+
+    #[test]
+    fn push_args_only_force_the_destination_with_an_explicit_lease() {
+        let source = "refs/heads/local";
+        let destination = "refs/heads/remote";
+        let oid = "0123456789012345678901234567890123456789";
+        for set_upstream in [false, true] {
+            for lease in [None, Some(""), Some(oid)] {
+                for tags in [Tags::None, Tags::All, Tags::CurrentBranch] {
+                    let args = push_args("origin", source, destination, set_upstream, lease, tags);
+                    let force_flags = args
+                        .iter()
+                        .filter(|arg| arg.to_str().unwrap().starts_with("--force"))
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        force_flags,
+                        lease
+                            .map(|oid| OsString::from(format!(
+                                "--force-with-lease={destination}:{oid}"
+                            )))
+                            .into_iter()
+                            .collect::<Vec<_>>(),
+                    );
+                    assert_eq!(args.iter().any(|arg| arg == "-u"), set_upstream);
+                    assert_eq!(
+                        args.last(),
+                        Some(&OsString::from(format!("{source}:{destination}")))
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn parses_only_push_status_records_and_redacts_their_diagnostics() {

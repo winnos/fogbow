@@ -134,6 +134,7 @@ fn uses_the_upstream_branch_only_for_its_remote() {
     let options = PushOptions {
         remote: Some("team/fork".into()),
         set_upstream: true,
+        ..PushOptions::default()
     };
     let report = repo.push(&options, &mut |_| {}, &Cancel::new()).unwrap();
     assert_eq!(report.refs[0].destination, "refs/heads/main");
