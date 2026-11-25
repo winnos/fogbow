@@ -11,8 +11,8 @@ use crate::{
     theme_adapter::{ThemeAdapter, length},
 };
 use gpui::{
-    AnyWindowHandle, Context, Entity, EntityInputHandler, KeyDownEvent, Keystroke, PlatformInput,
-    TestAppContext, VisualTestContext, Window,
+    AnyWindowHandle, Context, ElementInputHandler, Entity, EntityInputHandler, InputHandler,
+    KeyDownEvent, Keystroke, PlatformInput, TestAppContext, VisualTestContext, Window,
 };
 use std::{io, sync::mpsc};
 
@@ -337,6 +337,52 @@ fn the_candidate_bounds_are_the_cursor_cell(cx: &mut TestAppContext) {
         panel.bounds_for_range(0..0, cursor, window, cx)
     });
     assert_eq!(candidate, Some(cursor));
+}
+
+#[gpui::test]
+fn a_hidden_cursor_keeps_the_mark_and_candidate_at_its_cell(cx: &mut TestAppContext) {
+    let f = TextFixture::new(cx);
+    let grid = f.workbench.grid(cx);
+    let stream = crate::state::terminal::Stream::Pty;
+    grid.emulator.lock().advance(stream, b"\x1b[2;6H");
+    f.workbench.draw(cx);
+    let cell = grid.painted_input.lock().unwrap().unwrap().0;
+
+    grid.emulator.lock().advance(stream, b"\x1b[?25l");
+    f.mark("tiếng", cx);
+    let (caret, marked) = grid.painted_input.lock().unwrap().unwrap();
+    assert!(marked);
+    let mut input = ElementInputHandler::new(caret, f.panel.clone());
+    let candidate = f
+        .workbench
+        .window
+        .update(cx, |_, window, cx| input.bounds_for_range(0..5, window, cx))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        candidate.top(),
+        cell.top(),
+        "candidate moved off the hidden cursor row"
+    );
+    assert!(candidate.left() > cell.left());
+    f.workbench
+        .window
+        .update(cx, |_, window, cx| {
+            let background =
+                crate::theme_adapter::color(cx.global::<ThemeAdapter>().theme.color.surface_editor);
+            let scale = window.scale_factor();
+            assert!(
+                window.painted_quads().into_iter().any(|quad| {
+                    quad.background == background.into()
+                        && (quad.bounds.left().as_f32() / scale - f32::from(cell.left())).abs()
+                            <= 1.
+                        && (quad.bounds.top().as_f32() / scale - f32::from(cell.top())).abs() <= 1.
+                        && quad.bounds.size.width.as_f32() / scale > f32::from(cell.size.width)
+                }),
+                "marked-text background moved off the hidden cursor cell"
+            );
+        })
+        .unwrap();
 }
 
 #[gpui::test]

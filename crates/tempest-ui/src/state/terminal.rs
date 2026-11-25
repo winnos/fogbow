@@ -288,9 +288,7 @@ impl Emulator {
             });
             rows.last_mut().unwrap().push(snapshot);
         }
-        let cursor = (content.cursor.shape != CursorShape::Hidden)
-            .then(|| term::point_to_viewport(content.display_offset, content.cursor.point))
-            .flatten()
+        let cursor = term::point_to_viewport(content.display_offset, content.cursor.point)
             .filter(|point| point.line < rows.len())
             .map(|point| (point.line, point.column.0));
         Snapshot {
@@ -353,6 +351,7 @@ fn with_carriage_returns<'a>(bytes: &'a [u8], after_cr: &mut bool) -> Cow<'a, [u
 #[derive(Debug)]
 pub struct Snapshot {
     pub rows: Vec<Vec<Cell>>,
+    /// The cursor cell in the viewport, even when the cursor is hidden.
     pub cursor: Option<(usize, usize)>,
     pub cursor_shape: CursorShape,
 }

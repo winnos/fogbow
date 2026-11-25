@@ -96,7 +96,9 @@ fn carriage_return_and_cursor_up_redraw_in_place() {
     assert_eq!(row(&snapshot, 1), "SEDond  ");
     assert_eq!(snapshot.cursor, Some((0, 3)));
     pty(&mut emulator, b"\x1b[?25l");
-    assert_eq!(emulator.snapshot().cursor, None);
+    let hidden = emulator.snapshot();
+    assert_eq!(hidden.cursor, Some((0, 3)));
+    assert_eq!(hidden.cursor_shape, CursorShape::Hidden);
 }
 
 #[test]

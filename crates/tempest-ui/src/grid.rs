@@ -500,7 +500,9 @@ fn paint_grid(
                 .expect("terminal glyph paint");
         }
     }
-    if let Some((row, col)) = snapshot.cursor {
+    if let Some((row, col)) = snapshot.cursor
+        && snapshot.cursor_shape != CursorShape::Hidden
+    {
         let cell = &snapshot.rows[row][col];
         let origin = layout.cell_origin(row, col);
         let width = layout.cell_width * if cell.wide { 2. } else { 1. };
