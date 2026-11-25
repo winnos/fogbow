@@ -210,13 +210,13 @@ impl Foundation {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         cx.on_blur(&focus_handle, window, |this, window, cx| {
-            this.commit_terminal_mark(window, cx);
+            this.deactivate_dock_panel(window, cx);
             this.commit_run_dialog_mark(window, cx);
         })
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
-                this.commit_terminal_mark(window, cx);
+                this.deactivate_dock_panel(window, cx);
                 this.commit_run_dialog_mark(window, cx);
             }
         })
@@ -645,8 +645,8 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if region != FocusRegion::Dock {
-            self.commit_terminal_mark(window, cx);
+        if region != FocusRegion::Dock && self.focus.owns(FocusRegion::Dock) {
+            self.deactivate_dock_panel(window, cx);
         }
         self.break_edit_run();
         self.focus.set(region);
@@ -1649,8 +1649,8 @@ impl Render for Foundation {
         if let Some(id) = self.popup_action.take() {
             window.on_next_frame(move |window, cx| window.dispatch_action(actions::action(id), cx));
         }
-        if !self.terminal_focused() {
-            self.commit_terminal_mark(window, cx);
+        if !self.dock_focused() {
+            self.deactivate_dock_panel(window, cx);
         }
         let _span = crate::measurement::WorkSpan::new("shell.build");
         if self.dock.visible && self.dock.active == ToolWindowId::Terminal {

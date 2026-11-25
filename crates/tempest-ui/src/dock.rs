@@ -15,6 +15,12 @@ use gpui::{prelude::*, *};
 struct DockResize;
 
 impl Foundation {
+    pub(crate) fn deactivate_dock_panel(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock.visible {
+            crate::dock_panels::deactivate(self, self.dock.active, window, cx);
+        }
+    }
+
     pub(crate) fn dock_focused(&self) -> bool {
         self.dock.visible
             && self.focus.owns(FocusRegion::Dock)
@@ -31,8 +37,8 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if id != ToolWindowId::Terminal {
-            self.commit_terminal_mark(window, cx);
+        if id != self.dock.active || self.focus.owns(FocusRegion::Dock) {
+            self.deactivate_dock_panel(window, cx);
         }
         self.dock.toggle(id, &mut self.focus);
         self.tooltips.hide_on_input();
@@ -45,6 +51,7 @@ impl Foundation {
 
     pub(crate) fn hide_tool_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let owned_focus = self.focus.owns(FocusRegion::Dock);
+        self.deactivate_dock_panel(window, cx);
         self.dock.hide(&mut self.focus);
         self.tooltips.hide_on_input();
         if owned_focus {
@@ -185,8 +192,8 @@ impl Foundation {
                 )
                 .child(spec.title)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if id != ToolWindowId::Terminal {
-                        this.commit_terminal_mark(window, cx);
+                    if id != this.dock.active {
+                        this.deactivate_dock_panel(window, cx);
                     }
                     this.dock.active = id;
                     this.focus_dock(window, cx);

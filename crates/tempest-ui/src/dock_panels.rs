@@ -56,6 +56,18 @@ pub(crate) fn panel(
     }
 }
 
+pub(crate) fn deactivate(
+    view: &Foundation,
+    id: ToolWindowId,
+    window: &mut Window,
+    cx: &mut Context<Foundation>,
+) {
+    match id {
+        ToolWindowId::Terminal => view.commit_terminal_mark(window, cx),
+        ToolWindowId::Run | ToolWindowId::NpmScripts | ToolWindowId::Services => {}
+    }
+}
+
 pub(crate) fn console_key(
     view: &Foundation,
     key: &Keystroke,

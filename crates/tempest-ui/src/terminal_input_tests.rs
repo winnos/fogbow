@@ -518,3 +518,27 @@ fn backspaces_then_replacement_text_arrive_in_order_when_the_queue_is_full() {
     assert_eq!(failures, 2);
     assert_eq!(received, "\x7f\x7ftiếng".as_bytes());
 }
+
+#[gpui::test]
+fn hiding_the_active_terminal_commits_its_mark_before_the_next_draw(cx: &mut TestAppContext) {
+    use crate::state::focus::FocusRegion;
+
+    let f = TextFixture::new(cx);
+    f.mark("tiếng", cx);
+    let owner = f.workbench.view(cx);
+    f.workbench
+        .window
+        .update(cx, |_, window, cx| {
+            owner.update(cx, |view, cx| {
+                // Focus ownership can change in the same update before the dock is hidden.
+                view.focus.set(FocusRegion::Tree);
+                view.hide_tool_window(window, cx);
+                assert!(
+                    f.panel.read(cx).sessions[0].marked.is_none(),
+                    "dock hide did not deactivate the terminal before redraw"
+                );
+            });
+        })
+        .unwrap();
+    assert_eq!(f.bytes(), "tiếng".as_bytes());
+}
