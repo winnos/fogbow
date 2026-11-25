@@ -37,9 +37,9 @@ impl Foundation {
         context.can_run_selected = self.can_start_run()
             && self.run_config_error.is_none()
             && self.run_configs.selected().is_some();
-        context.temporary_selected =
-            matches!(self.run_configs.selected, Some(Selection::Temporary(_)))
-                && self.run_configs.selected().is_some();
+        context.temporary_selected = self.run_configs.load_error.is_none()
+            && matches!(self.run_configs.selected, Some(Selection::Temporary(_)))
+            && self.run_configs.selected().is_some();
         context.run_can_rerun = current.is_some_and(|run| self.run_can_rerun(run));
     }
 

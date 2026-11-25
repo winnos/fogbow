@@ -935,6 +935,47 @@ mod selector {
     }
 
     #[gpui::test]
+    fn malformed_run_json_disables_save_configuration_and_keeps_the_file(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx, true);
+        let path = f.project.join(tempest_run::CONFIG_PATH);
+        let malformed = b"{ malformed run configuration";
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, malformed).unwrap();
+        f.view(cx).update(cx, |view, cx| {
+            view.load_run_configurations(f.project.clone(), cx);
+        });
+        wait(cx, |cx| {
+            f.view(cx)
+                .read_with(cx, |view, _| view.run_config_load.is_none())
+        });
+        f.view(cx).update(cx, |view, cx| {
+            assert!(view.run_configs.load_error.is_some());
+            view.run_configs
+                .record_script(script(&f, "build", "build").target);
+            assert_eq!(view.run_configs.selected, Some(Selection::Temporary(0)));
+            assert!(view.can_edit_configurations());
+            view.toggle_run_menu(cx);
+        });
+
+        cx.run_until_parked();
+        let save = f.view(cx).read_with(cx, |view, _| {
+            let row = &view.menu.as_ref().unwrap().state.levels[0].rows[3];
+            assert_eq!(row.action, Some(ActionId::SaveConfiguration));
+            row.clone()
+        });
+        click(&f, "menu-row-0-3", cx);
+        assert_eq!(fs::read(path).unwrap(), malformed);
+        assert!(
+            !save.enabled,
+            "Save Configuration is enabled for malformed run.json"
+        );
+        assert_eq!(
+            save.disabled_reason,
+            Some("Fix .tempest/run.json and reopen Run Configurations.")
+        );
+    }
+
+    #[gpui::test]
     fn the_selector_scene_arranges_once_in_both_themes(cx: &mut TestAppContext) {
         for appearance in [Appearance::Dark, Appearance::Light] {
             let f = Fixture::new(cx, true);

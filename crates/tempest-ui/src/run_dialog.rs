@@ -25,6 +25,8 @@ use crate::{
     theme_adapter::{ThemeAdapter, color, length, shadow, weight},
 };
 
+pub(crate) const FIX_RUN_CONFIG: &str = "Fix .tempest/run.json and reopen Run Configurations.";
+
 pub(crate) struct Form {
     pub model: Dialog,
     previous_focus: FocusRegion,
@@ -560,9 +562,10 @@ impl Foundation {
         let can_save = form.can_save() && self.run_configs.load_error.is_none();
         let can_apply = can_save && model.dirty;
         let message = form.save_error.as_ref().cloned().or_else(|| {
-            self.run_configs.load_error.as_ref().map(|error| {
-                format!("Fix .tempest/run.json and reopen Run Configurations. {error}")
-            })
+            self.run_configs
+                .load_error
+                .as_ref()
+                .map(|error| format!("{FIX_RUN_CONFIG} {error}"))
         });
         Some(
             div()

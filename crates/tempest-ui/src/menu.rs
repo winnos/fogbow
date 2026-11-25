@@ -2,6 +2,7 @@
 use crate::{
     actions,
     foundation::Foundation,
+    run_dialog::FIX_RUN_CONFIG,
     state::{
         actions::ActionId,
         label::single_line,
@@ -416,7 +417,9 @@ impl Foundation {
             rows.push(Row::separator());
         }
         rows.push(edit);
-        rows.push(Row::action(ActionId::SaveConfiguration, &context, true));
+        let mut save = Row::action(ActionId::SaveConfiguration, &context, true);
+        save.disabled_reason = self.run_configs.load_error.as_ref().map(|_| FIX_RUN_CONFIG);
+        rows.push(save);
         let selected = self.run_configs.selected.map(|choice| match choice {
             Selection::Saved(index) => index,
             Selection::Temporary(index) => saved.len() + index,
