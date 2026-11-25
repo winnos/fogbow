@@ -170,26 +170,27 @@ impl ProjectTree {
         cx.spawn(async move |this, cx| {
             let (result, needs_prune, background_started, background_finished, phases_ms) =
                 task.await;
-            if let Some(requested) = requested {
-                let completed = crate::measurement::now();
-                crate::measurement::record(|m| {
-                    m.listings.push(crate::state::measurement::Listing {
-                        path: request.path.to_string_lossy().into_owned(),
-                        requested,
-                        completed,
-                        background_started,
-                        background_finished,
-                        phases_ms,
-                        entries: result.as_ref().map_or(0, |entries| entries.len()),
-                        visible: None,
-                    })
-                });
-            }
             let _ = this.update(cx, |this, cx| {
                 let first_root = request.key.is_empty() && !this.state.root_loaded();
                 let to_prune = result.as_ref().ok().filter(|_| needs_prune).cloned();
+                let entries = result.as_ref().map_or(0, |entries| entries.len());
                 match this.state.complete(&request, result) {
                     ListingCompletion::Applied(remap) => {
+                        if let Some(requested) = requested {
+                            let completed = crate::measurement::now();
+                            crate::measurement::record(|m| {
+                                m.listings.push(crate::state::measurement::Listing {
+                                    path: request.path.to_string_lossy().into_owned(),
+                                    requested,
+                                    completed,
+                                    background_started,
+                                    background_finished,
+                                    phases_ms,
+                                    entries,
+                                    visible: None,
+                                })
+                            });
+                        }
                         if let Some(remap) = remap {
                             this.remap_rows(&remap);
                         }
@@ -1149,6 +1150,40 @@ mod tests {
         assert_eq!(
             crate::measurement::record(|m| (m.listings_requested, m.listings.len())),
             Some((1, 1))
+        );
+    }
+
+    #[gpui::test]
+    fn superseded_branch_load_does_not_record_a_listing(cx: &mut TestAppContext) {
+        let fixture = tempfile::tempdir().unwrap();
+        let branch = fixture.path().join("branch");
+        let file = branch.join("file.ts");
+        std::fs::create_dir(&branch).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let _measurements = crate::measurement::tests::SessionGuard::new();
+        let tree = cx.update(|app| {
+            use gpui::AppContext;
+            app.new(|cx| ProjectTree::new(fixture.path().into(), cx))
+        });
+        cx.run_until_parked();
+        tree.update(cx, |tree, cx| {
+            let key = tree.state.key_for_path(&branch).unwrap();
+            tree.toggle_target(&key, cx);
+            assert!(tree.state.listing(&branch).is_none());
+            // Use the readiness relist directly so both requests are issued
+            // before either background result can be applied.
+            let paths = tree.state.tracked_directories();
+            assert!(paths.contains(&branch));
+            tree.refresh(paths, cx);
+        });
+        cx.run_until_parked();
+        tree.read_with(cx, |tree, _| {
+            assert!(tree.state.key_for_path(&file).is_some());
+        });
+        assert_eq!(
+            crate::measurement::record(|m| (m.listings_requested, m.listings.len())),
+            Some((2, 1)),
+            "superseded branch load recorded a listing"
         );
     }
 
