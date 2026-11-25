@@ -185,7 +185,7 @@ closed with Escape or a selection.
 | `About` | About Tempest | `Unbound` | Built |
 | `Settings` | Settings… | `cmd-,` | Built |
 | `Quit` | Quit Tempest | `cmd-q` | Built |
-| `NewFile` | New File | `cmd-n` | Not built |
+| `NewFile` | New File | `cmd-n` | Built |
 | `OpenFolder` | Open Folder… | `cmd-o` | Not built |
 | `OpenRecent` | Open Recent | `Unbound` | Not built |
 | `Save` | Save | `cmd-s` | Built |
@@ -295,13 +295,13 @@ closed with Escape or a selection.
 | `Open` | Open | `Unbound` | Built |
 | `Expand` | Expand | `Unbound` | Built |
 | `Collapse` | Collapse | `Unbound` | Built |
-| `New` | New | `Unbound` | Not built |
-| `NewFolder` | New Folder | `Unbound` | Not built |
+| `New` | New | `Unbound` | Built |
+| `NewFolder` | New Folder | `Unbound` | Built |
 | `CopyPath` | Copy Path | `Unbound` | Built |
 | `CopyRelativePath` | Copy Relative Path | `Unbound` | Built |
 | `RevealInFinder` | Reveal in Finder | `Unbound` | Built |
-| `Rename` | Rename… | `Unbound` | Not built |
-| `MoveToTrash` | Move to Trash | `Unbound` | Not built |
+| `Rename` | Rename… | `Unbound` | Built |
+| `MoveToTrash` | Move to Trash | `Unbound` | Built |
 | `RevealInProjectTree` | Reveal in Project Tree | `alt-f1` | Built |
 | `CloseOthers` | Close Others | `Unbound` | Built |
 | `CloseAll` | Close All | `Unbound` | Built |

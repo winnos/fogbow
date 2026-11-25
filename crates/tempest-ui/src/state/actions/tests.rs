@@ -344,6 +344,11 @@ fn enabled_rule_table() {
         CopyPath,
         CopyRelativePath,
         RevealInFinder,
+        NewFile,
+        New,
+        NewFolder,
+        Rename,
+        MoveToTrash,
         CloseOthers,
         CloseAll,
     ]
@@ -366,6 +371,11 @@ fn enabled_rule_table() {
         CopyPath,
         CopyRelativePath,
         RevealInFinder,
+        NewFile,
+        New,
+        NewFolder,
+        Rename,
+        MoveToTrash,
     ]
     .into_iter()
     .collect();

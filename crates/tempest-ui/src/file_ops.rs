@@ -1,0 +1,787 @@
+//! Inline project tree editing and coordination of disk operations with open tabs.
+use crate::{
+    foundation::Foundation,
+    state::{
+        actions::ActionId,
+        dialog::{Button, Choice, Dialog},
+        documents::DocumentId,
+        file_ops::{self, EditKind},
+        focus::FocusRegion,
+        measurement::Target,
+    },
+    theme_adapter::{ThemeAdapter, color, length},
+    tree::{ContextMenuRequest, ProjectTree},
+};
+use gpui::{prelude::*, *};
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+};
+use tempest_project::{DocumentKey, FileState, editorconfig::EditorConfig};
+
+pub(crate) struct InlineEdit {
+    kind: EditKind,
+    pub parent: PathBuf,
+    pub original: Option<PathBuf>,
+    pub error: Option<SharedString>,
+    pub is_folder: bool,
+    pub bounds: Option<Bounds<Pixels>>,
+    scroll: Cell<f32>,
+}
+
+pub(crate) struct PendingTrash {
+    path: PathBuf,
+    canonical: PathBuf,
+    title: String,
+}
+
+const TRASH_BUTTON: &str = "Move to Trash and discard";
+type ReopenedFile = Result<(FileState, EditorConfig), String>;
+
+fn edit_padding(depth: usize, a: &ThemeAdapter) -> Pixels {
+    let s = &a.scales;
+    length(s.space.step_3 + depth as f32 * s.metric.tree_indent + s.metric.tree_chevron_box)
+}
+
+pub(crate) fn edit_row(
+    owner: Entity<Foundation>,
+    depth: usize,
+    icon: &'static str,
+    tint: Hsla,
+    invalid: bool,
+    a: &ThemeAdapter,
+) -> AnyElement {
+    let s = &a.scales;
+    let c = &a.theme.color;
+    div()
+        .id("tree-name-row")
+        .debug_selector(|| "tree-name-row".into())
+        .h(length(s.metric.tree_row_height))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(length(s.space.step_1_5))
+        .pl(edit_padding(depth, a) + length(s.space.step_1))
+        .pr(length(s.space.step_3))
+        .child(
+            svg()
+                .path(icon)
+                .size(length(s.metric.icon_md))
+                .flex_shrink_0()
+                .text_color(tint),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(length(s.space.step_0))
+                .h(length(s.metric.tree_row_height - s.space.step_0_5))
+                .bg(color(c.surface_editor))
+                .border(length(s.border.hairline))
+                .border_color(color(if invalid { c.diag_error } else { c.focus_ring }))
+                .rounded(length(s.radius.sm))
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            let focus = owner.read(cx).focus_handle.clone();
+                            let bounds = owner.update(cx, |view, cx| {
+                                let (Some(input), Some(edit)) = (&view.line_input, &view.tree_edit)
+                                else {
+                                    return None;
+                                };
+                                let text_bounds = crate::popup::paint_query(
+                                    view,
+                                    crate::popup::QueryPaint {
+                                        input,
+                                        placeholder: "Name",
+                                        scroll: &edit.scroll,
+                                        target: Target::LineInput {
+                                            session: view.tree_edit_generation,
+                                            revision: input.revision,
+                                            generation: view.input.composition_generation,
+                                        },
+                                    },
+                                    bounds,
+                                    window,
+                                    cx,
+                                );
+                                view.input.line_bounds = Some(text_bounds);
+                                view.tree_edit.as_mut().unwrap().bounds = Some(bounds);
+                                Some(text_bounds)
+                            });
+                            if let Some(bounds) = bounds {
+                                window.handle_input(
+                                    &focus,
+                                    ElementInputHandler::new(bounds, owner.clone()),
+                                    cx,
+                                );
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+        )
+        .into_any_element()
+}
+
+pub(crate) fn edit_error(error: SharedString, depth: usize, a: &ThemeAdapter) -> AnyElement {
+    let s = &a.scales;
+    div()
+        .h(length(s.metric.tree_row_height))
+        .pl(edit_padding(depth, a))
+        .pr(length(s.space.step_3))
+        .flex()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .px(length(s.space.step_1_5))
+                .rounded(length(s.radius.sm))
+                .bg(color(a.theme.color.surface_overlay))
+                .text_size(length(s.typography.ui_sm.size))
+                .line_height(length(s.typography.ui_sm.line))
+                .text_color(color(a.theme.color.diag_error))
+                .truncate()
+                .child(error),
+        )
+        .into_any_element()
+}
+
+impl Foundation {
+    pub(crate) fn start_tree_edit(
+        &mut self,
+        id: ActionId,
+        target: Option<ContextMenuRequest>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(root), Some(tree)) = (self.project_root.clone(), self.project.clone()) else {
+            return;
+        };
+        if self.file_operation {
+            return;
+        }
+        let kind = match id {
+            ActionId::NewFile => EditKind::NewFile,
+            ActionId::NewFolder => EditKind::NewFolder,
+            ActionId::Rename => EditKind::Rename,
+            _ => return,
+        };
+        let is_folder = kind == EditKind::NewFolder
+            || (kind == EditKind::Rename && target.as_ref().is_some_and(|target| target.folder));
+        let original = if kind == EditKind::Rename {
+            let Some(target) = target.as_ref() else {
+                return;
+            };
+            Some(target.path.clone())
+        } else {
+            None
+        };
+        let parent = if let Some(target) = target {
+            if kind != EditKind::Rename && target.folder {
+                target.path
+            } else {
+                target.path.parent().unwrap_or(&root).to_owned()
+            }
+        } else {
+            let state = &tree.read(cx).state;
+            state
+                .selected()
+                .and_then(|key| state.row_for_key(key))
+                .map_or(root, |entry| {
+                    if entry.is_dir {
+                        entry.path.clone()
+                    } else {
+                        entry.path.parent().unwrap().to_owned()
+                    }
+                })
+        };
+        self.commit_composition();
+        if !self.panel.visible {
+            self.toggle_project(window, cx);
+        }
+        self.focus_region(FocusRegion::Tree, window, cx);
+        self.open_line_input(window, cx);
+        if let Some(name) = original.as_deref().and_then(Path::file_name) {
+            let name = name.to_string_lossy();
+            let range = file_ops::stem_selection(&name);
+            let input = self.line_input.as_mut().unwrap();
+            input.buffer = tempest_text::Buffer::new(&name);
+            input.selections = tempest_text::SelectionSet {
+                selections: vec![tempest_text::Selection {
+                    anchor: range.start,
+                    head: range.end,
+                }],
+            };
+        }
+        self.tree_edit_generation += 1;
+        self.tree_edit = Some(InlineEdit {
+            kind,
+            parent: parent.clone(),
+            original: original.clone(),
+            error: None,
+            is_folder,
+            bounds: None,
+            scroll: Cell::new(0.),
+        });
+        let owner = cx.entity();
+        tree.update(cx, |tree, cx| tree.begin_edit(parent, original, owner, cx));
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.notify();
+    }
+
+    pub(crate) fn keep_tree_edit_visible(&mut self, cx: &mut Context<Self>) {
+        if let Some(tree) = &self.project {
+            tree.update(cx, |tree, cx| tree.keep_edit_visible(cx));
+        }
+    }
+
+    pub(crate) fn cancel_tree_edit(&mut self, cx: &mut Context<Self>) {
+        if self.tree_edit.take().is_some() {
+            self.close_line_input(cx);
+            if let Some(tree) = &self.project {
+                tree.update(cx, |tree, cx| tree.end_edit(cx));
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn submit_tree_edit(&mut self, click_away: bool, cx: &mut Context<Self>) {
+        self.commit_composition();
+        let (Some(edit), Some(input), Some(tree)) = (
+            self.tree_edit.as_ref(),
+            self.line_input.as_ref(),
+            self.project.clone(),
+        ) else {
+            return;
+        };
+        let text = input.text();
+        let kind = edit.kind;
+        let parent = edit.parent.clone();
+        let original = edit.original.clone();
+        let generation = self.tree_edit_generation;
+        if click_away {
+            self.cancel_tree_edit(cx);
+        }
+        let validation_parent = parent.clone();
+        let validation_original = original.clone();
+        let validation_text = text.clone();
+        let task = cx.background_executor().spawn(async move {
+            let entries =
+                tempest_project::list_dir(&validation_parent).map_err(|e| e.to_string())?;
+            file_ops::validate_name(
+                &validation_text,
+                validation_original.as_deref().and_then(Path::file_name),
+                &entries,
+                file_ops::case_insensitive(&validation_parent),
+            )
+            .map(|name| name.map(str::to_owned))
+            .map_err(str::to_owned)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.project.as_ref() != Some(&tree)
+                    || (!click_away
+                        && (this.tree_edit_generation != generation
+                            || this.tree_edit.is_none()
+                            || this
+                                .line_input
+                                .as_ref()
+                                .is_none_or(|input| input.text() != text)))
+                {
+                    return;
+                }
+                match result {
+                    Ok(Some(name)) => {
+                        if !click_away {
+                            this.cancel_tree_edit(cx);
+                        }
+                        let target = parent.join(name);
+                        if let Some(original) = original {
+                            this.prepare_rename(original, target, cx);
+                        } else {
+                            this.create_tree_item(target, kind == EditKind::NewFolder, cx);
+                        }
+                    }
+                    Ok(None) if !click_away => this.cancel_tree_edit(cx),
+                    Err(error) if !click_away => {
+                        this.tree_edit.as_mut().unwrap().error = Some(error.into());
+                        this.keep_tree_edit_visible(cx);
+                    }
+                    _ => (),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn create_tree_item(&mut self, path: PathBuf, folder: bool, cx: &mut Context<Self>) {
+        if self.file_operation {
+            return;
+        }
+        self.file_operation = true;
+        let task = cx.background_executor().spawn(async move {
+            let result = file_ops::create(&path, folder);
+            (path, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (path, result) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.file_operation = false;
+                match result {
+                    Ok(()) => {
+                        this.refresh_file_parent(&path, Some((path.clone(), folder)), cx);
+                        if !folder {
+                            this.open_document(path, cx);
+                        }
+                    }
+                    Err(error) => {
+                        this.file_operation_notice("Could not create item", error.to_string(), cx)
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn prepare_rename(&mut self, old: PathBuf, new: PathBuf, cx: &mut Context<Self>) {
+        if self.file_operation {
+            return;
+        }
+        self.file_operation = true;
+        let path = old.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { fs::canonicalize(path.parent().expect("tree item has a parent")) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(parent) => this.rename_tree_item(old, new, parent, cx),
+                Err(error) => {
+                    this.file_operation = false;
+                    this.file_operation_notice("Could not rename item", error.to_string(), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn rename_tree_item(
+        &mut self,
+        old: PathBuf,
+        new: PathBuf,
+        parent: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let canonical_old = parent.join(old.file_name().unwrap());
+        let canonical_new = parent.join(new.file_name().unwrap());
+        let ids = match self.prepare_file_operation(&old, &canonical_old, cx) {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.file_operation = false;
+                self.file_operation_notice("Could not rename item", error, cx);
+                return;
+            }
+        };
+        let targets: Vec<_> = ids
+            .iter()
+            .filter_map(|&id| {
+                let doc = self.documents.get(id)?;
+                let path =
+                    file_ops::renamed_path(doc.key()?.path(), &canonical_old, &canonical_new)?;
+                Some((id, path))
+            })
+            .collect();
+        if self.documents.tabs.iter().any(|doc| {
+            (doc.path.starts_with(&new) || doc.path.starts_with(&canonical_new))
+                && !ids.contains(&doc.id)
+        }) {
+            self.file_operation = false;
+            self.file_operation_notice(
+                "Could not rename item",
+                "The destination is already open".into(),
+                cx,
+            );
+            return;
+        }
+        let locked = self.lock_files(&ids);
+        let keys: Vec<_> = self
+            .documents
+            .recent
+            .keys()
+            .chain(self.history.keys())
+            .filter(|key| key.path().starts_with(&canonical_old))
+            .cloned()
+            .collect();
+        let root = self.project_root.clone();
+        let task = cx.background_executor().spawn(async move {
+            let result = locked
+                .iter()
+                .try_for_each(|(_, disk)| {
+                    let path = disk.key().path();
+                    match fs::metadata(path).and_then(|metadata| metadata.modified()) {
+                        Ok(mtime) if mtime == disk.known_mtime() => Ok(()),
+                        _ => Err(format!(
+                            "{} changed on disk. Reload or save it first.",
+                            path.display()
+                        )),
+                    }
+                })
+                .and_then(|()| file_ops::exclusive_rename(&old, &new).map_err(|e| e.to_string()))
+                .map(|()| {
+                    let aliases: HashMap<_, _> = keys
+                        .into_iter()
+                        .filter_map(|key| {
+                            let new = file_ops::rekey(&key, &canonical_old, &canonical_new)?;
+                            Some((key, new))
+                        })
+                        .collect();
+                    let reopened = targets
+                        .into_iter()
+                        .map(|(id, path)| {
+                            let result =
+                                crate::document_view::read_document(path.clone(), root.clone())
+                                    .map(|(opened, config)| (opened.disk, config))
+                                    .map_err(|error| format!("{}: {error}", path.display()));
+                            (id, result)
+                        })
+                        .collect::<Vec<_>>();
+                    (aliases, reopened)
+                });
+            (locked, new, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (locked, new, result) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.file_operation = false;
+                this.restore_locked_files(locked);
+                match result {
+                    Ok((aliases, reopened)) => {
+                        this.finish_rename(aliases, reopened, cx);
+                        this.refresh_file_parent(&new, Some((new.clone(), false)), cx);
+                    }
+                    Err(error) => this.file_operation_notice("Could not rename item", error, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_rename(
+        &mut self,
+        mut aliases: HashMap<DocumentKey, DocumentKey>,
+        reopened: Vec<(DocumentId, ReopenedFile)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_navigation_history();
+        self.navigation.invalidate();
+        let mut errors = Vec::new();
+        for (id, result) in reopened {
+            let (disk, config) = match result {
+                Ok(files) => files,
+                Err(error) => {
+                    errors.push(error);
+                    continue;
+                }
+            };
+            let new = disk.key().clone();
+            let Some(old) = self.documents.retarget(id, disk) else {
+                continue;
+            };
+            let language_changed = match (
+                tempest_syntax::language_for_path(old.path()),
+                tempest_syntax::language_for_path(new.path()),
+            ) {
+                (Some(old), Some(new)) => !std::ptr::eq(old, new),
+                (None, None) => false,
+                _ => true,
+            };
+            let doc = self.documents.get_mut(id).unwrap();
+            doc.diagnostics = Default::default();
+            doc.editorconfig = Some(config);
+            if language_changed {
+                doc.syntax = Default::default();
+                self.request_syntax(id, Vec::new(), cx);
+            }
+            aliases.insert(old, new);
+        }
+        self.documents.recent.rekey(|key| aliases.get(key).cloned());
+        self.history.rekey(|key| aliases.get(key).cloned());
+        self.sync_language_server(cx);
+        if !errors.is_empty() {
+            self.file_operation_notice(
+                "Renamed on disk but could not retarget open files",
+                errors.join(
+                    "
+",
+                ),
+                cx,
+            );
+        }
+    }
+
+    fn prepare_file_operation(
+        &mut self,
+        path: &Path,
+        canonical: &Path,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<DocumentId>, String> {
+        self.commit_composition();
+        let ids: Vec<_> = self
+            .documents
+            .tabs
+            .iter()
+            .filter(|doc| doc.path.starts_with(path) || doc.path.starts_with(canonical))
+            .map(|doc| doc.id)
+            .collect();
+        for &id in &ids {
+            self.flush_document_syntax(id, cx);
+            self.documents.prepare_document(id);
+        }
+        self.sync_navigation_history();
+        for &id in &ids {
+            let doc = self.documents.get(id).unwrap();
+            if doc.buffer.is_none() || doc.file.is_none() {
+                return Err(format!(
+                    "{} is still opening or has a file operation in progress",
+                    doc.name()
+                ));
+            }
+        }
+        Ok(ids)
+    }
+
+    fn lock_files(&mut self, ids: &[DocumentId]) -> Vec<(DocumentId, FileState)> {
+        ids.iter()
+            .map(|&id| {
+                (
+                    id,
+                    self.documents
+                        .get_mut(id)
+                        .unwrap()
+                        .file
+                        .take()
+                        .expect("prepared document"),
+                )
+            })
+            .collect()
+    }
+
+    fn restore_locked_files(&mut self, files: Vec<(DocumentId, FileState)>) {
+        for (id, file) in files {
+            if let Some(doc) = self.documents.get_mut(id) {
+                doc.file = Some(file);
+            }
+        }
+    }
+
+    pub(crate) fn request_trash(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.file_operation || self.dialog.is_some() {
+            return;
+        }
+        self.file_operation = true;
+        let task = cx.background_executor().spawn(async move {
+            let canonical = fs::canonicalize(path.parent().expect("tree item has a parent"))
+                .map(|parent| parent.join(path.file_name().unwrap()));
+            (path, canonical)
+        });
+        cx.spawn(async move |this, cx| {
+            let (path, canonical) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.file_operation = false;
+                match canonical {
+                    Ok(canonical) if this.dialog.is_none() => {
+                        this.prepare_trash(path, canonical, cx)
+                    }
+                    Ok(_) => (),
+                    Err(error) => this.file_operation_notice(
+                        "Could not move item to Trash",
+                        error.to_string(),
+                        cx,
+                    ),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn prepare_trash(&mut self, path: PathBuf, canonical: PathBuf, cx: &mut Context<Self>) {
+        let ids = match self.prepare_file_operation(&path, &canonical, cx) {
+            Ok(ids) => ids,
+            Err(error) => {
+                self.file_operation_notice("Could not move item to Trash", error, cx);
+                return;
+            }
+        };
+        let dirty = ids
+            .iter()
+            .filter(|&&id| self.documents.get(id).is_some_and(|doc| doc.dirty))
+            .count();
+        if dirty == 0 {
+            self.trash_item(path, canonical, ids, cx);
+            return;
+        }
+        let title = if dirty == 1 {
+            "1 file has unsaved changes".to_owned()
+        } else {
+            format!("{dirty} files have unsaved changes")
+        };
+        self.dialog = Some(Dialog {
+            busy: false,
+            close_after_save: false,
+            glyph: "icons/shield-exclamation-point.svg",
+            title: title.clone(),
+            path: Some(path.to_string_lossy().into_owned()),
+            body: "Move to Trash and discard the unsaved changes?".into(),
+            buttons: vec![
+                Button {
+                    choice: Choice::Cancel,
+                    title: "Cancel",
+                    primary: true,
+                },
+                Button {
+                    choice: Choice::DontSave,
+                    title: TRASH_BUTTON,
+                    primary: false,
+                },
+            ],
+            focused: 0,
+            document: None,
+        });
+        self.pending_trash = Some(PendingTrash {
+            path,
+            canonical,
+            title,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn trash_prompt_matches(&self) -> bool {
+        self.pending_trash
+            .as_ref()
+            .zip(self.dialog.as_ref())
+            .is_some_and(|(pending, dialog)| {
+                dialog.title == pending.title
+                    && dialog.document.is_none()
+                    && dialog
+                        .buttons
+                        .iter()
+                        .map(|button| (button.choice, button.title))
+                        .eq([(Choice::Cancel, "Cancel"), (Choice::DontSave, TRASH_BUTTON)])
+            })
+    }
+
+    pub(crate) fn clear_replaced_trash_prompt(&mut self) {
+        if self.pending_trash.is_some() && !self.trash_prompt_matches() {
+            self.pending_trash = None;
+        }
+    }
+
+    pub(crate) fn respond_workbench_dialog(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.clear_replaced_trash_prompt();
+        if let Some(pending) = self.pending_trash.take() {
+            self.dialog = None;
+            if choice == Choice::DontSave {
+                match self.prepare_file_operation(&pending.path, &pending.canonical, cx) {
+                    Ok(ids) => self.trash_item(pending.path, pending.canonical, ids, cx),
+                    Err(error) => {
+                        self.file_operation_notice("Could not move item to Trash", error, cx)
+                    }
+                }
+            }
+            cx.notify();
+        } else {
+            self.respond_dialog(choice, cx);
+        }
+    }
+
+    fn trash_item(
+        &mut self,
+        path: PathBuf,
+        canonical: PathBuf,
+        ids: Vec<DocumentId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_operation = true;
+        let locked = self.lock_files(&ids);
+        // Keep the affected buffers from receiving edits while the confirmed move is in progress.
+        let mut busy = Dialog::notice("Moving item to Trash…".into(), String::new());
+        busy.busy = true;
+        self.dialog = Some(busy);
+        #[cfg(test)]
+        let test_trash = self.test_trash_directory.clone();
+        let task = cx.background_executor().spawn(async move {
+            #[cfg(test)]
+            if let Some(directory) = test_trash {
+                let result =
+                    file_ops::exclusive_rename(&path, &directory.join(path.file_name().unwrap()));
+                return (path, result);
+            }
+            let result = crate::trash::move_to_trash(&path).map(drop);
+            (path, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (path, result) = task.await;
+            let _ =
+                this.update(cx, |this, cx| {
+                    this.file_operation = false;
+                    if this.dialog.as_ref().is_some_and(|dialog| {
+                        dialog.busy && dialog.title == "Moving item to Trash…"
+                    }) {
+                        this.dialog = None;
+                    }
+                    match result {
+                        Ok(()) => {
+                            this.navigation.invalidate();
+                            for id in ids {
+                                this.documents.close(id);
+                            }
+                            this.sync_navigation_history();
+                            this.history.forget(&canonical);
+                            this.ensure_active_tab_visible();
+                            this.sync_language_server(cx);
+                            this.refresh_file_parent(&path, None, cx);
+                        }
+                        Err(error) => {
+                            this.restore_locked_files(locked);
+                            this.file_operation_notice(
+                                "Could not move item to Trash",
+                                error.to_string(),
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn refresh_file_parent(
+        &mut self,
+        path: &Path,
+        select: Option<(PathBuf, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.quick_open_index = None;
+        if let (Some(parent), Some(tree)) = (path.parent(), &self.project) {
+            tree.update(cx, |tree: &mut ProjectTree, cx| {
+                tree.refresh_after_file_operation(parent.to_owned(), select, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn file_operation_notice(&mut self, title: &str, error: String, cx: &mut Context<Self>) {
+        self.dialog = Some(Dialog::notice(title.into(), error));
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+#[path = "file_ops_tests.rs"]
+mod file_ops_tests;

@@ -346,9 +346,12 @@ mod tests {
         let mut m = MenuState::new(tree_rows(false, false));
         for expected in [
             ActionId::Open,
+            ActionId::New,
             ActionId::CopyPath,
             ActionId::CopyRelativePath,
             ActionId::RevealInFinder,
+            ActionId::Rename,
+            ActionId::MoveToTrash,
             ActionId::Open,
         ] {
             m.key("down");
@@ -356,11 +359,15 @@ mod tests {
             assert_eq!(m.levels[0].rows[i].action, Some(expected));
         }
         m.key("up");
-        assert_eq!(m.key("enter"), Effect::Run(ActionId::RevealInFinder));
+        assert_eq!(m.key("enter"), Effect::Run(ActionId::MoveToTrash));
     }
     #[test]
     fn a_disabled_row_is_never_highlighted() {
-        let mut m = MenuState::new(tree_rows(false, false));
+        let mut rows = tree_rows(false, false);
+        let mut disabled = Row::action(ActionId::New, &ActionContext::default(), false);
+        disabled.children = std::mem::take(&mut rows[2].children);
+        rows[2] = disabled;
+        let mut m = MenuState::new(rows);
         m.hover(0, Some(2), 0);
         assert_eq!(m.levels[0].highlighted, None);
         assert_eq!(m.activate(0, 2), Effect::None);
@@ -461,7 +468,7 @@ mod tests {
                     Some(ActionId::MoveToTrash)
                 ]
             );
-            assert_eq!(rows.iter().filter(|r| r.enabled).count(), 4);
+            assert_eq!(rows.iter().filter(|r| r.enabled).count(), 7);
             assert_eq!(
                 rows[2].children.iter().map(Row::title).collect::<Vec<_>>(),
                 ["File…", "Folder…"]

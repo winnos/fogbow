@@ -75,6 +75,12 @@ pub struct Foundation {
     focus: FocusState,
     pub(crate) input: crate::input::EditorInput,
     pub(crate) line_input: Option<crate::state::line_input::LineInput>,
+    pub(crate) tree_edit: Option<crate::file_ops::InlineEdit>,
+    pub(crate) tree_edit_generation: u64,
+    pub(crate) pending_trash: Option<crate::file_ops::PendingTrash>,
+    pub(crate) file_operation: bool,
+    #[cfg(test)]
+    pub(crate) test_trash_directory: Option<PathBuf>,
     pub(crate) find: Option<crate::state::find::FindBar>,
     #[cfg(test)]
     pub(crate) find_gate: Option<crate::find::FindGate>,
@@ -157,7 +163,7 @@ pub struct Foundation {
     pub(crate) menu_generation: usize,
     pub(crate) project_menu_target: bool,
     pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
-    panel: ProjectPanel,
+    pub(crate) panel: ProjectPanel,
     pub(crate) document_scene: Option<bool>,
     pub(crate) document_scene_ready: bool,
 }
@@ -180,6 +186,12 @@ impl Foundation {
             focus: FocusState::default(),
             input: crate::input::EditorInput::new(cx.background_executor().now()),
             line_input: None,
+            tree_edit: None,
+            tree_edit_generation: 0,
+            pending_trash: None,
+            file_operation: false,
+            #[cfg(test)]
+            test_trash_directory: None,
             find: None,
             #[cfg(test)]
             find_gate: None,
@@ -551,6 +563,7 @@ impl Foundation {
         project: Entity<ProjectTree>,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_tree_edit(cx);
         self.project_root = Some(root);
         if let Some(generation) = self.active_reveal.take()
             && let Some(old) = &self.project
@@ -756,6 +769,7 @@ impl Foundation {
     }
 
     pub(crate) fn open_line_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_tree_edit(cx);
         self.flush_pending_syntax(cx);
         self.break_edit_run();
         self.line_input = Some(Default::default());
@@ -913,6 +927,9 @@ impl Foundation {
 
     pub fn toggle_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.toggle(&mut self.focus);
+        if !self.panel.visible {
+            self.cancel_tree_edit(cx);
+        }
         if let Some(project) = &self.project {
             project.update(cx, |tree, cx| {
                 tree.set_focused(self.focus.owns(FocusRegion::Tree), cx)
@@ -1209,6 +1226,10 @@ impl Render for Foundation {
         if self.dialog.is_some() && self.popup.is_some() {
             self.close_popup(window, cx);
         }
+        if self.popup.is_some() || self.dialog.is_some() || self.focus.owns(FocusRegion::Find) {
+            self.cancel_tree_edit(cx);
+        }
+        self.clear_replaced_trash_prompt();
         self.sync_popup(cx);
         self.sync_find(window, cx);
         if let Some(id) = self.popup_action.take() {
@@ -1437,20 +1458,40 @@ impl Render for Foundation {
                 }))
             })
             .when(
+                self.project.is_some() && ActionId::NewFile.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::NewFile, window, cx| {
+                        this.run_menu_action(ActionId::NewFile, window, cx)
+                    }))
+                },
+            )
+            .when(
                 self.menu_target.is_some() && self.dialog.is_none() && self.popup.is_none(),
                 |el| {
-                    el.on_action(cx.listener(|this, _: &actions::Open, _, cx| {
-                        this.run_menu_action(ActionId::Open, cx)
+                    el.on_action(cx.listener(|this, _: &actions::Open, window, cx| {
+                        this.run_menu_action(ActionId::Open, window, cx)
                     }))
-                    .on_action(cx.listener(|this, _: &actions::Expand, _, cx| {
-                        this.run_menu_action(ActionId::Expand, cx)
+                    .on_action(cx.listener(|this, _: &actions::New, window, cx| {
+                        this.run_menu_action(ActionId::New, window, cx)
                     }))
-                    .on_action(cx.listener(|this, _: &actions::Collapse, _, cx| {
-                        this.run_menu_action(ActionId::Collapse, cx)
+                    .on_action(cx.listener(|this, _: &actions::NewFolder, window, cx| {
+                        this.run_menu_action(ActionId::NewFolder, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::Rename, window, cx| {
+                        this.run_menu_action(ActionId::Rename, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::MoveToTrash, window, cx| {
+                        this.run_menu_action(ActionId::MoveToTrash, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::Expand, window, cx| {
+                        this.run_menu_action(ActionId::Expand, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::Collapse, window, cx| {
+                        this.run_menu_action(ActionId::Collapse, window, cx)
                     }))
                     .on_action(cx.listener(
-                        |this, _: &actions::CopyRelativePath, _, cx| {
-                            this.run_menu_action(ActionId::CopyRelativePath, cx)
+                        |this, _: &actions::CopyRelativePath, window, cx| {
+                            this.run_menu_action(ActionId::CopyRelativePath, window, cx)
                         },
                     ))
                 },
@@ -1462,12 +1503,12 @@ impl Render for Foundation {
                     && self.dialog.is_none()
                     && self.popup.is_none(),
                 |el| {
-                    el.on_action(cx.listener(|this, _: &actions::CopyPath, _, cx| {
-                        this.run_menu_action(ActionId::CopyPath, cx)
+                    el.on_action(cx.listener(|this, _: &actions::CopyPath, window, cx| {
+                        this.run_menu_action(ActionId::CopyPath, window, cx)
                     }))
                     .on_action(cx.listener(
-                        |this, _: &actions::RevealInFinder, _, cx| {
-                            this.run_menu_action(ActionId::RevealInFinder, cx)
+                        |this, _: &actions::RevealInFinder, window, cx| {
+                            this.run_menu_action(ActionId::RevealInFinder, window, cx)
                         },
                     ))
                 },
@@ -1535,7 +1576,14 @@ impl Render for Foundation {
                     cx.notify();
                 }),
             )
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if this.tree_edit.as_ref().is_some_and(|edit| {
+                    !edit
+                        .bounds
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                }) {
+                    this.submit_tree_edit(true, cx);
+                }
                 if let Some(popup) = &mut this.popup {
                     popup.query_dragging = false;
                 }
@@ -1628,14 +1676,50 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
-                if let Some(dialog) = &mut this.dialog {
+                if this.dialog.is_some() {
+                    let trash = this.trash_prompt_matches();
+                    let dialog = this.dialog.as_mut().unwrap();
+                    let key = event.keystroke.key.as_str();
+                    let key = if trash && key == "enter" {
+                        "space"
+                    } else {
+                        key
+                    };
                     if let Some(choice) = dialog.key(
-                        &event.keystroke.key,
+                        key,
                         event.keystroke.modifiers.platform,
                         event.keystroke.modifiers.shift,
                     ) {
-                        this.respond_dialog(choice, cx);
+                        this.respond_workbench_dialog(choice, cx);
                     }
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.tree_edit.is_some() {
+                    this.keep_tree_edit_visible(cx);
+                    match event.keystroke.key.as_str() {
+                        "enter" => {
+                            if this
+                                .line_input
+                                .as_ref()
+                                .is_some_and(|input| input.composition().is_some())
+                            {
+                                this.commit_composition();
+                                this.reset_caret(cx);
+                            } else {
+                                this.submit_tree_edit(false, cx);
+                            }
+                        }
+                        "escape" => this.cancel_tree_edit(cx),
+                        _ => {
+                            if this.line_input_key(event, cx) {
+                                cx.stop_propagation();
+                            }
+                            window.notify_text_input_changed(&this.focus_handle);
+                            return;
+                        }
+                    }
+                    window.notify_text_input_changed(&this.focus_handle);
                     cx.stop_propagation();
                     return;
                 }
@@ -1809,9 +1893,10 @@ impl Render for Foundation {
                             })),
                     ),
             )
-            .when(self.line_input.is_some() && self.popup.is_none(), |el| {
-                el.child(self.line_input_element(cx))
-            })
+            .when(
+                self.line_input.is_some() && self.popup.is_none() && self.tree_edit.is_none(),
+                |el| el.child(self.line_input_element(cx)),
+            )
             .children(caret_panels)
             .children(hover_panel)
             .children(self.render_popup(a, window, cx))
@@ -1823,7 +1908,7 @@ impl Render for Foundation {
             .when_some(self.dialog.as_ref(), |el, dialog| {
                 let weak = cx.entity().downgrade();
                 el.child(crate::dialog::render(dialog, a, move |choice, _, cx| {
-                    weak.update(cx, |this, cx| this.respond_dialog(choice, cx))
+                    weak.update(cx, |this, cx| this.respond_workbench_dialog(choice, cx))
                         .ok();
                 }))
             })

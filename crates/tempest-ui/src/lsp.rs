@@ -73,10 +73,15 @@ impl Foundation {
             let Some(key) = doc.key().cloned() else {
                 continue;
             };
-            if !self.lsp_attached.contains_key(&doc.id) {
+            let attached = self.lsp_attached.get(&doc.id);
+            if attached != Some(&key) {
                 let Some(buffer) = doc.server_snapshot() else {
                     continue;
                 };
+                if let Some(old) = attached {
+                    session.send(Command::Close(old.clone()));
+                    self.lsp_versions.retain(|(_, key), _| key != old);
+                }
                 session.send(Command::Open {
                     key: key.clone(),
                     language: language.into(),

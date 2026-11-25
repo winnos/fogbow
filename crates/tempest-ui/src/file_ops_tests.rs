@@ -1,0 +1,911 @@
+use super::{TRASH_BUTTON, file_ops};
+use crate::state::{
+    dialog::{Choice, Dialog},
+    documents::{DocumentId, Documents},
+    lsp::tests::{Fixture, runtime},
+    navigation::{Direction, Location},
+    theme::Appearance,
+};
+use crate::{foundation::Foundation, theme_adapter::ThemeAdapter};
+use gpui::{
+    App, Context, Entity, EntityInputHandler, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext, Window,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use tempest_text::{EditCommand, EditKind as TextEditKind};
+use tempfile::TempDir;
+
+struct Workbench {
+    owner: Entity<Foundation>,
+    visual: VisualTestContext,
+    root: PathBuf,
+}
+
+impl Workbench {
+    fn new(root: &Path, cx: &mut TestAppContext) -> Self {
+        cx.update(|app| {
+            gpui_component::init(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            crate::theme_adapter::register_fonts(app);
+            app.bind_keys(crate::actions::key_bindings(app));
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut view = Foundation::new(window, cx);
+            view.open_project(root.to_owned(), cx);
+            view
+        });
+        let owner = window.root(cx).unwrap();
+        let visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        Self {
+            owner,
+            visual,
+            root: root.to_owned(),
+        }
+    }
+
+    fn update(&mut self, f: impl FnOnce(&mut Foundation, &mut Window, &mut Context<Foundation>)) {
+        self.visual
+            .update(|window, cx| self.owner.update(cx, |view, cx| f(view, window, cx)));
+    }
+
+    fn read<R>(&self, f: impl FnOnce(&Foundation, &App) -> R) -> R {
+        self.owner.read_with(&self.visual, f)
+    }
+
+    fn settle(&mut self) {
+        self.visual.run_until_parked();
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.visual.simulate_keystrokes(keys);
+        self.settle();
+    }
+
+    fn open(&mut self, path: &Path) -> DocumentId {
+        self.update(|view, _, cx| view.open_document(path.to_owned(), cx));
+        self.settle();
+        self.read(|view, _| view.documents.active().unwrap().id)
+    }
+
+    fn tree_menu(&mut self, path: &Path, keys: &str) {
+        self.update(|view, _, cx| {
+            let tree = view.project.clone().unwrap();
+            tree.update(cx, |tree, cx| assert!(tree.request_context_path(path, cx)));
+        });
+        self.settle();
+        self.keys(keys);
+    }
+
+    fn set_name(&mut self, name: &str) {
+        self.keys("cmd-a");
+        self.visual.simulate_input(name);
+        self.settle();
+    }
+
+    fn mark(&mut self, text: &str) {
+        self.update(|view, window, cx| {
+            view.replace_and_mark_text_in_range(None, text, None, window, cx)
+        });
+        self.settle();
+    }
+
+    fn click_editor(&mut self) {
+        let editor = self.visual.debug_bounds("editor-column").unwrap();
+        self.visual
+            .simulate_mouse_down(editor.center(), MouseButton::Left, Modifiers::default());
+        self.settle();
+    }
+
+    fn select(&mut self, path: &Path) {
+        self.update(|view, _, cx| {
+            view.project.as_ref().unwrap().update(cx, |tree, cx| {
+                let key = tree.state.key_for_path(path).unwrap();
+                tree.state.select(key);
+                cx.notify();
+            })
+        });
+    }
+
+    fn selected(&self) -> Option<PathBuf> {
+        self.read(|view, cx| {
+            let state = &view.project.as_ref().unwrap().read(cx).state;
+            Some(state.row_for_key(state.selected()?)?.path.clone())
+        })
+    }
+
+    fn rename(&mut self, old: &Path, new: &Path) {
+        self.update(|view, _, cx| view.prepare_rename(old.to_owned(), new.to_owned(), cx));
+        self.settle();
+    }
+
+    fn redirect_trash(&mut self) -> TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        self.update(|view, _, _| view.test_trash_directory = Some(dir.path().to_owned()));
+        dir
+    }
+
+    fn dirty(&mut self) {
+        self.update(|view, _, cx| {
+            view.edit(EditCommand::Insert("edited "), TextEditKind::Isolated, cx)
+        });
+        self.settle();
+    }
+
+    fn new_file(&mut self) {
+        self.keys("cmd-n");
+        assert!(self.visual.debug_bounds("tree-name-row").is_some());
+    }
+}
+
+fn load(docs: &mut Documents, path: &Path) -> DocumentId {
+    let id = docs.request_open(path.to_owned(), None).unwrap().id;
+    docs.complete_open(id, Ok(tempest_project::open_file(path).unwrap()));
+    id
+}
+
+#[test]
+fn retarget_keeps_the_id_buffer_history_and_dirty_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.ts");
+    let new = temp.path().join("new.ts");
+    fs::write(&old, "before").unwrap();
+    let mut docs = Documents::default();
+    let id = load(&mut docs, &old);
+    let doc = docs.get_mut(id).unwrap();
+    let before = doc.key().unwrap().clone();
+    let transaction = tempest_text::Transaction::new(
+        vec![tempest_text::Change::new(0..0, "edited ")],
+        tempest_text::SelectionSet::caret(0),
+        tempest_text::SelectionSet::caret(7),
+    );
+    doc.apply(&transaction, TextEditKind::Isolated, Duration::ZERO)
+        .unwrap();
+    let version = doc.version;
+    let history = doc.history.version();
+    let viewport = doc.viewport.clone();
+    file_ops::exclusive_rename(&old, &new).unwrap();
+    assert_eq!(
+        docs.retarget(id, tempest_project::open_file(&new).unwrap().disk),
+        Some(before)
+    );
+    let doc = docs.active().unwrap();
+    assert_eq!(doc.id, id);
+    assert_eq!(doc.path, fs::canonicalize(new).unwrap());
+    assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "edited before");
+    assert!(doc.dirty && doc.history.can_undo());
+    assert_eq!(doc.version, version);
+    assert_eq!(doc.history.version(), history);
+    assert_eq!(doc.selections, tempest_text::SelectionSet::caret(7));
+    assert!(std::rc::Rc::ptr_eq(&viewport, &doc.viewport));
+}
+
+#[test]
+fn retarget_is_refused_while_loading_or_saving() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.ts");
+    let new = temp.path().join("new.ts");
+    fs::write(&old, "").unwrap();
+    fs::write(&new, "").unwrap();
+    let mut docs = Documents::default();
+    let id = docs.request_open(old.clone(), None).unwrap().id;
+    let disk = || tempest_project::open_file(&new).unwrap().disk;
+    assert_eq!(docs.retarget(id, disk()), None);
+    assert_eq!(docs.active().unwrap().path, old);
+    docs.complete_open(id, Ok(tempest_project::open_file(&old).unwrap()));
+    let doc = docs.get_mut(id).unwrap();
+    let original_disk = doc.file.take().unwrap();
+    assert_eq!(docs.retarget(id, disk()), None);
+    assert_eq!(docs.active().unwrap().key(), Some(original_disk.key()));
+    assert!(docs.active().unwrap().file.is_none());
+}
+
+#[test]
+fn the_old_path_no_longer_matches_a_renamed_tab() {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.ts");
+    let new = temp.path().join("new.ts");
+    fs::write(&old, "").unwrap();
+    let mut docs = Documents::default();
+    let id = load(&mut docs, &old);
+    file_ops::exclusive_rename(&old, &new).unwrap();
+    docs.retarget(id, tempest_project::open_file(&new).unwrap().disk)
+        .unwrap();
+    assert!(
+        docs.request_open(fs::canonicalize(new).unwrap(), None)
+            .is_none()
+    );
+    assert_ne!(docs.request_open(old, None).unwrap().id, id);
+}
+
+#[gpui::test]
+fn new_file_from_the_tree_menu_creates_opens_and_selects_it(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("src");
+    fs::create_dir(&parent).unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.tree_menu(&parent, "down down right enter");
+    work.set_name("new.ts");
+    work.keys("enter");
+    let file = parent.join("new.ts");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "");
+    assert_eq!(work.selected(), Some(file.clone()));
+    work.read(|view, _| {
+        assert_eq!(
+            view.documents.active().unwrap().path,
+            fs::canonicalize(file).unwrap()
+        )
+    });
+}
+
+#[gpui::test]
+fn new_folder_is_created_expanded_and_selected(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("existing.ts");
+    fs::write(&file, "").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.tree_menu(&file, "down down right down enter");
+    work.set_name("nested");
+    work.keys("enter");
+    let folder = temp.path().join("nested");
+    assert!(folder.is_dir());
+    assert_eq!(work.selected(), Some(folder.clone()));
+    work.read(|view, cx| {
+        let tree = view.project.as_ref().unwrap().read(cx);
+        let key = tree.state.key_for_path(&folder).unwrap();
+        assert!(tree.state.is_expanded(&key) && tree.state.is_loaded(&key));
+        assert!(view.documents.tabs.is_empty());
+    });
+}
+
+#[gpui::test]
+fn cmd_n_targets_the_selection_or_the_root_and_shows_a_hidden_panel(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("src");
+    let file = parent.join("existing.ts");
+    fs::create_dir(&parent).unwrap();
+    fs::write(&file, "").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.update(|view, window, cx| view.toggle_project(window, cx));
+    work.settle();
+    assert!(work.visual.debug_bounds("project-region").is_none());
+    work.new_file();
+    work.read(|view, _| assert_eq!(view.tree_edit.as_ref().unwrap().parent, temp.path()));
+    work.keys("escape");
+    work.select(&parent);
+    work.new_file();
+    work.read(|view, _| assert_eq!(view.tree_edit.as_ref().unwrap().parent, parent));
+    work.keys("escape");
+    work.select(&file);
+    work.new_file();
+    work.read(|view, _| assert_eq!(view.tree_edit.as_ref().unwrap().parent, parent));
+}
+
+#[gpui::test]
+fn enter_commits_marked_text_before_the_name(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.new_file();
+    work.mark("tiếng việt.ts");
+    work.keys("enter");
+    assert!(!temp.path().join("tiếng việt.ts").exists());
+    work.read(|view, _| {
+        let input = view.line_input.as_ref().unwrap();
+        assert!(input.composition().is_none());
+        assert_eq!(input.buffer.to_string(), "tiếng việt.ts");
+    });
+    work.keys("enter");
+    assert!(temp.path().join("tiếng việt.ts").exists());
+}
+
+#[gpui::test]
+fn escape_cancels_the_row_and_clears_marked_text(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.new_file();
+    work.mark("tiếng.ts");
+    work.keys("escape");
+    work.read(|view, _| {
+        assert!(
+            view.tree_edit.is_none() && view.line_input.is_none() && view.composition().is_none()
+        )
+    });
+    assert!(!temp.path().join("tiếng.ts").exists());
+}
+
+#[gpui::test]
+fn an_invalid_name_keeps_the_row_open_with_its_message(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(temp.path().join("taken.ts"), "original").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.new_file();
+    for (name, message) in [
+        ("a/b", "Names cannot contain a slash or NUL"),
+        ("taken.ts", "An item with this name already exists"),
+    ] {
+        work.set_name(name);
+        work.keys("enter");
+        work.read(|view, _| {
+            assert_eq!(
+                view.tree_edit.as_ref().unwrap().error.as_deref(),
+                Some(message)
+            )
+        });
+    }
+    assert_eq!(
+        fs::read_to_string(temp.path().join("taken.ts")).unwrap(),
+        "original"
+    );
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+}
+
+#[gpui::test]
+fn clicking_away_commits_a_valid_changed_name_only(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("old.ts");
+    fs::write(&file, "").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.tree_menu(&file, "down down down down down down enter");
+    work.click_editor();
+    assert!(file.exists());
+    work.new_file();
+    work.set_name("a/b");
+    work.click_editor();
+    assert!(!temp.path().join("a").exists());
+    work.new_file();
+    work.set_name("new.ts");
+    work.click_editor();
+    assert!(temp.path().join("new.ts").exists());
+    work.read(|view, _| assert!(view.tree_edit.is_none()));
+}
+
+#[gpui::test]
+fn clicking_away_while_composing_commits_the_mark_first(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.new_file();
+    work.mark("tiếng việt.ts");
+    work.click_editor();
+    assert!(temp.path().join("tiếng việt.ts").exists());
+    work.read(|view, _| assert!(view.line_input.is_none() && view.composition().is_none()));
+}
+
+#[gpui::test]
+fn opening_the_palette_cancels_the_inline_row(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.new_file();
+    work.set_name("unfinished.ts");
+    work.keys("cmd-shift-p");
+    work.read(|view, _| {
+        assert!(view.tree_edit.is_none() && view.popup.is_some());
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "");
+    });
+    assert!(!temp.path().join("unfinished.ts").exists());
+}
+
+#[gpui::test]
+fn a_relisting_during_an_edit_keeps_the_row(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("src");
+    fs::create_dir(&parent).unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.select(&parent);
+    work.new_file();
+    work.mark("tiếng.ts");
+    fs::create_dir(temp.path().join("earlier")).unwrap();
+    let root = temp.path().to_owned();
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.refresh_after_file_operation(root, None, cx);
+        })
+    });
+    work.settle();
+    assert!(work.visual.debug_bounds("tree-name-row").is_some());
+    work.read(|view, _| {
+        assert_eq!(view.tree_edit.as_ref().unwrap().parent, parent);
+        assert_eq!(view.line_input.as_ref().unwrap().text(), "tiếng.ts");
+    });
+    fs::remove_dir(&parent).unwrap();
+    let root = temp.path().to_owned();
+    work.update(|view, _, cx| {
+        view.project.as_ref().unwrap().update(cx, |tree, cx| {
+            tree.refresh_after_file_operation(root, None, cx);
+        })
+    });
+    work.settle();
+    work.read(|view, _| assert!(view.tree_edit.is_none() && view.line_input.is_none()));
+}
+
+#[gpui::test]
+fn renaming_an_open_file_keeps_its_tab_undo_history_and_unsaved_text(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.ts");
+    let new = temp.path().join("new.ts");
+    fs::write(&old, "before").unwrap();
+    fs::write(
+        temp.path().join(".editorconfig"),
+        "[new.ts]
+indent_size = 7
+",
+    )
+    .unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let id = work.open(&old);
+    work.dirty();
+    work.tree_menu(&old, "down down down down down down enter");
+    work.read(|view, _| {
+        let input = view.line_input.as_ref().unwrap();
+        assert_eq!(input.selections.selections[0].range(), 0..3);
+    });
+    work.set_name("new.ts");
+    work.keys("enter");
+    assert!(!old.exists());
+    assert_eq!(work.selected(), Some(new.clone()));
+    work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.id, id);
+        assert_eq!(doc.path, fs::canonicalize(&new).unwrap());
+        assert_eq!(doc.buffer.as_ref().unwrap().to_string(), "edited before");
+        assert!(doc.dirty);
+        assert_eq!(doc.indentation(&view.settings).size, 7);
+    });
+    work.update(|view, window, cx| view.focus_editor(window, cx));
+    work.keys("cmd-z");
+    work.keys("cmd-shift-z");
+    work.keys("cmd-s");
+    assert_eq!(fs::read_to_string(&new).unwrap(), "edited before");
+    assert!(!old.exists());
+    work.read(|view, _| assert!(!view.documents.active().unwrap().dirty));
+}
+
+#[gpui::test]
+fn rename_is_refused_when_the_open_file_changed_on_disk(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.ts");
+    let new = temp.path().join("new.ts");
+    fs::write(&old, "before").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let id = work.open(&old);
+    let file = fs::File::options().write(true).open(&old).unwrap();
+    file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(123))
+        .unwrap();
+    work.rename(&old, &new);
+    assert!(old.exists() && !new.exists());
+    work.read(|view, _| {
+        assert!(
+            view.dialog
+                .as_ref()
+                .unwrap()
+                .body
+                .contains("changed on disk")
+        );
+        assert!(view.documents.get(id).unwrap().file.is_some());
+    });
+}
+
+#[gpui::test]
+fn rename_and_trash_are_refused_while_a_save_is_in_flight(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.ts");
+    let new = temp.path().join("new.ts");
+    fs::write(&old, "before").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let trash = work.redirect_trash();
+    let id = work.open(&old);
+    let mut file = None;
+    work.update(|view, _, _| file = view.documents.get_mut(id).unwrap().file.take());
+    work.rename(&old, &new);
+    work.read(|view, _| assert!(view.dialog.as_ref().unwrap().body.contains("in progress")));
+    work.keys("enter");
+    work.update(|view, _, cx| view.request_trash(old.clone(), cx));
+    work.settle();
+    work.read(|view, _| assert!(view.dialog.as_ref().unwrap().body.contains("in progress")));
+    assert!(old.exists() && !new.exists());
+    assert_eq!(fs::read_dir(trash.path()).unwrap().count(), 0);
+    work.update(|view, _, _| view.documents.get_mut(id).unwrap().file = file.take());
+}
+
+#[gpui::test]
+fn a_save_requested_during_a_rename_does_not_write_the_old_path(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.ts");
+    let new = temp.path().join("new.ts");
+    fs::write(&old, "before").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let id = work.open(&old);
+    work.dirty();
+    work.update(|view, _, cx| {
+        view.rename_tree_item(
+            old.clone(),
+            new.clone(),
+            fs::canonicalize(temp.path()).unwrap(),
+            cx,
+        );
+        assert!(view.documents.get(id).unwrap().file.is_none());
+        view.save_document(id, cx);
+    });
+    work.settle();
+    assert!(!old.exists());
+    assert_eq!(fs::read_to_string(&new).unwrap(), "before");
+    work.read(|view, _| assert!(view.documents.get(id).unwrap().dirty));
+    work.update(|view, _, cx| view.save_document(id, cx));
+    work.settle();
+    assert_eq!(fs::read_to_string(&new).unwrap(), "edited before");
+}
+
+#[gpui::test]
+fn rename_never_overwrites_an_existing_file(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.ts");
+    let new = temp.path().join("new.ts");
+    fs::write(&old, "source").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let id = work.open(&old);
+    // The destination appeared after the initial listing validated the name.
+    fs::write(&new, "racer").unwrap();
+    work.rename(&old, &new);
+    work.read(|view, _| {
+        assert_eq!(view.dialog.as_ref().unwrap().title, "Could not rename item");
+        assert!(view.documents.get(id).unwrap().file.is_some());
+    });
+    assert_eq!(fs::read_to_string(new).unwrap(), "racer");
+    assert_eq!(fs::read_to_string(old).unwrap(), "source");
+}
+
+#[gpui::test]
+fn renaming_a_folder_retargets_every_open_descendant(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old");
+    let new = temp.path().join("new");
+    fs::create_dir_all(old.join("nested")).unwrap();
+    let a = old.join("a.ts");
+    let b = old.join("nested/b.ts");
+    let c = old.join("c.ts");
+    for path in [&a, &b, &c] {
+        fs::write(path, "text").unwrap();
+    }
+    let mut work = Workbench::new(temp.path(), cx);
+    let a = work.open(&a);
+    let b = work.open(&b);
+    let c = work.open(&c);
+    work.update(|view, _, cx| {
+        let closed = Location::active(&view.documents).unwrap();
+        view.close_document(c, cx);
+        let current = Location::active(&view.documents).unwrap();
+        view.history.jumped(closed, current);
+    });
+    work.rename(&old, &new);
+    assert!(!old.exists());
+    work.read(|view, _| {
+        for (id, suffix) in [(a, "a.ts"), (b, "nested/b.ts")] {
+            let path = fs::canonicalize(new.join(suffix)).unwrap();
+            let doc = view.documents.get(id).unwrap();
+            assert_eq!(doc.path, path);
+            assert_eq!(doc.key().unwrap().path(), path);
+        }
+        let closed = fs::canonicalize(new.join("c.ts")).unwrap();
+        assert!(view.documents.recent.keys().any(|key| key.path() == closed));
+        assert_eq!(
+            view.history.target(Direction::Back).unwrap().key.path(),
+            closed
+        );
+    });
+}
+
+#[gpui::test]
+fn go_back_after_a_rename_lands_in_the_renamed_file(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("old.ts");
+    let new = temp.path().join("new.ts");
+    let other = temp.path().join("other.ts");
+    fs::write(&old, "one").unwrap();
+    fs::write(&other, "two").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let id = work.open(&old);
+    let origin = work.read(|view, _| Location::active(&view.documents).unwrap());
+    work.open(&other);
+    work.update(|view, _, _| {
+        view.history
+            .jumped(origin, Location::active(&view.documents).unwrap())
+    });
+    work.rename(&old, &new);
+    work.update(|view, window, cx| view.navigate_history(Direction::Back, window, cx));
+    work.settle();
+    work.read(|view, _| {
+        let doc = view.documents.active().unwrap();
+        assert_eq!(doc.id, id);
+        assert_eq!(doc.path, fs::canonicalize(new).unwrap());
+    });
+}
+
+#[gpui::test]
+fn trashing_a_clean_open_file_closes_its_tab_without_asking(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("clean.ts");
+    fs::write(&file, "disk").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let trash = work.redirect_trash();
+    work.open(&file);
+    work.tree_menu(&file, "up enter");
+    work.read(|view, _| assert!(view.dialog.is_none() && view.documents.tabs.is_empty()));
+    assert!(!file.exists());
+    assert_eq!(
+        fs::read_to_string(trash.path().join("clean.ts")).unwrap(),
+        "disk"
+    );
+}
+
+#[gpui::test]
+fn trashing_dirty_files_asks_once_and_never_offers_save(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("dirty.ts");
+    fs::write(&file, "disk").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let trash = work.redirect_trash();
+    work.open(&file);
+    work.dirty();
+    for keys in ["enter", "tab escape"] {
+        work.tree_menu(&file, "up enter");
+        work.read(|view, _| {
+            let dialog = view.dialog.as_ref().unwrap();
+            assert_eq!(
+                dialog
+                    .buttons
+                    .iter()
+                    .map(|button| button.title)
+                    .collect::<Vec<_>>(),
+                ["Cancel", TRASH_BUTTON]
+            );
+            assert_eq!(dialog.focused, 0);
+        });
+        work.keys(keys);
+        assert!(file.exists());
+        work.read(|view, _| {
+            assert!(view.dialog.is_none() && view.documents.active().unwrap().dirty)
+        });
+    }
+    work.tree_menu(&file, "up enter");
+    work.keys("tab enter");
+    work.read(|view, _| assert!(view.dialog.is_none() && view.documents.tabs.is_empty()));
+    assert!(!file.exists());
+    assert_eq!(
+        fs::read_to_string(trash.path().join("dirty.ts")).unwrap(),
+        "disk"
+    );
+}
+
+#[gpui::test]
+fn a_replaced_dialog_does_not_answer_the_trash_prompt(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("dirty.ts");
+    fs::write(&file, "disk").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let _trash = work.redirect_trash();
+    work.open(&file);
+    work.dirty();
+    work.tree_menu(&file, "up enter");
+    work.update(|view, _, cx| {
+        view.dialog = Some(Dialog::notice(
+            "Save failed".into(),
+            "Test replacement".into(),
+        ));
+        view.respond_workbench_dialog(Choice::Ok, cx);
+    });
+    work.settle();
+    assert!(file.exists());
+    work.read(|view, _| {
+        assert!(view.pending_trash.is_none() && view.documents.active().unwrap().dirty)
+    });
+}
+
+#[gpui::test]
+fn trashing_a_folder_closes_every_open_descendant(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("folder");
+    fs::create_dir_all(folder.join("sub")).unwrap();
+    let a = folder.join("a.ts");
+    let b = folder.join("sub/b.ts");
+    fs::write(&a, "a").unwrap();
+    fs::write(&b, "b").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    let trash = work.redirect_trash();
+    work.open(&a);
+    let initial = work.read(|view, _| Location::active(&view.documents).unwrap());
+    work.open(&b);
+    work.update(|view, _, _| {
+        view.history
+            .jumped(initial, Location::active(&view.documents).unwrap())
+    });
+    work.tree_menu(&folder, "up enter");
+    work.read(|view, _| {
+        assert!(view.documents.tabs.is_empty());
+        assert!(view.history.target(Direction::Back).is_none());
+    });
+    assert!(!folder.exists());
+    assert_eq!(
+        fs::read_to_string(trash.path().join("folder/sub/b.ts")).unwrap(),
+        "b"
+    );
+}
+
+#[gpui::test]
+fn a_new_file_with_an_ignored_name_opens_but_stays_hidden(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join(".gitignore"),
+        "*.log
+",
+    )
+    .unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.new_file();
+    work.set_name("ignore.log");
+    work.keys("enter");
+    let file = temp.path().join("ignore.log");
+    work.read(|view, cx| {
+        assert_eq!(
+            view.documents.active().unwrap().path,
+            fs::canonicalize(&file).unwrap()
+        );
+        assert!(
+            view.project
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .state
+                .key_for_path(&file)
+                .is_none()
+        );
+    });
+}
+
+fn wait_for_messages(
+    work: &mut Workbench,
+    fixture: &Fixture,
+    count: usize,
+) -> Vec<serde_json::Value> {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        work.settle();
+        let messages: Vec<_> = fixture
+            .messages()
+            .into_iter()
+            .filter(|msg| {
+                matches!(
+                    msg["method"].as_str(),
+                    Some("textDocument/didOpen" | "textDocument/didClose")
+                )
+            })
+            .collect();
+        if messages.len() >= count {
+            return messages;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected {count} document messages, got {messages:?}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn with_server(cx: &mut TestAppContext, test: impl FnOnce(&mut Workbench, &Fixture)) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new(false);
+    let pid_file = fixture.temp.path().join("server.pid");
+    let script = fs::read_to_string(&fixture.server).unwrap().replacen(
+        "silent = False",
+        &format!(
+            "silent = False
+with open({}, 'w') as out: out.write(str(os.getpid()))",
+            serde_json::to_string(&pid_file).unwrap(),
+        ),
+        1,
+    );
+    fs::write(&fixture.server, script).unwrap();
+    let mut work = Workbench::new(&fixture.root, cx);
+    work.update(|view, _, cx| {
+        view.lsp_environment = fixture.environment.clone();
+        view.begin_folder_trust(fixture.temp.path().join("trust"), cx);
+    });
+    work.settle();
+    work.update(|view, _, cx| view.respond_dialog(Choice::Trust, cx));
+    work.settle();
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(&mut work, &fixture)));
+    let mut session = None;
+    work.update(|view, _, _| session = view.take_language_server_for_shutdown());
+    if let Some(session) = session {
+        runtime().block_on(session.shutdown());
+    }
+    if let Ok(pid) = fs::read_to_string(pid_file) {
+        let pid: libc::pid_t = pid.parse().unwrap();
+        // SAFETY: signal zero only checks whether the fixture PID still exists.
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "language server survived shutdown"
+        );
+    }
+    if let Err(failure) = result {
+        std::panic::resume_unwind(failure);
+    }
+}
+
+#[gpui::test]
+fn renaming_an_open_file_closes_the_old_uri_and_opens_the_new_one(cx: &mut TestAppContext) {
+    with_server(cx, |work, fixture| {
+        let old = work.root.join("old.ts");
+        let new = work.root.join("new.ts");
+        fs::write(&old, "const value = 1;").unwrap();
+        work.open(&old);
+        wait_for_messages(work, fixture, 1);
+        work.dirty();
+        let version = work.read(|view, _| view.documents.active().unwrap().version);
+        work.rename(&old, &new);
+        let messages = wait_for_messages(work, fixture, 3);
+        assert_eq!(messages[1]["method"], "textDocument/didClose");
+        assert!(
+            messages[1]["params"]["textDocument"]["uri"]
+                .as_str()
+                .unwrap()
+                .ends_with("/old.ts")
+        );
+        assert_eq!(messages[2]["method"], "textDocument/didOpen");
+        let document = &messages[2]["params"]["textDocument"];
+        assert!(document["uri"].as_str().unwrap().ends_with("/new.ts"));
+        assert_eq!(document["text"], "edited const value = 1;");
+        let protocol_version = document["version"].as_i64().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            work.settle();
+            let synced = work.read(|view, _| {
+                let doc = view.documents.active().unwrap();
+                assert_eq!(doc.version, version);
+                view.lsp_versions
+                    .iter()
+                    .any(|((_, key), &(local, protocol))| {
+                        Some(key) == doc.key()
+                            && local == version
+                            && i64::from(protocol) == protocol_version
+                    })
+            });
+            if synced {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "renamed URI was never acknowledged at the current version"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+}
+
+#[gpui::test]
+fn changing_the_extension_attaches_or_detaches_the_document(cx: &mut TestAppContext) {
+    with_server(cx, |work, fixture| {
+        let old = work.root.join("file.ts");
+        let markdown = work.root.join("file.md");
+        let new = work.root.join("file.tsx");
+        fs::write(&old, "const value = 1;").unwrap();
+        let id = work.open(&old);
+        wait_for_messages(work, fixture, 1);
+        work.rename(&old, &markdown);
+        let messages = wait_for_messages(work, fixture, 2);
+        assert_eq!(messages[1]["method"], "textDocument/didClose");
+        work.read(|view, _| assert!(!view.lsp_attached.contains_key(&id)));
+        work.rename(&markdown, &new);
+        let messages = wait_for_messages(work, fixture, 3);
+        assert_eq!(messages[2]["method"], "textDocument/didOpen");
+        assert_eq!(
+            messages[2]["params"]["textDocument"]["languageId"],
+            "typescriptreact"
+        );
+        work.read(|view, _| assert!(view.active_syntax_ready()));
+    });
+}

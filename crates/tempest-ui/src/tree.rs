@@ -54,6 +54,22 @@ struct RevealTarget {
     owner: WeakEntity<Foundation>,
     document: DocumentId,
 }
+struct EditRow {
+    parent: PathBuf,
+    original: Option<PathBuf>,
+    owner: WeakEntity<Foundation>,
+    _repaint: Subscription,
+}
+
+struct EditLayout {
+    index: usize,
+    depth: usize,
+    insert: bool,
+    error: Option<SharedString>,
+    glyph: (&'static str, crate::state::theme::Color),
+    owner: Entity<Foundation>,
+}
+
 pub struct ProjectTree {
     pub state: TreeState,
     root: PathBuf,
@@ -70,6 +86,8 @@ pub struct ProjectTree {
     reveal_generation: u64,
     reveal_target: Option<RevealTarget>,
     rescan_pending: bool,
+    edit_row: Option<EditRow>,
+    select_after_refresh: Option<(PathBuf, bool)>,
     watcher: Option<ProjectWatcher>,
     _watch_task: Option<Task<()>>,
     #[cfg(test)]
@@ -98,6 +116,8 @@ impl ProjectTree {
             reveal_generation: 0,
             reveal_target: None,
             rescan_pending: false,
+            edit_row: None,
+            select_after_refresh: None,
             watcher: None,
             _watch_task: None,
             #[cfg(test)]
@@ -177,7 +197,7 @@ impl ProjectTree {
                             this.start_watcher(cx);
                         }
                         if let Some(entries) = to_prune {
-                            this.prune(request.path, entries, cx);
+                            this.prune(request.path.clone(), entries, cx);
                         }
                         this.advance_scene(cx);
                         if this.reveal_target.as_ref().is_some_and(|target| {
@@ -190,6 +210,8 @@ impl ProjectTree {
                             this.reveal_target = None;
                         }
                         this.advance_reveal(cx);
+                        this.finish_file_refresh(&request.path, cx);
+                        this.keep_edit_visible(cx);
                         cx.notify();
                     }
                     ListingCompletion::Retry(request) => this.load(request, measured, cx),
@@ -265,6 +287,7 @@ impl ProjectTree {
                 {
                     this.remap_rows(&remap);
                     this.advance_scene(cx);
+                    this.keep_edit_visible(cx);
                     cx.notify();
                 }
             });
@@ -352,6 +375,101 @@ impl ProjectTree {
             }
         }
     }
+    pub(crate) fn begin_edit(
+        &mut self,
+        parent: PathBuf,
+        original: Option<PathBuf>,
+        owner: Entity<Foundation>,
+        cx: &mut Context<Self>,
+    ) {
+        if original.is_none()
+            && let Some(key) = self.state.key_for_path(&parent)
+            && !self.state.is_expanded(&key)
+        {
+            self.toggle_target(&key, cx);
+        }
+        self.edit_row = Some(EditRow {
+            parent,
+            original,
+            owner: owner.downgrade(),
+            _repaint: cx.observe(&owner, |_, _, cx| cx.notify()),
+        });
+        self.keep_edit_visible(cx);
+    }
+
+    pub(crate) fn end_edit(&mut self, cx: &mut Context<Self>) {
+        self.edit_row = None;
+        cx.notify();
+    }
+
+    fn edit_position(&self) -> Option<(usize, usize)> {
+        let row = self.edit_row.as_ref()?;
+        if let Some(path) = &row.original {
+            let key = self.state.key_for_path(path)?;
+            return Some((self.state.index_for_key(&key)?, key.len() - 1));
+        }
+        if row.parent == self.root {
+            return Some((0, 0));
+        }
+        let key = self.state.key_for_path(&row.parent)?;
+        Some((self.state.index_for_key(&key)? + 1, key.len()))
+    }
+
+    pub(crate) fn keep_edit_visible(&mut self, cx: &mut Context<Self>) {
+        if let Some((index, _)) = self.edit_position() {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+            cx.notify();
+        } else if let Some(row) = self.edit_row.take() {
+            let tree = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = row.owner.update(cx, |owner, cx| {
+                    if owner.project.as_ref().map(Entity::downgrade).as_ref() == Some(&tree)
+                        && owner.tree_edit.as_ref().is_some_and(|edit| {
+                            edit.parent == row.parent && edit.original == row.original
+                        })
+                    {
+                        owner.cancel_tree_edit(cx);
+                    }
+                });
+            });
+        }
+    }
+
+    pub(crate) fn refresh_after_file_operation(
+        &mut self,
+        parent: PathBuf,
+        select: Option<(PathBuf, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_after_refresh = select;
+        self.refresh([parent], cx);
+    }
+
+    fn finish_file_refresh(&mut self, parent: &Path, cx: &mut Context<Self>) {
+        let Some((path, expand)) = self
+            .select_after_refresh
+            .take_if(|(path, _)| path.parent() == Some(parent))
+        else {
+            return;
+        };
+        if self.matcher.as_ref().is_some_and(|matcher| {
+            path.strip_prefix(&self.root)
+                .is_ok_and(|relative| matcher.is_ignored(relative, expand))
+        }) {
+            return;
+        }
+        let Some(key) = self.state.key_for_path(&path) else {
+            return;
+        };
+        self.state.select(key.clone());
+        if let Some(index) = self.state.index_for_key(&key) {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+        }
+        if expand && !self.state.is_expanded(&key) {
+            self.toggle_target(&key, cx);
+        }
+    }
+
     pub fn set_focused(&mut self, focused: bool, cx: &mut Context<Self>) {
         self.focused = focused;
         cx.notify();
@@ -575,6 +693,19 @@ impl ProjectTree {
             None => (),
         }
     }
+    fn file_icon(path: &Path, a: &ThemeAdapter) -> (&'static str, crate::state::theme::Color) {
+        let (icon, tint) = file_glyph(path);
+        let c = &a.theme.color;
+        let tint = match tint {
+            FileTint::TypeScript => c.file_ts,
+            FileTint::Tsx => c.file_tsx,
+            FileTint::JavaScript => c.file_js,
+            FileTint::Json => c.file_json,
+            FileTint::Default => c.file_default,
+        };
+        (icon, tint)
+    }
+
     fn row(&self, index: usize, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {
         let _span = crate::measurement::WorkSpan::new("tree.rows.build");
         let Some(row) = self.state.row(index) else {
@@ -596,17 +727,7 @@ impl ProjectTree {
                 c.folder,
             )
         } else {
-            let (icon, tint) = file_glyph(&row.entry.path);
-            (
-                icon,
-                match tint {
-                    FileTint::TypeScript => c.file_ts,
-                    FileTint::Tsx => c.file_tsx,
-                    FileTint::JavaScript => c.file_js,
-                    FileTint::Json => c.file_json,
-                    FileTint::Default => c.file_default,
-                },
-            )
+            Self::file_icon(&row.entry.path, a)
         };
         let mut chevron = div()
             .w(length(s.metric.tree_chevron_box))
@@ -830,6 +951,32 @@ impl Render for ProjectTree {
         let a = cx.global::<ThemeAdapter>();
         let s = &a.scales;
         let c = &a.theme.color;
+        let edit =
+            self.edit_row
+                .as_ref()
+                .zip(self.edit_position())
+                .and_then(|(row, (index, depth))| {
+                    let owner = row.owner.upgrade()?;
+                    let view = owner.read(cx);
+                    let edit = view.tree_edit.as_ref()?;
+                    let glyph = if edit.is_folder {
+                        ("icons/folder.svg", c.folder)
+                    } else {
+                        let name = view.line_input.as_ref()?.text();
+                        Self::file_icon(Path::new(&name), a)
+                    };
+                    Some(EditLayout {
+                        index,
+                        depth,
+                        insert: row.original.is_none(),
+                        error: edit.error.clone(),
+                        glyph,
+                        owner,
+                    })
+                });
+        let extra_rows = edit.as_ref().map_or(0, |edit| {
+            usize::from(edit.insert) + usize::from(edit.error.is_some())
+        });
         let element = div()
             .size_full()
             .flex()
@@ -878,10 +1025,38 @@ impl Render for ProjectTree {
                     .child(
                         uniform_list(
                             "project-tree-list",
-                            self.state.len(),
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            self.state.len() + extra_rows,
+                            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                                 let a = cx.global::<ThemeAdapter>();
-                                range.map(|i| this.row(i, a, cx)).collect()
+                                range
+                                    .map(|i| {
+                                        if let Some(edit) = &edit {
+                                            if i == edit.index {
+                                                return crate::file_ops::edit_row(
+                                                    edit.owner.clone(),
+                                                    edit.depth,
+                                                    edit.glyph.0,
+                                                    color(edit.glyph.1),
+                                                    edit.error.is_some(),
+                                                    a,
+                                                );
+                                            }
+                                            if i == edit.index + 1
+                                                && let Some(error) = &edit.error
+                                            {
+                                                return crate::file_ops::edit_error(
+                                                    error.clone(),
+                                                    edit.depth,
+                                                    a,
+                                                );
+                                            }
+                                            if i > edit.index {
+                                                return this.row(i - extra_rows, a, cx);
+                                            }
+                                        }
+                                        this.row(i, a, cx)
+                                    })
+                                    .collect()
                             }),
                         )
                         .size_full()

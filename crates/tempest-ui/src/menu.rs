@@ -229,7 +229,24 @@ impl Foundation {
         .detach();
         cx.notify();
     }
-    pub(crate) fn run_menu_action(&mut self, id: ActionId, cx: &mut Context<Self>) {
+    pub(crate) fn run_menu_action(
+        &mut self,
+        id: ActionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if id == ActionId::New {
+            if let Some(menu) = &mut self.menu
+                && let Some(index) = menu.state.levels[0]
+                    .rows
+                    .iter()
+                    .position(|row| row.action == Some(id))
+            {
+                menu.state.activate(0, index);
+                cx.notify();
+            }
+            return;
+        }
         let target = self.menu_target.clone();
         let path = if self.project_menu_target {
             self.project_root.clone()
@@ -240,6 +257,13 @@ impl Foundation {
         };
         let root = self.project_root.clone();
         self.clear_menu(cx);
+        if matches!(
+            id,
+            ActionId::NewFile | ActionId::NewFolder | ActionId::Rename
+        ) {
+            self.start_tree_edit(id, target, window, cx);
+            return;
+        }
         let Some(path) = path else {
             return;
         };
@@ -265,6 +289,7 @@ impl Foundation {
                 }
             }
             ActionId::RevealInFinder => cx.reveal_path(&path),
+            ActionId::MoveToTrash if target.is_some() => self.request_trash(path, cx),
             _ => (),
         }
     }
@@ -840,7 +865,7 @@ mod tests {
         });
     }
     #[gpui::test]
-    fn tree_menu_copies_real_paths_and_disabled_rows_have_no_handler(cx: &mut TestAppContext) {
+    fn tree_menu_copies_real_paths_and_file_actions_have_handlers(cx: &mut TestAppContext) {
         let temp = tempfile::Builder::new()
             .prefix("Dự án thử ")
             .tempdir()
@@ -857,10 +882,10 @@ mod tests {
         let row = visual.debug_bounds("tree-row-0").unwrap();
         for (keys, expected) in [
             (
-                "down down enter",
+                "down down down enter",
                 temp.path().join("kiểu.ts").to_string_lossy().into_owned(),
             ),
-            ("down down down enter", "kiểu.ts".into()),
+            ("down down down down enter", "kiểu.ts".into()),
         ] {
             visual.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
             visual.run_until_parked();
@@ -880,7 +905,7 @@ mod tests {
                 ActionId::Rename,
                 ActionId::MoveToTrash,
             ] {
-                assert!(!window.is_action_available(actions::action(id).as_ref(), cx));
+                assert!(window.is_action_available(actions::action(id).as_ref(), cx));
             }
         });
     }

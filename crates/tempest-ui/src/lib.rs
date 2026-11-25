@@ -15,8 +15,10 @@ pub mod theme_adapter;
 
 pub mod tooltip;
 
+mod file_ops;
 #[cfg(test)]
 mod reveal_tests;
+mod trash;
 pub mod tree;
 #[cfg(test)]
 mod tree_refresh_tests;

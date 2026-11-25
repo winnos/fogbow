@@ -27,6 +27,7 @@ pub mod toolbar;
 
 pub mod editor;
 
+pub(crate) mod file_ops;
 pub mod file_policy;
 
 pub mod diagnostics;
