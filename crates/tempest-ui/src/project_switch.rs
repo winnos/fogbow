@@ -130,10 +130,10 @@ impl Foundation {
                         }
                     }
                     Ok(Err(error)) => {
-                        this.dialog = Some(Dialog::notice(
+                        this.replace_dialog(Some(Dialog::notice(
                             "Could not choose a project folder".into(),
                             error.to_string(),
-                        ));
+                        )));
                     }
                     _ => {}
                 }

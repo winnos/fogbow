@@ -1226,15 +1226,15 @@ impl Foundation {
         }
         self.clear_menu(cx);
         self.tooltips.hide_on_input();
-        self.dialog = Some(crate::state::dialog::Dialog::notice(
+        self.replace_dialog(Some(crate::state::dialog::Dialog::notice(
             ActionId::About.spec().title.into(),
             format!("Tempest {}", env!("CARGO_PKG_VERSION")),
-        ));
+        )));
         cx.notify();
     }
 
     pub fn dismiss_about(&mut self, cx: &mut Context<Self>) {
-        self.dialog = None;
+        self.replace_dialog(None);
         cx.notify();
     }
 

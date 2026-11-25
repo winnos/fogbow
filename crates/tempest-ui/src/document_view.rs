@@ -170,7 +170,7 @@ impl Foundation {
                     let name = this.documents.get(request.id).map(|d| d.name());
                     this.documents.close(request.id);
                     if let Some(name) = name {
-                        this.dialog = Some(Dialog::notice(
+                        this.replace_dialog(Some(Dialog::notice(
                             format!("\"{name}\" is too large to open"),
                             format!(
                                 "{} MB. Tempest opens files up to {} MB.",
@@ -178,14 +178,17 @@ impl Foundation {
                                 crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes
                                     / 1_000_000
                             ),
-                        ));
+                        )));
                     }
                 } else {
                     let result = result.map_err(|error| error.to_string());
                     let error = result.as_ref().err().cloned();
                     this.documents.complete_configured_open(request.id, result);
                     if let Some(error) = error {
-                        this.dialog = Some(Dialog::notice("Could not open file".into(), error));
+                        this.replace_dialog(Some(Dialog::notice(
+                            "Could not open file".into(),
+                            error,
+                        )));
                     }
                 }
                 this.ensure_active_tab_visible();
@@ -296,7 +299,7 @@ impl Foundation {
             match doc.apply(&cleanup, tempest_text::EditKind::Isolated, now) {
                 Ok(records) => records,
                 Err(error) => {
-                    self.dialog = Some(Dialog::notice("Could not save file".into(), error));
+                    self.replace_dialog(Some(Dialog::notice("Could not save file".into(), error)));
                     return false;
                 }
             }
@@ -361,12 +364,11 @@ impl Foundation {
                         this.show_save_conflict(id, close);
                     }
                     Err(error) => {
-                        this.cancel_close_prompt_for_save_error();
                         this.save_batch = None;
-                        this.dialog = Some(Dialog::notice(
+                        this.replace_dialog(Some(Dialog::notice(
                             "Could not save file".into(),
                             format!("{}: {error}", this.document_path(id)),
-                        ))
+                        )));
                     }
                 };
                 this.ensure_active_tab_visible();
@@ -377,29 +379,27 @@ impl Foundation {
         true
     }
     pub(crate) fn show_save_conflict(&mut self, id: DocumentId, close: bool) {
-        self.cancel_close_prompt_for_save_error();
         if !self.save_batch.as_ref().is_some_and(|batch| {
             matches!(batch.purpose, crate::state::documents::SavePurpose::Quit)
         }) {
             self.save_batch = None;
         }
         if let Some(doc) = self.documents.get(id) {
-            self.dialog = Some(Dialog::conflict(
+            self.replace_dialog(Some(Dialog::conflict(
                 id,
                 &doc.name(),
                 self.document_path(id),
                 close,
-            ));
+            )));
             self.tooltips.hide_on_input();
             self.diagnostic_hover.hide();
         }
     }
-    fn cancel_close_prompt_for_save_error(&mut self) {
-        if self.dialog.as_ref().is_some_and(Dialog::is_unsaved)
-            && self.close_targets.take().is_some()
-        {
+    pub(crate) fn replace_dialog(&mut self, dialog: Option<Dialog>) {
+        if self.close_targets.take().is_some() {
             self.pending_project = None;
         }
+        self.dialog = dialog;
     }
     fn document_path(&self, id: DocumentId) -> String {
         let doc = self.documents.get(id).expect("open document");
@@ -443,9 +443,11 @@ impl Foundation {
                 if result.is_ok() {
                     this.rename_conflicts.remove(&id);
                 }
-                this.dialog = result
-                    .err()
-                    .map(|e| Dialog::notice("Could not reload file".into(), e));
+                this.replace_dialog(
+                    result
+                        .err()
+                        .map(|e| Dialog::notice("Could not reload file".into(), e)),
+                );
                 if this.dialog.is_none() {
                     this.advance_save_batch(cx);
                 } else {

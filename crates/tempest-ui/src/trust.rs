@@ -25,7 +25,7 @@ impl Foundation {
                 if trust.answer().is_none() {
                     this.clear_menu(cx);
                     this.tooltips.hide_on_input();
-                    this.dialog = Some(Dialog::trust(root.to_string_lossy().into_owned()));
+                    this.replace_dialog(Some(Dialog::trust(root.to_string_lossy().into_owned())));
                 }
                 this.folder_trust = Some(trust);
                 this.sync_language_server(cx);
@@ -69,9 +69,9 @@ impl Foundation {
                     return;
                 }
                 this.folder_trust = Some(trust);
-                this.dialog = result.err().map(|error| {
+                this.replace_dialog(result.err().map(|error| {
                     Dialog::notice("Could not trust folder".into(), error.to_string())
-                });
+                }));
                 this.sync_language_server(cx);
                 cx.notify();
             });

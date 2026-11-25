@@ -50,7 +50,7 @@ impl Foundation {
 
     pub(crate) fn choose_typescript_version(&mut self, tsdk: &str, cx: &mut Context<Self>) {
         if let Err((title, detail)) = self.write_typescript_setting(tsdk, cx) {
-            self.dialog = Some(Dialog::notice(title.into(), detail));
+            self.replace_dialog(Some(Dialog::notice(title.into(), detail)));
         }
         cx.notify();
     }

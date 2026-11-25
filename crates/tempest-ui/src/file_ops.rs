@@ -1019,7 +1019,7 @@ impl Foundation {
     }
 
     fn file_operation_notice(&mut self, title: &str, error: String, cx: &mut Context<Self>) {
-        self.dialog = Some(Dialog::notice(title.into(), error));
+        self.replace_dialog(Some(Dialog::notice(title.into(), error)));
         cx.notify();
     }
 }

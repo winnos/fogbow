@@ -1410,6 +1410,62 @@ fn retarget_refuses_a_key_held_by_another_tab() {
 }
 
 #[gpui::test]
+fn open_error_cancels_the_replaced_close_prompt(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("dirty.txt");
+    fs::write(&file, "original").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.open(&file);
+    work.dirty();
+    work.update(|view, _, cx| {
+        view.open_document(temp.path().join("missing.txt"), cx);
+        view.close_group_action(false, cx);
+        assert!(view.quit_dialog_visible());
+    });
+    work.settle();
+    work.update(|view, _, cx| {
+        assert_eq!(view.dialog.as_ref().unwrap().title, "Could not open file");
+        view.respond_dialog(Choice::Cancel, cx);
+        assert!(
+            view.close_targets.is_none(),
+            "open error stranded close targets"
+        );
+        view.request_quit(cx);
+        assert!(view.quit_dialog_visible());
+        view.respond_dialog(Choice::DontSave, cx);
+        assert!(view.quit_started);
+    });
+}
+
+#[gpui::test]
+fn create_error_cancels_the_replaced_close_prompt(cx: &mut TestAppContext) {
+    let temp = tempfile::tempdir().unwrap();
+    let file = temp.path().join("dirty.txt");
+    fs::write(&file, "original").unwrap();
+    let mut work = Workbench::new(temp.path(), cx);
+    work.open(&file);
+    work.dirty();
+    work.update(|view, _, cx| {
+        view.create_tree_item(file, true, cx);
+        view.close_group_action(false, cx);
+        assert!(view.quit_dialog_visible());
+    });
+    work.settle();
+    work.update(|view, _, cx| {
+        assert_eq!(view.dialog.as_ref().unwrap().title, "Could not create item");
+        view.respond_dialog(Choice::Cancel, cx);
+        assert!(
+            view.close_targets.is_none(),
+            "create error stranded close targets"
+        );
+        view.request_quit(cx);
+        assert!(view.quit_dialog_visible());
+        view.respond_dialog(Choice::DontSave, cx);
+        assert!(view.quit_started);
+    });
+}
+
+#[gpui::test]
 fn create_refuses_a_parent_redirected_outside_the_project(cx: &mut TestAppContext) {
     let temp = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
