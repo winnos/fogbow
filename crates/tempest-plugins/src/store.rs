@@ -234,10 +234,19 @@ impl Store {
     /// The caller must stop a running plugin before uninstalling it.
     pub fn uninstall(&self, id: &PluginId) -> Result<(), StoreError> {
         let _lock = state::lock(&self.directory)?;
-        let registry = self.scan();
-        let plugin = registry.get(id).ok_or(StoreError::UnknownPlugin)?;
-        if plugin.source == Source::Bundled {
+        if let Some(bundled) = &self.bundled
+            && entry_exists(&bundled.join(id.as_str()))?
+        {
             return Err(StoreError::BundledNotUninstallable);
+        }
+        let root = self.directory.join("installed").join(id.as_str());
+        match root.metadata() {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(StoreError::UnknownPlugin),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Err(StoreError::UnknownPlugin);
+            }
+            Err(error) => return Err(error.into()),
         }
 
         let staging = self.directory.join(".staging");
@@ -250,7 +259,7 @@ impl Store {
         state.plugins.remove(id.as_str());
         // Publish first so an interrupted uninstall leaves a disabled plugin.
         state.write(&self.directory)?;
-        fs::rename(&plugin.root, removed.path().join(id.as_str()))?;
+        fs::rename(&root, removed.path().join(id.as_str()))?;
         removed.close()?;
         Ok(())
     }

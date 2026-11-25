@@ -123,8 +123,8 @@ reported as `ArchiveTooLarge`. Under `state.lock`, the store validates the
 staged manifest as a user plugin, clears stale state for the ID, then publishes
 the directory by rename and syncs `installed/`. A new installation is disabled
 with no grants. Uninstall clears state and moves the user directory to staging
-for removal. Use `PluginHost::uninstall` for a running plugin so it stops before
-removal.
+for removal, even if its manifest fails validation. Use `PluginHost::uninstall`
+for a running plugin so it stops before removal.
 
 ## Project requirements
 

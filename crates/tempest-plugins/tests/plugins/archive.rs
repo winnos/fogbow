@@ -6,11 +6,12 @@ use std::{
 
 use serde_json::{Value, json};
 use tempest_plugins::{
-    ArchiveLimits, Capability, Enablement, InstallError, MANIFEST_FILE, ManifestError, Source,
+    ArchiveLimits, Capability, Enablement, InstallError, MANIFEST_FILE, ManifestError, PluginId,
+    Source,
 };
 use tempfile::NamedTempFile;
 
-use crate::support::{PluginDirs, plugin_manifest};
+use crate::support::{PluginDirs, plugin_manifest, write_manifest};
 
 #[path = "../support/archive.rs"]
 mod fixtures;
@@ -636,6 +637,35 @@ fn dangling_installed_symlink_is_rejected() {
         ArchiveLimits::default(),
         |error| matches!(error, InstallError::AlreadyInstalled(id) if id.as_str() == USER),
     );
+}
+
+#[test]
+fn uninstall_then_install_can_replace_an_engine_incompatible_plugin() {
+    let dirs = PluginDirs::new();
+    let store = dirs.store();
+    let installed = dirs.plugin(Source::User, USER);
+    let mut old_manifest = plugin_manifest(USER);
+    old_manifest["engines"]["tempest"] = json!("^0.0.1");
+    write_manifest(&installed, &old_manifest);
+    let id = PluginId::parse(USER).unwrap();
+    let registry = store.discover();
+    assert!(registry.get(&id).is_none());
+    let [error] = registry.errors() else {
+        panic!("expected one rejected plugin, got {:?}", registry.errors());
+    };
+    assert_eq!(error.directory, installed);
+    assert_eq!(error.errors, [ManifestError::IncompatibleEngine]);
+
+    let archive = good_archive(USER);
+    let limits = ArchiveLimits::default();
+    assert!(matches!(
+        store.install_archive(archive.path(), &limits),
+        Err(InstallError::AlreadyInstalled(existing)) if existing == id
+    ));
+    store.uninstall(&id).unwrap();
+    assert!(!installed.exists());
+    assert_eq!(store.install_archive(archive.path(), &limits).unwrap(), id);
+    assert!(store.discover().get(&id).is_some());
 }
 
 #[test]
