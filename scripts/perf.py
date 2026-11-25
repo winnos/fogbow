@@ -229,22 +229,27 @@ def trip(previous, current, pid, active):
 
 
 def terminate_group(process):
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    def signal_group(sig):
+        try:
+            os.killpg(process.pid, sig)
+            return True
+        except ProcessLookupError:
+            process.poll()
+        except PermissionError:
+            # Darwin reports EPERM for an owned process group containing only zombies.
+            if sys.platform != 'darwin' or process.poll() is None:
+                raise
+        return False
+
+    if not signal_group(signal.SIGTERM):
         return
     stop = time.monotonic() + 5
     while time.monotonic() < stop:
         process.poll()
-        try:
-            os.killpg(process.pid, 0)
-        except ProcessLookupError:
+        if not signal_group(0):
             return
         threading.Event().wait(0.05)
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    signal_group(signal.SIGKILL)
     process.wait()
 
 

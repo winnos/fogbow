@@ -700,6 +700,33 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10}' >&
 
 
 class GuardTests(unittest.TestCase):
+    def test_group_cleanup_reaps_a_child_that_exits_between_poll_and_killpg(self):
+        import os
+        import subprocess
+        import sys
+        from unittest.mock import patch
+
+        if sys.platform != 'darwin':
+            self.skipTest('Darwin reports EPERM for a zombie-only group')
+
+        killpg = os.killpg
+        with subprocess.Popen(['/bin/sleep', '5'], start_new_session=True) as child:
+            def exit_between_poll_and_probe(pid, sig):
+                if sig == perf.signal.SIGTERM:
+                    # Deliver TERM at the probe, after the preceding poll.
+                    return
+                if sig == 0:
+                    killpg(pid, perf.signal.SIGTERM)
+                    os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+                killpg(pid, sig)
+
+            with patch.object(perf.os, 'killpg', side_effect=exit_between_poll_and_probe):
+                try:
+                    perf.terminate_group(child)
+                except PermissionError as error:
+                    self.fail(f'cleanup raised for an exited child: {error}')
+            self.assertEqual(child.returncode, -perf.signal.SIGTERM)
+
     @staticmethod
     def tick(idle=50_000_000_000, front=42, onscreen=True, overlap=0):
         return {'hid_idle_ns': idle, 'frontmost_pid': front, 'onscreen': onscreen,
