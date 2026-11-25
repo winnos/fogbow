@@ -80,3 +80,12 @@ validation fixtures at commit `e2a68a15cd490750fd6b95e604e4054d7d978d1f` are MIT
 and used only as offline test data. They are excluded from the linked application.
 See the [MIT licence](crates/tempest-json/tests/suite/LICENSE) and
 [file provenance](crates/tempest-json/tests/suite/PROVENANCE.md).
+
+## Bundled JSON schemas
+
+The offline catalogue distributes package.json, tsconfig.json, jsconfig.json,
+eslintrc.json, prettierrc.json and partial-eslint-plugins.json from
+[SchemaStore/schemastore](https://github.com/SchemaStore/schemastore) at commit
+`d4e0bf0bc80630e48840338fa808edab91ae7537`. The files are licensed under Apache-2.0.
+See the [upstream Apache-2.0 licence and NOTICE](docs/licenses/Apache-2.0.md)
+and the [per-file provenance](crates/tempest-json/schemas/PROVENANCE.md).

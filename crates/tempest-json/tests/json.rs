@@ -1,3 +1,5 @@
+#[path = "json/catalog.rs"]
+mod catalog;
 #[path = "json/compile.rs"]
 mod compile;
 #[path = "json/complete.rs"]
