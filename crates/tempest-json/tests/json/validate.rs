@@ -207,3 +207,15 @@ fn regression_reference_dag_hits_the_evaluation_budget() {
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].message, "schema too complex to validate");
 }
+
+#[test]
+fn regression_large_document_keeps_its_diagnostics() {
+    let mut instance = String::from(r#"["x""#);
+    for _ in 0..40_000 {
+        instance.push_str(",1");
+    }
+    instance.push(']');
+    let diagnostics = check(r#"{"items":{"type":"integer"}}"#, &instance);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].keyword, Some("type"), "{diagnostics:?}");
+}

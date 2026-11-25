@@ -8,7 +8,8 @@ use crate::{
 
 // An acyclic chain of references can be much deeper than the parsed tree.
 const MAX_EVALUATION_DEPTH: usize = 128;
-const MAX_EVALUATIONS: usize = 32_768;
+const MIN_EVALUATION_BUDGET: usize = 32_768;
+const EVALUATIONS_PER_NODE: usize = 16;
 
 /// Validates the recovered tree. An unresolved reference emits one info
 /// diagnostic per target. All ranges are UTF-8 byte offsets.
@@ -20,7 +21,10 @@ pub fn validate(set: &SchemaSet, schema: SchemaId, document: &Document<'_>) -> V
         set,
         active: HashSet::new(),
         hit_depth_limit: false,
-        remaining: MAX_EVALUATIONS,
+        // Ordinary schemas visit each node a few times. Budget for that
+        // linear work while bounding repeated evaluation from schema fan-out.
+        remaining: MIN_EVALUATION_BUDGET
+            .max(document.node_count().saturating_mul(EVALUATIONS_PER_NODE)),
         exhausted: false,
         unresolved: BTreeSet::new(),
     };

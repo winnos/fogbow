@@ -82,6 +82,10 @@ impl<'s> Document<'s> {
         (!self.nodes.is_empty()).then(|| self.node(0))
     }
 
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
