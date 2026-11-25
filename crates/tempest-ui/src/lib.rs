@@ -84,6 +84,9 @@ mod popup;
 mod popup_tests;
 #[cfg(test)]
 mod replace_tests;
+mod typescript;
+#[cfg(test)]
+mod typescript_tests;
 
 #[cfg(test)]
 mod caret_tests;

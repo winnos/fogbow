@@ -7,6 +7,7 @@ use std::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
     pub command: PathBuf,
+    pub tsserver_path: Option<PathBuf>,
     pub forced_tsserver_path: Option<PathBuf>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,9 +16,17 @@ pub enum Discovery {
     NotFound(String),
 }
 
-pub fn discover(project: &Path, trusted: bool, path: &OsStr) -> Discovery {
+pub fn discover(project: &Path, trusted: bool, path: &OsStr, tsdk: Option<&Path>) -> Discovery {
     let Ok(root) = project.canonicalize() else {
         return Discovery::NotFound("Project folder is unavailable".into());
+    };
+    let mut tsserver_path = match tsdk
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(|tsdk| resolve_tsdk(project, &root, trusted, tsdk))
+        .transpose()
+    {
+        Ok(path) => path.flatten(),
+        Err(reason) => return Discovery::NotFound(reason),
     };
     let safe_path = if trusted {
         path.to_owned()
@@ -48,6 +57,7 @@ pub fn discover(project: &Path, trusted: bool, path: &OsStr) -> Discovery {
     {
         return Discovery::Found(Found {
             command,
+            tsserver_path,
             forced_tsserver_path: None,
         });
     }
@@ -59,6 +69,7 @@ pub fn discover(project: &Path, trusted: bool, path: &OsStr) -> Discovery {
         if trusted {
             return Discovery::Found(Found {
                 command,
+                tsserver_path,
                 forced_tsserver_path: None,
             });
         }
@@ -66,15 +77,62 @@ pub fn discover(project: &Path, trusted: bool, path: &OsStr) -> Discovery {
             reason = "The PATH language server is inside the untrusted folder";
             continue;
         }
-        if let Some(tsserver) = adjacent_typescript(&command, &root) {
+        if let Some(tsserver) = tsserver_path
+            .take()
+            .or_else(|| adjacent_typescript(&command, Some(&root)))
+        {
             return Discovery::Found(Found {
                 command,
+                tsserver_path: None,
                 forced_tsserver_path: Some(tsserver),
             });
         }
         reason = "The PATH language server has no usable TypeScript of its own";
     }
     Discovery::NotFound(reason.into())
+}
+
+/// Find the TypeScript installed with the launcher used for this folder.
+pub fn launcher_tsserver_path(project: &Path, trusted: bool, path: &OsStr) -> Option<PathBuf> {
+    let Discovery::Found(found) = discover(project, trusted, path, None) else {
+        return None;
+    };
+    found
+        .forced_tsserver_path
+        .or_else(|| adjacent_typescript(&found.command, None))
+}
+
+fn resolve_tsdk(
+    project: &Path,
+    root: &Path,
+    trusted: bool,
+    tsdk: &Path,
+) -> Result<Option<PathBuf>, String> {
+    let relative = tsdk.is_relative();
+    if !trusted
+        && (relative
+            || tsdk.starts_with(root)
+            || tsdk.starts_with(project)
+            || tsdk.canonicalize().is_ok_and(|dir| dir.starts_with(root)))
+    {
+        return Ok(None);
+    }
+    let path = root.join(tsdk).join("tsserver.js");
+    let canonical = path
+        .canonicalize()
+        .ok()
+        .filter(|path| path.is_file())
+        .ok_or_else(|| format!("typescript.tsdk has no tsserver.js: {}", path.display()))?;
+    if !trusted && canonical.starts_with(root) {
+        return Ok(None);
+    }
+    if relative && !canonical.starts_with(root) {
+        return Err(format!(
+            "typescript.tsdk resolves outside the project folder: {}",
+            path.display()
+        ));
+    }
+    Ok(Some(canonical))
 }
 
 pub(crate) fn external_path(root: &Path, path: &OsStr) -> std::ffi::OsString {
@@ -108,7 +166,7 @@ fn executable(path: &Path) -> Option<PathBuf> {
     }
     path.canonicalize().ok()
 }
-fn adjacent_typescript(command: &Path, root: &Path) -> Option<PathBuf> {
+fn adjacent_typescript(command: &Path, excluded_root: Option<&Path>) -> Option<PathBuf> {
     // Package metadata locates the package even with a nested CLI or an npm alias.
     let package = command
         .ancestors()
@@ -127,7 +185,7 @@ fn adjacent_typescript(command: &Path, root: &Path) -> Option<PathBuf> {
     candidates
         .into_iter()
         .filter_map(|path| path.canonicalize().ok())
-        .find(|path| path.is_file() && !path.starts_with(root))
+        .find(|path| path.is_file() && excluded_root.is_none_or(|root| !path.starts_with(root)))
 }
 
 #[cfg(test)]

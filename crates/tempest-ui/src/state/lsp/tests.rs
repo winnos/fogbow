@@ -115,6 +115,20 @@ impl Fixture {
             .map(|s| serde_json::from_str(s).unwrap())
             .collect()
     }
+    pub(crate) fn report_typescript_version(&self) {
+        std::fs::write(
+            self.log.with_extension("jsonl.version"),
+            r#"{"version":"5.9.3","source":"user-setting"}"#,
+        )
+        .unwrap();
+    }
+    pub(crate) fn pids(&self) -> Vec<libc::pid_t> {
+        std::fs::read_to_string(self.log.with_extension("jsonl.pids"))
+            .unwrap_or_default()
+            .lines()
+            .map(|pid| pid.parse().unwrap())
+            .collect()
+    }
 }
 async fn next(rx: &mut mpsc::UnboundedReceiver<Event>) -> Event {
     tokio::time::timeout(Duration::from_secs(8), rx.recv())
@@ -128,6 +142,46 @@ fn state_event(state: State) -> Event {
         state,
         connection: None,
     }
+}
+#[test]
+fn the_version_event_reaches_the_status_and_a_restart_clears_it() {
+    let fixture = Fixture::new(false);
+    fixture.report_typescript_version();
+    let (reported, status) = runtime().block_on(async {
+        let (session, mut rx) =
+            Session::start(fixture.root.clone(), true, fixture.environment.clone());
+        let mut status = Status::default();
+        let reported = tokio::time::timeout(Duration::from_secs(8), async {
+            while let Some(event) = rx.recv().await {
+                status.update(&event);
+                if let Event::TypeScriptVersion { server, .. } = event {
+                    let reported = status.typescript.clone();
+                    status.update(&Event::State {
+                        server,
+                        state: State::Starting,
+                        connection: None,
+                    });
+                    return reported;
+                }
+            }
+            None
+        })
+        .await;
+        session.shutdown().await;
+        (reported, status)
+    });
+    let pids = fixture.pids();
+    assert_eq!(pids.len(), 1);
+    assert!(pids.iter().all(|&pid| !process_group_alive(pid)));
+    assert_eq!(
+        reported.unwrap(),
+        Some(("5.9.3".into(), "user-setting".into()))
+    );
+    assert!(status.typescript.is_none());
+}
+
+pub(crate) fn process_group_alive(pid: libc::pid_t) -> bool {
+    unsafe { libc::killpg(pid, 0) == 0 }
 }
 #[test]
 fn fake_servers_share_one_privately_staged_and_warmed_launcher() {

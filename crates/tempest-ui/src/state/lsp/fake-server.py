@@ -2,6 +2,7 @@
 import json, os, sys
 log = LOG_PATH
 silent = SILENT_MODE
+with open(log + '.pids', 'a') as out: out.write(str(os.getpid()) + '\n')
 
 def take_exit_request(message):
     if 'method' not in message or 'id' not in message:
@@ -45,6 +46,9 @@ while True:
         print('fake stderr', file=sys.stderr, flush=True)
         send(dict(id=message['id'], result=dict(capabilities={})))
     if method == 'initialized':
+        if os.path.exists(log + '.version'):
+            with open(log + '.version') as source:
+                send(dict(method='$/typescriptVersion', params=json.load(source)))
         send(dict(id='progress', method='window/workDoneProgress/create', params=dict(token='load')))
         send(dict(method='$/progress', params=dict(token='load', value=dict(kind='begin', title='Loading project', percentage=23))))
     if method in ('textDocument/didOpen', 'textDocument/didChange'):

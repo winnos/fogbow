@@ -1,0 +1,94 @@
+use super::popup::Item;
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+};
+
+const PROJECT_TSDK: &str = "node_modules/typescript/lib";
+const TRUST_REQUIRED: &str = "Requires a trusted folder";
+
+pub(crate) struct Row {
+    pub item: Item,
+    pub tsdk: String,
+    pub current: bool,
+    pub reason: Option<&'static str>,
+}
+
+impl Row {
+    pub(crate) fn annotation(&self) -> Option<&'static str> {
+        match (self.current, self.reason) {
+            (true, Some(TRUST_REQUIRED)) => Some("Current · Requires a trusted folder"),
+            (true, _) => Some("Current"),
+            (false, reason) => reason,
+        }
+    }
+}
+
+pub(crate) fn expand_tsdk(value: &str) -> Option<PathBuf> {
+    if value.is_empty() {
+        return None;
+    }
+    if let Some(relative) = value.strip_prefix("~/")
+        && let Some(home) = std::env::home_dir()
+    {
+        return Some(home.join(relative));
+    }
+    Some(value.into())
+}
+
+pub(crate) fn rows(root: Option<&Path>, trusted: bool, path: &OsStr, current: &str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut add = |text, tsdk, reason: Option<&'static str>| {
+        let is_current = current == tsdk && !rows.iter().any(|row: &Row| row.current);
+        rows.push(Row {
+            item: Item {
+                text,
+                enabled: reason.is_none(),
+            },
+            tsdk,
+            current: is_current,
+            reason,
+        });
+    };
+    add("Automatic".into(), String::new(), None);
+    if let Some(root) = root.and_then(|root| root.canonicalize().ok()) {
+        let project = root.join(PROJECT_TSDK);
+        if project.is_dir() {
+            let text = with_version("Project — node_modules/typescript", &project);
+            add(
+                text,
+                PROJECT_TSDK.into(),
+                (!trusted).then_some(TRUST_REQUIRED),
+            );
+        }
+        if let Some(file) = tempest_lsp::discovery::launcher_tsserver_path(&root, trusted, path)
+            && let Some(lib) = file.parent()
+            && let Some(tsdk) = lib.strip_prefix(&root).unwrap_or(lib).to_str()
+        {
+            let text = with_version("Language server's TypeScript", lib);
+            add(text, tsdk.into(), None);
+        }
+    }
+    if !rows.iter().any(|row| row.current) {
+        rows.push(Row {
+            item: Item {
+                text: format!("Current setting ({current})"),
+                enabled: false,
+            },
+            tsdk: current.into(),
+            current: true,
+            reason: None,
+        });
+    }
+    rows
+}
+
+fn with_version(title: &str, lib: &Path) -> String {
+    let version = lib
+        .parent()
+        .and_then(|package| fs::read(package.join("package.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|json| json["version"].as_str().map(str::to_owned));
+    version.map_or_else(|| title.into(), |version| format!("{title} ({version})"))
+}

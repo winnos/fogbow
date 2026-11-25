@@ -42,11 +42,13 @@ pub mod problems;
 pub mod recent;
 pub mod requests;
 pub mod settings;
+pub(crate) mod settings_write;
 pub mod signature;
 pub mod snippet;
 pub mod status;
 pub mod syntax;
 pub mod trust;
+pub(crate) mod typescript;
 pub mod usages;
 
 pub mod occurrences;

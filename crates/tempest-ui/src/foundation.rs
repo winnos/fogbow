@@ -117,6 +117,7 @@ pub struct Foundation {
     pub(crate) lsp_shutdown_started: bool,
     pub(crate) lsp_epoch: u64,
     pub(crate) lsp_restart_running: bool,
+    pub(crate) lsp_tsdk_restart_pending: bool,
     pub(crate) lsp_session: Option<crate::state::lsp::Session>,
     pub(crate) lsp_status: crate::state::lsp::Status,
     pub(crate) lsp_attached: std::collections::HashMap<
@@ -232,6 +233,7 @@ impl Foundation {
             lsp_shutdown_started: false,
             lsp_epoch: 0,
             lsp_restart_running: false,
+            lsp_tsdk_restart_pending: false,
             lsp_status: Default::default(),
             lsp_attached: Default::default(),
             lsp_versions: Default::default(),
@@ -429,9 +431,14 @@ impl Foundation {
             .remove(&tempest_project::watch::ConfigFile::Settings);
         match result {
             Ok(settings) => {
+                let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
                 crate::theme_adapter::apply_settings(&settings, cx);
                 self.settings = settings;
                 self.settings_error = None;
+                if tsdk_changed && self.lsp_session.is_some() {
+                    self.lsp_tsdk_restart_pending = true;
+                    self.restart_for_pending_tsdk(cx);
+                }
             }
             Err(error) => self.settings_error = Some(error),
         }
@@ -1220,6 +1227,9 @@ impl Render for Foundation {
         }
         self.sync_navigation_history();
         self.sync_reveal(cx);
+        // The restart task notifies the view after the old process exits. A
+        // newer session may already have reached its final state by then.
+        self.restart_for_pending_tsdk(cx);
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
         self.sync_language_features(window, cx);
@@ -1408,6 +1418,18 @@ impl Render for Foundation {
                     this.toggle_project(window, cx)
                 }))
             })
+            .when(
+                ActionId::SelectTypeScriptVersion
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::SelectTypeScriptVersion, window, cx| {
+                            this.open_typescript_picker(window, cx);
+                        },
+                    ))
+                },
+            )
             .when(
                 ActionId::RevealInProjectTree.spec().enabled(&context, true),
                 |el| {

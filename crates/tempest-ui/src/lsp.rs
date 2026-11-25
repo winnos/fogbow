@@ -42,7 +42,12 @@ impl Foundation {
             let Some(root) = self.project_root.clone() else {
                 return;
             };
-            let (session, mut events) = Session::start(root, trusted, self.lsp_environment.clone());
+            let (session, mut events) = Session::start_with_tsdk(
+                root,
+                trusted,
+                self.lsp_environment.clone(),
+                crate::state::typescript::expand_tsdk(&self.settings.typescript_tsdk),
+            );
             crate::measurement::record(|m| {
                 m.lsp_memory_limit_mb = Some(self.lsp_environment.memory_mb)
             });
@@ -162,7 +167,21 @@ impl Foundation {
             }
             _ => (),
         }
+        self.restart_for_pending_tsdk(cx);
         cx.notify();
+    }
+
+    pub(crate) fn restart_for_pending_tsdk(&mut self, cx: &mut Context<Self>) {
+        use tempest_lsp::lifecycle::State;
+        if self.lsp_tsdk_restart_pending
+            && (self.lsp_session.is_none()
+                || matches!(
+                    self.lsp_status.state,
+                    Some(State::Ready { .. } | State::NotFound(_) | State::Stopped(_))
+                ) && self.restart_language_server(cx))
+        {
+            self.lsp_tsdk_restart_pending = false;
+        }
     }
     pub(crate) fn language_server_saved(&mut self, id: DocumentId, cx: &mut Context<Self>) {
         self.sync_language_server(cx);
@@ -209,7 +228,14 @@ impl Foundation {
             Mark::Off => a.theme.color.status_off,
             Mark::None => a.theme.color.text_secondary,
         };
-        div()
+        let tooltip = self.typescript_status_tooltip();
+        let version = self.lsp_status.typescript.as_ref().map(|(version, _)| {
+            div()
+                .id("status-typescript-version")
+                .debug_selector(|| "status-typescript-version".into())
+                .child(format!("TypeScript {version}"))
+        });
+        let widget = div()
             .id("language-server-status")
             .debug_selector(|| "language-server-status".into())
             .pl(length(a.scales.space.step_1_5))
@@ -254,8 +280,38 @@ impl Foundation {
                         ),
                 )
             })
-            .child(text)
-            .into_any_element()
+            .when(
+                self.lsp_status.typescript.is_none() || mark == Mark::Busy,
+                |el| el.child(text),
+            )
+            .children(version);
+        if let Some(tooltip) = tooltip {
+            self.tooltips
+                .anchor(
+                    "language-server-status",
+                    crate::state::tooltip::Content::Text(tooltip),
+                    widget,
+                    a,
+                )
+                .into_any_element()
+        } else {
+            widget.into_any_element()
+        }
+    }
+
+    pub(crate) fn typescript_status_tooltip(&self) -> Option<String> {
+        let source = self
+            .lsp_status
+            .typescript
+            .as_ref()
+            .map(|(_, source)| format!("TypeScript source: {source}"));
+        if self.server_trust() == Some(false) && !self.settings.typescript_tsdk.is_empty() {
+            let trust = "Project-local TypeScript requires a trusted folder";
+            return Some(
+                source.map_or_else(|| trust.into(), |source| format!("{source} · {trust}")),
+            );
+        }
+        source
     }
 }
 

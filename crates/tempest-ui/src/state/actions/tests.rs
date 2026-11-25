@@ -349,6 +349,7 @@ fn enabled_rule_table() {
         NewFolder,
         Rename,
         MoveToTrash,
+        SelectTypeScriptVersion,
         CloseOthers,
         CloseAll,
     ]
@@ -376,6 +377,7 @@ fn enabled_rule_table() {
         NewFolder,
         Rename,
         MoveToTrash,
+        SelectTypeScriptVersion,
     ]
     .into_iter()
     .collect();
@@ -852,6 +854,7 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RevealInFinder,
         Rename,
         MoveToTrash,
+        SelectTypeScriptVersion,
         RevealInProjectTree,
         CloseOthers,
         CloseAll,

@@ -74,6 +74,7 @@ settings_schema! {
     auto_closing_quotes: bool, "editor.autoClosingQuotes", Boolean, true, None, "Automatically close typed quotes using line text rules.";
     camel_humps: bool, "editor.camelHumps", Boolean, false, None, "Word movement, deletion and selection stop inside camelCase and snake_case names.";
     insert_spaces: bool, "editor.insertSpaces", Boolean, true, None, "Insert spaces instead of a tab when indenting.";
+    typescript_tsdk: String, "typescript.tsdk", String, String::new(), None, "Directory containing tsserver.js; leave empty to select TypeScript automatically.";
 }
 
 /// A new user's file documents every registered default without overriding it.
@@ -145,6 +146,18 @@ pub fn load(_previous: &Settings, source: Option<&str>) -> Result<Settings, Conf
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn typescript_tsdk_defaults_to_empty_and_reads_a_string() {
+        let defaults = Settings::default();
+        assert!(load(&defaults, None).unwrap().typescript_tsdk.is_empty());
+        let settings = load(
+            &defaults,
+            Some(r#"{"typescript.tsdk":"node_modules/typescript/lib"}"#),
+        )
+        .unwrap();
+        assert_eq!(settings.typescript_tsdk, "node_modules/typescript/lib");
+    }
 
     fn previous() -> Settings {
         load(
@@ -280,6 +293,7 @@ mod tests {
             "editor.autoSurround",
             "editor.autoClosingBrackets",
             "editor.autoClosingQuotes",
+            "typescript.tsdk",
         ];
         assert_eq!(
             SETTINGS.iter().map(|s| s.key).collect::<HashSet<_>>(),
