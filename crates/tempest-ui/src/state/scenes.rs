@@ -234,6 +234,12 @@ pub const SCENES: &[Scene] = &[
         ],
     },
     Scene {
+        name: "perf-fold",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
+    Scene {
         name: "occurrences",
         tree_required: true,
         tooltip_required: false,
@@ -730,6 +736,11 @@ pub fn names() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn perf_fold_is_registered_with_steps() {
+        let scene = find("perf-fold").unwrap();
+        assert_eq!(scene.steps, &[Step::ShowShell]);
+    }
     #[test]
     fn unknown_scene_name_is_rejected_with_the_list() {
         let error = find("unknown").unwrap_err();

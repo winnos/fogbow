@@ -21,6 +21,13 @@ fn scene_inventory_is_available_without_a_folder() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    let mut output = output;
+    let scenes = std::str::from_utf8(&output.stdout).unwrap();
+    let (_, after_multi_caret) = scenes.split_once("\nmulti-caret\n").unwrap();
+    let fold = "perf-fold\n";
+    assert!(after_multi_caret.starts_with(fold));
+    let start = scenes.len() - after_multi_caret.len();
+    output.stdout.drain(start..start + fold.len());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         "hover-doc\nsignature\nusages\nfile-structure\nfile-structure-query\nworkspace-symbols\ntargets\nproblems\ndeprecated\nfind-bar\nreplace\nfind-no-results\nfind-invalid-regex\nfind-in-selection\nmulti-caret\noccurrences\nsettings-error\npalette\nquick-open\nrecent-files\ngo-to-line\nswitcher\ncompletion-member\ncompletion-doc\ncompletion-doc-narrow\ncompletion-flip\ncompletion-with-signature\ncompletion-auto-import\ncompletion-deprecated\ncompletion-long\ncompletion-telex\ncompletion-multi-caret\nsnippet-session\ncompletion-tsx\ncompletion-empty\nperf-lsp\nperf-completion\nperf-find\nperf-carets\nperf-palette\nstatus-not-found\nperf-busy\ndialog-trust\nsyntax-tsx\nlarge-file\nperf-memory\nperf-file\nmenu-project\ntooltip-disabled\nmenu-context-tab\nmenu-context-editor\nmenu-context-tree\ndialog-quit\ndialog-conflict\ndialog-dirty-close\nproject-hidden\nperf-open\nperf-tree\nspecimen\nshell\ntooltip-live\nmain\ntree-stress\ntree-long-name\n"

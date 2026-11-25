@@ -496,6 +496,74 @@ mod tests {
             TEST_SESSION.with(|s| *s.borrow_mut() = None);
         }
     }
+
+    #[gpui::test]
+    fn fold_probes_are_readable_only_under_measurement(cx: &mut TestAppContext) {
+        use crate::state::measurement::{clear_fold_work, fold_work};
+
+        struct ClearFoldWork;
+        impl Drop for ClearFoldWork {
+            fn drop(&mut self) {
+                clear_fold_work();
+            }
+        }
+
+        let (_temp, owner, mut visual) =
+            crate::input::tests::setup(cx, b"let n = 1;\nfunction f() {\n    return n;\n}\n");
+        assert!(
+            owner
+                .read_with(&visual, |view, _| view.begin_perf_fold())
+                .is_none()
+        );
+        visual.simulate_keystrokes("alt-cmd-{ x");
+        visual.run_until_parked();
+        assert!(
+            owner
+                .read_with(&visual, |view, _| view.perf_fold_probe())
+                .is_none()
+        );
+        assert!(
+            fold_work().is_none(),
+            "inactive operations must leave counters untouched"
+        );
+        assert_eq!(
+            owner.read_with(&visual, |view, _| view
+                .documents
+                .active()
+                .unwrap()
+                .folds
+                .len()),
+            1
+        );
+
+        let _session = SessionGuard::new();
+        let _clear = ClearFoldWork;
+        assert_eq!(
+            owner
+                .read_with(&visual, |view, _| view.begin_perf_fold())
+                .unwrap()
+                .count,
+            1
+        );
+        visual.simulate_keystrokes("alt-cmd-} alt-cmd-{");
+        visual.run_until_parked();
+        let before = fold_work().unwrap();
+        assert!(before.map_builds >= 2);
+        let start = super::now();
+        visual.simulate_keystrokes("x");
+        visual.run_until_parked();
+        let after = fold_work().unwrap();
+        assert_eq!(after.map_builds, before.map_builds);
+        assert!(after.edit_visits > before.edit_visits);
+        assert!(super::enabled());
+        let revision = owner.read_with(&visual, |view, _| view.perf_fold_probe().unwrap().revision);
+        let end = super::now();
+        record(|m| {
+            assert!(!m.fold_viewport_submitted(revision, start));
+            m.submitted(start, end, None, None);
+            assert!(m.fold_viewport_submitted(revision, start));
+        });
+    }
     #[gpui::test]
     fn a_language_phase_caret_key_closes_its_sample_on_the_submitted_frame(
         cx: &mut TestAppContext,
@@ -754,6 +822,96 @@ pub struct LanguageState {
     pub answered: bool,
     pub head: usize,
     pub contains_other: bool,
+}
+
+pub struct FoldProbe {
+    pub revision: crate::state::measurement::FoldRevision,
+    pub count: usize,
+    pub fresh: bool,
+    pub head: usize,
+    pub scroll: f32,
+    pub scroll_max: f32,
+}
+
+pub struct FoldLocation {
+    pub start: usize,
+    pub scroll: f32,
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_fold(&self) -> Option<FoldProbe> {
+        let id = self.documents.active()?.id;
+        record(|m| {
+            m.begin_fold(id);
+            crate::state::measurement::enable_fold_work();
+        })?;
+        self.perf_fold_probe()
+    }
+
+    pub fn perf_fold_probe(&self) -> Option<FoldProbe> {
+        crate::state::measurement::fold_work()?;
+        let doc = self.documents.active()?;
+        let viewport = doc.viewport.borrow();
+        Some(FoldProbe {
+            revision: crate::state::measurement::FoldRevision {
+                document: doc.id,
+                version: doc.version,
+                generation: doc.folds.generation,
+            },
+            count: doc.folds.len(),
+            fresh: doc.syntax.tree(doc.version).is_some(),
+            head: doc.selections.selections[0].head,
+            scroll: viewport.y,
+            scroll_max: (viewport.content_height - viewport.height).max(0.),
+        })
+    }
+
+    /// The scenario pins physical rows in the frozen fixture, and verifies their contents.
+    pub fn perf_fold_location(
+        &self,
+        row: usize,
+        source_prefix: &str,
+        clearance: usize,
+        cx: &App,
+    ) -> Option<FoldLocation> {
+        crate::state::measurement::fold_work()?;
+        let doc = self.documents.active()?;
+        let buffer = doc.buffer.as_ref()?;
+        let line = buffer.line(row)?.to_string();
+        if !line.starts_with(source_prefix)
+            || doc.folds.map().is_hidden(row)
+            || (clearance != 0
+                && doc.folds.iter().any(|fold| {
+                    [fold.start, fold.end]
+                        .iter()
+                        .any(|&byte| buffer.byte_to_line(byte).abs_diff(row) < clearance)
+                }))
+        {
+            return None;
+        }
+        let line_height = cx
+            .global::<crate::theme_adapter::ThemeAdapter>()
+            .scales
+            .typography
+            .code_md
+            .line;
+        Some(FoldLocation {
+            start: buffer.line_to_byte(row),
+            scroll: doc.folds.map().to_display(row) as f32 * line_height,
+        })
+    }
+
+    pub fn begin_perf_fold_typing(&self) -> Option<()> {
+        let probe = self.perf_fold_probe()?;
+        let work = crate::state::measurement::fold_work()?;
+        record(|m| m.fold_typing(probe.count, work))
+    }
+
+    pub fn finish_perf_fold(&self) -> Result<(), &'static str> {
+        let probe = self.perf_fold_probe().ok_or("missing fold document")?;
+        let work = crate::state::measurement::fold_work().ok_or("missing fold counters")?;
+        record(|m| m.finish_fold(probe.count, work)).ok_or("missing fold measurement")?
+    }
 }
 pub enum HoverArrangement {
     Ready,

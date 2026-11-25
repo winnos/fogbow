@@ -253,6 +253,7 @@ struct PaintRun {
 
 pub(crate) struct Layout {
     rows: Vec<DisplayRow>,
+    fold_viewport: Option<crate::state::measurement::FoldViewport>,
     runs: Vec<PaintRun>,
     marks: Vec<crate::state::problems::Mark>,
     caret_display: usize,
@@ -1652,6 +1653,22 @@ impl Element for EditorElement {
                 }
             })
             .collect::<Vec<_>>();
+        let fold_viewport = crate::state::measurement::fold_work().and_then(|_| {
+            let map = map.as_ref()?;
+            let first_row = (v.y / line_height).floor() as usize;
+            let last_row = ((v.y + v.height) / line_height).ceil() as usize;
+            Some(crate::state::measurement::FoldViewport {
+                revision: crate::state::measurement::FoldRevision {
+                    document: self.document,
+                    version: self.version.0,
+                    generation: map.generation(),
+                },
+                first_row,
+                folded_header: rows.iter().any(|row| {
+                    (first_row..last_row).contains(&row.display) && row.header.is_some()
+                }),
+            })
+        });
         let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
         for range in rows
             .iter()
@@ -1761,6 +1778,7 @@ impl Element for EditorElement {
         display_tests::observe_layout(&rows, gutter);
         Layout {
             rows,
+            fold_viewport,
             runs,
             marks,
             caret_display,
@@ -2217,6 +2235,9 @@ impl Element for EditorElement {
         let document = self.document;
         let at = crate::measurement::now();
         crate::measurement::record(|m| {
+            if let Some(stamp) = layout.fold_viewport {
+                m.fold_painted(stamp, at);
+            }
             m.text_drawn(document, at);
             if layout.coloured {
                 m.syntax_drawn(document, at);

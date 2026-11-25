@@ -102,6 +102,7 @@ impl DisplayMap {
     fn build(folds: &[IndexedFold]) -> Self {
         #[cfg(test)]
         DISPLAY_MAP_BUILDS.with(|count| count.set(count.get() + 1));
+        super::measurement::count_fold_work(|work| work.map_builds += 1);
         #[cfg(test)]
         count_fold_work(|work| work.rebuilt += folds.len());
         let mut map = Self::default();
@@ -1153,6 +1154,11 @@ impl Folds {
                 previous_edit = Some(edit);
             }
         }
+
+        // The two cursors count the same anchor visits as the test probe.
+        super::measurement::count_fold_work(|work| {
+            work.edit_visits += starts + ends + record.edits.len();
+        });
 
         if kept.contains(&None) {
             let mut old_index = 0;
