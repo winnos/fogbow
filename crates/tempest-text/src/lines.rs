@@ -79,7 +79,13 @@ pub fn line_transaction_with(
     command: LineCommand,
     unit: &dyn Fn(usize) -> RangeInclusive<usize>,
 ) -> Result<Transaction, TextError> {
-    line_transaction_for_units(buffer, selections, command, unit, true)
+    line_transaction_for_units(
+        buffer,
+        selections,
+        command,
+        unit,
+        command != LineCommand::Duplicate,
+    )
 }
 
 fn line_transaction_for_units(
@@ -594,8 +600,8 @@ mod tests {
         assert_eq!(transaction.changes.len(), 1);
         assert_eq!(text, "f\na\nb\nc\nd\ne\ng\n");
         let (text, transaction) = apply(source, &carets, LineCommand::Duplicate, &unit);
-        assert_eq!(transaction.changes.len(), 1);
-        assert_eq!(text, "a\nb\nc\nd\ne\na\nb\nc\nd\ne\nf\ng\n");
+        assert_eq!(transaction.changes.len(), 2);
+        assert_eq!(text, "a\nb\nc\na\nb\nc\nd\ne\nd\ne\nf\ng\n");
 
         let mut buffer = Buffer::new(source);
         let mut selections = SelectionSet {

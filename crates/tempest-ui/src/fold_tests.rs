@@ -619,6 +619,23 @@ mod line_units {
     }
 
     #[gpui::test]
+    fn duplicate_on_adjacent_unfolded_rows_matches_the_unfolded_document(cx: &mut TestAppContext) {
+        let text = format!("{SOURCE}x\ny\n");
+        let duplicate = |owner, visual: &mut VisualTestContext| {
+            select(owner, visual, vec![at(&text, "x\n"), at(&text, "y\n")]);
+            visual.simulate_keystrokes("alt-shift-down");
+            visual.run_until_parked();
+            state(owner, visual).0
+        };
+        let (_temp, owner, mut visual) = setup(cx, text.as_bytes());
+        let unfolded = duplicate(&owner, &mut visual);
+        assert_eq!(unfolded, format!("{SOURCE}x\nx\ny\ny\n"));
+
+        let (_temp, owner, mut visual) = open_folded_text(cx, &text);
+        assert_eq!(duplicate(&owner, &mut visual), unfolded);
+    }
+
+    #[gpui::test]
     fn undo_of_a_folded_move_restores_text_unfolded(cx: &mut TestAppContext) {
         let (_temp, owner, mut visual) = open_folded(cx);
         visual.simulate_keystrokes("alt-down");
