@@ -321,11 +321,40 @@ impl Store {
             let Some(directory) = directory else {
                 continue;
             };
-            for entry in fs::read_dir(directory).into_iter().flatten().flatten() {
-                let root = entry.path();
-                let name = entry.file_name();
-                if name.as_encoded_bytes().starts_with(b".") || !root.is_dir() {
+            let unreadable = |directory: PathBuf, error: io::Error| DiscoveryError {
+                source,
+                directory,
+                errors: vec![ManifestError::Unreadable(error.kind())],
+            };
+            let entries = match fs::read_dir(directory) {
+                Ok(entries) => entries,
+                Err(error) if missing_entry(directory, &error) => continue,
+                Err(error) => {
+                    errors.push(unreadable(directory.to_path_buf(), error));
                     continue;
+                }
+            };
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        errors.push(unreadable(directory.to_path_buf(), error));
+                        continue;
+                    }
+                };
+                let name = entry.file_name();
+                if name.as_encoded_bytes().starts_with(b".") {
+                    continue;
+                }
+                let root = entry.path();
+                match root.metadata() {
+                    Ok(metadata) if metadata.is_dir() => {}
+                    Ok(_) => continue,
+                    Err(error) if missing_entry(&root, &error) => continue,
+                    Err(error) => {
+                        errors.push(unreadable(root, error));
+                        continue;
+                    }
                 }
                 match Manifest::load(&root, source, &self.engine).and_then(|manifest| {
                     let mut errors = Vec::new();
@@ -401,6 +430,11 @@ impl Store {
             }
         }
     }
+}
+
+fn missing_entry(path: &Path, error: &io::Error) -> bool {
+    // A dangling symlink is present even though following it returns NotFound.
+    error.kind() == io::ErrorKind::NotFound && matches!(entry_exists(path), Ok(false))
 }
 
 fn entry_exists(path: &Path) -> io::Result<bool> {

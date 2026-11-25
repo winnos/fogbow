@@ -76,9 +76,11 @@ The per-user store uses these paths under `<app-support>/plugins/`.
 The bundled directory is read-only to the store. Discovery scans its immediate
 non-hidden directories before checking the user directory. A valid bundled
 plugin takes precedence over a duplicate user ID. The registry lists valid
-plugins by ID and reports typed manifest errors for rejected directories
-without interrupting discovery. Bundled plugins default to enabled and can be
-disabled. Uninstall is available for user plugins, which default to disabled.
+plugins by ID and reports typed diagnostics for rejected manifests and
+unreadable source directories or entries. Discovery continues with readable
+entries and treats a missing source as empty. Bundled plugins default to
+enabled and can be disabled. Uninstall is available for user plugins, which
+default to disabled.
 
 `state.json` is a JSON object with `version` set to `1` and a `plugins` map
 keyed by ID. Each entry can contain `enabled` (boolean), `granted` (capability

@@ -30,6 +30,91 @@ fn discovery_reports_user_and_bundled_sources() {
     assert!(!store.plugins_dir().join("state.lock").exists());
 }
 
+#[cfg(unix)]
+fn assert_unreadable_source_is_reported(source: Source) {
+    use std::os::unix::fs::PermissionsExt;
+
+    if unsafe { libc::geteuid() } == 0 {
+        return; // Root can read a mode-000 directory.
+    }
+    let dirs = PluginDirs::new();
+    let user = dirs.plugin(Source::User, "acme.hello");
+    let bundled = dirs.plugin(Source::Bundled, "tempest.display");
+    let (unreadable, readable) = match source {
+        Source::User => (dirs.installed(), bundled),
+        Source::Bundled => (dirs.bundled(), user),
+    };
+    let permissions = fs::metadata(&unreadable).unwrap().permissions();
+    fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+    let registry = dirs.store().discover();
+    fs::set_permissions(&unreadable, permissions).unwrap();
+
+    let [plugin] = registry.plugins() else {
+        panic!("expected the plugin from the readable source");
+    };
+    assert_eq!(plugin.root, readable);
+    assert_permission_denied(&registry, source, &unreadable);
+}
+
+#[cfg(unix)]
+fn assert_permission_denied(
+    registry: &tempest_plugins::Registry,
+    source: Source,
+    path: &std::path::Path,
+) {
+    let [error] = registry.errors() else {
+        panic!(
+            "expected one discovery error for {path:?}, got {:?}",
+            registry.errors()
+        );
+    };
+    assert_eq!(error.source, source);
+    assert_eq!(error.directory, path);
+    assert_eq!(
+        error.errors,
+        [ManifestError::Unreadable(io::ErrorKind::PermissionDenied)]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_user_root_is_reported() {
+    assert_unreadable_source_is_reported(Source::User);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_bundled_root_is_reported() {
+    assert_unreadable_source_is_reported(Source::Bundled);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_entry_is_reported() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    if unsafe { libc::geteuid() } == 0 {
+        return; // Root can traverse a mode-000 directory.
+    }
+    let dirs = PluginDirs::new();
+    let readable = dirs.plugin(Source::User, "acme.good");
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("plugin");
+    fs::create_dir(&target).unwrap();
+    let link = dirs.installed().join("acme.link");
+    symlink(&target, &link).unwrap();
+    let permissions = fs::metadata(outside.path()).unwrap().permissions();
+    fs::set_permissions(outside.path(), fs::Permissions::from_mode(0o000)).unwrap();
+    let registry = dirs.store().discover();
+    fs::set_permissions(outside.path(), permissions).unwrap();
+
+    let [plugin] = registry.plugins() else {
+        panic!("expected the readable sibling plugin");
+    };
+    assert_eq!(plugin.root, readable);
+    assert_permission_denied(&registry, Source::User, &link);
+}
+
 #[test]
 fn one_invalid_plugin_does_not_hide_its_siblings() {
     let dirs = PluginDirs::new();
