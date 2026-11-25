@@ -209,6 +209,8 @@ Post-M6 adds Karma and Cypress to `tempest-test`. [Test-runner core](docs/test-r
 
 Post-M6 adds cancellable push, fetch, pull and project update, plus file and hunk rollback to `tempest-git`. [Git core](docs/git-core.md)
 
+`tempest-json` parses JSON, JSONC and JSON5 and provides offline schema validation and completion. [JSON core](docs/json.md)
+
 Post-M6 adds named lists and per-branch sets to `tempest-bookmarks`. [Bookmarks core](docs/bookmarks.md)
 
 - `tempest-audit` runs explicit dependency audits for a project package. [Dependency audit](docs/dependency-audit.md)
