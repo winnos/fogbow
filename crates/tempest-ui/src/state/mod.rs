@@ -27,6 +27,7 @@ pub mod toolbar;
 
 pub mod editor;
 
+pub(crate) mod file_ops;
 pub mod file_policy;
 
 pub mod diagnostics;
@@ -39,12 +40,16 @@ pub mod navigation;
 pub mod popup;
 pub mod problems;
 pub mod recent;
+pub mod recent_projects;
 pub mod requests;
 pub mod settings;
+pub(crate) mod settings_write;
 pub mod signature;
 pub mod snippet;
+pub mod status;
 pub mod syntax;
 pub mod trust;
+pub(crate) mod typescript;
 pub mod usages;
 
 pub mod occurrences;

@@ -86,17 +86,16 @@ fn save_cleanup(doc: &crate::state::documents::Document) -> Option<Transaction> 
     Some(Transaction::new(changes, doc.selections.clone(), after))
 }
 
+pub(crate) type ConfiguredOpen = (
+    tempest_project::OpenedFile,
+    tempest_project::editorconfig::EditorConfig,
+);
+
 /// Blocking reads share the same configuration boundary on every opening route.
 pub(crate) fn read_document(
     path: PathBuf,
     project_root: Option<PathBuf>,
-) -> Result<
-    (
-        tempest_project::OpenedFile,
-        tempest_project::editorconfig::EditorConfig,
-    ),
-    tempest_project::OpenError,
-> {
+) -> Result<ConfiguredOpen, tempest_project::OpenError> {
     let opened = tempest_project::open_file_with_limit(
         &path,
         crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes,
@@ -111,6 +110,18 @@ pub(crate) fn read_document(
 
 impl Foundation {
     pub fn open_document(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.rename_destination_reserved(&path) {
+            let request = self.navigation.checkpoint(&self.documents, 0);
+            let activation = self.documents.active().map(|doc| doc.last_activation);
+            self.open_after_rename(move |view, cx| {
+                if view.navigation.origin_current(&request, &view.documents)
+                    && view.documents.active().map(|doc| doc.last_activation) == activation
+                {
+                    view.open_document(path.canonicalize().unwrap_or(path), cx);
+                }
+            });
+            return;
+        }
         if self
             .documents
             .active()
@@ -164,7 +175,7 @@ impl Foundation {
                     let name = this.documents.get(request.id).map(|d| d.name());
                     this.documents.close(request.id);
                     if let Some(name) = name {
-                        this.dialog = Some(Dialog::notice(
+                        this.replace_dialog(Some(Dialog::notice(
                             format!("\"{name}\" is too large to open"),
                             format!(
                                 "{} MB. Tempest opens files up to {} MB.",
@@ -172,14 +183,17 @@ impl Foundation {
                                 crate::state::file_policy::FILE_THRESHOLDS.max_file_bytes
                                     / 1_000_000
                             ),
-                        ));
+                        )));
                     }
                 } else {
                     let result = result.map_err(|error| error.to_string());
                     let error = result.as_ref().err().cloned();
                     this.documents.complete_configured_open(request.id, result);
                     if let Some(error) = error {
-                        this.dialog = Some(Dialog::notice("Could not open file".into(), error));
+                        this.replace_dialog(Some(Dialog::notice(
+                            "Could not open file".into(),
+                            error,
+                        )));
                     }
                 }
                 this.ensure_active_tab_visible();
@@ -260,7 +274,7 @@ impl Foundation {
         cx.notify();
     }
     pub fn save_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.save_batch.is_some() {
             return;
         }
         self.break_edit_run();
@@ -281,11 +295,16 @@ impl Foundation {
         if doc.read_only_reason.is_some() || doc.file.is_none() {
             return false;
         }
+        if !force && self.rename_conflicts.contains(&id) {
+            self.show_save_conflict(id, close);
+            cx.notify();
+            return true;
+        }
         let records = if let Some(cleanup) = save_cleanup(doc) {
             match doc.apply(&cleanup, tempest_text::EditKind::Isolated, now) {
                 Ok(records) => records,
                 Err(error) => {
-                    self.dialog = Some(Dialog::notice("Could not save file".into(), error));
+                    self.replace_dialog(Some(Dialog::notice("Could not save file".into(), error)));
                     return false;
                 }
             }
@@ -304,9 +323,15 @@ impl Foundation {
             doc.viewport.borrow_mut().reveal_caret = true;
             self.request_syntax(id, Vec::new(), cx);
         }
-        if let Some(dialog) = &mut self.dialog {
-            dialog.busy = true;
-        }
+        let batch_save = self.save_batch.is_some();
+        let owns_dialog = self.dialog.as_mut().is_some_and(|dialog| {
+            if dialog.document == Some(id) {
+                dialog.busy = true;
+                true
+            } else {
+                false
+            }
+        });
         let task = cx.background_executor().spawn(async move {
             match disk.save(&buffer, force) {
                 Ok(_) => Ok(disk),
@@ -318,43 +343,37 @@ impl Foundation {
             let _ = this.update(cx, |this, cx| {
                 match this.documents.complete_save(id, version, result) {
                     Ok(clean) => {
+                        this.rename_conflicts.remove(&id);
                         this.language_server_saved(id, cx);
                         if close && clean {
                             this.documents.close(id);
                         }
-                        if this.save_batch.is_none() {
+                        if this.save_batch.is_none()
+                            && owns_dialog
+                            && this
+                                .dialog
+                                .as_ref()
+                                .is_some_and(|dialog| dialog.busy && dialog.document == Some(id))
+                        {
                             this.dialog = None;
                         }
-                        if clean {
-                            this.advance_save_batch(cx);
-                        } else {
-                            this.save_batch = None;
-                            this.dialog = None;
+                        if batch_save {
+                            if clean {
+                                this.advance_save_batch(cx);
+                            } else if this.save_batch.take().is_some() {
+                                this.dialog = None;
+                            }
                         }
                     }
                     Err(tempest_project::SaveError::Conflict) => {
-                        if !this.save_batch.as_ref().is_some_and(|batch| {
-                            matches!(batch.purpose, crate::state::documents::SavePurpose::Quit)
-                        }) {
-                            this.save_batch = None;
-                        }
-                        if let Some(doc) = this.documents.get(id) {
-                            this.dialog = Some(Dialog::conflict(
-                                id,
-                                &doc.name(),
-                                this.document_path(id),
-                                close,
-                            ));
-                            this.tooltips.hide_on_input();
-                            this.diagnostic_hover.hide();
-                        }
+                        this.show_save_conflict(id, close);
                     }
                     Err(error) => {
                         this.save_batch = None;
-                        this.dialog = Some(Dialog::notice(
+                        this.replace_dialog(Some(Dialog::notice(
                             "Could not save file".into(),
                             format!("{}: {error}", this.document_path(id)),
-                        ))
+                        )));
                     }
                 };
                 this.ensure_active_tab_visible();
@@ -363,6 +382,29 @@ impl Foundation {
         })
         .detach();
         true
+    }
+    pub(crate) fn show_save_conflict(&mut self, id: DocumentId, close: bool) {
+        if !self.save_batch.as_ref().is_some_and(|batch| {
+            matches!(batch.purpose, crate::state::documents::SavePurpose::Quit)
+        }) {
+            self.save_batch = None;
+        }
+        if let Some(doc) = self.documents.get(id) {
+            self.replace_dialog(Some(Dialog::conflict(
+                id,
+                &doc.name(),
+                self.document_path(id),
+                close,
+            )));
+            self.tooltips.hide_on_input();
+            self.diagnostic_hover.hide();
+        }
+    }
+    pub(crate) fn replace_dialog(&mut self, dialog: Option<Dialog>) {
+        if self.close_targets.take().is_some() {
+            self.pending_project = None;
+        }
+        self.dialog = dialog;
     }
     fn document_path(&self, id: DocumentId) -> String {
         let doc = self.documents.get(id).expect("open document");
@@ -403,9 +445,14 @@ impl Foundation {
                     this.flush_document_syntax(id, cx);
                     this.documents.complete_reload(id, version, opened)
                 });
-                this.dialog = result
-                    .err()
-                    .map(|e| Dialog::notice("Could not reload file".into(), e));
+                if result.is_ok() {
+                    this.rename_conflicts.remove(&id);
+                }
+                this.replace_dialog(
+                    result
+                        .err()
+                        .map(|e| Dialog::notice("Could not reload file".into(), e)),
+                );
                 if this.dialog.is_none() {
                     this.advance_save_batch(cx);
                 } else {

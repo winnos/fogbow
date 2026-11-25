@@ -10,6 +10,9 @@ pub struct Row {
     pub action: Option<ActionId>,
     pub enabled: bool,
     pub children: Vec<Row>,
+    pub label: Option<String>,
+    pub project_path: Option<PathBuf>,
+    pub parent_label: Option<String>,
 }
 impl Row {
     pub fn action(action: ActionId, context: &ActionContext, handler: bool) -> Self {
@@ -17,6 +20,9 @@ impl Row {
             action: Some(action),
             enabled: action.spec().enabled(context, handler),
             children: vec![],
+            label: None,
+            project_path: None,
+            parent_label: None,
         }
     }
     pub fn separator() -> Self {
@@ -24,11 +30,27 @@ impl Row {
             action: None,
             enabled: false,
             children: vec![],
+            label: None,
+            project_path: None,
+            parent_label: None,
         }
     }
-    pub fn title(&self) -> &'static str {
-        self.action
-            .map_or("", |id| id.spec().context_title.unwrap_or(id.spec().title))
+    pub fn recent_project(path: &Path) -> Self {
+        let (name, parent_label) =
+            super::recent_projects::parts(path, std::env::home_dir().as_deref());
+        Self {
+            enabled: true,
+            label: Some(name),
+            project_path: Some(path.to_owned()),
+            parent_label,
+            ..Self::separator()
+        }
+    }
+    pub fn title(&self) -> &str {
+        self.label.as_deref().unwrap_or_else(|| {
+            self.action
+                .map_or("", |id| id.spec().context_title.unwrap_or(id.spec().title))
+        })
     }
     pub fn has_submenu(&self) -> bool {
         !self.children.is_empty() || self.action == Some(ActionId::OpenRecent)
@@ -104,10 +126,11 @@ pub struct MenuState {
     pub levels: Vec<Level>,
     hover: Option<(usize, usize, u64)>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
     Run(ActionId),
+    OpenRecent(PathBuf),
     Close,
 }
 impl MenuState {
@@ -162,6 +185,8 @@ impl MenuState {
         if item.has_submenu() {
             self.open_submenu(depth, row);
             Effect::None
+        } else if let Some(path) = &item.project_path {
+            Effect::OpenRecent(path.clone())
         } else {
             item.action.map_or(Effect::None, Effect::Run)
         }
@@ -346,9 +371,12 @@ mod tests {
         let mut m = MenuState::new(tree_rows(false, false));
         for expected in [
             ActionId::Open,
+            ActionId::New,
             ActionId::CopyPath,
             ActionId::CopyRelativePath,
             ActionId::RevealInFinder,
+            ActionId::Rename,
+            ActionId::MoveToTrash,
             ActionId::Open,
         ] {
             m.key("down");
@@ -356,11 +384,15 @@ mod tests {
             assert_eq!(m.levels[0].rows[i].action, Some(expected));
         }
         m.key("up");
-        assert_eq!(m.key("enter"), Effect::Run(ActionId::RevealInFinder));
+        assert_eq!(m.key("enter"), Effect::Run(ActionId::MoveToTrash));
     }
     #[test]
     fn a_disabled_row_is_never_highlighted() {
-        let mut m = MenuState::new(tree_rows(false, false));
+        let mut rows = tree_rows(false, false);
+        let mut disabled = Row::action(ActionId::New, &ActionContext::default(), false);
+        disabled.children = std::mem::take(&mut rows[2].children);
+        rows[2] = disabled;
+        let mut m = MenuState::new(rows);
         m.hover(0, Some(2), 0);
         assert_eq!(m.levels[0].highlighted, None);
         assert_eq!(m.activate(0, 2), Effect::None);
@@ -461,7 +493,7 @@ mod tests {
                     Some(ActionId::MoveToTrash)
                 ]
             );
-            assert_eq!(rows.iter().filter(|r| r.enabled).count(), 4);
+            assert_eq!(rows.iter().filter(|r| r.enabled).count(), 7);
             assert_eq!(
                 rows[2].children.iter().map(Row::title).collect::<Vec<_>>(),
                 ["File…", "Folder…"]

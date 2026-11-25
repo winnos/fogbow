@@ -15,7 +15,14 @@ pub mod theme_adapter;
 
 pub mod tooltip;
 
+mod file_ops;
+pub mod project_switch;
+#[cfg(test)]
+mod reveal_tests;
+mod trash;
 pub mod tree;
+#[cfg(test)]
+mod tree_refresh_tests;
 
 pub mod measurement;
 
@@ -63,6 +70,9 @@ mod save_tests;
 #[cfg(test)]
 mod tab_menu_tests;
 
+mod status;
+#[cfg(test)]
+mod status_file_tests;
 #[cfg(test)]
 mod status_tests;
 mod tab_closing;
@@ -75,6 +85,9 @@ mod popup;
 mod popup_tests;
 #[cfg(test)]
 mod replace_tests;
+mod typescript;
+#[cfg(test)]
+mod typescript_tests;
 
 #[cfg(test)]
 mod caret_tests;

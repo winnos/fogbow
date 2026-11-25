@@ -1,6 +1,13 @@
 //! Background syntax jobs and versioned viewport caches, independent of the toolkit.
 use super::actions::ActionId;
-use std::{ops::Range, sync::Arc, time::Duration};
+use std::{
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 use tempest_syntax::{Highlighter, LanguageConfig, Span, SyntaxState, TreeSnapshot, shift_spans};
 use tempest_text::{AppliedTransaction, Buffer};
 
@@ -74,7 +81,7 @@ struct Worker {
 #[derive(Default)]
 pub struct DocumentSyntax {
     worker: Option<Worker>,
-    busy: bool,
+    job: Option<u64>,
     pending: Vec<AppliedTransaction>,
     desired: Vec<Range<usize>>,
     completed: Option<(u64, Vec<Range<usize>>)>,
@@ -87,7 +94,10 @@ pub struct DocumentSyntax {
     pub error: Option<String>,
 }
 
+static NEXT_JOB: AtomicU64 = AtomicU64::new(0);
+
 pub struct SyntaxJob {
+    id: u64,
     language: &'static LanguageConfig,
     buffer: Buffer,
     version: u64,
@@ -96,6 +106,11 @@ pub struct SyntaxJob {
     worker: Option<Worker>,
 }
 pub struct SyntaxResult {
+    id: u64,
+    result: Result<CompletedSyntax, String>,
+}
+
+struct CompletedSyntax {
     worker: Worker,
     version: u64,
     ranges: Vec<Range<usize>>,
@@ -159,11 +174,13 @@ impl DocumentSyntax {
         ranges: Vec<Range<usize>>,
     ) -> Option<SyntaxJob> {
         self.desired = ranges;
-        if self.busy || self.error.is_some() || self.ready(version, &self.desired) {
+        if self.job.is_some() || self.error.is_some() || self.ready(version, &self.desired) {
             return None;
         }
-        self.busy = true;
+        let id = NEXT_JOB.fetch_add(1, Ordering::Relaxed);
+        self.job = Some(id);
         Some(SyntaxJob {
+            id,
             language,
             buffer,
             version,
@@ -175,9 +192,12 @@ impl DocumentSyntax {
 
     /// A stale result still returns its parser for the next incremental job,
     /// but must never overwrite shifted spans for newer text or another viewport.
-    pub fn finish(&mut self, result: Result<SyntaxResult, String>, version: u64) {
-        self.busy = false;
-        match result {
+    pub fn finish(&mut self, result: SyntaxResult, version: u64) -> bool {
+        if self.job != Some(result.id) {
+            return false;
+        }
+        self.job = None;
+        match result.result {
             Ok(result) => {
                 self.published = Some((result.version, result.worker.state.snapshot()));
                 self.worker = Some(result.worker);
@@ -189,12 +209,20 @@ impl DocumentSyntax {
             }
             Err(error) => self.error = Some(error),
         }
+        true
     }
 }
 
 impl SyntaxJob {
     /// This is the only parse/query path; callers move the job to an executor.
-    pub fn run(self) -> Result<SyntaxResult, String> {
+    pub fn run(self) -> SyntaxResult {
+        SyntaxResult {
+            id: self.id,
+            result: self.parse(),
+        }
+    }
+
+    fn parse(self) -> Result<CompletedSyntax, String> {
         let mut worker = match self.worker {
             Some(mut worker) => {
                 if !self.edits.is_empty() {
@@ -221,7 +249,7 @@ impl SyntaxJob {
                     .spans(worker.state.tree(), &self.buffer, range.clone())
             })
             .collect();
-        Ok(SyntaxResult {
+        Ok(CompletedSyntax {
             worker,
             version: self.version,
             ranges: self.ranges,

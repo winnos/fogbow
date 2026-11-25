@@ -4,7 +4,7 @@ mod scene_driver;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use gpui_component::Root;
-use tempest_ui::{assets::Assets, foundation::Foundation, theme_adapter};
+use tempest_ui::{assets::Assets, project_switch, theme_adapter};
 
 struct RuntimeTrust {
     _temporary: Option<tempfile::TempDir>,
@@ -29,13 +29,7 @@ fn main() {
         eprintln!("Project path must be a folder");
         std::process::exit(2);
     }
-    let title = format!(
-        "Tempest — {}",
-        project
-            .file_name()
-            .unwrap_or(project.as_os_str())
-            .to_string_lossy()
-    );
+    let title = project_switch::window_title(&project);
     let scene = std::env::var("TEMPEST_SCENE").ok().map(|name| {
         tempest_ui::state::scenes::find(&name).unwrap_or_else(|error| {
             eprintln!("{error}");
@@ -92,6 +86,7 @@ fn main() {
         tempest_ui::measurement::mark("component init");
         {
             let _span = tempest_ui::measurement::WorkSpan::new("startup.menus");
+            project_switch::install(trust_directory.clone(), &project, menus::refresh, cx);
             menus::install(cx);
         }
         tempest_ui::measurement::mark("menus installed");
@@ -131,13 +126,14 @@ fn main() {
                     })
                     .detach();
                 tempest_ui::measurement::mark("appearance applied");
-                let view = cx.new(|cx| {
-                    let mut view =
-                        Foundation::with_settings(window, cx, trust_directory.clone(), settings);
-                    view.attach_project(project.clone(), project_tree.clone(), cx);
-                    view.begin_folder_trust(trust_directory.clone(), cx);
-                    view
-                });
+                let view = project_switch::build_root(
+                    window,
+                    cx,
+                    project,
+                    Some(project_tree),
+                    trust_directory,
+                    settings,
+                );
                 tempest_ui::measurement::mark("view created");
                 tempest_ui::measurement::start(window, cx);
                 if let Some(scene) = scene.filter(|scene| !scene.name.starts_with("perf-")) {

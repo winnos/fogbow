@@ -21,6 +21,21 @@ impl Recent {
             .sort_by_key(|(_, activation)| std::cmp::Reverse(*activation));
         self.entries.truncate(LIMIT);
     }
+    pub(crate) fn rekey(&mut self, mut map: impl FnMut(&DocumentKey) -> Option<DocumentKey>) {
+        for (key, _) in &mut self.entries {
+            if let Some(new) = map(key) {
+                *key = new;
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.entries.retain(|(key, _)| seen.insert(key.clone()));
+    }
+
+    pub(crate) fn forget(&mut self, path: &std::path::Path) {
+        self.entries
+            .retain(|(key, _)| !key.path().starts_with(path));
+    }
+
     pub fn keys(&self) -> impl Iterator<Item = &DocumentKey> {
         self.entries.iter().map(|(key, _)| key)
     }

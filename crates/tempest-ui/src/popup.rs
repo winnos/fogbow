@@ -42,6 +42,7 @@ pub(crate) struct Session {
     pub files: Option<FileSession>,
     pub tabs: Option<TabSession>,
     pub symbols: Option<crate::state::symbols::SymbolSession>,
+    pub typescript: Option<Vec<crate::state::typescript::Row>>,
     scroll: UniformListScrollHandle,
     pub(crate) query_scroll: Cell<f32>,
     pub query_dragging: bool,
@@ -65,6 +66,32 @@ impl Drop for FileSession {
     }
 }
 impl Foundation {
+    pub(crate) fn begin_typescript_popup(
+        &mut self,
+        max: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.popup.is_some() {
+            self.close_popup(window, cx);
+        }
+        self.begin_popup(false, window, cx);
+        let mut state = Popup::indexing(max);
+        state.mode = Mode::ListOnly;
+        self.popup = Some(Session {
+            state,
+            actions: Vec::new(),
+            files: None,
+            tabs: None,
+            symbols: None,
+            typescript: Some(Vec::new()),
+            scroll: UniformListScrollHandle::new(),
+            query_scroll: Cell::default(),
+            query_dragging: false,
+        });
+        cx.notify();
+    }
+
     pub(crate) fn open_target_list(
         &mut self,
         mut symbols: crate::state::symbols::SymbolSession,
@@ -98,6 +125,7 @@ impl Foundation {
             files: None,
             tabs: None,
             symbols: Some(symbols),
+            typescript: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
@@ -139,6 +167,7 @@ impl Foundation {
             files: None,
             tabs: None,
             symbols: Some(symbols),
+            typescript: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
             query_dragging: false,
@@ -170,6 +199,10 @@ impl Foundation {
                 .files
                 .as_ref()
                 .is_none_or(|files| files.shown_index.is_some())
+                && popup
+                    .typescript
+                    .as_ref()
+                    .is_none_or(|rows| !rows.is_empty())
         })
     }
     pub(crate) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -189,6 +222,7 @@ impl Foundation {
             actions,
             tabs: None,
             symbols: None,
+            typescript: None,
             files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
@@ -257,6 +291,7 @@ impl Foundation {
             actions: Vec::new(),
             files: None,
             symbols: None,
+            typescript: None,
             tabs: Some(TabSession {
                 ids,
                 control_held: window.modifiers().control,
@@ -310,6 +345,7 @@ impl Foundation {
             actions: Vec::new(),
             tabs: None,
             symbols: None,
+            typescript: None,
             files: Some(FileSession {
                 recent: true,
                 root,
@@ -335,6 +371,7 @@ impl Foundation {
             actions: Vec::new(),
             tabs: None,
             symbols: None,
+            typescript: None,
             files: None,
             scroll: UniformListScrollHandle::new(),
             query_scroll: Cell::default(),
@@ -409,6 +446,7 @@ impl Foundation {
             actions: Vec::new(),
             tabs: None,
             symbols: None,
+            typescript: None,
             files: Some(FileSession {
                 recent: false,
                 root: root.clone(),
@@ -662,6 +700,10 @@ impl Foundation {
                     self.close_popup(window, cx);
                     let origin = self.navigation.checkpoint(&self.documents, generation);
                     self.navigate_symbol_target(origin, target, cx);
+                } else if let Some(rows) = &popup.typescript {
+                    let tsdk = rows[index].tsdk.clone();
+                    self.close_popup(window, cx);
+                    self.choose_typescript_version(&tsdk, cx);
                 } else if let Some(tabs) = &popup.tabs {
                     let id = tabs.ids[index];
                     self.close_popup(window, cx);
@@ -713,6 +755,7 @@ impl Foundation {
                 .effective_shortcut(*id)
                 .map(|key| key.text())
         });
+        let version_row = popup.typescript.as_ref().map(|rows| &rows[matched.index]);
         div()
             .id(("picker-row", row))
             .debug_selector(move || format!("picker-row-{row}"))
@@ -756,6 +799,24 @@ impl Foundation {
                         tab.is_some_and(|doc| doc.read_only_reason.is_some()),
                         a,
                     )
+                } else if let Some(metadata) = version_row.and_then(|row| row.metadata.as_ref()) {
+                    div()
+                        .flex()
+                        .min_w(length(s.space.step_0))
+                        .gap(length(s.space.step_2))
+                        .child(div().flex_shrink_0().child(item.text.clone()))
+                        .child(
+                            div()
+                                .min_w(length(s.space.step_0))
+                                .truncate()
+                                .text_color(color(if item.enabled {
+                                    c.text_secondary
+                                } else {
+                                    c.text_disabled
+                                }))
+                                .child(metadata.clone()),
+                        )
+                        .into_any_element()
                 } else {
                     highlight(&item.text, &matched.matched.positions, item.enabled, a)
                         .into_any_element()
@@ -774,6 +835,16 @@ impl Foundation {
                         c.text_muted
                     }))
                     .font_features(crate::theme_adapter::tabular_figures())
+                    .child(text)
+            }))
+            .children(version_row.and_then(|row| row.annotation()).map(|text| {
+                div()
+                    .flex_shrink_0()
+                    .text_color(color(if item.enabled {
+                        c.text_muted
+                    } else {
+                        c.text_disabled
+                    }))
                     .child(text)
             }))
             .when(item.enabled, |el| {
@@ -809,7 +880,7 @@ impl Foundation {
         let list_only = popup.state.mode == Mode::ListOnly;
         let width = if input_only {
             s.metric.go_to_line_width
-        } else if list_only {
+        } else if list_only && popup.typescript.is_none() {
             s.metric.switcher_width
         } else {
             s.metric.picker_width
@@ -833,6 +904,18 @@ impl Foundation {
             .border_color(color(a.theme.shadow.popover.ring.color))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .children(popup.typescript.as_ref().map(|_| {
+                div()
+                    .id("typescript-picker-title")
+                    .h(length(s.metric.picker_input_height))
+                    .px(length(s.metric.menu_row_padding_x))
+                    .flex()
+                    .items_center()
+                    .border_b(length(s.border.hairline))
+                    .border_color(color(c.border_default))
+                    .text_color(color(c.text_primary))
+                    .child(ActionId::SelectTypeScriptVersion.spec().title)
+            }))
             .children((!list_only).then(|| {
                 div()
                     .id("picker-input")

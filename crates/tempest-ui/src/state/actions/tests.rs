@@ -223,6 +223,7 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         RevealInFinder,
         Rename,
         MoveToTrash,
+        OpenRecent,
     ]
     .into_iter()
     .collect();
@@ -344,6 +345,14 @@ fn enabled_rule_table() {
         CopyPath,
         CopyRelativePath,
         RevealInFinder,
+        NewFile,
+        New,
+        NewFolder,
+        Rename,
+        MoveToTrash,
+        OpenFolder,
+        OpenRecent,
+        SelectTypeScriptVersion,
         CloseOthers,
         CloseAll,
     ]
@@ -366,6 +375,14 @@ fn enabled_rule_table() {
         CopyPath,
         CopyRelativePath,
         RevealInFinder,
+        NewFile,
+        New,
+        NewFolder,
+        Rename,
+        MoveToTrash,
+        OpenFolder,
+        OpenRecent,
+        SelectTypeScriptVersion,
     ]
     .into_iter()
     .collect();
@@ -643,9 +660,13 @@ fn enabled_rule_table() {
             .filter(|spec| spec.is_built())
             .map(|spec| spec.id)
             .collect::<HashSet<_>>(),
-        live.union(&HashSet::from([ShowHover, SignatureHelp]))
-            .copied()
-            .collect()
+        live.union(&HashSet::from([
+            ShowHover,
+            SignatureHelp,
+            RevealInProjectTree
+        ]))
+        .copied()
+        .collect()
     );
     for (context, expected) in cases {
         for spec in ACTIONS {
@@ -712,6 +733,14 @@ fn tooltip_lines_for_live_and_future_actions() {
         ["Run configurations", "Coming in milestone 4"]
     );
     assert_eq!(ActionId::About.spec().tooltip_lines(), ["About Tempest"]);
+}
+
+#[test]
+fn open_folder_is_built_and_listed_and_open_recent_is_built_but_not_listed() {
+    let folder = ActionId::OpenFolder.spec();
+    let recent = ActionId::OpenRecent.spec();
+    assert!(folder.is_built() && folder.palette_listable);
+    assert!(recent.is_built() && !recent.palette_listable);
 }
 
 #[test]
@@ -838,6 +867,8 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RevealInFinder,
         Rename,
         MoveToTrash,
+        SelectTypeScriptVersion,
+        RevealInProjectTree,
         CloseOthers,
         CloseAll,
     ]
@@ -851,6 +882,21 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
     assert_eq!(NewFile.spec().context_title, Some("File…"));
     assert_eq!(NewFolder.spec().context_title, Some("Folder…"));
     assert_eq!(Find.spec().context_title, Some("Find"));
+}
+
+#[test]
+fn reveal_is_built_listed_and_bound_to_option_f1() {
+    let spec = ActionId::RevealInProjectTree.spec();
+    assert!(spec.is_built() && spec.palette_listable);
+    assert_eq!(spec.shortcut.unwrap().text(), "⌥F1");
+    assert!(!spec.enabled(&ActionContext::default(), true));
+    assert!(spec.enabled(
+        &ActionContext {
+            can_reveal: true,
+            ..Default::default()
+        },
+        true
+    ));
 }
 
 #[test]

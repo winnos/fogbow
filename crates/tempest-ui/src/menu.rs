@@ -229,7 +229,24 @@ impl Foundation {
         .detach();
         cx.notify();
     }
-    pub(crate) fn run_menu_action(&mut self, id: ActionId, cx: &mut Context<Self>) {
+    pub(crate) fn run_menu_action(
+        &mut self,
+        id: ActionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if id == ActionId::New {
+            if let Some(menu) = &mut self.menu
+                && let Some(index) = menu.state.levels[0]
+                    .rows
+                    .iter()
+                    .position(|row| row.action == Some(id))
+            {
+                menu.state.activate(0, index);
+                cx.notify();
+            }
+            return;
+        }
         let target = self.menu_target.clone();
         let path = if self.project_menu_target {
             self.project_root.clone()
@@ -240,6 +257,20 @@ impl Foundation {
         };
         let root = self.project_root.clone();
         self.clear_menu(cx);
+        if target.as_ref().is_some_and(|target| {
+            self.project
+                .as_ref()
+                .is_some_and(|tree| tree.read(cx).is_ignored(&target.path, target.folder))
+        }) {
+            return;
+        }
+        if matches!(
+            id,
+            ActionId::NewFile | ActionId::NewFolder | ActionId::Rename
+        ) {
+            self.start_tree_edit(id, target, window, cx);
+            return;
+        }
         let Some(path) = path else {
             return;
         };
@@ -247,7 +278,11 @@ impl Foundation {
             ActionId::Open => self.open_document(path, cx),
             ActionId::Expand | ActionId::Collapse => {
                 if let (Some(tree), Some(target)) = (&self.project, target) {
-                    tree.update(cx, |tree, cx| tree.toggle_target(&target.key, cx));
+                    tree.update(cx, |tree, cx| {
+                        if let Some(key) = tree.state.key_for_path(&target.path) {
+                            tree.toggle_target(&key, cx);
+                        }
+                    });
                 }
             }
             ActionId::CopyPath => cx.write_to_clipboard(ClipboardItem::new_string(
@@ -261,6 +296,7 @@ impl Foundation {
                 }
             }
             ActionId::RevealInFinder => cx.reveal_path(&path),
+            ActionId::MoveToTrash if target.is_some() => self.request_trash(path, cx),
             _ => (),
         }
     }
@@ -272,8 +308,25 @@ impl Foundation {
         self.clear_menu(cx);
         self.menu_generation += 1;
         self.project_menu_target = true;
+        let mut rows = crate::state::toolbar::project_rows();
+        for row in &mut rows {
+            match row.action {
+                Some(ActionId::OpenRecent) => {
+                    row.children = crate::project_switch::recent_projects(cx)
+                        .iter()
+                        .map(|path| Row::recent_project(path))
+                        .collect();
+                    row.enabled = !row.children.is_empty()
+                        && self.can_switch_project(ActionId::OpenRecent.spec(), cx);
+                }
+                Some(ActionId::OpenFolder) => {
+                    row.enabled = self.can_switch_project(ActionId::OpenFolder.spec(), cx);
+                }
+                _ => {}
+            }
+        }
         self.menu = Some(Session {
-            state: MenuState::new(crate::state::toolbar::project_rows()),
+            state: MenuState::new(rows),
             anchor: self.project_widget_bounds.get(),
             protected: None,
             widget: true,
@@ -283,6 +336,26 @@ impl Foundation {
         });
         cx.notify();
     }
+    pub(crate) fn expand_open_recent_menu(&mut self, cx: &mut Context<Self>) {
+        if !self.project_menu_target || self.menu.as_ref().is_some_and(|menu| menu.closing) {
+            self.clear_menu(cx);
+            self.toggle_project_menu(cx);
+        }
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        if menu.state.levels.len() == 1
+            && let Some(index) = menu.state.levels[0]
+                .rows
+                .iter()
+                .position(|row| row.action == Some(ActionId::OpenRecent) && row.enabled)
+        {
+            menu.state.hover(0, Some(index), 0);
+            menu.state.key("right");
+            cx.notify();
+        }
+    }
+
     pub(crate) fn menu_effect(
         &mut self,
         effect: Effect,
@@ -291,6 +364,7 @@ impl Foundation {
     ) {
         match effect {
             Effect::Close => self.dismiss_menu(cx),
+            Effect::OpenRecent(path) => self.request_project_switch(path, window, cx),
             Effect::Run(id) => {
                 // Keep the target until the one action handler consumes it.
                 self.menu = None;
@@ -416,7 +490,7 @@ impl Foundation {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
             for (index, row) in level.rows.iter().enumerate() {
-                if row.action.is_none() {
+                if row.action.is_none() && row.project_path.is_none() {
                     panel = panel.child(
                         div()
                             .my(length(s.metric.menu_separator_gap))
@@ -493,7 +567,7 @@ impl Foundation {
         cx: &Context<Self>,
     ) -> AnyElement {
         let s = &a.scales;
-        let id = row.action.unwrap();
+        let id = row.action;
         let bounds = self.menu.as_ref().unwrap().bounds.clone();
         let mut el = div()
             .id(("menu-row", depth * 32 + index))
@@ -524,9 +598,13 @@ impl Foundation {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .debug_selector(move || format!("menu-row-title-{depth}-{index}"))
                     .min_w(length(s.space.step_0))
+                    .when(row.parent_label.is_some(), |el| {
+                        el.flex_shrink_0().max_w(length(s.metric.menu_min_width))
+                    })
                     .text_ellipsis()
-                    .child(row.title()),
+                    .child(SharedString::new(row.title())),
             )
             .child(
                 canvas(
@@ -545,6 +623,12 @@ impl Foundation {
                 .left(length(s.space.step_0))
                 .size_full(),
             );
+        if let Some(parent) = &row.parent_label {
+            el = el.child(
+                recent_path_label(StyledText::new(parent.clone()), a)
+                    .debug_selector(move || format!("recent-project-parent-{index}")),
+            );
+        }
         if row.has_submenu() {
             el = el.child(
                 svg()
@@ -557,7 +641,9 @@ impl Foundation {
                         a.theme.color.text_disabled
                     })),
             );
-        } else if let Some(shortcut) = crate::actions::effective_keymap(cx).effective_shortcut(id) {
+        } else if let Some(id) = id
+            && let Some(shortcut) = crate::actions::effective_keymap(cx).effective_shortcut(id)
+        {
             let text = shortcut.text();
             let selector = format!("menu-shortcut-{text}");
             el = el.child(
@@ -582,13 +668,27 @@ impl Foundation {
                     this.menu_effect(effect, window, cx);
                 }
             }));
-        } else if !id.spec().is_built() {
+        } else if let Some(id) = id
+            && !id.spec().is_built()
+        {
             el = self
                 .tooltips
                 .anchor(&format!("menu-{depth}-{index}"), Content::Action(id), el, a);
         }
         el.into_any_element()
     }
+}
+
+fn recent_path_label(text: StyledText, a: &ThemeAdapter) -> Div {
+    let s = &a.scales;
+    div()
+        .min_w(length(s.space.step_0))
+        .text_ellipsis_start()
+        .overflow_hidden()
+        .text_size(length(s.typography.ui_sm.size))
+        .line_height(length(s.typography.ui_sm.line))
+        .text_color(color(a.theme.color.text_muted))
+        .child(text)
 }
 
 struct MenuLayer {
@@ -697,6 +797,106 @@ mod tests {
         theme_adapter::ThemeAdapter,
     };
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn recent_project_rows_keep_full_names_and_truncate_paths(cx: &mut TestAppContext) {
+        use super::*;
+
+        let names = ["jest-sample", "cypress-sample", "karma-sample"];
+        // Reproduce the screenshot checkout path even when tests run in a shorter checkout.
+        let fixtures = std::env::home_dir()
+            .unwrap_or_else(|| "/".into())
+            .join("projects/workspaces/tempest-checkout/samples/fixtures");
+        let config = tempfile::tempdir().unwrap();
+
+        init(cx);
+        cx.update(|app| {
+            let mut recent = crate::state::recent_projects::Store::load(config.path().into());
+            for name in names.into_iter().rev() {
+                recent.record(&fixtures.join(name)).unwrap();
+            }
+            crate::project_switch::install(
+                config.path().into(),
+                &fixtures.join(names[0]),
+                |_| {},
+                app,
+            );
+        });
+        let window = cx.add_window(|window, cx| {
+            let mut shell = Foundation::new(window, cx);
+            shell.expand_open_recent_menu(cx);
+            shell
+        });
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let panel = visual.debug_bounds("menu-panel-1").unwrap();
+        assert_eq!(
+            panel.size.width,
+            visual.read(|app| length(app.global::<ThemeAdapter>().scales.metric.menu_max_width))
+        );
+        let paths = [
+            "recent-project-parent-0",
+            "recent-project-parent-1",
+            "recent-project-parent-2",
+        ]
+        .map(|selector| visual.debug_bounds(selector).unwrap());
+        for ((name, selector), path) in names
+            .into_iter()
+            .zip([
+                "menu-row-title-1-0",
+                "menu-row-title-1-1",
+                "menu-row-title-1-2",
+            ])
+            .zip(paths)
+        {
+            let title = visual.debug_bounds(selector).unwrap();
+            let natural_width = visual.update(|window, app| {
+                let a = app.global::<ThemeAdapter>();
+                window
+                    .text_system()
+                    .shape_line(
+                        name.into(),
+                        length(a.scales.typography.ui_md.size),
+                        &[TextRun {
+                            len: name.len(),
+                            font: font(a.ui_family()),
+                            ..Default::default()
+                        }],
+                        None,
+                    )
+                    .width
+            });
+            assert!(
+                title.size.width >= natural_width,
+                "{name} has {} available but needs {natural_width}",
+                title.size.width,
+            );
+            assert!(path.origin.x >= title.right() && path.right() <= panel.right());
+
+            let parent = Row::recent_project(&fixtures.join(name))
+                .parent_label
+                .unwrap();
+            let text = StyledText::new(parent);
+            let layout = text.layout().clone();
+            visual.draw(
+                path.origin,
+                path.size.map(AvailableSpace::Definite),
+                |_, app| {
+                    let a = app.global::<ThemeAdapter>();
+                    div()
+                        .size_full()
+                        .font_family(a.ui_family())
+                        .child(recent_path_label(text, a))
+                },
+            );
+            let text = layout.text();
+            assert!(
+                text.starts_with('…') && text.ends_with("/fixtures"),
+                "{text}"
+            );
+        }
+    }
+
     fn init(cx: &mut TestAppContext) {
         cx.update(|app| {
             gpui_component::init(app);
@@ -836,7 +1036,7 @@ mod tests {
         });
     }
     #[gpui::test]
-    fn tree_menu_copies_real_paths_and_disabled_rows_have_no_handler(cx: &mut TestAppContext) {
+    fn tree_menu_copies_real_paths_and_file_actions_have_handlers(cx: &mut TestAppContext) {
         let temp = tempfile::Builder::new()
             .prefix("Dự án thử ")
             .tempdir()
@@ -853,10 +1053,10 @@ mod tests {
         let row = visual.debug_bounds("tree-row-0").unwrap();
         for (keys, expected) in [
             (
-                "down down enter",
+                "down down down enter",
                 temp.path().join("kiểu.ts").to_string_lossy().into_owned(),
             ),
-            ("down down down enter", "kiểu.ts".into()),
+            ("down down down down enter", "kiểu.ts".into()),
         ] {
             visual.simulate_mouse_down(row.center(), MouseButton::Right, Modifiers::default());
             visual.run_until_parked();
@@ -876,7 +1076,7 @@ mod tests {
                 ActionId::Rename,
                 ActionId::MoveToTrash,
             ] {
-                assert!(!window.is_action_available(actions::action(id).as_ref(), cx));
+                assert!(window.is_action_available(actions::action(id).as_ref(), cx));
             }
         });
     }

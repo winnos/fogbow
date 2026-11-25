@@ -25,6 +25,7 @@ fn options(root: &Path) -> Options {
 fn found() -> Found {
     Found {
         command: "unused".into(),
+        tsserver_path: None,
         forced_tsserver_path: None,
     }
 }
@@ -366,6 +367,7 @@ fn process_peer(root: &Path, encoding: &str, flood: bool) -> Found {
     write_process_peer(root, encoding, flood);
     Found {
         command: process_peer_launcher(),
+        tsserver_path: None,
         forced_tsserver_path: None,
     }
 }
@@ -714,6 +716,48 @@ fn alive(pid: u32) -> bool {
         .success()
 }
 #[test]
+fn trusted_tsserver_path_reaches_initialization_options_without_safe_mode() {
+    run(async {
+        let root = tempfile::tempdir().unwrap();
+        let selected = root.path().join("selected/lib/tsserver.js");
+        let mut found = process_peer(root.path(), "silent", false);
+        found.tsserver_path = Some(selected.clone());
+        let options = options(root.path());
+        let command = launch_command(&found, &options.root, &options.path).unwrap();
+        assert_eq!(command.as_std().get_program(), found.command.as_os_str());
+        assert_eq!(command.as_std().get_current_dir(), Some(root.path()));
+        let (mut server, mut events) = Server::start(Discovery::Found(found), options);
+        let ready = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(event) = events.recv().await {
+                if let Event::State { state, .. } = event {
+                    match state {
+                        State::Ready { .. } => return true,
+                        State::NotFound(_) | State::Stopped(_) => return false,
+                        State::Starting => (),
+                    }
+                }
+            }
+            false
+        })
+        .await;
+        server.shutdown().await;
+        let pid = std::fs::read_to_string(root.path().join("pid")).unwrap();
+        assert!(!alive(pid.parse().unwrap()));
+        assert!(
+            ready.unwrap(),
+            "trusted initialization needs no package version check"
+        );
+        let messages = std::fs::read_to_string(root.path().join("received.jsonl")).unwrap();
+        let init: Value = serde_json::from_str(messages.lines().next().unwrap()).unwrap();
+        assert_eq!(init["method"], "initialize");
+        assert_eq!(
+            init["params"]["initializationOptions"]["tsserver"]["path"],
+            json!(selected)
+        );
+    });
+}
+
+#[test]
 fn dropping_the_handle_kills_the_child() {
     run(async {
         let root = tempfile::tempdir().unwrap();
@@ -1002,6 +1046,7 @@ fn untrusted_launch_excludes_project_interpreters_and_relative_path() {
         .unwrap();
         let found = Found {
             command: script,
+            tsserver_path: None,
             forced_tsserver_path: Some(external.join("tsserver.js")),
         };
         let output = launch_command(&found, &project, &path)
@@ -1045,6 +1090,7 @@ fn check_untrusted_typescript_verification(source: &str) {
         .unwrap();
         let peer = Found {
             command: path,
+            tsserver_path: None,
             forced_tsserver_path: Some(lib.join("tsserver.js")),
         };
         link_python_node(external.path());
@@ -1101,6 +1147,7 @@ fn forced_peers_execute_the_same_installed_interpreter() {
             .unwrap();
             let found = Found {
                 command: path,
+                tsserver_path: None,
                 forced_tsserver_path: Some(external.join("tsserver.js")),
             };
             let mut cmd = launch_command(&found, project.path(), external.as_os_str()).unwrap();

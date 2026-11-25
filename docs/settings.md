@@ -53,7 +53,13 @@ use their defaults. For example:
 | `editor.autoClosingQuotes` | `true` | Boolean; automatically close typed quotes using line text rules |
 | `editor.autoSurround` | `true` | Boolean; wrap selected text with a typed bracket or quote |
 | `editor.autoIndent` | `true` | Boolean; keep and adjust indentation on Enter and typed closing brackets |
+| `typescript.tsdk` | `""` | Directory containing `tsserver.js`. An empty string selects TypeScript automatically. A missing project-relative SDK uses Automatic and warns in the TypeScript status tooltip. |
 <!-- /settings -->
+
+Relative TypeScript SDK paths resolve inside the current project and require
+a trusted folder, as do absolute paths to a project-local SDK. **Select TypeScript Version…**
+updates `settings.json` and restarts the language server when the setting changes.
+The Project choice appears when the project has a usable `tsserver.js`.
 
 `theme` follows macOS appearance by default, including live appearance changes.
 `light` and `dark` select the corresponding Squall theme. The diagnostic
@@ -178,6 +184,9 @@ While a query picker is open, edit/clipboard actions target its query and
 Other commands, including Save, Close Tab and Quit, wait until the popup is
 closed with Escape or a selection.
 
+A binding for `OpenRecent` opens the toolbar project menu with Open Recent
+expanded when recent projects are available.
+
 <!-- actions -->
 
 | Identifier | Title | Default key | Availability |
@@ -185,9 +194,9 @@ closed with Escape or a selection.
 | `About` | About Tempest | `Unbound` | Built |
 | `Settings` | Settings… | `cmd-,` | Built |
 | `Quit` | Quit Tempest | `cmd-q` | Built |
-| `NewFile` | New File | `cmd-n` | Not built |
-| `OpenFolder` | Open Folder… | `cmd-o` | Not built |
-| `OpenRecent` | Open Recent | `Unbound` | Not built |
+| `NewFile` | New File | `cmd-n` | Built |
+| `OpenFolder` | Open Folder… | `cmd-o` | Built |
+| `OpenRecent` | Open Recent | `Unbound` | Built |
 | `Save` | Save | `cmd-s` | Built |
 | `SaveAll` | Save All | `alt-cmd-s` | Built |
 | `CloseTab` | Close Tab | `cmd-w` | Built |
@@ -295,13 +304,15 @@ closed with Escape or a selection.
 | `Open` | Open | `Unbound` | Built |
 | `Expand` | Expand | `Unbound` | Built |
 | `Collapse` | Collapse | `Unbound` | Built |
-| `New` | New | `Unbound` | Not built |
-| `NewFolder` | New Folder | `Unbound` | Not built |
+| `New` | New | `Unbound` | Built |
+| `NewFolder` | New Folder | `Unbound` | Built |
 | `CopyPath` | Copy Path | `Unbound` | Built |
 | `CopyRelativePath` | Copy Relative Path | `Unbound` | Built |
 | `RevealInFinder` | Reveal in Finder | `Unbound` | Built |
-| `Rename` | Rename… | `Unbound` | Not built |
-| `MoveToTrash` | Move to Trash | `Unbound` | Not built |
+| `Rename` | Rename… | `Unbound` | Built |
+| `MoveToTrash` | Move to Trash | `Unbound` | Built |
+| `SelectTypeScriptVersion` | Select TypeScript Version… | `Unbound` | Built |
+| `RevealInProjectTree` | Reveal in Project Tree | `alt-f1` | Built |
 | `CloseOthers` | Close Others | `Unbound` | Built |
 | `CloseAll` | Close All | `Unbound` | Built |
 

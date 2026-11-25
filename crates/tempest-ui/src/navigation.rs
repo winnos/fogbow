@@ -1,5 +1,6 @@
 //! Definition replies and disk reads complete off the UI thread, then recheck the origin.
 use crate::{
+    document_view::ConfiguredOpen,
     foundation::Foundation,
     state::{
         actions::ActionId,
@@ -164,9 +165,8 @@ impl Foundation {
                                 return;
                             }
                             match opened {
-                                Ok((opened, config)) => {
+                                Ok(opened) => {
                                     this.finish_definition(&request, &target, Some(opened), cx);
-                                    this.documents.configure_open(&target.key, config);
                                 }
                                 Err(error) => {
                                     this.dialog = Some(crate::state::dialog::Dialog::notice(
@@ -340,9 +340,8 @@ impl Foundation {
                                 return;
                             }
                             match opened {
-                                Ok((opened, config)) => {
+                                Ok(opened) => {
                                     this.finish_location(&request, &target, Some(opened), cx);
-                                    this.documents.configure_open(&target.key, config);
                                 }
                                 Err(error) => {
                                     this.dialog = Some(crate::state::dialog::Dialog::notice(
@@ -377,19 +376,42 @@ impl Foundation {
                 self.lsp_status.connection.as_ref().map(|c| c.generation),
             )
     }
+    pub(crate) fn activate_configured_navigation(
+        &mut self,
+        key: &tempest_project::DocumentKey,
+        opened: Option<ConfiguredOpen>,
+    ) -> Option<crate::state::documents::DocumentId> {
+        match opened {
+            Some((opened, config)) => {
+                let opened_key = opened.disk.key().clone();
+                let id = self.documents.activate_navigation(key, Some(opened));
+                self.documents.configure_open(&opened_key, config);
+                id
+            }
+            None => self.documents.activate_navigation(key, None),
+        }
+    }
     fn finish_definition(
         &mut self,
         request: &Request,
         target: &DefinitionTarget,
-        opened: Option<tempest_project::OpenedFile>,
+        opened: Option<ConfiguredOpen>,
         cx: &mut Context<Self>,
     ) {
         if !self.definition_current(request) {
             return;
         }
+        if self.rename_destination_reserved(target.key.path()) {
+            let request = request.clone();
+            let target = target.clone();
+            self.open_after_rename(move |view, cx| {
+                view.finish_definition(&request, &target, opened, cx)
+            });
+            return;
+        }
         self.sync_navigation_history();
         let origin = crate::state::navigation::Location::active(&self.documents);
-        let Some(id) = self.documents.activate_navigation(&target.key, opened) else {
+        let Some(id) = self.activate_configured_navigation(&target.key, opened) else {
             return;
         };
         let buffer = self.documents.get(id).unwrap().buffer.as_ref().unwrap();
@@ -409,7 +431,7 @@ impl Foundation {
         &mut self,
         request: &Request,
         target: &DefinitionTarget,
-        opened: Option<tempest_project::OpenedFile>,
+        opened: Option<ConfiguredOpen>,
         cx: &mut Context<Self>,
     ) {
         if !self.definition_current(request) {
@@ -459,9 +481,8 @@ impl Foundation {
             let _ = this.update(cx, |this, cx| {
                 if this.definition_current(&request) {
                     match opened {
-                        Ok((opened, config)) => {
+                        Ok(opened) => {
                             this.finish_location(&request, &target, Some(opened), cx);
-                            this.documents.configure_open(&target.key, config);
                         }
                         Err(error) => {
                             this.dialog = Some(crate::state::dialog::Dialog::notice(

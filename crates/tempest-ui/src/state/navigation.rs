@@ -84,6 +84,36 @@ pub struct History {
     edit_cursor: Option<usize>,
 }
 impl History {
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &DocumentKey> {
+        self.locations
+            .iter()
+            .chain(&self.edit_locations)
+            .map(|location| &location.key)
+    }
+
+    pub(crate) fn rekey(&mut self, mut map: impl FnMut(&DocumentKey) -> Option<DocumentKey>) {
+        for location in self.locations.iter_mut().chain(&mut self.edit_locations) {
+            if let Some(new) = map(&location.key) {
+                location.key = new;
+            }
+        }
+    }
+
+    pub(crate) fn forget(&mut self, path: &std::path::Path) {
+        let mut index = 0;
+        let mut before = 0;
+        self.locations.retain(|location| {
+            let keep = !location.key.path().starts_with(path);
+            before += usize::from(keep && index < self.cursor);
+            index += 1;
+            keep
+        });
+        self.edit_locations
+            .retain(|location| !location.key.path().starts_with(path));
+        self.cursor = before.min(self.locations.len().saturating_sub(1));
+        self.edit_cursor = None;
+    }
+
     pub fn edited(
         &mut self,
         key: &DocumentKey,

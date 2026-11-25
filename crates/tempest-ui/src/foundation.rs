@@ -7,12 +7,13 @@ use crate::{
         focus::{FocusRegion, FocusState},
         stripe::{BUTTONS, Button, Group, ProjectPanel},
         tooltip::Content,
+        typescript::Source as TypeScriptSource,
     },
     theme_adapter::{ThemeAdapter, color, length},
 };
 use gpui::{prelude::*, *};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// Startup and live reload use the same whole-file validation path.
 pub fn read_settings(
@@ -75,6 +76,23 @@ pub struct Foundation {
     focus: FocusState,
     pub(crate) input: crate::input::EditorInput,
     pub(crate) line_input: Option<crate::state::line_input::LineInput>,
+    pub(crate) tree_edit: Option<crate::file_ops::InlineEdit>,
+    pub(crate) tree_edit_generation: u64,
+    pub(crate) pending_trash: Option<crate::file_ops::PendingTrash>,
+    pub(crate) file_operation: bool,
+    pub(crate) trash_documents: Vec<crate::state::documents::DocumentId>,
+    pub(crate) rename_destination: Option<crate::file_ops::RenameDestination>,
+    pub(crate) rename_conflicts: std::collections::HashSet<crate::state::documents::DocumentId>,
+    #[cfg(test)]
+    pub(crate) test_trash_directory: Option<PathBuf>,
+    #[cfg(test)]
+    pub(crate) test_trash_gate: Option<futures::channel::oneshot::Receiver<()>>,
+    #[cfg(test)]
+    pub(crate) test_after_rename: Option<fn(&std::path::Path)>,
+    #[cfg(test)]
+    pub(crate) test_rename_gate: Option<futures::channel::oneshot::Receiver<()>>,
+    #[cfg(test)]
+    pub(crate) test_before_settings_publish: Option<fn(&std::path::Path)>,
     pub(crate) find: Option<crate::state::find::FindBar>,
     #[cfg(test)]
     pub(crate) find_gate: Option<crate::find::FindGate>,
@@ -83,6 +101,8 @@ pub struct Foundation {
     font_sample_recorded: bool,
     editor_font: Option<(SharedString, f32, f32)>,
     pub(crate) dialog: Option<crate::state::dialog::Dialog>,
+    pub(crate) pending_project: Option<PathBuf>,
+    pub(crate) project_prompt_open: bool,
     pub(crate) diagnostic_hover: crate::state::diagnostics::Hover,
     pub(crate) hover_documentation: crate::state::hover::Hover,
     pub(crate) hover_request: Option<Task<()>>,
@@ -106,11 +126,13 @@ pub struct Foundation {
     pub(crate) save_batch: Option<crate::state::documents::SaveBatch>,
     pub(crate) close_targets: Option<Vec<crate::state::documents::DocumentId>>,
     pub(crate) quit_started: bool,
+    _app_quit: Subscription,
     pub(crate) navigation: crate::state::navigation::Navigation,
     pub(crate) lsp_environment: crate::state::lsp::Environment,
     pub(crate) lsp_shutdown_started: bool,
     pub(crate) lsp_epoch: u64,
     pub(crate) lsp_restart_running: bool,
+    pub(crate) lsp_tsdk_restart_pending: bool,
     pub(crate) lsp_session: Option<crate::state::lsp::Session>,
     pub(crate) lsp_status: crate::state::lsp::Status,
     pub(crate) lsp_attached: std::collections::HashMap<
@@ -130,8 +152,14 @@ pub struct Foundation {
     pub(crate) hovered_tab: Option<crate::state::documents::DocumentId>,
     pub(crate) tab_scroll: ScrollHandle,
     pub(crate) project_root: Option<PathBuf>,
+    pub(crate) canonical_file_operation_root: Option<PathBuf>,
     pub(crate) tooltips: TooltipHost,
     pub(crate) project: Option<Entity<ProjectTree>>,
+    project_ignore: Option<Arc<tempest_project::IgnoreMatcher>>,
+    reveal_candidate: Option<(crate::state::documents::DocumentId, PathBuf)>,
+    reveal_rules_changed: bool,
+    can_reveal: bool,
+    active_reveal: Option<u64>,
     pub(crate) menu: Option<crate::menu::Session>,
     pub(crate) popup: Option<crate::popup::Session>,
     pub(crate) popup_action: Option<ActionId>,
@@ -152,7 +180,7 @@ pub struct Foundation {
     pub(crate) menu_generation: usize,
     pub(crate) project_menu_target: bool,
     pub(crate) project_widget_bounds: std::rc::Rc<std::cell::Cell<crate::state::tooltip::Rect>>,
-    panel: ProjectPanel,
+    pub(crate) panel: ProjectPanel,
     pub(crate) document_scene: Option<bool>,
     pub(crate) document_scene_ready: bool,
 }
@@ -161,6 +189,14 @@ impl Foundation {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        let app_quit = cx.on_app_quit(|this, _| {
+            let session = this.take_language_server_for_shutdown();
+            async move {
+                if let Some(session) = session {
+                    session.shutdown().await;
+                }
+            }
+        });
         let mut shell = Self {
             problems: Default::default(),
             occurrences: None,
@@ -175,6 +211,23 @@ impl Foundation {
             focus: FocusState::default(),
             input: crate::input::EditorInput::new(cx.background_executor().now()),
             line_input: None,
+            tree_edit: None,
+            tree_edit_generation: 0,
+            pending_trash: None,
+            file_operation: false,
+            trash_documents: Vec::new(),
+            rename_destination: None,
+            rename_conflicts: Default::default(),
+            #[cfg(test)]
+            test_trash_directory: None,
+            #[cfg(test)]
+            test_trash_gate: None,
+            #[cfg(test)]
+            test_after_rename: None,
+            #[cfg(test)]
+            test_rename_gate: None,
+            #[cfg(test)]
+            test_before_settings_publish: None,
             find: None,
             #[cfg(test)]
             find_gate: None,
@@ -185,6 +238,8 @@ impl Foundation {
             document_scene: None,
             document_scene_ready: false,
             dialog: None,
+            pending_project: None,
+            project_prompt_open: false,
             folder_trust: None,
             lsp_environment: Default::default(),
             navigation: Default::default(),
@@ -193,6 +248,7 @@ impl Foundation {
             save_batch: None,
             close_targets: None,
             quit_started: false,
+            _app_quit: app_quit,
             definition_pending: 0,
             definition_scene: Default::default(),
             diagnostic_hover: Default::default(),
@@ -215,6 +271,7 @@ impl Foundation {
             lsp_shutdown_started: false,
             lsp_epoch: 0,
             lsp_restart_running: false,
+            lsp_tsdk_restart_pending: false,
             lsp_status: Default::default(),
             lsp_attached: Default::default(),
             lsp_versions: Default::default(),
@@ -222,7 +279,13 @@ impl Foundation {
             hovered_tab: None,
             tab_scroll: ScrollHandle::new(),
             project_root: None,
+            canonical_file_operation_root: None,
             project: None,
+            project_ignore: None,
+            reveal_candidate: None,
+            reveal_rules_changed: false,
+            can_reveal: false,
+            active_reveal: None,
             menu: None,
             popup: None,
             popup_action: None,
@@ -244,15 +307,6 @@ impl Foundation {
             let _ = weak.update(cx, |this, cx| this.request_quit(cx));
             false
         });
-        cx.on_app_quit(|this, _| {
-            let session = this.take_language_server_for_shutdown();
-            async move {
-                if let Some(session) = session {
-                    session.shutdown().await;
-                }
-            }
-        })
-        .detach();
         shell.show_shell(cx);
         shell
     }
@@ -407,9 +461,14 @@ impl Foundation {
             .remove(&tempest_project::watch::ConfigFile::Settings);
         match result {
             Ok(settings) => {
+                let tsdk_changed = settings.typescript_tsdk != self.settings.typescript_tsdk;
                 crate::theme_adapter::apply_settings(&settings, cx);
                 self.settings = settings;
                 self.settings_error = None;
+                if tsdk_changed && self.lsp_session.is_some() {
+                    self.lsp_tsdk_restart_pending = true;
+                    self.restart_for_pending_tsdk(cx);
+                }
             }
             Err(error) => self.settings_error = Some(error),
         }
@@ -541,7 +600,27 @@ impl Foundation {
         project: Entity<ProjectTree>,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_tree_edit(cx);
+        self.canonical_file_operation_root = root.canonicalize().ok();
         self.project_root = Some(root);
+        if let Some(generation) = self.active_reveal.take()
+            && let Some(old) = &self.project
+        {
+            old.update(cx, |tree, _| tree.cancel_reveal(generation));
+        }
+        self.project_ignore = project.read(cx).ignore_matcher();
+        self.reveal_rules_changed = true;
+        cx.subscribe(
+            &project,
+            |this, project, matcher: &Arc<tempest_project::IgnoreMatcher>, cx| {
+                if this.project.as_ref() == Some(&project) {
+                    this.project_ignore = Some(matcher.clone());
+                    this.reveal_rules_changed = true;
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
         cx.subscribe(&project, |this, _, request: &OpenFileRequest, cx| {
             this.open_document(request.0.clone(), cx);
         })
@@ -587,6 +666,281 @@ impl Foundation {
                         .canonicalize()
                         .is_ok_and(|path| document.path == path)
                 })
+            })
+    }
+
+    pub fn start_workbench_scene(
+        &mut self,
+        step: crate::state::scenes::Step,
+        refresh_menus: fn(&mut App),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::state::scenes::Step;
+        let root = self.project_root.clone().expect("workbench scene project");
+        match step {
+            Step::RevealFile if self.panel.visible => self.toggle_project(window, cx),
+            Step::StatusFileReadOnly => {
+                let directory = self
+                    .config_directory
+                    .as_ref()
+                    .expect("scene config directory");
+                std::fs::write(directory.join("bad-utf8.ts"), b"\xff\r\n")
+                    .expect("scene read-only CRLF file");
+            }
+            Step::TypeScriptPicker => {
+                self.choose_typescript_version("node_modules/typescript/lib", cx)
+            }
+            Step::OpenRecentMenu => self.seed_workbench_recent_projects(&root, refresh_menus, cx),
+            _ => (),
+        }
+        self.open_document(root.join("src/session/store.ts"), cx);
+        self.focus_editor(window, cx);
+    }
+
+    pub fn arrange_workbench_scene(
+        &mut self,
+        step: crate::state::scenes::Step,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::scenes::Step;
+        if !self.documents_ready() || !self.active_syntax_ready() {
+            return false;
+        }
+        let root = self.project_root.clone().expect("workbench scene project");
+        match step {
+            Step::TreeNewFile
+            | Step::TreeRename
+            | Step::TreeRenameTelex
+            | Step::TreeRenameError => {
+                let path = root.join("src/session/store.ts");
+                self.arrange_workbench_tree_edit(step, &path, window, cx)
+            }
+            Step::TrashPrompt => {
+                if self.trash_prompt_matches() {
+                    return self
+                        .dialog
+                        .as_ref()
+                        .is_some_and(|dialog| dialog.focused == 0);
+                }
+                let path = root.join("src/session/store.ts");
+                if !self.file_operation
+                    && self.dialog.is_none()
+                    && self
+                        .documents
+                        .active()
+                        .is_some_and(|doc| doc.path == path && doc.file.is_some())
+                {
+                    self.replace_text_in_range(Some(0..0), "// Unsaved edit\n", window, cx);
+                    if self.documents.active().is_some_and(|doc| doc.dirty) {
+                        self.request_trash(path, cx);
+                    }
+                }
+                false
+            }
+            Step::RevealFile => {
+                if self.active_reveal.is_none() {
+                    self.reveal_active_file(window, cx);
+                }
+                self.panel.visible
+                    && self.project.as_ref().is_some_and(|tree| {
+                        tree.read(cx)
+                            .workbench_reveal_ready(&root.join("src/session/store.ts"))
+                    })
+            }
+            Step::StatusFile | Step::StatusFileReadOnly => {
+                self.arrange_workbench_status(step, &root, cx)
+            }
+            Step::TypeScriptPicker | Step::TypeScriptPickerUntrusted => {
+                let trusted = step == Step::TypeScriptPicker;
+                if self.server_trust() != Some(trusted) || self.lsp_status.typescript.is_none() {
+                    return false;
+                }
+                if self.popup.is_none() {
+                    self.open_typescript_picker(window, cx);
+                }
+                self.picker_ready()
+                    && self.popup.as_ref().is_some_and(|popup| {
+                        let Some(rows) = &popup.typescript else {
+                            return false;
+                        };
+                        let Some(project) = rows
+                            .iter()
+                            .find(|row| row.source == TypeScriptSource::Project)
+                        else {
+                            return false;
+                        };
+                        project.item.enabled == trusted
+                            && project.current == trusted
+                            && project.annotation()
+                                == Some(if trusted {
+                                    "Current"
+                                } else {
+                                    "Requires a trusted folder"
+                                })
+                            && rows
+                                .iter()
+                                .any(|row| row.source == TypeScriptSource::Launcher)
+                            && popup
+                                .state
+                                .selected
+                                .and_then(|index| popup.state.filtered.get(index))
+                                .is_some_and(|row| rows[row.index].current)
+                    })
+            }
+            Step::OpenRecentMenu => self.arrange_workbench_recent_menu(cx),
+            _ => false,
+        }
+    }
+
+    fn arrange_workbench_tree_edit(
+        &mut self,
+        step: crate::state::scenes::Step,
+        path: &std::path::Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::scenes::Step;
+        if self.tree_edit.is_none() {
+            if self
+                .menu_target
+                .as_ref()
+                .is_none_or(|target| target.path != path)
+            {
+                if let Some(tree) = &self.project {
+                    tree.update(cx, |tree, cx| tree.request_context_path(path, cx));
+                }
+                return false;
+            }
+            let action = if step == Step::TreeNewFile {
+                ActionId::NewFile
+            } else {
+                ActionId::Rename
+            };
+            self.run_menu_action(action, window, cx);
+            if self.tree_edit.is_some() {
+                match step {
+                    Step::TreeNewFile => {
+                        self.replace_text_in_range(None, "snapshot.ts", window, cx)
+                    }
+                    Step::TreeRenameTelex => {
+                        self.replace_and_mark_text_in_range(None, "tiế", Some(3..3), window, cx)
+                    }
+                    Step::TreeRenameError => {
+                        self.replace_text_in_range(None, "types", window, cx);
+                        self.submit_tree_edit(false, cx);
+                    }
+                    _ => (),
+                }
+            }
+            return false;
+        }
+        let Some((edit, input)) = self.tree_edit.as_ref().zip(self.line_input.as_ref()) else {
+            return false;
+        };
+        if edit.bounds.is_none() {
+            return false;
+        }
+        match step {
+            Step::TreeNewFile => input.text() == "snapshot.ts" && edit.original.is_none(),
+            Step::TreeRename => {
+                input.text() == "store.ts" && input.selections.selections[0].range() == (0..5)
+            }
+            Step::TreeRenameTelex => input.text() == "tiế.ts" && input.composition().is_some(),
+            Step::TreeRenameError => input.text() == "types.ts" && edit.error.is_some(),
+            _ => false,
+        }
+    }
+
+    fn arrange_workbench_status(
+        &mut self,
+        step: crate::state::scenes::Step,
+        root: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::state::scenes::Step;
+        if !self.language_server_settled() || self.lsp_status.typescript.is_none() {
+            return false;
+        }
+        let read_only = step == Step::StatusFileReadOnly;
+        let target = if read_only {
+            self.config_directory
+                .as_ref()
+                .expect("scene config directory")
+                .join("bad-utf8.ts")
+        } else {
+            root.join("perf/huge.js")
+        };
+        let Some(doc) = self.documents.active() else {
+            return false;
+        };
+        // The scratch config directory can be reached through macOS's /tmp symlink.
+        if doc.path.file_name() != target.file_name() {
+            self.open_document(target, cx);
+            return false;
+        }
+        self.file_status().is_some_and(|status| {
+            status.indentation == "4 spaces"
+                && if read_only {
+                    status.line_ending == "CRLF"
+                        && status.encoding == "Not UTF-8"
+                        && status.read_only.is_some()
+                } else {
+                    status.line_ending == "LF"
+                        && status.encoding == "UTF-8"
+                        && doc.mode.status_text().is_some()
+                }
+        })
+    }
+
+    fn seed_workbench_recent_projects(
+        &self,
+        root: &std::path::Path,
+        refresh_menus: fn(&mut App),
+        cx: &mut Context<Self>,
+    ) {
+        let directory = self
+            .config_directory
+            .clone()
+            .expect("scene config directory");
+        let mut store = crate::state::recent_projects::Store::load(directory.clone());
+        store
+            .remove(root)
+            .expect("remove launch project from scene history");
+        let fixtures = std::env::current_dir()
+            .expect("scene working directory")
+            .join("fixtures");
+        for name in ["karma-sample", "cypress-sample"] {
+            let path = fixtures
+                .join(name)
+                .canonicalize()
+                .expect("recent project fixture");
+            store.record(&path).expect("record recent project fixture");
+        }
+        let last = fixtures
+            .join("jest-sample")
+            .canonicalize()
+            .expect("recent project fixture");
+        // Reload the seeded history in the scene's private project-switch store.
+        crate::project_switch::install(directory, &last, refresh_menus, cx);
+        refresh_menus(cx);
+    }
+
+    fn arrange_workbench_recent_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.project_widget_bounds.get().width <= 0. {
+            return false;
+        }
+        self.expand_open_recent_menu(cx);
+        self.menu
+            .as_ref()
+            .and_then(|menu| menu.state.levels.get(1))
+            .is_some_and(|submenu| {
+                submenu
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.project_path.as_ref()?.file_name())
+                    .eq(["jest-sample", "cypress-sample", "karma-sample"])
             })
     }
 
@@ -728,6 +1082,7 @@ impl Foundation {
     }
 
     pub(crate) fn open_line_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_tree_edit(cx);
         self.flush_pending_syntax(cx);
         self.break_edit_run();
         self.line_input = Some(Default::default());
@@ -811,6 +1166,7 @@ impl Foundation {
         self.line_input.is_none()
             && self.focus.owns(FocusRegion::Editor)
             && !self.quit_started
+            && !self.active_document_is_trashing()
             && self.dialog.is_none()
             && self.menu.is_none()
     }
@@ -871,20 +1227,23 @@ impl Foundation {
         }
         self.clear_menu(cx);
         self.tooltips.hide_on_input();
-        self.dialog = Some(crate::state::dialog::Dialog::notice(
+        self.replace_dialog(Some(crate::state::dialog::Dialog::notice(
             ActionId::About.spec().title.into(),
             format!("Tempest {}", env!("CARGO_PKG_VERSION")),
-        ));
+        )));
         cx.notify();
     }
 
     pub fn dismiss_about(&mut self, cx: &mut Context<Self>) {
-        self.dialog = None;
+        self.replace_dialog(None);
         cx.notify();
     }
 
     pub fn toggle_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel.toggle(&mut self.focus);
+        if !self.panel.visible {
+            self.cancel_tree_edit(cx);
+        }
         if let Some(project) = &self.project {
             project.update(cx, |tree, cx| {
                 tree.set_focused(self.focus.owns(FocusRegion::Tree), cx)
@@ -893,6 +1252,52 @@ impl Foundation {
         window.focus(&self.focus_handle, cx);
         self.tooltips.hide_on_input();
         cx.notify();
+    }
+
+    fn sync_reveal(&mut self, cx: &mut Context<Self>) {
+        let doc = self.documents.active().filter(|doc| doc.key().is_some());
+        let cached = self
+            .reveal_candidate
+            .as_ref()
+            .map(|(id, path)| (*id, path.as_path()));
+        let changed = doc.map(|doc| (doc.id, doc.path.as_path())) != cached;
+        if changed || std::mem::take(&mut self.reveal_rules_changed) {
+            self.reveal_rules_changed = false;
+            self.reveal_candidate = doc.map(|doc| (doc.id, doc.path.clone()));
+            self.can_reveal = doc
+                .zip(self.project_root.as_ref())
+                .zip(self.project_ignore.as_ref())
+                .is_some_and(|((doc, root), matcher)| {
+                    doc.path.strip_prefix(root).is_ok_and(|path| {
+                        !path.as_os_str().is_empty() && !matcher.is_ignored(path, false)
+                    })
+                });
+            if (changed || !self.can_reveal)
+                && let Some(generation) = self.active_reveal.take()
+                && let Some(project) = &self.project
+            {
+                project.update(cx, |tree, _| tree.cancel_reveal(generation));
+            }
+        }
+    }
+
+    pub(crate) fn reveal_active_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_reveal(cx);
+        if !self.can_reveal {
+            return;
+        }
+        let Some((id, path)) = self.reveal_candidate.clone() else {
+            return;
+        };
+        if !self.panel.visible {
+            self.toggle_project(window, cx);
+        }
+        if let Some(project) = &self.project {
+            let owner = cx.entity().downgrade();
+            self.active_reveal =
+                Some(project.update(cx, |tree, cx| tree.reveal(path, owner, id, cx)));
+            self.focus_region(FocusRegion::Tree, window, cx);
+        }
     }
 
     fn stripe_button(&mut self, button: &Button, a: &ThemeAdapter) -> AnyElement {
@@ -967,6 +1372,7 @@ impl Foundation {
     }
 
     pub(crate) fn action_context(&self) -> ActionContext {
+        let trash_locked = self.active_document_is_trashing();
         let mut context = ActionContext {
             has_comment_token: self.documents.active().is_some_and(|doc| {
                 tempest_syntax::comment_tokens_for_path(
@@ -988,14 +1394,16 @@ impl Foundation {
                 .is_some_and(|popup| popup.tabs.is_some()),
             dialog_open: self.dialog.is_some() || self.save_batch.is_some() || self.quit_started,
             has_active_tab: self.documents.active.is_some(),
-            read_only: self
-                .documents
-                .active()
-                .is_some_and(|d| d.read_only_reason.is_some()),
-            document_writable: self
-                .documents
-                .active()
-                .is_some_and(|d| d.buffer.is_some() && d.read_only_reason.is_none()),
+            read_only: trash_locked
+                || self
+                    .documents
+                    .active()
+                    .is_some_and(|d| d.read_only_reason.is_some()),
+            document_writable: !trash_locked
+                && self
+                    .documents
+                    .active()
+                    .is_some_and(|d| d.buffer.is_some() && d.read_only_reason.is_none()),
             find_open: self.find_open(),
             replace_open: self.replace_open(),
             find_scoped: self.find_open() && self.find.as_ref().is_some_and(|bar| bar.in_selection),
@@ -1039,6 +1447,7 @@ impl Foundation {
                 .is_some_and(|doc| !doc.mode.language_features_enabled()),
             tab_count: self.documents.tabs.len(),
             dirty_count: self.documents.tabs.iter().filter(|d| d.dirty).count(),
+            can_reveal: self.can_reveal,
             ..Default::default()
         };
         if let Some(connection) = &self.lsp_status.connection {
@@ -1127,12 +1536,21 @@ impl Render for Foundation {
             }
         }
         self.sync_navigation_history();
+        self.sync_reveal(cx);
+        // The restart task notifies the view after the old process exits. A
+        // newer session may already have reached its final state by then.
+        self.restart_for_pending_tsdk(cx);
         self.sync_language_server(cx);
         self.validate_diagnostic_hover();
         self.sync_language_features(window, cx);
         if self.dialog.is_some() && self.popup.is_some() {
             self.close_popup(window, cx);
         }
+        if self.popup.is_some() || self.dialog.is_some() || self.focus.owns(FocusRegion::Find) {
+            self.cancel_tree_edit(cx);
+        }
+        self.clear_replaced_trash_prompt();
+        self.sync_project_switch(window, cx);
         self.sync_popup(cx);
         self.sync_find(window, cx);
         if let Some(id) = self.popup_action.take() {
@@ -1181,6 +1599,32 @@ impl Render for Foundation {
             .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
+            .when(
+                self.can_switch_project(ActionId::OpenFolder.spec(), cx),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::OpenFolder, window, cx| {
+                        this.prompt_for_project(window, cx);
+                    }))
+                },
+            )
+            .when(
+                self.can_switch_project(ActionId::OpenRecent.spec(), cx),
+                |el| {
+                    el.when(
+                        !crate::project_switch::recent_projects(cx).is_empty(),
+                        |el| {
+                            el.on_action(cx.listener(|this, _: &actions::OpenRecent, _, cx| {
+                                this.expand_open_recent_menu(cx);
+                            }))
+                        },
+                    )
+                    .on_action(cx.listener(
+                        |this, action: &crate::project_switch::OpenRecentProject, window, cx| {
+                            this.request_project_switch(action.path.clone(), window, cx);
+                        },
+                    ))
+                },
+            )
             .when(
                 ActionId::CommandPalette.spec().enabled(&context, true),
                 |el| {
@@ -1311,6 +1755,28 @@ impl Render for Foundation {
                     this.toggle_project(window, cx)
                 }))
             })
+            .when(
+                ActionId::SelectTypeScriptVersion
+                    .spec()
+                    .enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::SelectTypeScriptVersion, window, cx| {
+                            this.open_typescript_picker(window, cx);
+                        },
+                    ))
+                },
+            )
+            .when(
+                ActionId::RevealInProjectTree.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(
+                        |this, _: &actions::RevealInProjectTree, window, cx| {
+                            this.reveal_active_file(window, cx);
+                        },
+                    ))
+                },
+            )
             .when(ActionId::About.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::About, _, cx| this.request_about(cx)))
             })
@@ -1351,20 +1817,40 @@ impl Render for Foundation {
                 }))
             })
             .when(
+                self.project.is_some() && ActionId::NewFile.spec().enabled(&context, true),
+                |el| {
+                    el.on_action(cx.listener(|this, _: &actions::NewFile, window, cx| {
+                        this.run_menu_action(ActionId::NewFile, window, cx)
+                    }))
+                },
+            )
+            .when(
                 self.menu_target.is_some() && self.dialog.is_none() && self.popup.is_none(),
                 |el| {
-                    el.on_action(cx.listener(|this, _: &actions::Open, _, cx| {
-                        this.run_menu_action(ActionId::Open, cx)
+                    el.on_action(cx.listener(|this, _: &actions::Open, window, cx| {
+                        this.run_menu_action(ActionId::Open, window, cx)
                     }))
-                    .on_action(cx.listener(|this, _: &actions::Expand, _, cx| {
-                        this.run_menu_action(ActionId::Expand, cx)
+                    .on_action(cx.listener(|this, _: &actions::New, window, cx| {
+                        this.run_menu_action(ActionId::New, window, cx)
                     }))
-                    .on_action(cx.listener(|this, _: &actions::Collapse, _, cx| {
-                        this.run_menu_action(ActionId::Collapse, cx)
+                    .on_action(cx.listener(|this, _: &actions::NewFolder, window, cx| {
+                        this.run_menu_action(ActionId::NewFolder, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::Rename, window, cx| {
+                        this.run_menu_action(ActionId::Rename, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::MoveToTrash, window, cx| {
+                        this.run_menu_action(ActionId::MoveToTrash, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::Expand, window, cx| {
+                        this.run_menu_action(ActionId::Expand, window, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &actions::Collapse, window, cx| {
+                        this.run_menu_action(ActionId::Collapse, window, cx)
                     }))
                     .on_action(cx.listener(
-                        |this, _: &actions::CopyRelativePath, _, cx| {
-                            this.run_menu_action(ActionId::CopyRelativePath, cx)
+                        |this, _: &actions::CopyRelativePath, window, cx| {
+                            this.run_menu_action(ActionId::CopyRelativePath, window, cx)
                         },
                     ))
                 },
@@ -1376,12 +1862,12 @@ impl Render for Foundation {
                     && self.dialog.is_none()
                     && self.popup.is_none(),
                 |el| {
-                    el.on_action(cx.listener(|this, _: &actions::CopyPath, _, cx| {
-                        this.run_menu_action(ActionId::CopyPath, cx)
+                    el.on_action(cx.listener(|this, _: &actions::CopyPath, window, cx| {
+                        this.run_menu_action(ActionId::CopyPath, window, cx)
                     }))
                     .on_action(cx.listener(
-                        |this, _: &actions::RevealInFinder, _, cx| {
-                            this.run_menu_action(ActionId::RevealInFinder, cx)
+                        |this, _: &actions::RevealInFinder, window, cx| {
+                            this.run_menu_action(ActionId::RevealInFinder, window, cx)
                         },
                     ))
                 },
@@ -1449,7 +1935,14 @@ impl Render for Foundation {
                     cx.notify();
                 }),
             )
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if this.tree_edit.as_ref().is_some_and(|edit| {
+                    !edit
+                        .bounds
+                        .is_some_and(|bounds| bounds.contains(&event.position))
+                }) {
+                    this.submit_tree_edit(true, cx);
+                }
                 if let Some(popup) = &mut this.popup {
                     popup.query_dragging = false;
                 }
@@ -1542,14 +2035,50 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
-                if let Some(dialog) = &mut this.dialog {
+                if this.dialog.is_some() {
+                    let trash = this.trash_prompt_matches();
+                    let dialog = this.dialog.as_mut().unwrap();
+                    let key = event.keystroke.key.as_str();
+                    let key = if trash && key == "enter" {
+                        "space"
+                    } else {
+                        key
+                    };
                     if let Some(choice) = dialog.key(
-                        &event.keystroke.key,
+                        key,
                         event.keystroke.modifiers.platform,
                         event.keystroke.modifiers.shift,
                     ) {
-                        this.respond_dialog(choice, cx);
+                        this.respond_workbench_dialog(choice, cx);
                     }
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.tree_edit.is_some() {
+                    this.keep_tree_edit_visible(cx);
+                    match event.keystroke.key.as_str() {
+                        "enter" => {
+                            if this
+                                .line_input
+                                .as_ref()
+                                .is_some_and(|input| input.composition().is_some())
+                            {
+                                this.commit_composition();
+                                this.reset_caret(cx);
+                            } else {
+                                this.submit_tree_edit(false, cx);
+                            }
+                        }
+                        "escape" => this.cancel_tree_edit(cx),
+                        _ => {
+                            if this.line_input_key(event, cx) {
+                                cx.stop_propagation();
+                            }
+                            window.notify_text_input_changed(&this.focus_handle);
+                            return;
+                        }
+                    }
+                    window.notify_text_input_changed(&this.focus_handle);
                     cx.stop_propagation();
                     return;
                 }
@@ -1665,6 +2194,7 @@ impl Render for Foundation {
                                     .bg(color(a.theme.color.surface_editor))
                                     .children(self.editor(
                                         self.focus.owns(FocusRegion::Editor)
+                                            && !self.active_document_is_trashing()
                                             && self.dialog.is_none()
                                             && self.menu.is_none()
                                             && self.line_input.is_none(),
@@ -1697,6 +2227,13 @@ impl Render for Foundation {
                             .flex()
                             .items_center()
                             .gap(length(a.scales.space.step_4))
+                            .children(self.input.selection_cap.as_ref().map(|_| {
+                                div()
+                                    .debug_selector(|| "selection-cap-note".into())
+                                    .child("Stopped at 1000 selections")
+                            }))
+                            .children(self.configuration_error(a))
+                            .children(self.file_status_elements(a))
                             .children(
                                 self.documents
                                     .active()
@@ -1707,12 +2244,6 @@ impl Render for Foundation {
                                             .child(text)
                                     }),
                             )
-                            .children(self.input.selection_cap.as_ref().map(|_| {
-                                div()
-                                    .debug_selector(|| "selection-cap-note".into())
-                                    .child("Stopped at 1000 selections")
-                            }))
-                            .children(self.configuration_error(a))
                             .children(self.caret_position().map(|text| {
                                 div()
                                     .debug_selector(|| "caret-position".into())
@@ -1722,9 +2253,10 @@ impl Render for Foundation {
                             })),
                     ),
             )
-            .when(self.line_input.is_some() && self.popup.is_none(), |el| {
-                el.child(self.line_input_element(cx))
-            })
+            .when(
+                self.line_input.is_some() && self.popup.is_none() && self.tree_edit.is_none(),
+                |el| el.child(self.line_input_element(cx)),
+            )
             .children(caret_panels)
             .children(hover_panel)
             .children(self.render_popup(a, window, cx))
@@ -1736,7 +2268,7 @@ impl Render for Foundation {
             .when_some(self.dialog.as_ref(), |el, dialog| {
                 let weak = cx.entity().downgrade();
                 el.child(crate::dialog::render(dialog, a, move |choice, _, cx| {
-                    weak.update(cx, |this, cx| this.respond_dialog(choice, cx))
+                    weak.update(cx, |this, cx| this.respond_workbench_dialog(choice, cx))
                         .ok();
                 }))
             })

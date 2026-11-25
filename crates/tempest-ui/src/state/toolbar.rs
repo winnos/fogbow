@@ -169,7 +169,7 @@ mod tests {
                 Some(ActionId::OpenRecent)
             ]
         );
-        assert_eq!(rows.iter().filter(|r| r.enabled).count(), 2);
+        assert_eq!(rows.iter().filter(|r| r.enabled).count(), 4);
         assert!(rows[4].has_submenu());
     }
     #[test]

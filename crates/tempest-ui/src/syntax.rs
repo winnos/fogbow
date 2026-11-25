@@ -30,15 +30,17 @@ impl Foundation {
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            if let Err(error) = &result {
-                eprintln!("tempest-syntax-failed: {error}");
-            }
             let _ = this.update(cx, |this, cx| {
                 let Some(doc) = this.documents.get_mut(id) else {
                     return;
                 };
                 let generation = doc.syntax.generation;
-                doc.syntax.finish(result, doc.version);
+                if !doc.syntax.finish(result, doc.version) {
+                    return;
+                }
+                if let Some(error) = &doc.syntax.error {
+                    eprintln!("tempest-syntax-failed: {error}");
+                }
                 let changed = generation != doc.syntax.generation;
                 let ranges = doc.syntax.desired();
                 this.finish_pending_syntax(id, cx);

@@ -427,6 +427,11 @@ pub enum Event {
         connection: Option<Connection>,
     },
     Progress(Progress),
+    TypeScriptVersion {
+        server: ServerId,
+        version: String,
+        source: String,
+    },
     Synced {
         server: ServerId,
         key: DocumentKey,
@@ -440,6 +445,7 @@ pub enum Event {
         buffer: Buffer,
         encoding: Encoding,
     },
+    TsdkWarning(String),
     Error(String),
 }
 
@@ -476,6 +482,14 @@ impl Session {
         trusted: bool,
         environment: Environment,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        Self::start_with_tsdk(root, trusted, environment, None)
+    }
+    pub fn start_with_tsdk(
+        root: PathBuf,
+        trusted: bool,
+        environment: Environment,
+        tsdk: Option<PathBuf>,
+    ) -> (Self, mpsc::UnboundedReceiver<Event>) {
         let (commands, rx) = mpsc::unbounded_channel();
         let (events, incoming) = mpsc::unbounded_channel();
         let (done, finished) = oneshot::channel();
@@ -486,7 +500,7 @@ impl Session {
                 .build();
             match result {
                 Ok(runtime) => runtime.block_on(async move {
-                    let run = Box::pin(run(root, trusted, environment, rx, events));
+                    let run = Box::pin(run(root, trusted, environment, tsdk, rx, events));
                     if let Either::Right((_, run)) = select(run, quit).await {
                         // Let queued notifications and the lifecycle's three two-second
                         // shutdown stages finish; a non-reading peer cannot hold the owner.
@@ -543,6 +557,7 @@ async fn run(
     root: PathBuf,
     trusted: bool,
     environment: Environment,
+    tsdk: Option<PathBuf>,
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedSender<Event>,
 ) {
@@ -562,7 +577,15 @@ async fn run(
             let _ = events.send(Event::Error(format!("trace log: {error}")));
         }
     }
-    let discovery = tempest_lsp::discovery::discover(&root, trusted, &environment.path);
+    let (discovery, warning) = tempest_lsp::discovery::discover_with_tsdk_warning(
+        &root,
+        trusted,
+        &environment.path,
+        tsdk.as_deref(),
+    );
+    if let Some(warning) = warning {
+        let _ = events.send(Event::TsdkWarning(warning));
+    }
     let (mut server, mut incoming) = Server::start(discovery, options);
     let mut documents = Documents::new(server.id());
     let mut versions = HashMap::<DocumentKey, u64>::new();
@@ -762,6 +785,17 @@ async fn run(
                 }
                 ServerEvent::Progress(progress) => {
                     let _ = events.send(Event::Progress(progress));
+                }
+                ServerEvent::TypeScriptVersion { server, params } => {
+                    if let (Some(version), Some(source)) =
+                        (params["version"].as_str(), params["source"].as_str())
+                    {
+                        let _ = events.send(Event::TypeScriptVersion {
+                            server,
+                            version: version.into(),
+                            source: source.into(),
+                        });
+                    }
                 }
                 ServerEvent::Diagnostics(batch) => {
                     if let Ok(key) = uri_to_key(&batch.uri)
@@ -1047,6 +1081,8 @@ pub struct Status {
     pub state: Option<State>,
     pub server: Option<ServerId>,
     pub connection: Option<Connection>,
+    pub typescript: Option<(String, String)>,
+    pub tsdk_warning: Option<String>,
     progress: Vec<Progress>,
 }
 impl Status {
@@ -1057,6 +1093,9 @@ impl Status {
                 state,
                 connection,
             } => {
+                if self.server != Some(*server) || !matches!(state, State::Ready { .. }) {
+                    self.typescript = None;
+                }
                 self.server = Some(*server);
                 self.state = Some(state.clone());
                 self.connection = connection.clone();
@@ -1064,6 +1103,14 @@ impl Status {
                     self.progress.clear();
                 }
             }
+            Event::TypeScriptVersion {
+                server,
+                version,
+                source,
+            } if self.server == Some(*server) => {
+                self.typescript = Some((version.clone(), source.clone()));
+            }
+            Event::TsdkWarning(warning) => self.tsdk_warning = Some(warning.clone()),
             Event::Progress(progress) if self.server == Some(progress.server) => {
                 self.progress.retain(|p| p.token != progress.token);
                 if !progress.done {
@@ -1095,6 +1142,9 @@ impl Status {
         }
         match self.state.as_ref() {
             Some(State::Ready { .. }) => (Mark::Ready, "TypeScript ready".into()),
+            Some(State::NotFound(reason)) if reason.starts_with("typescript.tsdk") => {
+                (Mark::Off, reason.clone())
+            }
             Some(State::NotFound(_)) => (
                 Mark::Off,
                 "TypeScript server not found — npm i -g typescript-language-server typescript"
