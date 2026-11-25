@@ -528,13 +528,15 @@ impl Foundation {
     }
 
     pub(crate) fn kill_child_processes(&mut self, cx: &mut App) -> Vec<BoxFuture<'static, ()>> {
-        self.terminal.as_ref().map_or_else(Vec::new, |panel| {
+        let mut exits = self.runs.kill_all();
+        exits.extend(self.terminal.as_ref().map_or_else(Vec::new, |panel| {
             panel.update(cx, |panel, cx| {
                 let exits = panel.kill_all();
                 cx.notify();
                 exits
             })
-        })
+        }));
+        exits
     }
 
     pub(crate) fn terminal_view(&self, a: &ThemeAdapter, cx: &Context<Self>) -> AnyElement {

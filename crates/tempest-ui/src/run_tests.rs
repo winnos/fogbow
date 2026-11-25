@@ -1,0 +1,424 @@
+use crate::{
+    actions,
+    foundation::Foundation,
+    grid::Grid,
+    project_switch,
+    state::{
+        dock::ToolWindowId,
+        runs::{Identity, RunId, State},
+        settings::Settings,
+        terminal::Paint,
+        theme::Appearance,
+    },
+    theme_adapter::{ThemeAdapter, register_fonts},
+};
+use gpui::{AnyWindowHandle, Entity, TestAppContext, WindowHandle};
+use gpui_component::Root;
+use std::{
+    fs, io,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+use tempest_process::ExitStatus;
+use tempest_run::Target;
+
+const JOB: &str = r#"
+    trap 'wait "$child"; exit 143' TERM
+    /bin/sleep 60 &
+    child=$!
+    printf '%s\n' "$child" >> "$2.child"
+    wait "$child"
+"#;
+const IGNORE_TERM: &str = r#"
+    /bin/sleep 60 &
+    child=$!
+    trap '' TERM
+    printf '%s\n' "$child" >> "$2.child"
+    wait "$child"
+    exec /bin/sleep 60
+"#;
+
+pub(crate) struct Fixture {
+    _temp: tempfile::TempDir,
+    pub project: PathBuf,
+    next: PathBuf,
+    bin: PathBuf,
+    pub window: WindowHandle<Root>,
+}
+
+impl Fixture {
+    pub(crate) fn new(cx: &mut TestAppContext, trusted: bool) -> Self {
+        cx.executor().allow_parking();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().canonicalize().unwrap();
+        let project = path.join("project");
+        let next = path.join("next");
+        let support = path.join("support");
+        let bin = path.join("bin");
+        for dir in [&project, &next, &bin] {
+            fs::create_dir(dir).unwrap();
+        }
+        fs::write(
+            project.join("package.json"),
+            r#"{"name":"example","scripts":{"build":"exit 0","test":"exit 0"}}"#,
+        )
+        .unwrap();
+        if trusted {
+            tempest_project::TrustStore::load(&support)
+                .trust(&project)
+                .unwrap();
+        }
+        cx.update(|app| {
+            gpui_component::init(app);
+            register_fonts(app);
+            app.set_global(ThemeAdapter::new(Appearance::Dark));
+            app.bind_keys(actions::key_bindings(app));
+            project_switch::install(support.clone(), &project, |_| {}, app);
+        });
+        let window = cx.add_window(|window, cx| {
+            let view = project_switch::build_root(
+                window,
+                cx,
+                project.clone(),
+                None,
+                support.clone(),
+                Ok(Settings::default()),
+            );
+            view.update(cx, |view, _| {
+                view.run_environment = Some(bin.clone().into())
+            });
+            window.activate_window();
+            Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        Self {
+            _temp: temp,
+            project,
+            next,
+            bin,
+            window,
+        }
+    }
+
+    pub(crate) fn view(&self, cx: &mut TestAppContext) -> Entity<Foundation> {
+        self.window.root(cx).unwrap().read_with(cx, |root, _| {
+            root.view().clone().downcast::<Foundation>().unwrap()
+        })
+    }
+
+    pub(crate) fn manager(&self, body: &str) {
+        let path = self.bin.join("npm");
+        fs::write(
+            &path,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$$\" >> \"$2.leader\"\n{body}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn start(&self, script: &str, cx: &mut TestAppContext) -> Option<RunId> {
+        let target = Target::Script {
+            package_dir: self.project.clone(),
+            script: script.into(),
+        };
+        let view = self.view(cx);
+        self.window
+            .update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| {
+                    view.start_run(Identity::from(&target), script, target, window, cx)
+                })
+            })
+            .unwrap()
+    }
+
+    pub(crate) fn leaders(&self, script: &str) -> Vec<libc::pid_t> {
+        pids(&self.project.join(format!("{script}.leader"))).collect()
+    }
+
+    pub(crate) fn wait_for_job(
+        &self,
+        script: &str,
+        instance: usize,
+        cx: &mut TestAppContext,
+    ) -> Job {
+        let mut job = None;
+        wait(cx, |_| {
+            let leader = self.leaders(script).get(instance).copied();
+            let child = pids(&self.project.join(format!("{script}.child"))).nth(instance);
+            job = leader
+                .zip(child)
+                .map(|(leader, child)| Job { leader, child });
+            job.is_some()
+        });
+        let job = job.unwrap();
+        assert!(alive(job.leader) && alive(job.child) && alive(-job.leader));
+        job
+    }
+
+    fn state(&self, id: RunId, cx: &mut TestAppContext) -> State {
+        self.view(cx)
+            .read_with(cx, |view, _| view.runs.model.get(id).unwrap().state.clone())
+    }
+
+    fn grid(&self, id: RunId, cx: &mut TestAppContext) -> Arc<Grid> {
+        self.view(cx)
+            .read_with(cx, |view, _| view.runs.consoles[&id].grid.clone())
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for name in ["build", "test", "dev"] {
+            let leaders = self.leaders(name);
+            let children = pids(&self.project.join(format!("{name}.child")));
+            let live: Vec<_> = leaders
+                .iter()
+                .copied()
+                .flat_map(|pid| [pid, -pid])
+                .chain(children)
+                .filter(|&pid| alive(pid))
+                .collect();
+            for &pid in &live {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+            if !thread::panicking() {
+                assert!(live.is_empty(), "fixture left live PIDs: {live:?}");
+            }
+        }
+    }
+}
+
+fn pids(path: &Path) -> impl Iterator<Item = libc::pid_t> + use<> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    text.lines()
+        .filter_map(|line| line.parse::<libc::pid_t>().ok())
+        .filter(|&pid| pid > 1)
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
+fn alive(pid: libc::pid_t) -> bool {
+    (unsafe { libc::kill(pid, 0) }) == 0
+        || io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+pub(crate) struct Job {
+    leader: libc::pid_t,
+    child: libc::pid_t,
+}
+
+impl Job {
+    pub(crate) fn stopped(&self) -> bool {
+        !alive(self.leader) && !alive(self.child) && !alive(-self.leader)
+    }
+
+    pub(crate) fn assert_stopped(&self) {
+        assert!(!alive(self.leader), "manager {} survived", self.leader);
+        assert!(!alive(self.child), "child {} survived", self.child);
+        assert!(
+            !alive(-self.leader),
+            "manager group {} survived",
+            self.leader
+        );
+    }
+}
+
+pub(crate) fn wait(cx: &mut TestAppContext, mut ready: impl FnMut(&mut TestAppContext) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        cx.run_until_parked();
+        if ready(cx) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "run did not settle");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn text(grid: &Grid) -> String {
+    grid.emulator
+        .lock()
+        .snapshot()
+        .rows
+        .iter()
+        .map(|row| row.iter().map(|cell| cell.text).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[gpui::test]
+fn a_run_streams_output_into_its_tab_in_colour(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(&format!(
+        "printf '\\033[32mgreen\\033[0m\\n'; printf 'second\\n' >&2\n{JOB}"
+    ));
+    let id = f.start("build", cx).unwrap();
+    let job = f.wait_for_job("build", 0, cx);
+    let grid = f.grid(id, cx);
+    wait(cx, |_| {
+        text(&grid).contains("green") && text(&grid).contains("second")
+    });
+    let snapshot = grid.emulator.lock().snapshot();
+    assert!(
+        snapshot
+            .rows
+            .iter()
+            .flatten()
+            .any(|cell| cell.text == 'g' && cell.fg == Paint::Ansi(2))
+    );
+    f.view(cx).read_with(cx, |view, _| {
+        assert!(view.dock.visible);
+        assert_eq!(view.dock.active, ToolWindowId::Run);
+        assert_eq!(view.runs.model.current().unwrap().id, id);
+    });
+    cx.quit();
+    job.assert_stopped();
+}
+
+#[gpui::test]
+fn force_color_is_set_for_the_child(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(r#"printf 'FORCE_COLOR=%s' "$FORCE_COLOR""#);
+    let id = f.start("test", cx).unwrap();
+    wait(cx, |cx| {
+        f.state(id, cx) == State::Exited(ExitStatus::Code(0))
+    });
+    assert!(text(&f.grid(id, cx)).contains("FORCE_COLOR=1"));
+    assert_eq!(f.leaders("test").len(), 1);
+}
+
+#[gpui::test]
+fn the_tab_shows_the_exit_code_when_the_script_ends(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager("exit 7");
+    let id = f.start("test", cx).unwrap();
+    wait(cx, |cx| {
+        f.state(id, cx) == State::Exited(ExitStatus::Code(7))
+    });
+    assert_eq!(f.leaders("test").len(), 1);
+}
+
+#[gpui::test]
+fn stopping_a_run_kills_the_script_and_its_descendant(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    let id = f.start("build", cx).unwrap();
+    let job = f.wait_for_job("build", 0, cx);
+    f.view(cx).update(cx, |view, cx| view.stop_run(id, cx));
+    wait(cx, |cx| matches!(f.state(id, cx), State::Exited(_)));
+    job.assert_stopped();
+}
+
+#[gpui::test]
+fn closing_a_running_tab_kills_it(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    let id = f.start("build", cx).unwrap();
+    let job = f.wait_for_job("build", 0, cx);
+    f.view(cx).update(cx, |view, cx| view.close_run(id, cx));
+    wait(cx, |_| job.stopped());
+    job.assert_stopped();
+    f.view(cx)
+        .read_with(cx, |view, _| assert!(view.runs.model.current().is_none()));
+}
+
+#[gpui::test]
+fn rerun_stops_the_old_instance_before_starting_and_clears_the_grid(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(&format!(
+        r#"
+        if [ -f build.child ]; then
+            read -r old < build.child
+            if kill -0 "$old" 2>/dev/null; then
+                printf overlap > overlap
+            fi
+            printf 'NEW\n'
+        else
+            printf 'OLD\n'
+        fi
+        {JOB}
+    "#
+    ));
+    let id = f.start("build", cx).unwrap();
+    let old = f.wait_for_job("build", 0, cx);
+    let grid = f.grid(id, cx);
+    wait(cx, |_| text(&grid).contains("OLD"));
+    f.view(cx).update(cx, |view, cx| view.rerun(id, cx));
+    let new = f.wait_for_job("build", 1, cx);
+    wait(cx, |_| text(&grid).contains("NEW"));
+    assert!(!text(&grid).contains("OLD"));
+    assert!(!f.project.join("overlap").exists());
+    old.assert_stopped();
+    cx.quit();
+    new.assert_stopped();
+}
+
+#[gpui::test]
+fn switching_projects_kills_every_run(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(IGNORE_TERM);
+    f.start("build", cx).unwrap();
+    let build = f.wait_for_job("build", 0, cx);
+    f.start("test", cx).unwrap();
+    let test = f.wait_for_job("test", 0, cx);
+    cx.update(|app| {
+        app.dispatch_action(&project_switch::OpenRecentProject {
+            path: f.next.clone(),
+        })
+    });
+    wait(cx, |cx| {
+        f.view(cx)
+            .read_with(cx, |view, _| view.project_root.as_ref() == Some(&f.next))
+    });
+    build.assert_stopped();
+    test.assert_stopped();
+}
+
+#[gpui::test]
+fn quitting_kills_a_run_that_ignores_sigterm(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(IGNORE_TERM);
+    f.start("build", cx).unwrap();
+    let job = f.wait_for_job("build", 0, cx);
+    let start = Instant::now();
+    cx.quit();
+    job.assert_stopped();
+    assert!((Duration::from_secs(2)..Duration::from_secs(6)).contains(&start.elapsed()));
+}
+
+#[gpui::test]
+fn dropping_the_view_kills_live_runs(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    f.manager(JOB);
+    f.start("build", cx).unwrap();
+    let job = f.wait_for_job("build", 0, cx);
+    AnyWindowHandle::from(f.window)
+        .update(cx, |_, window, _| window.remove_window())
+        .unwrap();
+    wait(cx, |_| job.stopped());
+    job.assert_stopped();
+}
+
+#[gpui::test]
+fn an_untrusted_project_cannot_start_a_run(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, false);
+    f.manager("exit 0");
+    assert!(f.start("build", cx).is_none());
+    cx.run_until_parked();
+    assert!(f.leaders("build").is_empty());
+    f.view(cx)
+        .read_with(cx, |view, _| assert!(view.runs.model.entries().is_empty()));
+}
+
+#[gpui::test]
+fn a_missing_package_manager_shows_the_error_in_the_tab(cx: &mut TestAppContext) {
+    let f = Fixture::new(cx, true);
+    let id = f.start("build", cx).unwrap();
+    wait(cx, |cx| {
+        f.state(id, cx) == State::Failed("Package manager Npm is not on PATH".into())
+    });
+    assert!(f.leaders("build").is_empty());
+}

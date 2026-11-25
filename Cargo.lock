@@ -7348,6 +7348,8 @@ dependencies = [
  "tempest-lsp",
  "tempest-process",
  "tempest-project",
+ "tempest-run",
+ "tempest-runany",
  "tempest-syntax",
  "tempest-text",
  "tempfile",

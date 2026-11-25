@@ -24,6 +24,8 @@ gpui.workspace = true
 gpui-component.workspace = true
 alacritty_terminal = "=0.26.0"
 tempest-process = { path = "../tempest-process" }
+tempest-run = { path = "../tempest-run" }
+tempest-runany = { path = "../tempest-runany" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "=0.6.5"
