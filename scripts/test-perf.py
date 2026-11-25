@@ -734,6 +734,55 @@ printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"win
 
 
 class GuardTests(unittest.TestCase):
+    def test_group_cleanup_waits_for_a_leader_still_exiting(self):
+        import errno
+        import os
+        import select
+        import subprocess
+        import sys
+        from unittest.mock import patch
+
+        if sys.platform != 'darwin':
+            self.skipTest('Darwin reports EPERM while a group leader exits')
+
+        child_code = (
+            'import signal, sys\n'
+            'def stop(*_):\n'
+            '    sys.stdin.readline()\n'
+            '    sys.exit(0)\n'
+            'signal.signal(signal.SIGTERM, stop)\n'
+            'print("ready", flush=True)\n'
+            'signal.pause()\n'
+        )
+        killpg = os.killpg
+        probed = False
+        with subprocess.Popen([sys.executable, '-c', child_code], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, start_new_session=True) as child:
+            def probe_exiting_group(pid, sig):
+                nonlocal probed
+                if sig == 0 and not probed:
+                    # Reproduce the kernel observation while the real leader still cannot be reaped.
+                    probed = True
+                    self.assertIsNone(child.poll())
+                    raise PermissionError(errno.EPERM, os.strerror(errno.EPERM))
+                if sig == 0 and not child.stdin.closed:
+                    child.stdin.close()
+                killpg(pid, sig)
+
+            try:
+                self.assertTrue(select.select([child.stdout], [], [], 10)[0], 'child did not start')
+                self.assertEqual(child.stdout.readline(), b'ready\n')
+                with patch.object(perf.os, 'killpg', side_effect=probe_exiting_group):
+                    try:
+                        perf.terminate_group(child)
+                    except PermissionError as error:
+                        self.fail(f'cleanup raised while the leader was still exiting: {error}')
+                self.assertTrue(probed)
+                self.assertEqual(child.returncode, 0)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
     def test_group_cleanup_reaps_a_child_that_exits_between_poll_and_killpg(self):
         import os
         import subprocess

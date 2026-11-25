@@ -237,6 +237,8 @@ def trip(previous, current, pid, active):
 
 
 def terminate_group(process):
+    stop = time.monotonic() + 5
+
     def signal_group(sig):
         try:
             os.killpg(process.pid, sig)
@@ -244,14 +246,18 @@ def terminate_group(process):
         except ProcessLookupError:
             process.poll()
         except PermissionError:
-            # Darwin reports EPERM for an owned process group containing only zombies.
-            if sys.platform != 'darwin' or process.poll() is None:
+            if sys.platform != 'darwin':
                 raise
+            # Darwin can report EPERM before the exiting leader is reapable.
+            if process.poll() is not None:
+                return False
+            if time.monotonic() >= stop:
+                raise
+            return True
         return False
 
     if not signal_group(signal.SIGTERM):
         return
-    stop = time.monotonic() + 5
     while time.monotonic() < stop:
         process.poll()
         if not signal_group(0):
