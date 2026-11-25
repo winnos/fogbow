@@ -183,6 +183,7 @@ pub struct Foundation {
     pub(crate) panel: ProjectPanel,
     pub(crate) document_scene: Option<bool>,
     pub(crate) document_scene_ready: bool,
+    pub(crate) git: crate::git::Host,
 }
 
 impl Foundation {
@@ -301,9 +302,16 @@ impl Foundation {
             project_widget_bounds: Default::default(),
             panel: ProjectPanel::new(cx.global::<ThemeAdapter>().scales.metric.tree_width_default),
             tooltips: TooltipHost::new(cx.global::<ThemeAdapter>().scales.motion.tooltip_delay_ms),
+            git: Default::default(),
         };
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
+            if weak
+                .update(cx, |this, cx| this.warn_git_operation_on_quit(cx))
+                .unwrap_or(false)
+            {
+                return false;
+            }
             let _ = weak.update(cx, |this, cx| this.request_quit(cx));
             false
         });
@@ -1598,6 +1606,7 @@ impl Render for Foundation {
             .key_context("Tempest")
             .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
+            .map(|el| crate::git::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
             .when(
                 self.can_switch_project(ActionId::OpenFolder.spec(), cx),

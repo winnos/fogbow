@@ -104,3 +104,9 @@ mod syntax_command_tests;
 
 #[cfg(test)]
 mod smart_key_tests;
+
+mod git;
+#[cfg(test)]
+mod git_test_support;
+#[cfg(test)]
+mod git_tests;

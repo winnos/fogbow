@@ -25,6 +25,10 @@ mod status;
 mod sync;
 mod watch;
 
+#[doc(hidden)]
+#[path = "../tests/support/ui_fixture.rs"]
+pub mod fixture;
+
 #[cfg(test)]
 extern crate self as tempest_git;
 

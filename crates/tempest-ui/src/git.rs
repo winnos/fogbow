@@ -1,0 +1,534 @@
+//! Background Git operations for the attached project.
+
+use std::{
+    collections::VecDeque,
+    error::Error,
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use futures::{StreamExt, channel::mpsc as events};
+use gpui::{Context, Div, InteractiveElement as _, Stateful, Task};
+use tempest_git::{Cancel, GitError, GitWatcher, Progress, Repository, Sequence};
+use tempest_history::{HistoryStore, Retention};
+use tempest_project::ProjectWatcher;
+
+use crate::{
+    actions,
+    foundation::Foundation,
+    state::{
+        actions::ActionContext,
+        dialog::Dialog,
+        git::{GitState, Off, Ready, Repo},
+    },
+};
+
+const REFRESH_DEBOUNCE: Duration = Duration::from_millis(200);
+// Give the Git metadata and project watchers time to deliver their own debounced batch.
+const AFTER_WRITE: Duration = Duration::from_millis(250);
+const INDEX_BUSY: &str = "Another Git command is using the repository — try again";
+
+#[derive(Default)]
+pub(crate) struct Host {
+    pub(crate) state: GitState,
+    pub(crate) session: Option<GitSession>,
+    event_task: Option<Task<()>>,
+    active: Option<u64>,
+    next_job: u64,
+}
+
+type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
+type Job = Box<dyn FnOnce(&Repository, &mut dyn FnMut(Progress), &Cancel) -> Done + Send>;
+type ProgressBatch = Arc<Mutex<Vec<Progress>>>;
+
+struct Done {
+    error: Option<String>,
+    callback: Callback,
+}
+
+struct Write {
+    id: u64,
+    title: String,
+    cancellable: bool,
+    job: Job,
+}
+
+enum Command {
+    Write(Write),
+    Refresh,
+    Stop,
+    #[cfg(test)]
+    Drain(Sender<()>),
+}
+
+enum Event {
+    Started(u64, String, bool),
+    Progress(ProgressBatch),
+    Finished(Result<Ready, GitError>, Done),
+    Status(Result<Ready, GitError>),
+}
+
+#[derive(Default)]
+struct Control {
+    stopped: bool,
+    running: Option<(u64, Cancel)>,
+    outstanding: usize,
+}
+
+#[derive(Clone)]
+struct Refresh {
+    commands: Sender<Command>,
+    queued: Arc<AtomicBool>,
+}
+
+impl Refresh {
+    fn request(&self) {
+        if !self.queued.swap(true, Ordering::AcqRel) {
+            let _ = self.commands.send(Command::Refresh);
+        }
+    }
+}
+
+pub(crate) struct GitSession {
+    pub(crate) repo: Arc<Repository>,
+    pub(crate) history: Arc<HistoryStore>,
+    refresh: Refresh,
+    control: Arc<Mutex<Control>>,
+    writes_finished: Arc<AtomicU64>,
+    _git_watcher: GitWatcher,
+    _project_watcher: ProjectWatcher,
+    #[cfg(test)]
+    pub(crate) watch_ready: Receiver<()>,
+    #[cfg(test)]
+    pub(crate) snapshots: Receiver<()>,
+}
+
+pub(crate) struct Started {
+    session: GitSession,
+    receiver: events::UnboundedReceiver<Event>,
+}
+
+impl GitSession {
+    pub(crate) fn start(
+        repo: Repository,
+        git_dir: &Path,
+        app_support: &Path,
+    ) -> Result<Started, Off> {
+        let repo = Arc::new(repo);
+        let history = HistoryStore::open(app_support, Retention::default())
+            .map(Arc::new)
+            .map_err(|error| Off::Failed(error.to_string()))?;
+        let (commands, queue) = mpsc::channel();
+        let (publish, receiver) = events::unbounded();
+        let control = Arc::new(Mutex::new(Control::default()));
+        let writes_finished = Arc::new(AtomicU64::new(0));
+        let refresh = Refresh {
+            commands,
+            queued: Arc::new(AtomicBool::new(false)),
+        };
+        let git_refresh = refresh.clone();
+        let git_watcher = GitWatcher::new(git_dir, move |_| git_refresh.request())?;
+        let project_refresh = refresh.clone();
+        #[cfg(test)]
+        let (ready, watch_ready) = mpsc::channel();
+        let project_watcher = ProjectWatcher::new(repo.worktree(), move |event| {
+            match event {
+                Ok(_event) => {
+                    project_refresh.request();
+                    #[cfg(test)]
+                    if matches!(_event, tempest_project::ProjectEvent::Changes(changes) if changes.is_empty()) {
+                        let _ = ready.send(());
+                    }
+                }
+                Err(error) => log::warn!("Could not watch the Git worktree: {error}"),
+            }
+        })
+        .map_err(|error| Off::Failed(error.to_string()))?;
+
+        #[cfg(test)]
+        let (snapshot_probe, snapshots) = mpsc::channel();
+        let worker = Worker {
+            repo: Arc::clone(&repo),
+            refresh_queued: Arc::clone(&refresh.queued),
+            control: Arc::clone(&control),
+            writes_finished: Arc::clone(&writes_finished),
+            publish,
+            #[cfg(test)]
+            snapshot_probe,
+        };
+        thread::Builder::new()
+            .name("git-write".into())
+            .spawn(move || worker.run(queue))
+            .map_err(|error| Off::Failed(error.to_string()))?;
+        Ok(Started {
+            session: Self {
+                repo,
+                history,
+                refresh,
+                control,
+                writes_finished,
+                _git_watcher: git_watcher,
+                _project_watcher: project_watcher,
+                #[cfg(test)]
+                watch_ready,
+                #[cfg(test)]
+                snapshots,
+            },
+            receiver,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drain(&self) {
+        let (send, done) = mpsc::channel();
+        self.refresh.commands.send(Command::Drain(send)).unwrap();
+        done.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+}
+
+impl Drop for GitSession {
+    fn drop(&mut self) {
+        let running = {
+            let mut control = self.control.lock().unwrap();
+            control.stopped = true;
+            control.running.take()
+        };
+        if let Some((_, cancel)) = running {
+            cancel.cancel();
+        }
+        let _ = self.refresh.commands.send(Command::Stop);
+    }
+}
+
+struct Worker {
+    repo: Arc<Repository>,
+    refresh_queued: Arc<AtomicBool>,
+    control: Arc<Mutex<Control>>,
+    writes_finished: Arc<AtomicU64>,
+    publish: events::UnboundedSender<Event>,
+    #[cfg(test)]
+    snapshot_probe: Sender<()>,
+}
+
+impl Worker {
+    fn run(self, queue: Receiver<Command>) {
+        let mut deferred = VecDeque::new();
+        let mut done = None;
+        let mut refresh_at = Some(Instant::now());
+        while !self.control.lock().unwrap().stopped {
+            if refresh_at.is_some_and(|at| at <= Instant::now()) {
+                let event = match done.take() {
+                    Some(done) => Event::Finished(self.snapshot(), done),
+                    None => Event::Status(self.snapshot()),
+                };
+                let _ = self.publish.unbounded_send(event);
+                #[cfg(test)]
+                let _ = self.snapshot_probe.send(());
+                refresh_at = None;
+                continue;
+            }
+            let ready = done.is_none().then(|| deferred.pop_front()).flatten();
+            let command = ready.map_or_else(
+                || match refresh_at {
+                    Some(at) => queue.recv_timeout(at.saturating_duration_since(Instant::now())),
+                    None => queue.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                },
+                Ok,
+            );
+            match command {
+                Ok(Command::Write(write)) if done.is_none() => {
+                    done = self.write(write);
+                    refresh_at = Some(Instant::now() + AFTER_WRITE);
+                }
+                Ok(Command::Refresh) => {
+                    self.refresh_queued.store(false, Ordering::Release);
+                    refresh_at.get_or_insert_with(|| Instant::now() + REFRESH_DEBOUNCE);
+                }
+                #[cfg(test)]
+                Ok(Command::Drain(send)) if done.is_none() => {
+                    if refresh_at.is_some() {
+                        refresh_at = Some(Instant::now());
+                        deferred.push_front(Command::Drain(send));
+                    } else {
+                        let _ = send.send(());
+                    }
+                }
+                Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(command) => deferred.push_back(command),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
+    fn snapshot(&self) -> Result<Ready, GitError> {
+        let status = self.repo.status()?;
+        let sequence = match self.repo.sequence() {
+            Ok(sequence) => sequence,
+            Err(error @ (GitError::Untrusted | GitError::UntrustedWorktree(_))) => {
+                return Err(error);
+            }
+            Err(_) => Sequence::Unreadable,
+        };
+        Ok(Ready {
+            worktree: self.repo.worktree().to_owned(),
+            head: status.head,
+            entries: status.entries,
+            sequence,
+        })
+    }
+
+    fn write(&self, write: Write) -> Option<Done> {
+        let cancel = Cancel::new();
+        {
+            let mut control = self.control.lock().unwrap();
+            if control.stopped {
+                return None;
+            }
+            control.running = Some((write.id, cancel.clone()));
+        }
+        let _ =
+            self.publish
+                .unbounded_send(Event::Started(write.id, write.title, write.cancellable));
+        let progress = ProgressBatch::default();
+        let done = (write.job)(
+            &self.repo,
+            &mut |event| {
+                let mut batch = progress.lock().unwrap();
+                let first = batch.is_empty();
+                batch.retain(|previous| remote(previous) != remote(&event));
+                batch.push(event);
+                if first {
+                    let _ = self
+                        .publish
+                        .unbounded_send(Event::Progress(Arc::clone(&progress)));
+                }
+            },
+            &cancel,
+        );
+        self.writes_finished.fetch_add(1, Ordering::Release);
+        let mut control = self.control.lock().unwrap();
+        control.running = None;
+        control.outstanding -= 1;
+        Some(done)
+    }
+}
+
+fn remote(event: &Progress) -> &str {
+    match event {
+        Progress::Phase { remote, .. } | Progress::Message { remote, .. } => remote,
+    }
+}
+
+fn write_error(error: &(dyn Error + 'static)) -> String {
+    let mut source = Some(error);
+    while let Some(error) = source {
+        match error.downcast_ref::<GitError>() {
+            Some(GitError::Locked { path }) if path.ends_with("index.lock") => {
+                return INDEX_BUSY.into();
+            }
+            Some(GitError::Failed { stderr, .. })
+                if stderr.lines().any(|line| {
+                    line.contains("Unable to create")
+                        && line.contains("index.lock")
+                        && line.contains("File exists")
+                }) =>
+            {
+                return INDEX_BUSY.into();
+            }
+            _ => source = error.source(),
+        }
+    }
+    error.to_string()
+}
+
+impl Foundation {
+    pub(crate) fn install_git_session(&mut self, started: Started, cx: &mut Context<Self>) {
+        let Started {
+            session,
+            mut receiver,
+        } = started;
+        self.git.state = GitState::default();
+        self.git.state.repo = Repo::Opening;
+        self.git.session = Some(session);
+        self.git.event_task = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = receiver.next().await {
+                if this
+                    .update(cx, |this, cx| this.apply_git_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    fn apply_git_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::Started(id, title, cancellable) => {
+                self.git.active = Some(id);
+                self.git.state.start_write(title, cancellable);
+            }
+            Event::Progress(progress) => {
+                let batch = std::mem::take(&mut *progress.lock().unwrap());
+                for event in batch {
+                    self.git.state.progress(event);
+                }
+            }
+            Event::Finished(snapshot, done) => {
+                self.git.active = None;
+                self.git.state.write_finished();
+                self.git.state.result_line = done.error;
+                self.apply_git_snapshot(snapshot);
+                (done.callback)(self, cx);
+            }
+            Event::Status(snapshot) => {
+                if !self.apply_git_snapshot(snapshot) {
+                    return;
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply_git_snapshot(&mut self, snapshot: Result<Ready, GitError>) -> bool {
+        let repo = match snapshot {
+            Ok(ready) => Repo::Ready(ready),
+            Err(error) => {
+                if matches!(error, GitError::Untrusted | GitError::UntrustedWorktree(_)) {
+                    self.git.session = None;
+                }
+                Repo::Off(error.into())
+            }
+        };
+        let changed = self.git.state.repo != repo;
+        self.git.state.repo = repo;
+        changed
+    }
+
+    pub(crate) fn git_write<T, E>(
+        &mut self,
+        title: impl Into<String>,
+        cancellable: bool,
+        job: impl FnOnce(&Repository, &mut dyn FnMut(Progress), &Cancel) -> Result<T, E>
+        + Send
+        + 'static,
+        on_done: impl FnOnce(&mut Self, Result<T, E>, &mut Context<Self>) + Send + 'static,
+    ) -> bool
+    where
+        T: Send + 'static,
+        E: Error + Send + 'static,
+    {
+        let Some(session) = &self.git.session else {
+            return false;
+        };
+        self.git.next_job = self.git.next_job.wrapping_add(1);
+        let mut control = session.control.lock().unwrap();
+        let sent = session
+            .refresh
+            .commands
+            .send(Command::Write(Write {
+                id: self.git.next_job,
+                title: title.into(),
+                cancellable,
+                job: Box::new(move |repo, progress, cancel| {
+                    let result = job(repo, progress, cancel);
+                    Done {
+                        error: result.as_ref().err().map(|error| write_error(error)),
+                        callback: Box::new(move |this, cx| on_done(this, result, cx)),
+                    }
+                }),
+            }))
+            .is_ok();
+        if sent {
+            control.outstanding += 1;
+        }
+        sent
+    }
+
+    pub(crate) fn git_read<T: Send + 'static>(
+        &self,
+        job: impl FnOnce(&Repository) -> T + Send + 'static,
+        on_done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = &self.git.session else {
+            return;
+        };
+        let marker = self.git.state.begin_read();
+        let epoch = Arc::clone(&session.writes_finished);
+        let before = epoch.load(Ordering::Acquire);
+        let repo = Arc::clone(&session.repo);
+        let task = cx.background_executor().spawn(async move { job(&repo) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.git.session.as_ref().is_some_and(|current| {
+                    Arc::ptr_eq(&current.writes_finished, &epoch)
+                        && epoch.load(Ordering::Acquire) == before
+                }) && this.git.state.accept(marker)
+                {
+                    on_done(this, result, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn cancel_git_write(&self) {
+        if let Some(session) = &self.git.session
+            && let Some(activity) = &self.git.state.activity
+            && activity.cancellable
+            && let Some((id, cancel)) = &session.control.lock().unwrap().running
+            && self.git.active == Some(*id)
+        {
+            cancel.cancel();
+        }
+    }
+
+    pub(crate) fn request_git_status(&self) {
+        if let Some(session) = &self.git.session {
+            session.refresh.request();
+        }
+    }
+
+    pub(crate) fn warn_git_operation_on_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let busy = self
+            .git
+            .session
+            .as_ref()
+            .is_some_and(|session| session.control.lock().unwrap().outstanding != 0);
+        if busy && self.dialog.is_none() && self.save_batch.is_none() && !self.quit_started {
+            self.replace_dialog(Some(Dialog::notice(
+                "A Git operation is running".into(),
+                "Wait for it to finish or cancel it before quitting.".into(),
+            )));
+            cx.notify();
+        }
+        busy
+    }
+}
+
+pub(crate) fn register(
+    element: Stateful<Div>,
+    _context: &ActionContext,
+    cx: &Context<Foundation>,
+) -> Stateful<Div> {
+    element
+        .capture_action(cx.listener(|this, _: &actions::Quit, _, cx| {
+            if this.warn_git_operation_on_quit(cx) {
+                cx.stop_propagation();
+            }
+        }))
+        .capture_action(cx.listener(|this, _: &actions::CloseWindow, _, cx| {
+            if this.warn_git_operation_on_quit(cx) {
+                cx.stop_propagation();
+            }
+        }))
+}

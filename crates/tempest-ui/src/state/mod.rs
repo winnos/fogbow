@@ -68,3 +68,5 @@ pub mod pairs;
 pub mod indent;
 
 pub mod symbols;
+
+pub mod git;
