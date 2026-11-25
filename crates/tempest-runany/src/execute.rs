@@ -1,8 +1,13 @@
-use std::{ffi::OsStr, fmt, io, path::Path, time::SystemTime};
+use std::{
+    ffi::{OsStr, OsString},
+    fmt, io,
+    path::Path,
+    time::SystemTime,
+};
 
 use tempest_process::{ProcessError, Running, Spec, spawn};
 use tempest_project::TrustStore;
-use tempest_run::{RunError, RunRequest, run_script};
+use tempest_run::{RunError, RunRequest, run_script_with_env};
 
 use crate::{EntryKind, History, Suggestion, Target};
 
@@ -52,6 +57,15 @@ impl std::error::Error for ExecuteError {
 }
 
 pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Started, ExecuteError> {
+    execute_with_env(request, &[], trust)
+}
+
+/// Execute a suggestion with additional environment variables. The request's PATH takes precedence.
+pub fn execute_with_env(
+    request: &ExecuteRequest<'_>,
+    extra_env: &[(OsString, OsString)],
+    trust: &TrustStore,
+) -> Result<Started, ExecuteError> {
     let project_root = if let Some(history) = request.history {
         let root = request
             .project_root
@@ -70,13 +84,14 @@ pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Start
             script,
         } => {
             let canonical_dir = package_dir.canonicalize();
-            let running = run_script(
+            let running = run_script_with_env(
                 &RunRequest {
                     project_root,
                     package_dir: canonical_dir.as_deref().unwrap_or(package_dir),
                     script,
                     path_env: request.path_env,
                 },
+                extra_env,
                 trust,
             )
             .map_err(|error| match error {
@@ -89,6 +104,7 @@ pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Start
             run_command(
                 project_root,
                 request.path_env,
+                extra_env,
                 trust,
                 line,
                 cwd,
@@ -123,6 +139,7 @@ pub fn execute(request: &ExecuteRequest<'_>, trust: &TrustStore) -> Result<Start
 fn run_command(
     project_root: &Path,
     path_env: &OsStr,
+    extra_env: &[(OsString, OsString)],
     trust: &TrustStore,
     line: &str,
     cwd: &Path,
@@ -138,11 +155,13 @@ fn run_command(
     if !cwd.starts_with(&root) || !cwd.is_dir() {
         return Err(ExecuteError::OutsideProject);
     }
+    let mut env = extra_env.to_vec();
+    env.push(("PATH".into(), path_env.to_owned()));
     let spec = Spec {
         program: "/bin/sh".into(),
         args: vec!["-c".into(), line.into()],
         cwd,
-        env: vec![("PATH".into(), path_env.to_owned())],
+        env,
         env_remove: Vec::new(),
     };
     #[cfg(test)]
@@ -180,6 +199,7 @@ mod tests {
         let result = run_command(
             root.path(),
             OsStr::new(""),
+            &[],
             &trust,
             "printf '%s' \"$$\"",
             root.path(),
