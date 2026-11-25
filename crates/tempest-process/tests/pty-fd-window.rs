@@ -274,6 +274,37 @@ fn assert_gone(target: libc::pid_t) {
     }
 }
 
+fn assert_guard_forks_gone() {
+    let me = std::process::id().to_string();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        let output = Command::new("/bin/ps")
+            .args(["-A", "-o", "pid=,comm="])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let rows = || {
+            listing.lines().filter_map(|line| {
+                let (pid, command) = line.trim().split_once(char::is_whitespace)?;
+                Some((pid, command.trim_start()))
+            })
+        };
+        let (_, binary) = rows().find(|&(pid, _)| pid == me).unwrap();
+        let forks: Vec<_> = rows()
+            .filter(|&(pid, command)| pid != me && command == binary)
+            .collect();
+        if forks.is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "surviving guard forks: {forks:?}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn read_pid(path: &Path) -> libc::pid_t {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -574,6 +605,9 @@ fn spawn_reports_an_exec_failure_while_a_foreign_child_holds_every_window() {
     let result = spawn(&spec(dir.path(), "./missing", &[]), SIZE);
     let elapsed = start.elapsed();
     stage.disarm();
+    // Check before releasing the holders, since their exit could unblock EOF.
+    assert_guard_forks_gone();
+    HOLDERS.with_borrow(|holders| assert!(holders.iter().all(|holder| !gone(holder.pid))));
     stage.assert_holders_gone();
     let error = match result {
         Err(ProcessError::Spawn(error)) => error,
