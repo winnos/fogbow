@@ -249,10 +249,14 @@ impl Foundation {
         if !self.can_start_run() {
             return None;
         }
+        let first = self.runs.model.entries().is_empty();
         let id = self
             .runs
             .model
             .start(identity, label, target, Instant::now());
+        if first {
+            self.services.selection.select(id);
+        }
         if !self.dock.visible || self.dock.active != ToolWindowId::Run {
             self.toggle_tool_window(ToolWindowId::Run, window, cx);
         } else {
@@ -302,6 +306,7 @@ impl Foundation {
     }
 
     pub(crate) fn close_run(&mut self, id: RunId, cx: &mut Context<Self>) {
+        self.services.selection.removing(&self.runs.model, id);
         self.runs.model.remove(id);
         if let Some(console) = self.runs.consoles.remove(&id)
             && let Some(exit) = console.process.and_then(Process::shutdown)
@@ -385,8 +390,8 @@ impl Foundation {
 
     fn update_run(&mut self, id: RunId, update: Update, cx: &mut Context<Self>) {
         let visible = self.dock.visible
-            && self.dock.active == ToolWindowId::Run
-            && self.runs.model.current().is_some_and(|run| run.id == id);
+            && matches!(self.dock.active, ToolWindowId::Run | ToolWindowId::Services)
+            && self.action_run().is_some_and(|run| run.id == id);
         let Some(run) = self.runs.model.get_mut(id) else {
             return;
         };

@@ -52,6 +52,7 @@ pub(crate) fn panel(
         ToolWindowId::Terminal => view.terminal_view(a, cx),
         ToolWindowId::Run => view.run_view(a, cx),
         ToolWindowId::NpmScripts => view.npm_scripts_view(a, cx),
+        ToolWindowId::Services => view.services_view(a, cx),
     }
 }
 

@@ -83,6 +83,12 @@ pub const BUTTONS: &[Button] = &[
         target: "stripe-npm-scripts",
         group: Group::Bottom,
     },
+    Button {
+        action: ActionId::Services,
+        icon: "icons/layers.svg",
+        target: "stripe-services",
+        group: Group::Bottom,
+    },
 ];
 #[cfg(test)]
 mod tests {
@@ -107,7 +113,7 @@ mod tests {
         assert!(focus.owns(FocusRegion::Editor));
     }
     #[test]
-    fn stripe_has_eight_buttons_in_two_groups_and_four_are_live() {
+    fn stripe_has_nine_buttons_in_two_groups_and_five_are_live() {
         assert_eq!(
             BUTTONS.iter().map(|b| b.action).collect::<Vec<_>>(),
             [
@@ -119,12 +125,13 @@ mod tests {
                 ActionId::Run,
                 ActionId::Debug,
                 ActionId::NpmScripts,
+                ActionId::Services,
             ]
         );
         assert_eq!(BUTTONS.iter().filter(|b| b.group == Group::Top).count(), 3);
         assert_eq!(
             BUTTONS.iter().filter(|b| b.group == Group::Bottom).count(),
-            5
+            6
         );
         assert_eq!(
             BUTTONS
@@ -136,7 +143,8 @@ mod tests {
                 ActionId::Project,
                 ActionId::Terminal,
                 ActionId::Run,
-                ActionId::NpmScripts
+                ActionId::NpmScripts,
+                ActionId::Services,
             ]
         );
     }

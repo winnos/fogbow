@@ -18,8 +18,20 @@ use crate::{
 };
 
 impl Foundation {
+    pub(crate) fn action_run(&self) -> Option<&Run> {
+        if self.dock.visible && self.dock.active == ToolWindowId::Services {
+            self.selected_service()
+        } else {
+            self.runs.model.current()
+        }
+    }
+
+    pub(crate) fn run_can_rerun(&self, run: &Run) -> bool {
+        run.state != State::Stopping && (self.can_start_run() || self.runs.scene.is_some())
+    }
+
     pub(crate) fn run_action_context(&self, context: &mut ActionContext) {
-        let current = self.runs.model.current();
+        let current = self.action_run();
         context.run_can_stop = current.is_some_and(|run| run.state.can_stop());
         context.run_has_url = current.is_some_and(|run| run.url.is_some());
         context.can_run_selected = self.can_start_run()
@@ -28,8 +40,7 @@ impl Foundation {
         context.temporary_selected =
             matches!(self.run_configs.selected, Some(Selection::Temporary(_)))
                 && self.run_configs.selected().is_some();
-        context.run_can_rerun = current.is_some_and(|run| run.state != State::Stopping)
-            && (self.can_start_run() || self.runs.scene.is_some());
+        context.run_can_rerun = current.is_some_and(|run| self.run_can_rerun(run));
     }
 
     pub(crate) fn register_run_actions(
@@ -68,14 +79,14 @@ impl Foundation {
         )
         .when(ActionId::Stop.spec().enabled(context, true), |node| {
             node.on_action(cx.listener(|this, _: &actions::Stop, _, cx| {
-                if let Some(run) = this.runs.model.current() {
+                if let Some(run) = this.action_run() {
                     this.stop_run(run.id, cx);
                 }
             }))
         })
         .when(ActionId::Rerun.spec().enabled(context, true), |node| {
             node.on_action(cx.listener(|this, _: &actions::Rerun, _, cx| {
-                if let Some(run) = this.runs.model.current() {
+                if let Some(run) = this.action_run() {
                     this.rerun(run.id, cx);
                 }
             }))
@@ -84,7 +95,7 @@ impl Foundation {
             ActionId::OpenInBrowser.spec().enabled(context, true),
             |node| {
                 node.on_action(cx.listener(|this, _: &actions::OpenInBrowser, _, cx| {
-                    if let Some(run) = this.runs.model.current() {
+                    if let Some(run) = this.action_run() {
                         this.open_run_url(run.id, cx);
                     }
                 }))
@@ -318,7 +329,7 @@ pub(crate) fn run_url_label(url: &str, a: &ThemeAdapter) -> Div {
         .child(crate::state::label::single_line(url))
 }
 
-fn status_dot(run: &Run, a: &ThemeAdapter) -> Div {
+pub(crate) fn status_dot(run: &Run, a: &ThemeAdapter) -> Div {
     let c = &a.theme.color;
     let tint = match run.state {
         State::Starting | State::Running | State::Stopping => c.status_busy,

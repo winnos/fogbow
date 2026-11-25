@@ -331,6 +331,7 @@ expanded when recent projects are available.
 | `EditConfigurations` | Edit Configurations… | `Unbound` | Built |
 | `SaveConfiguration` | Save Configuration | `Unbound` | Built |
 | `OpenInBrowser` | Open in Browser | `Unbound` | Built |
+| `Services` | Services | `cmd-8` | Built |
 
 <!-- /actions -->
 

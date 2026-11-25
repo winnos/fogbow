@@ -25,14 +25,14 @@ use std::{
 use tempest_process::ExitStatus;
 use tempest_run::Target;
 
-const JOB: &str = r#"
+pub(crate) const JOB: &str = r#"
     trap 'wait "$child"; exit 143' TERM
     /bin/sleep 60 &
     child=$!
     printf '%s\n' "$child" >> "$2.child"
     wait "$child"
 "#;
-const IGNORE_TERM: &str = r#"
+pub(crate) const IGNORE_TERM: &str = r#"
     /bin/sleep 60 &
     child=$!
     trap '' TERM
@@ -119,7 +119,7 @@ impl Fixture {
         fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn start(&self, script: &str, cx: &mut TestAppContext) -> Option<RunId> {
+    pub(crate) fn start(&self, script: &str, cx: &mut TestAppContext) -> Option<RunId> {
         let target = Target::Script {
             package_dir: self.project.clone(),
             script: script.into(),
@@ -158,12 +158,12 @@ impl Fixture {
         job
     }
 
-    fn state(&self, id: RunId, cx: &mut TestAppContext) -> State {
+    pub(crate) fn state(&self, id: RunId, cx: &mut TestAppContext) -> State {
         self.view(cx)
             .read_with(cx, |view, _| view.runs.model.get(id).unwrap().state.clone())
     }
 
-    fn grid(&self, id: RunId, cx: &mut TestAppContext) -> Arc<Grid> {
+    pub(crate) fn grid(&self, id: RunId, cx: &mut TestAppContext) -> Arc<Grid> {
         self.view(cx)
             .read_with(cx, |view, _| view.runs.consoles[&id].grid.clone())
     }
@@ -243,7 +243,7 @@ pub(crate) fn wait(cx: &mut TestAppContext, mut ready: impl FnMut(&mut TestAppCo
     }
 }
 
-fn text(grid: &Grid) -> String {
+pub(crate) fn text(grid: &Grid) -> String {
     grid.emulator
         .lock()
         .snapshot()

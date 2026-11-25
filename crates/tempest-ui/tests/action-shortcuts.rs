@@ -45,6 +45,10 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 .iter()
                 .any(|binding| binding.action().partial_eq(&actions::NewFile))
         );
+        assert!(bindings.iter().any(|binding| {
+            binding.action().partial_eq(&actions::Services)
+                && binding.keystrokes() == gpui::KeyBinding::new("cmd-8", actions::Services, None).keystrokes()
+        }));
         for id in [ActionId::TerminalCopy, ActionId::TerminalPaste, ActionId::TerminalSelectAll] {
             assert!(bindings.iter().any(|binding| {
                 binding.action().partial_eq(actions::action(id).as_ref())

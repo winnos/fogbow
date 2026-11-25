@@ -119,6 +119,9 @@ mod run_panel;
 mod run_scenes;
 #[cfg(test)]
 mod run_tests;
+mod services;
+#[cfg(test)]
+mod services_tests;
 mod terminal;
 mod terminal_input;
 #[cfg(test)]

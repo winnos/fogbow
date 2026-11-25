@@ -58,6 +58,7 @@ pub(crate) fn owns(step: Step) -> bool {
             | Step::RunDialogTelex
             | Step::RunSelectorMenu
             | Step::RunDevServer
+            | Step::Services
     )
 }
 
@@ -106,6 +107,10 @@ impl Foundation {
             Step::RunRunning | Step::RunFailed | Step::RunDevServer => {
                 self.seed_run_scene(step, cx);
                 ToolWindowId::Run
+            }
+            Step::Services => {
+                self.seed_run_scene(step, cx);
+                ToolWindowId::Services
             }
             Step::NpmScripts | Step::NpmScriptsUntrusted => {
                 self.seed_npm_scripts_scene(step, cx);
@@ -192,16 +197,17 @@ impl Foundation {
         let started = now - Duration::from_secs(if step == Step::RunDevServer { 4 } else { 12 });
         let package_dir = self.project_root.clone().unwrap_or_default();
         self.runs = Default::default();
+        self.services = Default::default();
         self.runs.scene = Some((step, now));
-        let mut add = |script: &str, state, transcript: &str| {
-            let target = Target::Script {
-                package_dir: package_dir.clone(),
-                script: script.into(),
-            };
+        let script = |name: &str| Target::Script {
+            package_dir: package_dir.clone(),
+            script: name.into(),
+        };
+        let mut add = |name: &str, target, state, transcript: &str| {
             let id = self
                 .runs
                 .model
-                .start(Identity::Saved(script.into()), script, target, started);
+                .start(Identity::Saved(name.into()), name, target, started);
             let mut emulator = Emulator::new(10, 108, true);
             emulator.feed_scene_once(transcript.as_bytes());
             self.runs.consoles.insert(id, Console::new(emulator));
@@ -211,6 +217,7 @@ impl Foundation {
         if step == Step::RunRunning {
             add(
                 "build",
+                script("build"),
                 State::Running,
                 concat!(
                     "\x1b[?25l> ts-sample@1.0.0 build\r\n> vite build\r\n\r\n",
@@ -218,18 +225,38 @@ impl Foundation {
                     "\x1b[32m✓\x1b[0m 42 modules transformed.\r\nrendering chunks…\r\n",
                 ),
             );
-        } else if step == Step::RunDevServer {
-            let id = add("dev", State::Running, DEV_SERVER_TRANSCRIPT);
+        } else if matches!(step, Step::RunDevServer | Step::Services) {
+            let id = add("dev", script("dev"), State::Running, DEV_SERVER_TRANSCRIPT);
+            if step == Step::Services {
+                add(
+                    "build",
+                    script("build"),
+                    State::Exited(ExitStatus::Code(0)),
+                    "\x1b[?25l\x1b[32m✓\x1b[0m built in 1.2s\r\n",
+                );
+                add(
+                    "Type check",
+                    Target::Command {
+                        cwd: package_dir.clone(),
+                        line: "tsc --noEmit".into(),
+                    },
+                    State::Exited(ExitStatus::Code(1)),
+                    "\x1b[?25l\x1b[31merror\x1b[0m: Type check failed\r\n",
+                );
+                self.services.selection.select(id);
+            }
             self.runs.model.get_mut(id).unwrap().url =
                 Scanner::default().feed(DEV_SERVER_TRANSCRIPT.as_bytes());
         } else {
             add(
                 "build",
+                script("build"),
                 State::Exited(ExitStatus::Code(0)),
                 "\x1b[?25l\x1b[32m✓\x1b[0m built in 1.2s\r\n",
             );
             add(
                 "test",
+                script("test"),
                 State::Exited(ExitStatus::Code(1)),
                 concat!(
                     "\x1b[?25l> ts-sample@1.0.0 test\r\n> vitest run\r\n\r\n",

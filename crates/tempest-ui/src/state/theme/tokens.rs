@@ -297,6 +297,7 @@ tokens!(Metric {
     run_dialog_height: f32 => "run-dialog.height",
     run_dialog_list_width: f32 => "run-dialog.list.width",
     toolbar_selector_max_width: f32 => "toolbar.selector.max-width",
+    services_list_width: f32 => "services.list.width",
 
 });
 

@@ -259,7 +259,8 @@ fn arrange(
             | Step::RunDialogCommandInvalid
             | Step::RunDialogTelex
             | Step::RunSelectorMenu
-            | Step::RunDevServer => {
+            | Step::RunDevServer
+            | Step::Services => {
                 view.start_workbench_scene(*step, crate::menus::refresh, window, cx)
             }
             Step::SyntaxTsx => view.open_document(root.join("src/view.tsx"), cx),
@@ -321,6 +322,7 @@ fn workbench_step(
                 | Step::RunDialogTelex
                 | Step::RunSelectorMenu
                 | Step::RunDevServer
+                | Step::Services
         )
     })
 }
@@ -341,6 +343,7 @@ fn workbench_trusted(step: tempest_ui::state::scenes::Step) -> bool {
             | Step::NpmScripts
             | Step::RunSelectorMenu
             | Step::RunDevServer
+            | Step::Services
     )
 }
 

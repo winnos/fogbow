@@ -142,6 +142,7 @@ macro_rules! action_table {
             EditConfigurations, "EditConfigurations", "Edit Configurations…", None, None, 4, Some(always), true;
             SaveConfiguration, "SaveConfiguration", "Save Configuration", None, None, 4, Some(temporary_selected), true;
             OpenInBrowser, "OpenInBrowser", "Open in Browser", None, None, 4, Some(run_url), true;
+            Services, "Services", "Services", None, key("8", CMD), 4, Some(always), true;
         }
     };
 }

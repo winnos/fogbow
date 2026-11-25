@@ -195,6 +195,7 @@ pub struct Foundation {
     pub(crate) terminal_environment: crate::terminal::Environment,
     pub(crate) runs: crate::run::RunPanel,
     pub(crate) npm_scripts: crate::npm_scripts::Panel,
+    pub(crate) services: crate::services::Panel,
     pub(crate) run_environment: Option<std::ffi::OsString>,
     pub(crate) terminal_scene: Option<crate::state::scenes::Step>,
     pub(crate) project_switch_waiting: bool,
@@ -356,6 +357,7 @@ impl Foundation {
             terminal_environment: Default::default(),
             runs: Default::default(),
             npm_scripts: Default::default(),
+            services: Default::default(),
             run_environment: None,
             terminal_scene: None,
             project_switch_waiting: false,
@@ -2009,6 +2011,11 @@ impl Render for Foundation {
                     this.toggle_tool_window(ToolWindowId::NpmScripts, window, cx)
                 }))
             })
+            .when(ActionId::Services.spec().enabled(&context, true), |el| {
+                el.on_action(cx.listener(|this, _: &actions::Services, window, cx| {
+                    this.toggle_tool_window(ToolWindowId::Services, window, cx)
+                }))
+            })
             .when(ActionId::Run.spec().enabled(&context, true), |el| {
                 el.on_action(cx.listener(|this, _: &actions::Run, window, cx| {
                     this.toggle_tool_window(ToolWindowId::Run, window, cx)
@@ -2232,7 +2239,10 @@ impl Render for Foundation {
                     cx.stop_propagation();
                     return;
                 }
-                if this.npm_scripts_key(event, window, cx) || this.dock_key(event, window, cx) {
+                if this.npm_scripts_key(event, window, cx)
+                    || this.services_key(event, cx)
+                    || this.dock_key(event, window, cx)
+                {
                     cx.stop_propagation();
                     return;
                 }

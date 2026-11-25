@@ -214,6 +214,7 @@
     "run-dialog.width": 720,
     "run-dialog.height": 400,
     "run-dialog.list.width": 212,
-    "toolbar.selector.max-width": 240
+    "toolbar.selector.max-width": 240,
+    "services.list.width": 336
   }
 }

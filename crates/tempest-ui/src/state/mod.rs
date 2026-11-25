@@ -79,4 +79,5 @@ pub mod terminal_keys;
 
 pub mod run_configs;
 pub mod run_dialog;
+pub(crate) mod services;
 pub(crate) mod url_scan;
