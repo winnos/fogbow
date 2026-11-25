@@ -174,6 +174,12 @@ impl Fixture {
         install_script(&self.root.join(".git/hooks").join(name), body);
     }
 
+    pub fn script(&self, name: &str, body: &str) -> PathBuf {
+        let path = self.root.parent().unwrap().join("bin").join(name);
+        install_script(&path, body);
+        path
+    }
+
     pub fn git_output(&self, args: &[impl AsRef<OsStr>]) -> Output {
         fixture_output(self.git_command().args(args))
     }
@@ -350,15 +356,23 @@ pub struct SleepingHook {
 
 impl SleepingHook {
     pub fn install(fixture: &Fixture, name: &str, before_sleep: &str) -> Self {
-        let pid_file = fixture.root.join(".git").join(format!("{name}.pid"));
-        fixture.hook(
-            name,
+        Self::install_in(&fixture.root.join(".git/hooks"), name, before_sleep)
+    }
+
+    pub fn install_in(dir: &Path, name: &str, before_sleep: &str) -> Self {
+        let pid_file = dir.join(format!("{name}.pid"));
+        install_script(
+            &dir.join(name),
             &format!(
                 "{before_sleep}\nprintf '%s\\n' \"$$\" > {}\nexec /bin/sleep 60",
                 quote(&pid_file)
             ),
         );
         Self { pid_file }
+    }
+
+    pub fn has_started(&self) -> bool {
+        self.pid().is_some()
     }
 
     fn pid(&self) -> Option<libc::pid_t> {

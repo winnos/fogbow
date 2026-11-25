@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, ffi::OsString, fmt, io};
+use std::{
+    collections::{HashSet, VecDeque},
+    ffi::OsString,
+    fmt, io,
+};
 
 use tempest_process::{Collected, Event, ExitStatus, ProcessError, Stream};
 
@@ -66,6 +70,12 @@ pub struct Upstream {
     pub tracking_ref: String,
 }
 
+#[derive(Debug)]
+pub struct RemoteFetch {
+    pub remote: String,
+    pub error: Option<SyncError>,
+}
+
 impl Repository {
     /// List configured remote names in Git's order.
     pub fn remotes(&self) -> Result<Vec<String>, GitError> {
@@ -130,6 +140,93 @@ impl Repository {
             return Err(SyncError::UnknownRemote(redact(name)));
         }
         Ok(())
+    }
+
+    /// Fetch the configured remote, streaming progress until Git exits.
+    pub fn fetch(
+        &self,
+        remote: &str,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &Cancel,
+    ) -> Result<(), SyncError> {
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
+        self.checked_remote(remote)?;
+        let args = ["fetch", "--progress", "--no-auto-maintenance", remote].map(OsString::from);
+        let output = self.run_streamed(remote, &args, progress, cancel)?;
+        if output.code == Some(0) {
+            Ok(())
+        } else {
+            Err(failure(remote, &output))
+        }
+    }
+
+    /// Fetch eligible remotes in Git's order and collect their individual results.
+    pub fn fetch_all(
+        &self,
+        progress: &mut dyn FnMut(Progress),
+        cancel: &Cancel,
+    ) -> Result<Vec<RemoteFetch>, SyncError> {
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
+        let remotes = self.remotes()?;
+        let skipped = self.fetch_all_exclusions()?;
+        let mut fetched = Vec::new();
+        for remote in remotes.into_iter().filter(|name| !skipped.contains(name)) {
+            let error = self.fetch(&remote, progress, cancel).err();
+            if matches!(error, Some(SyncError::Cancelled)) {
+                return Err(SyncError::Cancelled);
+            }
+            fetched.push(RemoteFetch {
+                remote: redact(&remote),
+                error,
+            });
+        }
+        if cancel.is_cancelled() {
+            return Err(SyncError::Cancelled);
+        }
+        Ok(fetched)
+    }
+
+    fn fetch_all_exclusions(&self) -> Result<HashSet<String>, GitError> {
+        let args = [
+            "config",
+            "--null",
+            "--type=bool",
+            "--get-regexp",
+            r"^remote\..*\.(skipfetchall|skipdefaultupdate)$",
+        ]
+        .map(OsString::from);
+        let output = self.git.invoke_raw(&args, &[], Mode::Read, None)?;
+        let mut skipped = HashSet::new();
+        if output.code == Some(1) && output.stderr.is_empty() {
+            return Ok(skipped);
+        }
+        let settings = read_result(output)?;
+        for entry in settings.split_terminator('\0') {
+            let Some((key, value)) = entry.split_once('\n') else {
+                return Err(GitError::Parse("invalid fetch-all config record".into()));
+            };
+            let Some((remote, _)) = key
+                .strip_prefix("remote.")
+                .and_then(|key| key.rsplit_once('.'))
+            else {
+                return Err(GitError::Parse("invalid fetch-all config key".into()));
+            };
+            // Git applies the two setting names as aliases in config order.
+            match value {
+                "true" => {
+                    skipped.insert(remote.to_owned());
+                }
+                "false" => {
+                    skipped.remove(remote);
+                }
+                _ => return Err(GitError::Parse("invalid fetch-all config value".into())),
+            }
+        }
+        Ok(skipped)
     }
 }
 
@@ -326,9 +423,8 @@ mod tests {
                     &cancel,
                 )
             });
-            let pid_file = fixture.root.join(".git/pre-commit.pid");
             let deadline = Instant::now() + Duration::from_secs(5);
-            while !pid_file.exists() && !work.is_finished() && Instant::now() < deadline {
+            while !hook.has_started() && !work.is_finished() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(10));
             }
             cancel.cancel();

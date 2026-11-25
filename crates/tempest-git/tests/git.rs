@@ -43,5 +43,7 @@ mod stash;
 #[path = "git/status.rs"]
 mod status;
 mod support;
+#[path = "git/sync_fetch.rs"]
+mod sync_fetch;
 #[path = "git/sync_remote.rs"]
 mod sync_remote;

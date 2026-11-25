@@ -81,7 +81,9 @@ pub(crate) fn redact(line: &str) -> String {
             .rsplit(|c: char| !(c.is_ascii_alphanumeric() || "+.-".contains(c)))
             .next()
             .unwrap_or_default();
-        if scheme.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        // The scheme can start within this run when punctuation such as an
+        // ellipsis is attached to the front of a URL in a diagnostic.
+        if scheme.contains(|c: char| c.is_ascii_alphabetic()) {
             let end = url
                 .find(|c: char| c.is_whitespace() || "/\"'".contains(c))
                 .unwrap_or(url.len());
