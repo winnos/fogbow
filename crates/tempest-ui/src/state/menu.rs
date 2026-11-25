@@ -13,6 +13,7 @@ pub struct Row {
     pub label: Option<String>,
     pub project_path: Option<PathBuf>,
     pub parent_label: Option<String>,
+    pub choice: Option<usize>,
 }
 impl Row {
     pub fn action(action: ActionId, context: &ActionContext, handler: bool) -> Self {
@@ -23,6 +24,7 @@ impl Row {
             label: None,
             project_path: None,
             parent_label: None,
+            choice: None,
         }
     }
     pub fn separator() -> Self {
@@ -33,6 +35,7 @@ impl Row {
             label: None,
             project_path: None,
             parent_label: None,
+            choice: None,
         }
     }
     pub fn recent_project(path: &Path) -> Self {
@@ -43,6 +46,14 @@ impl Row {
             label: Some(name),
             project_path: Some(path.to_owned()),
             parent_label,
+            ..Self::separator()
+        }
+    }
+    pub fn choice(label: String, value: usize) -> Self {
+        Self {
+            enabled: true,
+            label: Some(label),
+            choice: Some(value),
             ..Self::separator()
         }
     }
@@ -132,6 +143,7 @@ pub enum Effect {
     Run(ActionId),
     OpenRecent(PathBuf),
     Close,
+    Pick(usize),
 }
 impl MenuState {
     pub fn new(rows: Vec<Row>) -> Self {
@@ -187,6 +199,8 @@ impl MenuState {
             Effect::None
         } else if let Some(path) = &item.project_path {
             Effect::OpenRecent(path.clone())
+        } else if let Some(choice) = item.choice {
+            Effect::Pick(choice)
         } else {
             item.action.map_or(Effect::None, Effect::Run)
         }
@@ -398,6 +412,15 @@ mod tests {
         assert_eq!(m.activate(0, 2), Effect::None);
         m.tick(1000, 150);
         assert_eq!(m.levels.len(), 1);
+    }
+    #[test]
+    fn a_labelled_choice_picks_its_value() {
+        let mut menu = MenuState::new(vec![Row::separator(), Row::choice("web".into(), 7)]);
+        menu.key("down");
+        assert_eq!(menu.levels[0].highlighted, Some(1));
+        assert_eq!(menu.levels[0].rows[1].title(), "web");
+        assert_eq!(menu.key("enter"), Effect::Pick(7));
+        assert_eq!(menu.activate(0, 1), Effect::Pick(7));
     }
     #[test]
     fn submenu_opens_after_the_delay_or_on_right_arrow_and_closes_on_left() {

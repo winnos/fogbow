@@ -377,7 +377,7 @@ impl Foundation {
                 window.dispatch_action(actions::action(id), cx);
                 cx.notify();
             }
-            Effect::None => cx.notify(),
+            Effect::None | Effect::Pick(_) => cx.notify(),
         }
     }
     fn hover_menu_row(&mut self, depth: usize, row: usize, cx: &mut Context<Self>) {
