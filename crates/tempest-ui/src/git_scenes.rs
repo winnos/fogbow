@@ -23,7 +23,7 @@ impl Foundation {
         cx: &mut Context<Self>,
     ) {
         match kind {
-            GitScene::WorktreeTrust | GitScene::GutterMarkers => {
+            GitScene::WorktreeTrust | GitScene::GutterMarkers | GitScene::HunkPopup => {
                 self.open_project(fixture.to_owned(), cx);
                 self.begin_folder_trust(trust_directory.to_owned(), cx);
             }
@@ -37,7 +37,7 @@ impl Foundation {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if kind != GitScene::GutterMarkers || !matches!(self.git.state.repo, Repo::Ready(_)) {
+        if kind == GitScene::WorktreeTrust || !matches!(self.git.state.repo, Repo::Ready(_)) {
             return;
         }
         let path = fixture.join("cache.ts");
@@ -45,6 +45,13 @@ impl Foundation {
             self.open_document(path, cx);
             return;
         };
+        if kind == GitScene::HunkPopup {
+            if self.hunk_popup.is_none() && doc.changes.at_row(1).is_some() {
+                self.focus_editor(window, cx);
+                self.show_change_at_row(1, None, window, cx);
+            }
+            return;
+        }
         if doc.changes.rows().len() < 5 || !self.active_syntax_ready() || self.git_scene_ready(kind)
         {
             return;
@@ -95,6 +102,13 @@ impl Foundation {
                 doc.changes.rows().len() >= 5
                     && doc.folds.iter().count() >= 2
                     && !doc.diagnostics.entries.is_empty()
+            }),
+            GitScene::HunkPopup => self.hunk_popup.as_ref().is_some_and(|popup| {
+                popup
+                    .previews
+                    .first()
+                    .is_some_and(|preview| preview.stage && preview.rollback)
+                    && popup.bounds.get().width > 0.
             }),
         }
     }

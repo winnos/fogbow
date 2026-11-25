@@ -39,5 +39,17 @@ pub fn build(kind: GitScene, directory: &Path) -> io::Result<PathBuf> {
             )?;
             worktree.canonicalize()
         }
+        GitScene::HunkPopup => {
+            let worktree = directory.join("hunk-repository");
+            fs::create_dir_all(&worktree)?;
+            let path = worktree.join("cache.ts");
+            let original = "export async function readCache(key: string) {\n  const timeout = 100;\n  return read(key, timeout);\n}\n";
+            fs::write(&path, original)?;
+            git(&worktree, &["init", "-b", "main"])?;
+            git(&worktree, &["add", "--", "cache.ts"])?;
+            git(&worktree, &["commit", "-m", "Add cache reader"])?;
+            fs::write(path, original.replace("timeout = 100", "timeout = 500"))?;
+            worktree.canonicalize()
+        }
     }
 }

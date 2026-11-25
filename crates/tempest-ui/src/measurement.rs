@@ -473,6 +473,94 @@ pub fn report() {
     });
 }
 
+pub struct GitProbe {
+    pub document: u64,
+    pub version: u64,
+    pub count: usize,
+    pub fresh: bool,
+    pub head: usize,
+}
+
+impl crate::foundation::Foundation {
+    pub fn begin_perf_git(&mut self, cx: &mut gpui::Context<Self>) -> Option<usize> {
+        use crate::state::git_markers::Base;
+        use std::fmt::Write as _;
+        let doc = self.documents.get_mut(self.documents.active?)?;
+        if !enabled() || !doc.path.ends_with("src/compiler/checker.ts") || doc.dirty {
+            return None;
+        }
+        let buffer = doc.buffer.as_ref()?;
+        let row = (buffer.line_count() / 2..buffer.line_count()).find(|&row| {
+            row % 50 != 25 && buffer.line(row).is_some_and(|line| line.len_bytes() > 1)
+        })?;
+        let pin = buffer.line_to_byte(row);
+        let content = buffer.to_string();
+        let mut base = String::with_capacity(content.len());
+        for (line_number, line) in content.split_inclusive('\n').enumerate() {
+            if line_number % 50 == 25 {
+                write!(base, "// Tempest Git perf baseline {line_number}")
+                    .expect("write to string");
+                if line.ends_with('\n') {
+                    base.push('\n');
+                }
+            } else {
+                base.push_str(line);
+            }
+        }
+        self.git.perf_marker_document = Some(doc.id);
+        self.git.marker_root = doc.path.parent().map(ToOwned::to_owned);
+        doc.changes.base = Some(std::sync::Arc::new(Base {
+            head: Some(base.into_bytes()),
+            ..Base::default()
+        }));
+        record(|m| m.git = Some(Default::default()))?;
+        self.sync_git_markers(cx);
+        Some(pin)
+    }
+
+    pub fn perf_git_probe(&self) -> Option<GitProbe> {
+        let id = self.git.perf_marker_document?;
+        let doc = self.documents.active().filter(|doc| doc.id == id)?;
+        Some(GitProbe {
+            document: doc.id,
+            version: doc.version,
+            count: doc.changes.rows().len(),
+            fresh: doc.changes.computed == Some(doc.changes.generation),
+            head: doc.selections.selections.first()?.head,
+        })
+    }
+
+    pub fn begin_perf_git_typing(&self) -> Option<()> {
+        let probe = self
+            .perf_git_probe()
+            .filter(|probe| probe.fresh && probe.count >= 1000)?;
+        record(|m| {
+            let git = m.git.as_mut().expect("Git measurement");
+            git.initial_marker_count = probe.count;
+            git.sample_start = Some(m.keystroke_samples.len());
+        })
+    }
+
+    pub fn finish_perf_git(&self) -> Result<(), &'static str> {
+        let probe = self
+            .perf_git_probe()
+            .filter(|probe| probe.fresh && probe.count >= 1000)
+            .ok_or("missing final classified markers")?;
+        record(|m| {
+            let git = m.git.as_mut().ok_or("missing Git measurements")?;
+            let start = git.sample_start.ok_or("typing phase did not start")?;
+            if m.keystroke_samples.len() - start < 100 || git.recompute_ms.is_empty() {
+                return Err("insufficient submitted keystrokes or background recomputes");
+            }
+            git.final_marker_count = probe.count;
+            git.keystroke_ms = m.keystroke_samples[start..].to_vec();
+            git.complete = true;
+            Ok(())
+        })
+        .ok_or("measurement disabled")?
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{Session, TEST_SESSION, record};

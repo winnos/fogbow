@@ -104,6 +104,8 @@ pub(super) fn paint_change(
             color(colors.focus_ring),
             BorderStyle::Solid,
         ));
+        #[cfg(test)]
+        crate::git_gutter_tests::observe_outline(row);
     }
     #[cfg(test)]
     crate::git_gutter_tests::observe_change(row, &change.marker, bar, area);

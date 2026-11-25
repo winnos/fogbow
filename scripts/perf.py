@@ -761,6 +761,7 @@ COMPLETION_INFORMATIONAL_ROWS = {
     'completion_resolve_ms': 500, 'completion_doc_show_ms': 16,
 }
 FOLD_INFORMATIONAL_ROWS = {'fold_scroll_frame_p95': 10, 'fold_keystroke_p95': 10}
+GIT_INFORMATIONAL_ROWS = {'marker_keystroke_p95': 10, 'marker_recompute_ms': None}
 
 
 def fold_readings(record):
@@ -786,6 +787,29 @@ def fold_readings(record):
         if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
                    and math.isfinite(value) for value in samples):
             raise RuntimeError(f'{name} has invalid submission timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
+
+
+def git_readings(record):
+    if record is None:
+        return dict.fromkeys(GIT_INFORMATIONAL_ROWS)
+    git = record.get('git')
+    if not isinstance(git, dict) or git.get('complete') is not True:
+        raise RuntimeError('perf-git requires a completed workload record')
+    for field in ['initial_marker_count', 'final_marker_count']:
+        count = git.get(field)
+        if type(count) is not int or count < 1000:
+            raise RuntimeError('perf-git requires at least 1000 markers before and after typing')
+    values = {}
+    for name, field, minimum in [('marker_keystroke_p95', 'keystroke_ms', 100),
+                                 ('marker_recompute_ms', 'recompute_ms', 1)]:
+        samples = git.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid samples')
+        if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
+                   and math.isfinite(value) for value in samples):
+            raise RuntimeError(f'{name} has invalid timings')
         values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
     return values
 
@@ -1114,7 +1138,8 @@ def compare(limits, values, snippet=None):
                             ('usage_apply_ms', 16), ('usage_response_ms', 500),
                             ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),
                             ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000),
-                            *COMPLETION_INFORMATIONAL_ROWS.items(), *FOLD_INFORMATIONAL_ROWS.items()]:
+                            *COMPLETION_INFORMATIONAL_ROWS.items(), *FOLD_INFORMATIONAL_ROWS.items(),
+                            *GIT_INFORMATIONAL_ROWS.items()]:
         if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
@@ -1124,7 +1149,7 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
         elif name in values.get('completion_informational_statuses', {}):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
-        elif name in FOLD_INFORMATIONAL_ROWS and name in values:
+        elif (name in FOLD_INFORMATIONAL_ROWS or name in GIT_INFORMATIONAL_ROWS) and name in values:
             rows.append(f'{name} | informational | n/a | NOT MEASURED')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
@@ -1177,7 +1202,7 @@ def arguments():
     for label in (options.label, options.window or options.label):
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', label) or label in {'.', '..'}:
             parser.error('invalid label or window name')
-    if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold'}:
+    if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold', 'perf-git'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1291,6 +1316,8 @@ def run_set(destination, scenarios, identity, window, options):
     display = main_display(snapshot)
     if 'perf-fold' in scenarios:
         require_fold_display(display)
+    if 'perf-git' in scenarios and display['hz'] is None:
+        raise NotRun('display', 'perf-git requires a main display with a known refresh rate')
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     if not LARGE.is_dir():
@@ -1304,7 +1331,7 @@ def run_set(destination, scenarios, identity, window, options):
         if command('git', '-C', str(LARGE), 'status', '--porcelain'):
             raise RuntimeError('large fixture changed during scenario')
         return result
-    large = sample = tree = busy = palette = carets = find = lsp = completion = fold = None
+    large = sample = tree = busy = palette = carets = find = lsp = completion = fold = git = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1343,6 +1370,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-lsp': lsp = result
                 elif scenario == 'perf-completion': completion = result
                 elif scenario == 'perf-fold': fold = result
+                elif scenario == 'perf-git': git = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1351,6 +1379,7 @@ def run_set(destination, scenarios, identity, window, options):
     values = readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (),
                       busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion)
     values.update(fold_readings(fold))
+    values.update(git_readings(git))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)

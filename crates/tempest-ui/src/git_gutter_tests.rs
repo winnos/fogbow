@@ -26,6 +26,7 @@ struct Paint {
     arrows: Vec<(usize, Bounds<Pixels>, Bounds<Pixels>)>,
     diagnostics: Vec<(usize, Bounds<Pixels>)>,
     numbers: Vec<(usize, Pixels)>,
+    outlines: Vec<usize>,
 }
 
 thread_local! {
@@ -67,6 +68,18 @@ pub(crate) fn observe_number(row: usize, right: Pixels) {
             paint.numbers.push((row, right));
         }
     });
+}
+
+pub(crate) fn observe_outline(row: usize) {
+    PAINT.with(|paint| {
+        if let Some(paint) = paint.borrow_mut().as_mut() {
+            paint.outlines.push(row);
+        }
+    });
+}
+
+pub(crate) fn outlined_rows(visual: &mut VisualTestContext) -> Vec<usize> {
+    paint(visual).outlines
 }
 
 pub(crate) const SOURCE: &str = "function f() {\n  body();\n}\nbelow();\n";
@@ -267,18 +280,20 @@ fn a_marker_a_fold_chevron_and_a_diagnostic_dot_share_one_row(cx: &mut TestAppCo
         (0, 0, 0)
     );
     assert!(dot.right() < bar.origin.x && bar.right() < glyph.origin.x);
+    select(&owner, &mut visual, SOURCE.find("below").unwrap());
     click(&mut visual, dot.center());
+    assert_eq!(state(&owner, &visual).1.head, 0);
     assert!(folds(&owner, &visual).is_empty());
-    assert!(owner.read_with(&visual, |view, _| view.git.marker_press.is_none()));
+    assert!(owner.read_with(&visual, |view, _| view.hunk_popup.is_none()));
     click(&mut visual, fold.center());
     assert_eq!(folds(&owner, &visual), [(0, 2)]);
-    assert!(owner.read_with(&visual, |view, _| view.git.marker_press.is_none()));
+    assert!(owner.read_with(&visual, |view, _| view.hunk_popup.is_none()));
     click(&mut visual, lane.center());
     assert_eq!(folds(&owner, &visual), [(0, 2)]);
     assert!(owner.read_with(&visual, |view, _| {
-        view.git
-            .marker_press
+        view.hunk_popup
             .as_ref()
+            .map(|popup| &popup.press)
             .is_some_and(|press| press.row == 0)
     }));
 }
@@ -407,7 +422,7 @@ fn a_folded_header_shows_the_changes_it_hides(cx: &mut TestAppContext) {
     assert_eq!(geometry.changes[0].1.rows, 1..2);
     click(&mut visual, geometry.changes[0].3.center());
     owner.read_with(&visual, |view, _| {
-        let press = view.git.marker_press.as_ref().unwrap();
+        let press = view.hunk_popup.as_ref().map(|popup| &popup.press).unwrap();
         assert_eq!(press.represented_rows, 0..3);
         assert_eq!(press.document, view.documents.active.unwrap());
         assert_eq!(press.marker.rows, 1..2);
@@ -437,7 +452,7 @@ fn a_press_on_a_marker_neither_folds_nor_moves_the_caret(cx: &mut TestAppContext
     );
     assert_eq!(state(&owner, &visual).1.head, head);
     assert!(folds(&owner, &visual).is_empty());
-    assert!(owner.read_with(&visual, |view, _| view.git.marker_press.is_some()));
+    assert!(owner.read_with(&visual, |view, _| view.hunk_popup.is_some()));
 }
 
 #[gpui::test]

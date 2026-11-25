@@ -1,7 +1,11 @@
 use std::{
     ffi::OsString,
+    fs,
     path::{Component, Path, PathBuf},
 };
+
+use tempest_diff::{Hunk, parse_unified};
+use tempest_process::ProcessError;
 
 use crate::{GitError, Repository, invoke::Mode};
 
@@ -12,6 +16,41 @@ pub enum Revision {
 }
 
 impl Repository {
+    /// Preview Git hunks for an editor snapshot without writing to the worktree.
+    pub fn diff_buffers(&self, old: &[u8], new: &[u8]) -> Result<Vec<Hunk>, GitError> {
+        if old == new {
+            return Ok(Vec::new());
+        }
+        let io_error = |error| GitError::Process(ProcessError::Io(error));
+        let directory = tempfile::tempdir().map_err(io_error)?;
+        let before = directory.path().join("before");
+        let after = directory.path().join("after");
+        fs::write(&before, old).map_err(io_error)?;
+        fs::write(&after, new).map_err(io_error)?;
+        let mut args = [
+            "diff",
+            "--no-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-U3",
+            "--",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        args.extend([before.into_os_string(), after.into_os_string()]);
+        let output = self.git.invoke_raw(&args, &[], Mode::Read, None)?;
+        if !matches!(output.code, Some(0 | 1)) {
+            return Err(GitError::Failed {
+                code: output.code,
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            });
+        }
+        let diffs =
+            parse_unified(&output.stdout).map_err(|error| GitError::Parse(error.to_string()))?;
+        Ok(diffs.into_iter().flat_map(|file| file.hunks).collect())
+    }
+
     /// Check whether Git applies a named content filter to this path.
     pub fn has_content_filter(&self, path: &Path) -> Result<bool, GitError> {
         let attributes = self.git.invoke(

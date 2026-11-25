@@ -242,6 +242,9 @@ impl Foundation {
         if self.dialog.as_ref().is_some_and(|d| d.busy) {
             return;
         }
+        if self.respond_hunk_dialog(choice, cx) {
+            return;
+        }
         if matches!(
             choice,
             Choice::TrustRepository | Choice::DontTrustRepository
@@ -295,6 +298,24 @@ impl Foundation {
         force: bool,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.save_document_snapshot(id, close, force, None, cx)
+    }
+    pub(crate) fn start_hunk_save(
+        &mut self,
+        request: crate::hunk_popup::WriteRequest,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.break_edit_run();
+        self.save_document_snapshot(request.document, false, false, Some(request), cx)
+    }
+    fn save_document_snapshot(
+        &mut self,
+        id: DocumentId,
+        close: bool,
+        force: bool,
+        hunk: Option<crate::hunk_popup::WriteRequest>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         self.flush_document_syntax(id, cx);
         let now = self.input_now();
         let Some(doc) = self.documents.get_mut(id) else {
@@ -303,12 +324,17 @@ impl Foundation {
         if doc.read_only_reason.is_some() || doc.file.is_none() {
             return false;
         }
+        if hunk.as_ref().is_some_and(|request| !request.matches(doc)) {
+            return false;
+        }
         if !force && self.rename_conflicts.contains(&id) {
             self.show_save_conflict(id, close);
             cx.notify();
             return true;
         }
-        let records = if let Some(cleanup) = save_cleanup(doc) {
+        let records = if hunk.is_none()
+            && let Some(cleanup) = save_cleanup(doc)
+        {
             match doc.apply(&cleanup, tempest_text::EditKind::Isolated, now) {
                 Ok(records) => records,
                 Err(error) => {
@@ -373,6 +399,9 @@ impl Foundation {
                                 this.dialog = None;
                             }
                         }
+                        if let Some(request) = hunk {
+                            this.finish_hunk_save(request, clean, cx);
+                        }
                     }
                     Err(tempest_project::SaveError::Conflict) => {
                         this.show_save_conflict(id, close);
@@ -424,7 +453,7 @@ impl Foundation {
             .to_string_lossy()
             .into_owned()
     }
-    fn reload_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
+    pub(crate) fn reload_document(&mut self, id: DocumentId, cx: &mut Context<Self>) {
         self.flush_document_syntax(id, cx);
         let Some(doc) = self.documents.get_mut(id) else {
             return;

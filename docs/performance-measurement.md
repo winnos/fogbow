@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold perf-git]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -1296,3 +1296,23 @@ workload rejection, driver error or comparator error is a failure. If
 either valid fold p95 exceeds 10 ms, record it and stop for investigation.
 The two fold metrics remain informational under the existing ruling.
 Promotion to gated rows is pending in the final M2 manual checklist.
+
+## Git views
+
+Run `scripts/perf.sh <label> perf-git` on the frozen release with the native
+display guard active. The scenario opens the pinned `src/compiler/checker.ts`
+and creates a comparison base in memory by replacing every line whose
+zero-based index is 25 modulo 50. It types 100 keystrokes in the middle of the
+file and waits for the real marker background task to settle. The fixture on
+disk stays clean.
+
+The workload requires a complete record, at least 1,000 markers before and
+after typing, at least 100 submitted keystroke samples and at least one
+completed background recompute after typing starts.
+
+| Reading | What it measures | Threshold |
+|---|---|---|
+| `marker_keystroke_p95` | Input to submitted frame with the change lane present | Report above 10 ms |
+| `marker_recompute_ms` | p95 background buffer conversion and marker classification time | Informational |
+
+Both readings are informational and carry no regression budget.

@@ -989,9 +989,37 @@ mod snippet_measurement_tests {
 }
 
 #[derive(Debug, Default, Serialize)]
+pub struct GitReadings {
+    pub complete: bool,
+    pub initial_marker_count: usize,
+    pub final_marker_count: usize,
+    pub keystroke_ms: Vec<f64>,
+    pub recompute_ms: Vec<f64>,
+    #[serde(skip)]
+    pub(crate) sample_start: Option<usize>,
+}
+
+impl Measurement {
+    pub(crate) fn git_recomputed(&mut self, ms: f64) {
+        if let Some(git) = self.git.as_mut().filter(|git| git.sample_start.is_some()) {
+            git.recompute_ms.push(ms);
+        }
+    }
+
+    pub fn git_keystrokes(&self) -> usize {
+        self.git
+            .as_ref()
+            .and_then(|git| git.sample_start)
+            .map_or(0, |start| self.keystroke_samples.len() - start)
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
 pub struct Measurement {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fold: Option<FoldReadings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitReadings>,
     #[serde(skip)]
     fold_run: FoldRun,
     #[serde(skip_serializing_if = "Option::is_none")]

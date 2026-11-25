@@ -112,6 +112,9 @@ mod git_gutter_tests;
 mod git_test_support;
 #[cfg(test)]
 mod git_tests;
+mod hunk_popup;
+#[cfg(test)]
+mod hunk_popup_tests;
 
 mod git_scenes;
 #[doc(hidden)]

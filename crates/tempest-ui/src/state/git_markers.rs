@@ -190,7 +190,7 @@ fn overlaps(left: &Range<usize>, right: &Range<usize>) -> bool {
     }
 }
 
-fn normalize_crlf(bytes: &[u8]) -> Cow<'_, [u8]> {
+pub(crate) fn normalize_crlf(bytes: &[u8]) -> Cow<'_, [u8]> {
     if !bytes.windows(2).any(|pair| pair == b"\r\n") {
         return Cow::Borrowed(bytes);
     }

@@ -75,6 +75,7 @@ pub enum FoldScene {
 pub enum GitScene {
     WorktreeTrust,
     GutterMarkers,
+    HunkPopup,
 }
 
 #[derive(Debug)]
@@ -940,6 +941,18 @@ pub const SCENES: &[Scene] = &[
         tooltip_required: false,
         steps: &[Step::ShowShell, Step::Git(GitScene::GutterMarkers)],
     },
+    Scene {
+        name: "git-hunk-popup",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell, Step::Git(GitScene::HunkPopup)],
+    },
+    Scene {
+        name: "perf-git",
+        tree_required: false,
+        tooltip_required: false,
+        steps: &[Step::ShowShell],
+    },
 ];
 
 pub fn find(name: &str) -> Result<&'static Scene, String> {
@@ -1052,5 +1065,18 @@ mod tests {
             find("git-gutter-markers").unwrap().steps,
             &[Step::ShowShell, Step::Git(GitScene::GutterMarkers)]
         );
+    }
+
+    #[test]
+    fn hunk_popup_scene_is_registered() {
+        assert_eq!(
+            find("git-hunk-popup").unwrap().steps,
+            &[Step::ShowShell, Step::Git(GitScene::HunkPopup)]
+        );
+    }
+
+    #[test]
+    fn perf_git_is_registered() {
+        assert_eq!(find("perf-git").unwrap().steps, &[Step::ShowShell]);
     }
 }

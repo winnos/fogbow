@@ -130,6 +130,9 @@ macro_rules! action_table {
             RevealInProjectTree, "RevealInProjectTree", "Reveal in Project Tree", None, key("f1", ALT), 2, Some(reveal), true;
             CloseOthers, "CloseOthers", "Close Others", None, None, 1, Some(others), true;
             CloseAll, "CloseAll", "Close All", None, None, 1, Some(tabs), true;
+            ShowChangeAtCaret, "ShowChangeAtCaret", "Show Change at Caret", None, None, 4, Some(git_change_at_caret), true;
+            RollbackHunk, "RollbackHunk", "Rollback Hunk", None, None, 4, Some(git_change_at_caret), true;
+            StageHunk, "StageHunk", "Stage Hunk", None, None, 4, Some(git_change_at_caret), true;
         }
     };
 }

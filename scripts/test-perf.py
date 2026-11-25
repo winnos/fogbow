@@ -1221,6 +1221,53 @@ class FoldTests(unittest.TestCase):
                     perf.fold_readings(record)
 
 
+class GitTests(unittest.TestCase):
+    def record(self):
+        return {'keystroke_samples': [9999] * 100, 'git': {
+            'complete': True, 'initial_marker_count': 1001, 'final_marker_count': 1000,
+            'keystroke_ms': list(range(100, 0, -1)), 'recompute_ms': [4, 15, 9],
+        }}
+
+    def test_marker_keystroke_p95_uses_git_samples(self):
+        values = perf.git_readings(self.record())
+        self.assertEqual(values['marker_keystroke_p95'], 95)
+        self.assertEqual(values['marker_recompute_ms'], 15)
+
+    def test_git_workload_with_too_few_markers_is_invalid(self):
+        for field in ['initial_marker_count', 'final_marker_count']:
+            with self.subTest(field=field):
+                record = self.record()
+                record['git'][field] = 999
+                with self.assertRaisesRegex(RuntimeError, 'at least 1000 markers'):
+                    perf.git_readings(record)
+
+    def test_git_workload_requires_completed_keystrokes_and_finite_recompute_samples(self):
+        for field, value, message in [
+            ('complete', False, 'completed workload'),
+            ('keystroke_ms', [1] * 99, '100 valid samples'),
+            ('recompute_ms', [], '1 valid samples'),
+            ('recompute_ms', [float('inf')], 'invalid timings'),
+        ]:
+            with self.subTest(field=field, value=value):
+                record = self.record()
+                record['git'][field] = value
+                with self.assertRaisesRegex(RuntimeError, message):
+                    perf.git_readings(record)
+
+    def test_git_readings_are_informational_and_never_gate(self):
+        rows, missed = perf.compare({}, perf.git_readings(self.record()))
+        self.assertFalse(missed)
+        self.assertIn('marker_keystroke_p95 | informational | 95.000 ms | informational; above report threshold 10 ms', rows)
+        self.assertIn('marker_recompute_ms | informational | 15.000 ms | informational', rows)
+
+    def test_missing_git_readings_read_not_measured(self):
+        rows, missed = perf.compare({}, perf.git_readings(None))
+        self.assertFalse(missed)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row.endswith('n/a | NOT MEASURED') for row in rows), rows)
+
+
+
 class SnippetTests(unittest.TestCase):
     def test_snippet_readings_are_informational(self):
         record = {'snippet': {'seed': 'setCachedType', 'participant_count': 100,

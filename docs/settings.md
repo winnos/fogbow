@@ -319,6 +319,9 @@ expanded when recent projects are available.
 | `RevealInProjectTree` | Reveal in Project Tree | `alt-f1` | Built |
 | `CloseOthers` | Close Others | `Unbound` | Built |
 | `CloseAll` | Close All | `Unbound` | Built |
+| `ShowChangeAtCaret` | Show Change at Caret | `Unbound` | Built |
+| `RollbackHunk` | Rollback Hunk | `Unbound` | Built |
+| `StageHunk` | Stage Hunk | `Unbound` | Built |
 
 <!-- /actions -->
 

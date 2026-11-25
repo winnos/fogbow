@@ -55,6 +55,7 @@ pub(crate) struct Host {
     pub(crate) marker_press: Option<crate::editor::changes::MarkerPress>,
     pub(crate) marker_selection:
         Option<(crate::state::documents::DocumentId, std::ops::Range<usize>)>,
+    pub(crate) perf_marker_document: Option<crate::state::documents::DocumentId>,
 }
 
 type Callback = Box<dyn FnOnce(&mut Foundation, &mut Context<Foundation>) + Send>;
@@ -540,28 +541,30 @@ impl Foundation {
     }
 
     pub(crate) fn sync_git_markers(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self
+        let repo = self
             .git
             .session
             .as_ref()
             .map(|session| Arc::clone(&session.repo))
-            .filter(|_| matches!(self.git.state.repo, Repo::Ready(_)))
-        else {
+            .filter(|_| matches!(self.git.state.repo, Repo::Ready(_)));
+        let perf_document = self.git.perf_marker_document;
+        if repo.is_none() && perf_document.is_none() {
             for doc in &mut self.documents.tabs {
                 if doc.changes.path.is_some() {
                     doc.changes = Default::default();
                 }
             }
             return;
-        };
+        }
         let mut edited = false;
         let mut notice = false;
         let active = self.documents.active;
         for doc in &mut self.documents.tabs {
-            let path = doc
-                .key()
-                .filter(|key| doc.valid_utf8 && key.path().starts_with(repo.worktree()))
-                .and_then(|key| key.path().strip_prefix(repo.worktree()).ok());
+            let path = repo.as_ref().and_then(|repo| {
+                doc.key()
+                    .filter(|_| doc.valid_utf8)
+                    .and_then(|key| key.path().strip_prefix(repo.worktree()).ok())
+            });
             if doc.changes.path.as_deref() != path {
                 let path = path.map(Path::to_owned);
                 doc.changes = Default::default();
@@ -607,15 +610,18 @@ impl Foundation {
         let Some((id, path, generation, base, buffer, refresh_base)) =
             self.documents.tabs.iter().find_map(|doc| {
                 let changes = &doc.changes;
-                let path = changes.path.as_ref()?;
-                let refresh = changes.base_epoch != epoch;
+                let path = changes.path.clone();
+                if path.is_none() && perf_document != Some(doc.id) {
+                    return None;
+                }
+                let refresh = path.is_some() && changes.base_epoch != epoch;
                 if !refresh && (!changes.tracked() || changes.computed == Some(changes.generation))
                 {
                     return None;
                 }
                 Some((
                     doc.id,
-                    path.clone(),
+                    path,
                     changes.generation,
                     changes.base.clone(),
                     doc.buffer.as_ref()?.snapshot(),
@@ -625,14 +631,16 @@ impl Foundation {
         else {
             return;
         };
-        let work_repo = Arc::clone(&repo);
+        let work_repo = repo.clone();
         let work_path = path.clone();
         let work = cx.background_executor().spawn(async move {
-            let base = if refresh_base {
-                load_marker_base(&work_repo, &work_path, base.as_deref()).map(Arc::new)
+            let base = if let (true, Some(repo), Some(path)) = (refresh_base, work_repo, work_path)
+            {
+                load_marker_base(&repo, &path, base.as_deref()).map(Arc::new)
             } else {
                 Ok(base.unwrap_or_default())
             }?;
+            let started = Instant::now();
             let rows = if !base.filtered && (base.head.is_some() || base.index.is_some()) {
                 classify(
                     base.head.as_deref(),
@@ -642,7 +650,7 @@ impl Foundation {
             } else {
                 Vec::new()
             };
-            Ok::<_, GitError>((base, rows))
+            Ok::<_, GitError>((base, rows, started.elapsed()))
         });
         self.git.marker_task = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -650,18 +658,29 @@ impl Foundation {
                 this.git.marker_task = None;
                 if this.git.marker_epoch == epoch
                     && let Some(doc) = this.documents.get_mut(id)
-                    && doc.changes.path.as_ref() == Some(&path)
-                    && doc
-                        .key()
-                        .is_some_and(|key| key.path() == repo.worktree().join(&path))
+                    && doc.changes.path == path
+                    && (perf_document == Some(id)
+                        || repo
+                            .as_ref()
+                            .zip(path.as_ref())
+                            .is_some_and(|(repo, path)| {
+                                doc.key().is_some_and(|key| {
+                                    key.path().strip_prefix(repo.worktree()).ok() == Some(path)
+                                })
+                            }))
                 {
-                    let (base, rows) = result.unwrap_or_else(|error| {
+                    let (base, rows, elapsed) = result.unwrap_or_else(|error| {
                         log::warn!("Could not read Git marker base: {error}");
-                        (Arc::default(), Vec::new())
+                        (Arc::default(), Vec::new(), Duration::ZERO)
                     });
                     doc.changes.base_epoch = epoch;
                     doc.changes.base = Some(base);
                     if doc.changes.publish(generation, rows) {
+                        if perf_document == Some(id) {
+                            crate::measurement::record(|m| {
+                                m.git_recomputed(elapsed.as_secs_f64() * 1000.)
+                            });
+                        }
                         cx.notify();
                     }
                 }

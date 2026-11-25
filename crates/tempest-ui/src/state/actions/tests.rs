@@ -661,6 +661,17 @@ fn enabled_rule_table() {
             },
             live.clone(),
         ),
+        (
+            ActionContext {
+                git_repo: true,
+                git_change_at_caret: true,
+                ..ready()
+            },
+            live.iter()
+                .copied()
+                .chain([ShowChangeAtCaret, RollbackHunk, StageHunk])
+                .collect(),
+        ),
     ];
     assert_eq!(
         ACTIONS
@@ -671,7 +682,10 @@ fn enabled_rule_table() {
         live.union(&HashSet::from([
             ShowHover,
             SignatureHelp,
-            RevealInProjectTree
+            RevealInProjectTree,
+            ShowChangeAtCaret,
+            RollbackHunk,
+            StageHunk,
         ]))
         .copied()
         .collect()
@@ -883,6 +897,9 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         RevealInProjectTree,
         CloseOthers,
         CloseAll,
+        ShowChangeAtCaret,
+        RollbackHunk,
+        StageHunk,
     ]
     .into_iter()
     .collect();

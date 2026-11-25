@@ -78,6 +78,8 @@ tokens!(Colors {
     git_added: Color => "git.added",
     git_modified: Color => "git.modified",
     git_deleted: Color => "git.deleted",
+    diff_added_background: Color => "diff.added-background",
+    diff_removed_background: Color => "diff.removed-background",
 });
 
 tokens!(Syntax {
@@ -281,6 +283,7 @@ tokens!(Metric {
     status_config_error_max_width: f32 => "status.config-error.max-width",
     gutter_change_lane: f32 => "gutter.change-lane",
     gutter_change_bar: f32 => "gutter.change-bar",
+    hunk_popup_max_rows: f32 => "hunk-popup.max-rows",
 
 });
 

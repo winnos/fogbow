@@ -67,7 +67,9 @@
     "picker.match-disabled": "#7D8699",
     "git.added": "#227A43",
     "git.modified": "#1F64B8",
-    "git.deleted": "#C8303F"
+    "git.deleted": "#C8303F",
+    "diff.added-background": "#D7E6DF",
+    "diff.removed-background": "#F2DBDF"
   },
   "syntax": {
     "keyword": {

@@ -12,6 +12,7 @@ pub enum Choice {
     SaveAll,
     TrustRepository,
     DontTrustRepository,
+    Rollback,
 }
 #[derive(Debug, Clone)]
 pub struct Button {

@@ -107,6 +107,8 @@ pub struct ActionContext {
     pub tab_count: usize,
     pub project_visible: bool,
     pub can_reveal: bool,
+    pub git_repo: bool,
+    pub git_change_at_caret: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -316,4 +318,8 @@ fn last_edit(c: &ActionContext) -> bool {
 
 fn reveal(c: &ActionContext) -> bool {
     c.can_reveal
+}
+
+fn git_change_at_caret(c: &ActionContext) -> bool {
+    active(c) && c.git_repo && c.git_change_at_caret
 }

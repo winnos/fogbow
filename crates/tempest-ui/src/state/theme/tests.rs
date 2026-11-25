@@ -464,9 +464,23 @@ fn find_match_pairs_are_listed() {
 
 #[test]
 fn git_tokens_match_the_approved_delta() {
-    for (appearance, added, modified, deleted) in [
-        (Appearance::Dark, "#6FD08F", "#6DB6F5", "#F47C86"),
-        (Appearance::Light, "#227A43", "#1F64B8", "#C8303F"),
+    for (appearance, added, modified, deleted, added_fill, removed_fill) in [
+        (
+            Appearance::Dark,
+            "#6FD08F",
+            "#6DB6F5",
+            "#F47C86",
+            "#233632",
+            "#392930",
+        ),
+        (
+            Appearance::Light,
+            "#227A43",
+            "#1F64B8",
+            "#C8303F",
+            "#D7E6DF",
+            "#F2DBDF",
+        ),
     ] {
         let theme = Theme::load(appearance).unwrap();
         let pairs = theme.contrast_pairs();
@@ -485,8 +499,35 @@ fn git_tokens_match_the_approved_delta() {
                 }));
             }
         }
+        for (name, fill, hex) in [
+            (
+                "diff.added-background",
+                theme.color.diff_added_background,
+                added_fill,
+            ),
+            (
+                "diff.removed-background",
+                theme.color.diff_removed_background,
+                removed_fill,
+            ),
+        ] {
+            assert_eq!(fill, Color::parse(hex).unwrap());
+            let has = |foreground, background, minimum| {
+                pairs.iter().any(|p| {
+                    p.foreground == foreground
+                        && p.background == background
+                        && p.minimum == minimum
+                        && p.ratio >= minimum
+                })
+            };
+            assert!(has("text.primary", name, 4.5));
+            for background in ["surface.editor", "surface.overlay"] {
+                assert!(has(name, background, 1.05));
+            }
+        }
     }
     let scale = Scales::load().unwrap();
     assert_eq!(scale.metric.gutter_change_lane, 6.);
     assert_eq!(scale.metric.gutter_change_bar, 3.);
+    assert_eq!(scale.metric.hunk_popup_max_rows, 12.);
 }

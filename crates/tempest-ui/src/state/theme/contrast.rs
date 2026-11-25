@@ -477,6 +477,18 @@ impl Theme {
                 add(foreground, ink, surface, color(surface), 3.);
             }
         }
+        for (name, fill) in [
+            ("diff.added-background", self.color.diff_added_background),
+            (
+                "diff.removed-background",
+                self.color.diff_removed_background,
+            ),
+        ] {
+            add("text.primary", self.color.text_primary, name, fill, 4.5);
+            for background in ["surface.editor", "surface.overlay"] {
+                add(name, fill, background, color(background), 1.05);
+            }
+        }
         pairs
     }
 }
