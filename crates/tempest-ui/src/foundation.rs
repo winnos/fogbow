@@ -1618,7 +1618,8 @@ impl Render for Foundation {
             }
             return specimen::render(a).into_any_element();
         }
-        let context = self.action_context();
+        let mut context = self.action_context();
+        self.terminal_action_context(&mut context, cx);
         if self.dock.visible {
             self.resize_dock(self.dock.height, a, window);
         }
@@ -1661,6 +1662,7 @@ impl Render for Foundation {
             .map(|el| crate::editor_commands::register(el, &context, measuring, cx))
             .map(|el| crate::find::register(el, &context, cx))
             .map(|el| crate::language::register(el, &context, cx))
+            .map(|el| self.register_terminal_actions(el, &context, cx))
             .when(
                 self.can_switch_project(ActionId::OpenFolder.spec(), cx),
                 |el| {

@@ -109,6 +109,8 @@ pub struct ActionContext {
     pub can_reveal: bool,
     pub dock_visible: bool,
     pub dock_focused: bool,
+    pub terminal_focused: bool,
+    pub terminal_has_selection: bool,
 }
 
 pub type EnabledRule = fn(&ActionContext) -> bool;
@@ -322,4 +324,16 @@ fn reveal(c: &ActionContext) -> bool {
 
 fn dock_open(c: &ActionContext) -> bool {
     c.dock_visible
+}
+
+fn terminal(c: &ActionContext) -> bool {
+    c.terminal_focused
+}
+
+fn terminal_copy(c: &ActionContext) -> bool {
+    terminal(c) && c.terminal_has_selection
+}
+
+fn dock_focus(c: &ActionContext) -> bool {
+    c.dock_focused
 }

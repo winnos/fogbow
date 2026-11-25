@@ -19,6 +19,13 @@ const TELEX_TRANSCRIPT: &str = concat!(
     "\x1b[34msrc/  packages/\x1b[0m  package.json  README.md\r\n",
     "\x1b[32mts-sample \x1b[36m❯ \x1b[0mecho ",
 );
+const SELECTION_TRANSCRIPT: &str = concat!(
+    "\x1b[32mts-sample \x1b[36m❯\x1b[0m git status --short\r\n",
+    " M src/session/store.ts\r\n",
+    " M src/view.tsx\r\n",
+    "?? packages/demo/\r\n",
+    "\x1b[32mts-sample \x1b[36m❯ \x1b[0m",
+);
 
 pub(crate) fn owns(step: Step) -> bool {
     matches!(
@@ -27,6 +34,7 @@ pub(crate) fn owns(step: Step) -> bool {
             | Step::DockTerminal
             | Step::DockTerminalUntrusted
             | Step::DockTerminalTelex
+            | Step::DockTerminalSelection
     )
 }
 
@@ -39,23 +47,31 @@ impl Foundation {
     ) -> bool {
         let tool = match step {
             Step::DockEmpty => ToolWindowId::Run,
-            Step::DockTerminal | Step::DockTerminalUntrusted | Step::DockTerminalTelex => {
+            Step::DockTerminal
+            | Step::DockTerminalUntrusted
+            | Step::DockTerminalTelex
+            | Step::DockTerminalSelection => {
                 if self.terminal_scene != Some(step) {
-                    let telex = step == Step::DockTerminalTelex;
                     let mut emulator = Emulator::new(10, 108, false);
-                    emulator.feed_scene_once(
-                        if telex {
-                            TELEX_TRANSCRIPT
-                        } else {
-                            TERMINAL_TRANSCRIPT
-                        }
-                        .as_bytes(),
-                    );
+                    let transcript = match step {
+                        Step::DockTerminalTelex => TELEX_TRANSCRIPT,
+                        Step::DockTerminalSelection => SELECTION_TRANSCRIPT,
+                        _ => TERMINAL_TRANSCRIPT,
+                    };
+                    emulator.feed_scene_once(transcript.as_bytes());
                     self.terminal_scene = Some(step);
                     self.terminal_panel(cx).update(cx, |panel, cx| {
-                        panel.sessions = vec![Session::scene("zsh", emulator)];
-                        panel.active = 0;
-                        if telex {
+                        if step == Step::DockTerminalSelection {
+                            panel.sessions = vec![
+                                Session::scene("zsh", Emulator::new(10, 108, false)),
+                                Session::scene("zsh 2", emulator),
+                            ];
+                            panel.active = 1;
+                        } else {
+                            panel.sessions = vec![Session::scene("zsh", emulator)];
+                            panel.active = 0;
+                        }
+                        if step == Step::DockTerminalTelex {
                             panel.replace_and_mark_text_in_range(None, "tiếng", None, window, cx);
                         }
                         cx.notify();
@@ -68,6 +84,22 @@ impl Foundation {
         };
         if !self.dock.visible || self.dock.active != tool {
             self.toggle_tool_window(tool, window, cx);
+        }
+        if step == Step::DockTerminalSelection {
+            let panel = self.terminal.as_ref().unwrap().read(cx);
+            let grid = &panel.sessions[panel.active].grid;
+            // A width change invalidates the emulator's selection. Wait for the
+            // real dock dimensions before selecting the fixture's visible cells.
+            if !grid.has_layout() {
+                return false;
+            }
+            let mut emulator = grid.emulator.lock();
+            if !emulator.has_selection() {
+                emulator.start_selection(1, 3, false);
+                emulator.extend_selection(3, 16, true);
+                drop(emulator);
+                cx.notify();
+            }
         }
         self.dock.visible && self.dock.active == tool
     }
@@ -138,6 +170,54 @@ mod tests {
                         .any(|cell| cell.text.is_alphabetic() && cell.fg == Paint::Ansi(index)),
                     "missing ANSI token {index}",
                 );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn composition_and_selection_scenes_arrange_in_both_themes(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            gpui_component::init(app);
+            register_fonts(app);
+        });
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            cx.update(|app| app.set_global(ThemeAdapter::new(appearance)));
+            for step in [Step::DockTerminalTelex, Step::DockTerminalSelection] {
+                let window = cx.add_window(|window, cx| Foundation::new(window, cx));
+                let arrange = |cx: &mut TestAppContext| {
+                    window
+                        .update(cx, |view, window, cx| {
+                            let ready = view.arrange_run_scene(step, window, cx);
+                            let panel = view.terminal.as_ref().unwrap().read(cx);
+                            (ready, panel.sessions[panel.active].grid.clone())
+                        })
+                        .unwrap()
+                };
+                let (ready, grid) = arrange(cx);
+                assert_eq!(ready, step == Step::DockTerminalTelex);
+                let draw = |cx: &mut TestAppContext| {
+                    AnyWindowHandle::from(window)
+                        .update(cx, |_, window, cx| {
+                            window.refresh();
+                            window.draw(cx).clear(cx);
+                        })
+                        .unwrap();
+                };
+                draw(cx);
+                let (ready, again) = arrange(cx);
+                assert!(ready && Arc::ptr_eq(&grid, &again));
+                draw(cx);
+                let mut visual = VisualTestContext::from_window(window.into(), cx);
+                assert!(visual.debug_bounds("terminal-grid").is_some());
+                if step == Step::DockTerminalTelex {
+                    assert!(grid.painted_input.lock().unwrap().unwrap().1);
+                } else {
+                    assert!(visual.debug_bounds("terminal-tab-1").is_some());
+                    assert_eq!(
+                        grid.emulator.lock().selected_text().as_deref(),
+                        Some("src/session/store.ts\n M src/view.tsx\n?? packages/demo/")
+                    );
+                }
             }
         }
     }

@@ -4,16 +4,28 @@ use crate::{
     state::terminal::{
         Coalescer, Emulator, Paint, SharedEmulator, Snapshot, TextStyle, background_runs, text_runs,
     },
+    state::terminal_keys::{Mods, encode},
+    terminal::TerminalPanel,
     terminal_input::{GridInput, MarkedText},
     theme_adapter::{TerminalPalette, ThemeAdapter, color, length, terminal_paint},
 };
 use alacritty_terminal::event::WindowSize;
 use gpui::{prelude::*, *};
-use std::sync::Arc;
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 pub(crate) struct Grid {
     pub(crate) emulator: SharedEmulator,
     pub(crate) dirty: Coalescer,
+    laid_out: AtomicBool,
+    selecting: AtomicBool,
+    scroll_remainder: Mutex<f32>,
     #[cfg(test)]
     pub(crate) painted_input: std::sync::Mutex<Option<(Bounds<Pixels>, bool)>>,
 }
@@ -23,6 +35,9 @@ impl Grid {
         Arc::new(Self {
             emulator: SharedEmulator::new(emulator),
             dirty: Coalescer::default(),
+            laid_out: AtomicBool::new(false),
+            selecting: AtomicBool::new(false),
+            scroll_remainder: Mutex::new(0.),
             #[cfg(test)]
             painted_input: Default::default(),
         })
@@ -32,7 +47,12 @@ impl Grid {
         let mut emulator = self.emulator.lock();
         self.dirty.take();
         let resized = emulator.size() != (rows, cols) && emulator.resize(rows, cols);
+        self.laid_out.store(true, Ordering::Relaxed);
         (emulator.snapshot(), resized)
+    }
+
+    pub(crate) fn has_layout(&self) -> bool {
+        self.laid_out.load(Ordering::Relaxed)
     }
 
     pub(crate) fn view(
@@ -42,6 +62,9 @@ impl Grid {
         on_layout: impl Fn(WindowSize, bool) + 'static,
     ) -> impl IntoElement {
         let grid = Arc::clone(self);
+        let geometry = Rc::new(Cell::new(None));
+        let canvas_geometry = geometry.clone();
+        let panel = input.as_ref().map(|input| input.panel.clone());
         #[cfg(test)]
         let painted = grid.clone();
         let m = &a.scales.metric;
@@ -66,6 +89,7 @@ impl Grid {
                             .unwrap_or(typography.size)
                             .max(typography.hairline);
                         let layout = GridLayout::new(bounds, width, typography.line_height);
+                        canvas_geometry.set(Some(layout));
                         let (snapshot, resized) = grid.prepare(layout.rows, layout.cols);
                         on_layout(layout.window_size(), resized);
                         (snapshot, layout, typography, input)
@@ -75,8 +99,10 @@ impl Grid {
                             layout.cell_bounds(snapshot.cursor.unwrap_or((layout.rows - 1, 0)));
                         #[cfg(test)]
                         {
-                            *painted.painted_input.lock().unwrap() =
-                                input.as_ref().map(|input| (cursor, input.marked.is_some()));
+                            *painted.painted_input.lock().unwrap() = input
+                                .as_ref()
+                                .filter(|input| input.focus.is_some())
+                                .map(|input| (cursor, input.marked.is_some()));
                         }
                         window.with_content_mask(Some(ContentMask { bounds }), |window| {
                             paint_grid(snapshot, layout, &typography, window, cx);
@@ -86,9 +112,11 @@ impl Grid {
                                 paint_mark(mark, cursor, &typography, window, cx);
                             }
                         });
-                        if let Some(input) = input {
+                        if let Some(input) = input
+                            && let Some(focus) = input.focus
+                        {
                             window.handle_input(
-                                &input.focus,
+                                &focus,
                                 ElementInputHandler::new(cursor, input.panel),
                                 cx,
                             );
@@ -97,6 +125,91 @@ impl Grid {
                 )
                 .size_full(),
             )
+            .when_some(panel, |el, panel| {
+                self.with_pointer_input(el, panel, geometry)
+            })
+    }
+
+    fn with_pointer_input(
+        self: &Arc<Self>,
+        el: Stateful<Div>,
+        panel: Entity<TerminalPanel>,
+        geometry: Rc<Cell<Option<GridLayout>>>,
+    ) -> Stateful<Div> {
+        let start = self.clone();
+        let move_grid = self.clone();
+        let end = self.clone();
+        let release = self.clone();
+        let wheel = self.clone();
+        let start_panel = panel.clone();
+        let move_panel = panel.clone();
+        let start_layout = geometry.clone();
+        let move_layout = geometry.clone();
+        el.cursor(CursorStyle::IBeam)
+            .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                if let Some(layout) = start_layout.get() {
+                    let (row, col, trailing) = layout.cell_at(event.position);
+                    start.selecting.store(true, Ordering::Relaxed);
+                    start.emulator.lock().start_selection(row, col, trailing);
+                    start_panel.update(cx, |_, cx| cx.notify());
+                }
+            })
+            .on_mouse_move(move |event, _, cx| {
+                if event.pressed_button == Some(MouseButton::Left)
+                    && move_grid.selecting.load(Ordering::Relaxed)
+                    && let Some(layout) = move_layout.get()
+                {
+                    let (row, col, trailing) = layout.cell_at(event.position);
+                    move_grid
+                        .emulator
+                        .lock()
+                        .extend_selection(row, col, trailing);
+                    move_panel.update(cx, |_, cx| cx.notify());
+                }
+            })
+            .on_mouse_up(MouseButton::Left, move |_, _, _| {
+                end.selecting.store(false, Ordering::Relaxed);
+            })
+            .on_mouse_up_out(MouseButton::Left, move |_, _, _| {
+                release.selecting.store(false, Ordering::Relaxed);
+            })
+            .on_scroll(move |event, _, cx| {
+                if let Some(layout) = geometry.get() {
+                    let count = {
+                        let mut remaining = wheel.scroll_remainder.lock().unwrap();
+                        *remaining +=
+                            event.delta.pixel_delta(layout.line_height).y / layout.line_height;
+                        let count = *remaining as i32;
+                        *remaining -= count as f32;
+                        count
+                    };
+                    if count == 0 {
+                        return;
+                    }
+                    let arrows = {
+                        let mut emulator = wheel.emulator.lock();
+                        if emulator.alternate_screen() {
+                            let key = if count > 0 { "up" } else { "down" };
+                            encode(key, Mods::default(), emulator.app_cursor()).map(|bytes| {
+                                bytes.repeat((count.unsigned_abs() as usize).min(layout.rows))
+                            })
+                        } else {
+                            emulator.scroll(count);
+                            None
+                        }
+                    };
+                    panel.update(cx, |panel, cx| {
+                        if let Some(arrows) = arrows
+                            && let Some(session) = panel.sessions.get(panel.active)
+                            && Arc::ptr_eq(&wheel, &session.grid)
+                        {
+                            session.write(arrows);
+                        }
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                }
+            })
     }
 }
 
@@ -146,6 +259,14 @@ impl GridLayout {
             self.cell_origin(row, col),
             size(self.cell_width, self.line_height),
         )
+    }
+
+    fn cell_at(self, position: Point<Pixels>) -> (usize, usize, bool) {
+        let relative = position - self.origin;
+        let row = ((relative.y / self.line_height) as usize).min(self.rows - 1);
+        let x = relative.x / self.cell_width;
+        let col = (x as usize).min(self.cols - 1);
+        (row, col, x - col as f32 >= 0.5)
     }
 }
 
@@ -276,6 +397,7 @@ fn paint_grid(
     cx: &mut App,
 ) {
     let palette = TerminalPalette::new(&cx.global::<ThemeAdapter>().theme.color);
+    let selection = color(cx.global::<ThemeAdapter>().theme.color.editor_selection);
     for (row_index, row) in snapshot.rows.iter().enumerate() {
         for run in background_runs(row) {
             if run.paint == Paint::Default && !run.use_default_fg {
@@ -296,6 +418,19 @@ fn paint_grid(
                     ),
                 ),
                 ink,
+            ));
+        }
+        if let Some(first) = row.iter().position(|cell| cell.selected) {
+            let last = row.iter().rposition(|cell| cell.selected).unwrap_or(first);
+            window.paint_quad(fill(
+                Bounds::new(
+                    layout.cell_origin(row_index, first),
+                    size(
+                        layout.cell_width * (last - first + 1) as f32,
+                        layout.line_height,
+                    ),
+                ),
+                selection,
             ));
         }
         for mut run in text_runs(row) {

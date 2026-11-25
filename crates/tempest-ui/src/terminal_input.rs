@@ -9,14 +9,14 @@ use crate::{
     terminal::TerminalPanel,
 };
 use gpui::{
-    Bounds, Context, Entity, EntityInputHandler, FocusHandle, KeyDownEvent, Pixels, Point,
-    UTF16Selection, Window,
+    Bounds, ClipboardItem, Context, Entity, EntityInputHandler, FocusHandle, KeyDownEvent, Pixels,
+    Point, UTF16Selection, Window,
 };
 use std::ops::Range;
 
 pub(crate) struct GridInput {
     pub(crate) panel: Entity<TerminalPanel>,
-    pub(crate) focus: FocusHandle,
+    pub(crate) focus: Option<FocusHandle>,
     pub(crate) marked: Option<MarkedText>,
 }
 
@@ -65,7 +65,7 @@ impl TerminalPanel {
         self.sessions.get(self.active)?.marked.as_ref()
     }
 
-    fn finish_mark(&mut self, commit: bool, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn finish_mark(&mut self, commit: bool, cx: &mut Context<Self>) -> bool {
         if let Some(session) = self.sessions.get_mut(self.active)
             && let Some(mark) = session.marked.take()
         {
@@ -113,6 +113,15 @@ impl EntityInputHandler for TerminalPanel {
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.finish_mark(true, cx);
+    }
+
+    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.finish_mark(true, cx);
+            if let Some(session) = self.sessions.get(self.active) {
+                session.paste(&text);
+            }
+        }
     }
 
     fn replace_text_in_range(

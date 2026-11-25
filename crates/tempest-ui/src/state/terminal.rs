@@ -4,9 +4,11 @@ use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
     grid::{Dimensions, Scroll},
+    index::{Column, Point, Side},
+    selection::{Selection, SelectionType},
     sync::FairMutex,
     term::{self, Config, Osc52, TermMode, cell::Flags},
-    vte::ansi::{Color, CursorShape, Handler, NamedColor, Processor, Rgb},
+    vte::ansi::{ClearMode, Color, CursorShape, Handler, NamedColor, Processor, Rgb},
 };
 use std::{
     borrow::Cow,
@@ -184,6 +186,55 @@ impl Emulator {
         self.term.mode().contains(TermMode::ALT_SCREEN)
     }
 
+    pub fn start_selection(&mut self, row: usize, col: usize, trailing: bool) {
+        let point = term::viewport_to_point(
+            self.term.grid().display_offset(),
+            Point::new(row, Column(col)),
+        );
+        let side = if trailing { Side::Right } else { Side::Left };
+        self.term.selection = Some(Selection::new(SelectionType::Simple, point, side));
+    }
+
+    pub fn extend_selection(&mut self, row: usize, col: usize, trailing: bool) {
+        let point = term::viewport_to_point(
+            self.term.grid().display_offset(),
+            Point::new(row, Column(col)),
+        );
+        if let Some(selection) = &mut self.term.selection {
+            selection.update(point, if trailing { Side::Right } else { Side::Left });
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.term.selection = None;
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.term
+            .selection
+            .as_ref()
+            .is_some_and(|selection| selection.to_range(&self.term).is_some())
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        self.term.selection_to_string()
+    }
+
+    pub fn select_all(&mut self) {
+        let top = Point::new(self.term.topmost_line(), Column(0));
+        let bottom = Point::new(self.term.bottommost_line(), self.term.last_column());
+        let mut selection = Selection::new(SelectionType::Simple, top, Side::Left);
+        selection.update(bottom, Side::Right);
+        self.term.selection = Some(selection);
+    }
+
+    pub fn clear(&mut self) {
+        self.term.clear_screen(ClearMode::All);
+        self.term.clear_screen(ClearMode::Saved);
+        self.term.goto(0, 0);
+        self.clear_selection();
+    }
+
     pub fn history_len(&self) -> usize {
         self.term.history_size()
     }
@@ -200,7 +251,11 @@ impl Emulator {
             if cell.point.column.0 == 0 {
                 rows.push(Vec::with_capacity(cols));
             }
-            rows.last_mut().unwrap().push(Cell::from(cell.cell));
+            let mut snapshot = Cell::from(cell.cell);
+            snapshot.selected = content.selection.as_ref().is_some_and(|selection| {
+                selection.contains_cell(&cell, content.cursor.point, CursorShape::Hidden)
+            });
+            rows.last_mut().unwrap().push(snapshot);
         }
         let cursor = (content.cursor.shape != CursorShape::Hidden)
             .then(|| term::point_to_viewport(content.display_offset, content.cursor.point))
@@ -209,6 +264,36 @@ impl Emulator {
             .map(|point| (point.line, point.column.0));
         Snapshot { rows, cursor }
     }
+}
+
+pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    const START: &[u8] = b"\x1b[200~";
+    const END: &[u8] = b"\x1b[201~";
+    let mut bytes = Vec::with_capacity(
+        text.len()
+            + if bracketed {
+                START.len() + END.len()
+            } else {
+                0
+            },
+    );
+    if bracketed {
+        bytes.extend_from_slice(START);
+    }
+    let mut after_cr = false;
+    for byte in text.bytes() {
+        if byte != b'\n' || !after_cr {
+            bytes.push(if byte == b'\n' { b'\r' } else { byte });
+            if bracketed && bytes.ends_with(END) {
+                bytes.truncate(bytes.len() - END.len());
+            }
+        }
+        after_cr = byte == b'\r';
+    }
+    if bracketed {
+        bytes.extend_from_slice(END);
+    }
+    bytes
 }
 
 fn with_carriage_returns<'a>(bytes: &'a [u8], after_cr: &mut bool) -> Cow<'a, [u8]> {
@@ -269,6 +354,7 @@ pub struct Cell {
     pub inverse: bool,
     pub wide: bool,
     pub spacer: bool,
+    pub selected: bool,
 }
 
 impl From<&term::cell::Cell> for Cell {
@@ -294,6 +380,7 @@ impl From<&term::cell::Cell> for Cell {
             inverse: flags.contains(Flags::INVERSE),
             wide: flags.contains(Flags::WIDE_CHAR),
             spacer: flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
+            selected: false,
         }
     }
 }

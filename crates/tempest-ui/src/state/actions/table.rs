@@ -128,6 +128,14 @@ macro_rules! action_table {
             CloseAll, "CloseAll", "Close All", None, None, 1, Some(tabs), true;
             HideToolWindow, "HideToolWindow", "Hide Tool Window", None, key("escape", SHIFT), 4, Some(dock_open), true;
             RunSelected, "RunSelected", "Run Configuration", None, key("f10", SHIFT), 4, None, true;
+            NewTerminalSession, "NewTerminalSession", "New Terminal Session", None, None, 4, Some(always), true;
+            CloseTerminalSession, "CloseTerminalSession", "Close Terminal Session", None, None, 4, Some(terminal), false;
+            ClearTerminal, "ClearTerminal", "Clear Terminal", None, None, 4, Some(terminal), false;
+            TerminalCopy, "TerminalCopy", "Copy from Terminal", None, None, 4, Some(terminal_copy), false;
+            TerminalPaste, "TerminalPaste", "Paste into Terminal", None, None, 4, Some(terminal), false;
+            TerminalSelectAll, "TerminalSelectAll", "Select All in Terminal", None, None, 4, Some(terminal), false;
+            NextDockTab, "NextDockTab", "Next Dock Tab", None, None, 4, Some(dock_focus), false;
+            PreviousDockTab, "PreviousDockTab", "Previous Dock Tab", None, None, 4, Some(dock_focus), false;
         }
     };
 }

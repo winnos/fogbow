@@ -1,5 +1,7 @@
 #[path = "terminal_input_tests.rs"]
 mod input;
+#[path = "terminal_selection_tests.rs"]
+mod selection;
 
 use crate::{
     actions,

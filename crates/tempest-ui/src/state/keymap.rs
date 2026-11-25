@@ -100,6 +100,35 @@ pub const EXTRA_DEFAULTS: &[(ActionId, Shortcut<&str>)] = &[
     ),
 ];
 
+pub const CONTEXT_DEFAULTS: &[(ActionId, Shortcut<&str>, &str)] = &[
+    contextual(ActionId::TerminalCopy, "c", "Dock"),
+    contextual(ActionId::TerminalPaste, "v", "Dock"),
+    contextual(ActionId::TerminalSelectAll, "a", "Dock"),
+    contextual(ActionId::NextDockTab, "}", "Dock"),
+    contextual(ActionId::PreviousDockTab, "{", "Dock"),
+    contextual(ActionId::TerminalCopy, "c", "Terminal"),
+    contextual(ActionId::TerminalPaste, "v", "Terminal"),
+    contextual(ActionId::TerminalSelectAll, "a", "Terminal"),
+    contextual(ActionId::ClearTerminal, "k", "Terminal"),
+    contextual(ActionId::NewTerminalSession, "t", "Terminal"),
+    contextual(ActionId::CloseTerminalSession, "w", "Terminal"),
+];
+
+const fn contextual(
+    id: ActionId,
+    key: &'static str,
+    context: &'static str,
+) -> (ActionId, Shortcut<&'static str>, &'static str) {
+    (
+        id,
+        Shortcut {
+            key,
+            modifiers: CMD,
+        },
+        context,
+    )
+}
+
 impl Default for Keymap {
     fn default() -> Self {
         Self {

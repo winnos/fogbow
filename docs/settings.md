@@ -317,6 +317,14 @@ expanded when recent projects are available.
 | `CloseAll` | Close All | `Unbound` | Built |
 | `HideToolWindow` | Hide Tool Window | `shift-escape` | Built |
 | `RunSelected` | Run Configuration | `shift-f10` | Not built |
+| `NewTerminalSession` | New Terminal Session | `Unbound` | Built |
+| `CloseTerminalSession` | Close Terminal Session | `Unbound` | Built |
+| `ClearTerminal` | Clear Terminal | `Unbound` | Built |
+| `TerminalCopy` | Copy from Terminal | `Unbound` | Built |
+| `TerminalPaste` | Paste into Terminal | `Unbound` | Built |
+| `TerminalSelectAll` | Select All in Terminal | `Unbound` | Built |
+| `NextDockTab` | Next Dock Tab | `Unbound` | Built |
+| `PreviousDockTab` | Previous Dock Tab | `Unbound` | Built |
 
 <!-- /actions -->
 

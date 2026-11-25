@@ -1,6 +1,67 @@
 use super::*;
 use std::{sync::mpsc, thread, time::Duration};
 
+#[test]
+fn a_drag_selects_across_wrapped_lines() {
+    let mut emulator = Emulator::new(3, 6, false);
+    pty(&mut emulator, b"abcdefghij\r\nnext");
+    emulator.start_selection(0, 2, false);
+    emulator.extend_selection(1, 2, true);
+    assert_eq!(emulator.selected_text().as_deref(), Some("cdefghi"));
+    let snapshot = emulator.snapshot();
+    assert!(!snapshot.rows[0][1].selected);
+    assert!(snapshot.rows[0][2].selected && snapshot.rows[1][2].selected);
+    assert!(!snapshot.rows[1][3].selected);
+}
+
+#[test]
+fn select_all_covers_scrollback() {
+    let mut emulator = Emulator::new(2, 12, false);
+    pty(&mut emulator, b"first\r\nsecond\r\nthird");
+    assert_eq!(emulator.history_len(), 1);
+    emulator.select_all();
+    assert_eq!(
+        emulator.selected_text().as_deref(),
+        Some("first\nsecond\nthird")
+    );
+}
+
+#[test]
+fn clear_empties_the_screen_and_scrollback() {
+    let mut emulator = Emulator::new(2, 12, false);
+    pty(&mut emulator, b"first\r\nsecond\r\nthird\x1b[?2004h");
+    emulator.select_all();
+    emulator.clear();
+    assert_eq!(emulator.history_len(), 0);
+    assert!(
+        emulator
+            .snapshot()
+            .rows
+            .iter()
+            .flatten()
+            .all(|cell| cell.text == ' ' && !cell.selected)
+    );
+    assert_eq!(emulator.selected_text(), None);
+    assert!(emulator.bracketed_paste());
+}
+
+#[test]
+fn paste_is_wrapped_only_in_bracketed_mode() {
+    assert_eq!(paste_bytes("a\nb\r\nc\rd", false), b"a\rb\rc\rd");
+    assert_eq!(
+        paste_bytes("a\nb\r\nc\rd", true),
+        b"\x1b[200~a\rb\rc\rd\x1b[201~"
+    );
+}
+
+#[test]
+fn paste_cannot_end_bracketed_mode_early() {
+    assert_eq!(
+        paste_bytes("one\x1b[201~two\x1b[20\x1b[201~1~three\nfour", true),
+        b"\x1b[200~onetwothree\rfour\x1b[201~"
+    );
+}
+
 fn pty(emulator: &mut Emulator, bytes: &[u8]) -> Vec<Reply> {
     emulator.advance(Stream::Pty, bytes)
 }

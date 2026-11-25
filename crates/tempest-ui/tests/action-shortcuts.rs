@@ -1,4 +1,6 @@
-use gpui::{App, Context, IntoElement, Render, TestAppContext, Window, div};
+use gpui::{
+    App, Context, IntoElement, KeyBindingContextPredicate, Render, TestAppContext, Window, div,
+};
 use std::{cell::Cell, rc::Rc};
 use tempest_ui::{
     actions,
@@ -27,13 +29,14 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 .filter(|spec| spec.shortcut.is_some())
                 .count()
                 + tempest_ui::state::keymap::EXTRA_DEFAULTS.len()
+                + tempest_ui::state::keymap::CONTEXT_DEFAULTS.len()
         );
         assert_eq!(
             bindings
                 .iter()
                 .filter(|binding| gpui::is_no_action(binding.action()))
                 .count(),
-            8 + tempest_ui::state::keymap::Keymap::default()
+            10 + tempest_ui::state::keymap::Keymap::default()
                 .terminal_passthrough()
                 .len()
         );
@@ -42,6 +45,12 @@ fn future_shortcut_changes_nothing(cx: &mut TestAppContext) {
                 .iter()
                 .any(|binding| binding.action().partial_eq(&actions::NewFile))
         );
+        for id in [ActionId::TerminalCopy, ActionId::TerminalPaste, ActionId::TerminalSelectAll] {
+            assert!(bindings.iter().any(|binding| {
+                binding.action().partial_eq(actions::action(id).as_ref())
+                    && matches!(binding.predicate().as_deref(), Some(KeyBindingContextPredicate::Identifier(name)) if name.as_ref() == "Dock")
+            }), "{id:?}");
+        }
         app.bind_keys(bindings);
         let calls = calls.clone();
         app.on_action::<actions::Copy>(move |_, _| calls.set(calls.get() + 1));

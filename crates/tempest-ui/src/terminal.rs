@@ -1,11 +1,14 @@
 //! Shell sessions and PTY delivery for the Terminal dock panel.
 use crate::{
+    actions,
     foundation::Foundation,
     grid::Grid,
     project_switch::{Shutdown, bounded_exit},
     state::{
+        actions::{ActionContext, ActionId},
+        dock::ToolWindowId,
         label,
-        terminal::{self, Chunk, Emulator, Receive, Stream},
+        terminal::{self, Chunk, Emulator, Receive, Stream, paste_bytes},
     },
     terminal_input::{GridInput, MarkedText},
     theme_adapter::{TerminalPalette, ThemeAdapter, color, length, resolve_terminal_display_reply},
@@ -183,6 +186,11 @@ impl Session {
             let _ = input.send(Input::Bytes(bytes));
         }
     }
+
+    pub(crate) fn paste(&self, text: &str) {
+        let bracketed = self.grid.emulator.lock().bracketed_paste();
+        self.write(paste_bytes(text, bracketed));
+    }
 }
 
 pub(crate) enum Input {
@@ -349,6 +357,136 @@ fn write_chunks(bytes: &[u8], mut write: impl FnMut(&[u8]) -> io::Result<()>) ->
 }
 
 impl Foundation {
+    fn active_terminal<'a>(&self, cx: &'a App) -> Option<&'a Session> {
+        let panel = self.terminal.as_ref()?.read(cx);
+        panel.sessions.get(panel.active)
+    }
+
+    pub(crate) fn terminal_action_context(&self, context: &mut ActionContext, cx: &App) {
+        if self.terminal_focused()
+            && let Some(session) = self.active_terminal(cx)
+        {
+            context.terminal_focused = true;
+            context.terminal_has_selection = session.grid.emulator.lock().has_selection();
+        }
+    }
+
+    pub(crate) fn register_terminal_actions(
+        &self,
+        el: Stateful<Div>,
+        context: &ActionContext,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        el.when(
+            self.project_root.is_some()
+                && !self.project_switch_waiting
+                && !self.quit_started
+                && ActionId::NewTerminalSession.spec().enabled(context, true),
+            |el| {
+                el.on_action(
+                    cx.listener(|this, _: &actions::NewTerminalSession, window, cx| {
+                        if !this.terminal_focused() {
+                            this.toggle_tool_window(ToolWindowId::Terminal, window, cx);
+                        }
+                        this.new_shell_session(window, cx);
+                    }),
+                )
+            },
+        )
+        .when(
+            ActionId::CloseTerminalSession.spec().enabled(context, true),
+            |el| {
+                el.on_action(
+                    cx.listener(|this, _: &actions::CloseTerminalSession, window, cx| {
+                        let Some(tab) = this.terminal.as_ref().map(|panel| panel.read(cx).active)
+                        else {
+                            return;
+                        };
+                        this.close_terminal_session(tab, window, cx);
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &actions::ClearTerminal, window, cx| {
+                    let Some(panel) = &this.terminal else { return };
+                    panel.update(cx, |panel, cx| {
+                        if panel.finish_mark(false, cx) {
+                            window.notify_text_input_changed(&this.focus_handle);
+                        }
+                        if let Some(session) = panel.sessions.get(panel.active) {
+                            session.grid.emulator.lock().clear();
+                            cx.notify();
+                        }
+                    });
+                }))
+                .on_action(cx.listener(|this, _: &actions::TerminalPaste, window, cx| {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        this.paste_terminal(&text, window, cx);
+                    }
+                }))
+                .on_action(cx.listener(
+                    |this, _: &actions::TerminalSelectAll, _, cx| {
+                        if let Some(session) = this.active_terminal(cx) {
+                            session.grid.emulator.lock().select_all();
+                            cx.notify();
+                        }
+                    },
+                ))
+            },
+        )
+        .when(ActionId::TerminalCopy.spec().enabled(context, true), |el| {
+            el.on_action(cx.listener(|this, _: &actions::TerminalCopy, _, cx| {
+                let text = this
+                    .active_terminal(cx)
+                    .and_then(|session| session.grid.emulator.lock().selected_text());
+                if let Some(text) = text {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }))
+        })
+        .when(ActionId::NextDockTab.spec().enabled(context, true), |el| {
+            el.on_action(cx.listener(|this, _: &actions::NextDockTab, window, cx| {
+                this.cycle_dock_tab(true, window, cx);
+            }))
+            .on_action(cx.listener(
+                |this, _: &actions::PreviousDockTab, window, cx| {
+                    this.cycle_dock_tab(false, window, cx);
+                },
+            ))
+        })
+    }
+
+    fn paste_terminal(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit_terminal_mark(window, cx);
+        if let Some(session) = self.active_terminal(cx) {
+            session.paste(text);
+        }
+    }
+
+    fn cycle_dock_tab(&mut self, next: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dock.active == ToolWindowId::Terminal
+            && let Some(panel) = &self.terminal
+        {
+            let panel = panel.read(cx);
+            let count = panel.sessions.len();
+            if count > 1 {
+                let index = if next {
+                    (panel.active + 1) % count
+                } else {
+                    (panel.active + count - 1) % count
+                };
+                self.activate_terminal_session(index, window, cx);
+            }
+        }
+    }
+
+    fn close_terminal_session(&self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(panel) = &self.terminal {
+            if panel.read(cx).active == index {
+                self.commit_terminal_mark(window, cx);
+            }
+            panel.update(cx, |panel, cx| panel.close(index, cx));
+        }
+    }
+
     pub(crate) fn terminal_panel(&mut self, cx: &mut Context<Self>) -> Entity<TerminalPanel> {
         self.terminal
             .get_or_insert_with(|| {
@@ -431,7 +569,6 @@ impl Foundation {
             .iter()
             .enumerate()
             .map(|(index, session)| {
-                let close = panel.clone();
                 div()
                     .id(("terminal-tab", index))
                     .debug_selector(move || format!("terminal-tab-{index}"))
@@ -449,17 +586,19 @@ impl Foundation {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_terminal_session(index, window, cx);
                     }))
-                    .child(div().truncate().child(session.title()))
+                    .child(
+                        div()
+                            .max_w(length(s.metric.tab_max_width))
+                            .truncate()
+                            .child(session.title()),
+                    )
                     .child(
                         control("icons/x.svg")
                             .id(("terminal-close", index))
                             .debug_selector(move || format!("terminal-close-{index}"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                if close.read(cx).active == index {
-                                    this.commit_terminal_mark(window, cx);
-                                }
-                                close.update(cx, |panel, cx| panel.close(index, cx));
+                                this.close_terminal_session(index, window, cx);
                             })),
                     )
             })
@@ -470,14 +609,14 @@ impl Foundation {
                 .as_ref()
                 .map(|process| (process.display.clone(), process.handle.clone()));
             let palette = TerminalPalette::new(c);
-            let input = self.terminal_focused().then(|| GridInput {
+            let input = GridInput {
                 panel: panel.clone(),
-                focus: self.focus_handle.clone(),
+                focus: self.terminal_focused().then(|| self.focus_handle.clone()),
                 marked: session.marked.clone(),
-            });
+            };
             session
                 .grid
-                .view(a, input, move |metrics, resized| {
+                .view(a, Some(input), move |metrics, resized| {
                     if let Some((display, handle)) = &display {
                         *display.lock().unwrap() = (palette, metrics);
                         if resized

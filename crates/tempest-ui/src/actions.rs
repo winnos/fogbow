@@ -1,7 +1,7 @@
 //! Toolkit identities and bindings generated from the shared action table.
 //! Behavior handlers are registered only by the item owning that behavior.
 use crate::state::actions::{ActionContext, ActionId, action_table};
-use crate::state::keymap::Keymap;
+use crate::state::keymap::{CONTEXT_DEFAULTS, Keymap};
 use gpui::{Action, App, KeyBinding, KeyBindingContextPredicate, Keystroke, NoAction};
 use std::rc::Rc;
 use tempest_project::jsonc::ConfigError;
@@ -106,26 +106,59 @@ fn loaded_bindings(keymap: &Keymap, cx: &App) -> Result<Vec<KeyBinding>, ConfigE
         }
     }
     bindings.extend(dock_bindings);
-    let terminal = Rc::new(KeyBindingContextPredicate::Identifier("Terminal".into()));
     for stroke in keymap.terminal_passthrough() {
-        bindings.push(
-            KeyBinding::load(
-                &stroke.keystroke(),
+        bindings.push(context_binding(
+            stroke.keystroke(),
+            Box::new(NoAction),
+            "Terminal",
+            cx,
+        )?);
+    }
+    for &(id, stroke, context) in CONTEXT_DEFAULTS {
+        if matches!(
+            id,
+            ActionId::NewTerminalSession | ActionId::CloseTerminalSession
+        ) {
+            // If a session action is unavailable, keep the terminal key reserved.
+            bindings.push(context_binding(
+                stroke.keystroke(),
                 Box::new(NoAction),
-                Some(terminal.clone()),
-                false,
-                None,
+                context,
                 cx,
-            )
-            .map_err(|error| ConfigError {
-                file: "keymap.json".into(),
-                line: 1,
-                column: 1,
-                message: error.to_string(),
-            })?,
-        );
+            )?);
+        }
+        bindings.push(context_binding(
+            stroke.keystroke(),
+            action(id),
+            context,
+            cx,
+        )?);
     }
     Ok(bindings)
+}
+
+fn context_binding(
+    key: String,
+    action: Box<dyn Action>,
+    context: &str,
+    cx: &App,
+) -> Result<KeyBinding, ConfigError> {
+    KeyBinding::load(
+        &key,
+        action,
+        Some(Rc::new(KeyBindingContextPredicate::Identifier(
+            context.to_owned().into(),
+        ))),
+        false,
+        None,
+        cx,
+    )
+    .map_err(|error| ConfigError {
+        file: "keymap.json".into(),
+        line: 1,
+        column: 1,
+        message: error.to_string(),
+    })
 }
 
 pub(crate) fn dock_blocks_keystroke(keystroke: &Keystroke, cx: &App) -> bool {

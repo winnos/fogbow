@@ -224,6 +224,13 @@ fn palette_excludes_actions_that_need_a_menu_target() {
         Rename,
         MoveToTrash,
         OpenRecent,
+        CloseTerminalSession,
+        ClearTerminal,
+        TerminalCopy,
+        TerminalPaste,
+        TerminalSelectAll,
+        NextDockTab,
+        PreviousDockTab,
     ]
     .into_iter()
     .collect();
@@ -357,6 +364,7 @@ fn enabled_rule_table() {
         CloseAll,
         Terminal,
         Run,
+        NewTerminalSession,
     ]
     .into_iter()
     .collect();
@@ -387,6 +395,7 @@ fn enabled_rule_table() {
         SelectTypeScriptVersion,
         Terminal,
         Run,
+        NewTerminalSession,
     ]
     .into_iter()
     .collect();
@@ -669,6 +678,13 @@ fn enabled_rule_table() {
             SignatureHelp,
             RevealInProjectTree,
             HideToolWindow,
+            CloseTerminalSession,
+            ClearTerminal,
+            TerminalCopy,
+            TerminalPaste,
+            TerminalSelectAll,
+            NextDockTab,
+            PreviousDockTab,
         ]))
         .copied()
         .collect()
@@ -878,6 +894,14 @@ fn every_id_named_by_a_menu_toolbar_or_stripe_spec_is_in_the_table() {
         CloseAll,
         HideToolWindow,
         RunSelected,
+        NewTerminalSession,
+        CloseTerminalSession,
+        ClearTerminal,
+        TerminalCopy,
+        TerminalPaste,
+        TerminalSelectAll,
+        NextDockTab,
+        PreviousDockTab,
     ]
     .into_iter()
     .collect();
