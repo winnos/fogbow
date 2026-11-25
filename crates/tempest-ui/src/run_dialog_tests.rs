@@ -203,7 +203,7 @@ fn cancel_leaves_the_file_untouched(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_load_error_is_shown_and_nothing_is_overwritten_until_ok(cx: &mut TestAppContext) {
+fn a_load_error_blocks_apply_and_ok_until_the_file_is_repaired(cx: &mut TestAppContext) {
     let malformed = "{\n  configurations: [";
     let mut app = Workbench::new(cx, Some(malformed), Appearance::Dark);
     app.open();
@@ -219,8 +219,70 @@ fn a_load_error_is_shown_and_nothing_is_overwritten_until_ok(cx: &mut TestAppCon
     );
     app.open();
     app.click("run-dialog-add");
+    app.click("run-dialog-apply");
+    assert_eq!(
+        fs::read_to_string(app.root.join(CONFIG_PATH)).unwrap(),
+        malformed,
+        "Apply overwrote a malformed file"
+    );
+    app.click("run-dialog-ok");
+    assert_eq!(
+        fs::read_to_string(app.root.join(CONFIG_PATH)).unwrap(),
+        malformed,
+        "OK overwrote a malformed file"
+    );
+    app.click("run-dialog-cancel");
+    fs::write(app.root.join(CONFIG_PATH), r#"{"configurations":[]}"#).unwrap();
+    app.open();
+    assert!(app.visual.debug_bounds("run-dialog-file-error").is_none());
+    app.click("run-dialog-add");
     app.click("run-dialog-ok");
     assert_eq!(load_configurations(&app.root).unwrap().len(), 1);
+}
+
+#[gpui::test]
+fn an_externally_edited_configuration_file_is_preserved(cx: &mut TestAppContext) {
+    let mut app = Workbench::existing_command(cx);
+    let path = app.root.join(CONFIG_PATH);
+    let external = "// even a comment is an edit\n{\"configurations\":[]}";
+    fs::write(&path, external).unwrap();
+    app.field(Field::Name);
+    app.visual.simulate_keystrokes("cmd-a");
+    app.visual.simulate_input("New draft name");
+    for button in ["run-dialog-apply", "run-dialog-ok"] {
+        app.click(button);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            external,
+            "{button} overwrote external edits"
+        );
+        assert!(app.visual.debug_bounds("run-dialog-file-error").is_some());
+    }
+    app.click("run-dialog-cancel");
+    app.open();
+    assert!(app.read(|view, _| view.run_dialog.as_ref().unwrap().model.entries.is_empty()));
+}
+
+#[gpui::test]
+fn opening_the_run_dialog_refreshes_package_scripts(cx: &mut TestAppContext) {
+    let mut app = Workbench::new(cx, None, Appearance::Dark);
+    fs::write(
+        app.root.join("package.json"),
+        r#"{"name":"example","scripts":{"lint":"eslint . "}}"#,
+    )
+    .unwrap();
+    app.open();
+    app.click("run-dialog-add");
+    app.click("run-dialog-ok");
+    let saved = load_configurations(&app.root).unwrap();
+    assert_eq!(
+        saved[0].target,
+        Target::Script {
+            package_dir: app.root.join("."),
+            script: "lint".into()
+        },
+        "dialog saved a script from the project-open package snapshot"
+    );
 }
 
 #[gpui::test]

@@ -19,7 +19,7 @@ use futures::{
 use gpui::{AppContext, Context, Task, Window};
 use tempest_process::{Event, Killer, Running};
 use tempest_project::TrustStore;
-use tempest_run::{RunConfiguration, RunRequest, Target, run_script_with_env, save_configurations};
+use tempest_run::{RunConfiguration, RunRequest, Target, run_script_with_env};
 use tempest_runany::{EntryKind, ExecuteRequest, Source, Suggestion, execute_with_env};
 
 use crate::{
@@ -218,11 +218,14 @@ impl Foundation {
             return;
         }
         let root = self.canonical_file_operation_root.as_deref().unwrap();
+        let Some(file) = &mut self.run_config_file else {
+            return;
+        };
         let mut configs = self.run_configs.clone();
         if configs.promote_selected().is_none() {
             return;
         }
-        match save_configurations(root, &configs.saved) {
+        match file.save(root, &configs.saved) {
             Ok(()) => {
                 configs.load_error = None;
                 let entry = configs.selected().unwrap();

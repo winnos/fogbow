@@ -68,25 +68,53 @@ impl From<io::Error> for ConfigurationsError {
 pub fn load_configurations(
     project_root: &Path,
 ) -> Result<Vec<RunConfiguration>, ConfigurationsError> {
-    let root = project_root.canonicalize()?;
-    let path = root.join(CONFIG_PATH);
-    let source = match tempest_project::read_bounded(&confined(&root, &path)?, MAX_CONFIG_BYTES) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let file = path.to_string_lossy();
-    let source = String::from_utf8(source).map_err(|error| {
-        let offset = error.utf8_error().valid_up_to();
-        let prefix = String::from_utf8_lossy(&error.as_bytes()[..offset]);
-        ConfigurationsError::Config(ConfigError::at(&file, &prefix, offset, "Expected UTF-8"))
-    })?;
-    Config {
-        file: &file,
-        source: &source,
+    ConfigurationFile::load(project_root).map(|(configurations, _)| configurations)
+}
+
+/// The exact bytes observed during a successful configuration load.
+pub struct ConfigurationFile(Option<Vec<u8>>);
+
+impl ConfigurationFile {
+    pub fn load(project_root: &Path) -> Result<(Vec<RunConfiguration>, Self), ConfigurationsError> {
+        let root = project_root.canonicalize()?;
+        let path = root.join(CONFIG_PATH);
+        let bytes = read_configuration_file(&confined(&root, &path)?)?;
+        let Some(source) = bytes.as_deref() else {
+            return Ok((Vec::new(), Self(bytes)));
+        };
+        let file = path.to_string_lossy();
+        let source = std::str::from_utf8(source).map_err(|error| {
+            let offset = error.valid_up_to();
+            let prefix = String::from_utf8_lossy(&source[..offset]);
+            ConfigurationsError::Config(ConfigError::at(&file, &prefix, offset, "Expected UTF-8"))
+        })?;
+        let configurations = Config {
+            file: &file,
+            source,
+        }
+        .parse(&root)
+        .map_err(ConfigurationsError::Config)?;
+        Ok((configurations, Self(bytes)))
     }
-    .parse(&root)
-    .map_err(ConfigurationsError::Config)
+
+    /// Save only when the current file still matches the loaded bytes.
+    pub fn save(
+        &mut self,
+        project_root: &Path,
+        configurations: &[RunConfiguration],
+    ) -> Result<(), ConfigurationsError> {
+        let bytes = write_configurations(project_root, configurations, Some(self))?;
+        self.0 = Some(bytes);
+        Ok(())
+    }
+}
+
+fn read_configuration_file(path: &Path) -> Result<Option<Vec<u8>>, ConfigurationsError> {
+    match tempest_project::read_bounded(path, MAX_CONFIG_BYTES) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Atomically replace the configuration file with plain JSON, discarding JSONC comments.
@@ -94,6 +122,14 @@ pub fn save_configurations(
     project_root: &Path,
     configurations: &[RunConfiguration],
 ) -> Result<(), ConfigurationsError> {
+    write_configurations(project_root, configurations, None).map(drop)
+}
+
+fn write_configurations(
+    project_root: &Path,
+    configurations: &[RunConfiguration],
+    expected: Option<&ConfigurationFile>,
+) -> Result<Vec<u8>, ConfigurationsError> {
     let root = project_root.canonicalize()?;
     let path = root.join(CONFIG_PATH);
     let directory = confined(&root, &root.join(".tempest"))?;
@@ -138,8 +174,16 @@ pub fn save_configurations(
         .parent()
         .ok_or_else(|| io::Error::other("Missing configuration parent directory"))?;
     fs::create_dir_all(parent)?;
+    if let Some(expected) = expected
+        && read_configuration_file(&destination)? != expected.0
+    {
+        return Err(io::Error::other(
+            ".tempest/run.json changed on disk. Reopen Run Configurations before saving.",
+        )
+        .into());
+    }
     atomic::write(&destination, &bytes)?;
-    Ok(())
+    Ok(bytes)
 }
 
 struct Config<'a> {

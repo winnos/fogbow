@@ -9,8 +9,8 @@ mod run;
 mod scripts;
 
 pub use config::{
-    CONFIG_PATH, ConfigurationsError, RunConfiguration, Target, load_configurations,
-    save_configurations,
+    CONFIG_PATH, ConfigurationFile, ConfigurationsError, RunConfiguration, Target,
+    load_configurations, save_configurations,
 };
 pub use manager::{PackageManager, command_line, detect_package_manager};
 #[cfg(unix)]

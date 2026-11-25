@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui::{prelude::*, *};
-use tempest_run::{Package, load_configurations, save_configurations};
+use tempest_run::{ConfigurationFile, ConfigurationsError, Package, RunConfiguration};
 use tempest_text::{Buffer, SelectionSet};
 
 use crate::{
@@ -55,12 +55,13 @@ impl Form {
 impl Foundation {
     pub(crate) fn load_run_configurations(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         self.run_configs = Default::default();
+        self.run_config_file = None;
         self.run_config_error = None;
         self.run_selector_scene = false;
         self.run_config_packages.clear();
         let job = cx.background_spawn(async move {
             (
-                load_configurations(&root),
+                ConfigurationFile::load(&root),
                 tempest_run::discover_scripts(&root),
             )
         });
@@ -68,22 +69,42 @@ impl Foundation {
             let (result, packages) = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.run_config_load = None;
-                this.run_config_packages = packages;
-                match result {
-                    Ok(saved) => {
-                        if !saved.is_empty() && this.run_configs.selected.is_none() {
-                            this.run_configs.selected = Some(Selection::Saved(0));
-                        }
-                        this.run_configs.saved = saved;
-                    }
-                    Err(error) => {
-                        this.run_configs.load_error = Some(single_line(&error.to_string()))
-                    }
-                }
-                this.recheck_run_selection();
+                this.update_configuration_snapshot(result, packages);
                 cx.notify();
             });
         }));
+    }
+
+    fn update_configuration_snapshot(
+        &mut self,
+        result: Result<(Vec<RunConfiguration>, ConfigurationFile), ConfigurationsError>,
+        packages: Vec<Package>,
+    ) {
+        let selected = self.run_configs.selected;
+        let saved_name = match selected {
+            Some(Selection::Saved(index)) => self
+                .run_configs
+                .saved
+                .get(index)
+                .map(|entry| entry.name.as_str()),
+            _ => None,
+        };
+        let (saved, file, error) = match result {
+            Ok((saved, file)) => (saved, Some(file), None),
+            Err(error) => (Vec::new(), None, Some(single_line(&error.to_string()))),
+        };
+        self.run_configs.selected = match selected {
+            Some(Selection::Temporary(_)) => selected,
+            _ => saved_name
+                .and_then(|name| saved.iter().position(|entry| entry.name == name))
+                .or_else(|| (!saved.is_empty()).then_some(0))
+                .map(Selection::Saved),
+        };
+        self.run_configs.saved = saved;
+        self.run_configs.load_error = error;
+        self.run_config_file = file;
+        self.run_config_packages = packages;
+        self.recheck_run_selection();
     }
 
     pub(crate) fn can_edit_configurations(&self) -> bool {
@@ -92,16 +113,46 @@ impl Foundation {
             && !self.project_switch_waiting
             && self.pending_project.is_none()
             && !self.project_prompt_open
+            && !self.quit_started
     }
 
     pub(crate) fn open_run_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_edit_configurations() || self.action_context().dialog_open {
             return;
         }
+        let add_if_empty = self.run_menu_target;
+        self.clear_menu(cx);
+        let root = self.canonical_file_operation_root.clone().unwrap();
+        let project = root.clone();
+        let job = cx.background_spawn(async move {
+            (
+                ConfigurationFile::load(&project),
+                tempest_run::discover_scripts(&project),
+            )
+        });
+        self.run_config_load = Some(cx.spawn_in(window, async move |this, cx| {
+            let (result, packages) = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.run_config_load = None;
+                if this.canonical_file_operation_root.as_deref() == Some(root.as_path())
+                    && this.can_edit_configurations()
+                {
+                    this.update_configuration_snapshot(result, packages);
+                    if !this.action_context().dialog_open {
+                        this.show_run_dialog(add_if_empty, window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn show_run_dialog(&mut self, add_if_empty: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.popup.is_some() {
             self.close_popup(window, cx);
         }
-        let add = self.run_menu_target
+        let add = add_if_empty
             && self.run_configs.selected().is_none()
             && self.run_configs.load_error.is_none();
         self.cancel_tree_edit(cx);
@@ -296,6 +347,9 @@ impl Foundation {
             self.close_run_dialog(window, cx);
             return;
         }
+        if self.run_configs.load_error.is_some() {
+            return;
+        }
         self.commit_run_dialog_mark(window, cx);
         self.sync_run_dialog_text();
         let root = self.canonical_file_operation_root.as_deref().unwrap();
@@ -303,10 +357,13 @@ impl Foundation {
         let Some(saved) = form.model.apply(&self.run_config_packages, root) else {
             return;
         };
-        if button == Button::Apply && !form.model.dirty && self.run_configs.load_error.is_none() {
+        if button == Button::Apply && !form.model.dirty {
             return;
         }
-        match save_configurations(root, &saved) {
+        let Some(file) = &mut self.run_config_file else {
+            return;
+        };
+        match file.save(root, &saved) {
             Ok(()) => {
                 self.run_configs.saved = saved;
                 self.run_configs.selected =
@@ -500,12 +557,13 @@ impl Foundation {
                 }
             }
         }
-        let can_save = form.can_save();
-        let can_apply = can_save && (model.dirty || self.run_configs.load_error.is_some());
-        let message = form
-            .save_error
-            .as_ref()
-            .or(self.run_configs.load_error.as_ref());
+        let can_save = form.can_save() && self.run_configs.load_error.is_none();
+        let can_apply = can_save && model.dirty;
+        let message = form.save_error.as_ref().cloned().or_else(|| {
+            self.run_configs.load_error.as_ref().map(|error| {
+                format!("Fix .tempest/run.json and reopen Run Configurations. {error}")
+            })
+        });
         Some(
             div()
                 .id("run-dialog-scrim")
@@ -993,7 +1051,7 @@ impl Foundation {
         ];
         let invalid = step == Step::RunDialogCommandInvalid;
         self.run_configs.selected = Some(Selection::Saved(usize::from(invalid)));
-        self.open_run_dialog(window, cx);
+        self.show_run_dialog(false, window, cx);
         let form = self.run_dialog.as_mut().unwrap();
         form.scene = Some(step);
         if invalid {
