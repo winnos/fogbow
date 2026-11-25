@@ -1,7 +1,7 @@
 # Native performance measurements
 
 Build `cargo build --release -p tempest`, then run
-`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion]`. The script requires the pinned,
+`scripts/perf.sh <label> [perf-open perf-tree perf-file perf-memory perf-busy perf-palette perf-carets perf-find perf-lsp perf-completion perf-fold]`. The script requires the pinned,
 clean TypeScript fixture. It records the current MAIN display and checks each
 window's reported refresh interval against that display. The final record uses DELL P2425H main at 100 Hz; earlier home-display
 runs used GIGABYTE G24F at 60 Hz. Targets remain 10/20 ms and 1% missed ticks. It runs each scenario
@@ -412,6 +412,38 @@ foreground, or a documented server-readiness failure within the scenario limit.
 A driver crash, a product-defect phase rejection or a comparator bug is a
 failure and must not be relabelled `NOT RUN`. Server response duration never
 gates performance acceptance.
+
+## Folded editor
+
+Run `scripts/perf.sh <label> perf-fold` on the frozen release binary with the
+DELL P2425H as the main display at 100 Hz. An unavailable display yields
+`NOT RUN (display)`. The pinned workload opens `src/compiler/checker.ts`,
+dispatches Fold All through the default keymap and waits for a fresh parse,
+at least 1,000 adopted folds, and a submitted frame with their fold generation.
+Fold All leaves only 109 display rows on this fixture. The driver dispatches
+one Unfold at the outer `createTypeChecker` header to expose its nested folds,
+then verifies a new submitted frame before sampling.
+
+The scroll driver runs for ten seconds and stops requesting frames at the
+clamped end of the range. It needs at least 300 submissions with advancing
+display rows and a folded header in the measured viewport. The typing phase
+dispatches 100 alternating text and Backspace keystrokes at a visible pin at
+least 20 buffer rows from every fold anchor. Each sample ends at the submission
+that paints that document, revision and folded viewport. The final fold count
+must match the initial typing count and the map-build counter must stay at zero.
+The release probes run under `TEMPEST_MEASURE=1`. An invalid viewport, missing
+samples, driver error or incomplete shutdown dump fails the run.
+
+The comparator reads the dedicated `fold` data in the shutdown dump.
+`fold_scroll_frame_p95` and `fold_keystroke_p95` are informational against
+10 ms. Omitted readings display `NOT MEASURED`. If either post-merge reading
+exceeds 10 ms, stop that measurement checkpoint and report the reading for
+investigation. The comparator exit status follows the existing target table.
+
+The workload-validity smoke is one guarded invocation of
+`TEMPEST_SCENE=perf-fold TEMPEST_MEASURE=1` against the pinned fixture.
+Its result is the oracle verdict, normal exit, and complete dump.
+Take the informational comparator reading after the integration merge.
 
 ## Controlled measurement window
 

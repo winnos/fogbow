@@ -84,6 +84,12 @@ def check_display(expected, observed):
         raise Interrupted('display')
 
 
+def require_fold_display(display):
+    if display['name'] != 'DELL P2425H' or display['hz'] != 100:
+        raise NotRun('display', 'perf-fold requires DELL P2425H main at 100 Hz. '
+                     f"Observed {display['name']} at {display['hz']} Hz")
+
+
 class NotRun(RuntimeError):
     def __init__(self, reason, detail):
         self.reason = reason
@@ -754,6 +760,34 @@ COMPLETION_INFORMATIONAL_ROWS = {
     'completion_response_ms': 500, 'completion_show_ms': 16, 'completion_accept_ms': 16,
     'completion_resolve_ms': 500, 'completion_doc_show_ms': 16,
 }
+FOLD_INFORMATIONAL_ROWS = {'fold_scroll_frame_p95': 10, 'fold_keystroke_p95': 10}
+
+
+def fold_readings(record):
+    if record is None:
+        return dict.fromkeys(FOLD_INFORMATIONAL_ROWS)
+    fold = record.get('fold')
+    if not isinstance(fold, dict) or fold.get('complete') is not True:
+        raise RuntimeError('perf-fold requires a completed workload record')
+    count = fold.get('initial_fold_count')
+    final_count = fold.get('final_fold_count')
+    if type(count) is not int or count < 1000 or type(final_count) is not int or final_count != count:
+        raise RuntimeError('perf-fold requires an unchanged fold count of at least 1000')
+    work = fold.get('typing_work')
+    if (not isinstance(work, dict) or type(work.get('map_builds')) is not int or work['map_builds'] != 0
+            or type(work.get('edit_visits')) is not int or work['edit_visits'] < 0):
+        raise RuntimeError('perf-fold requires typing counters and zero display-map builds')
+    values = {}
+    for name, field, minimum in [('fold_scroll_frame_p95', 'scroll_ms', 300),
+                                 ('fold_keystroke_p95', 'keystroke_ms', 100)]:
+        samples = fold.get(field)
+        if not isinstance(samples, list) or len(samples) < minimum:
+            raise RuntimeError(f'{name} requires at least {minimum} valid submissions')
+        if not all(type(value) in (int, float) and 0 <= value <= sys.float_info.max
+                   and math.isfinite(value) for value in samples):
+            raise RuntimeError(f'{name} has invalid submission timings')
+        values[name] = sorted(samples)[(len(samples) * 95 + 99) // 100 - 1]
+    return values
 
 
 def completion_readings(record):
@@ -1080,8 +1114,8 @@ def compare(limits, values, snippet=None):
                             ('usage_apply_ms', 16), ('usage_response_ms', 500),
                             ('hover_show_ms', 16), ('hover_show_large_ms', 16), ('hover_sweep_frame_max', 16),
                             ('structure_open_ms', 1000), ('workspace_symbol_results_p95', 1000),
-                            *COMPLETION_INFORMATIONAL_ROWS.items()]:
-        if name in values:
+                            *COMPLETION_INFORMATIONAL_ROWS.items(), *FOLD_INFORMATIONAL_ROWS.items()]:
+        if values.get(name) is not None:
             note = 'informational'
             if threshold is not None:
                 note += f'; {"above report threshold" if values[name] > threshold else "report above"} {threshold} ms'
@@ -1090,6 +1124,8 @@ def compare(limits, values, snippet=None):
             rows.append(f'{name} | informational | NOT RUN | {values["hover_not_run_reason"]}')
         elif name in values.get('completion_informational_statuses', {}):
             rows.append(f'{name} | informational | n/a | {values["completion_informational_statuses"][name]}')
+        elif name in FOLD_INFORMATIONAL_ROWS and name in values:
+            rows.append(f'{name} | informational | n/a | NOT MEASURED')
     for name in ['occurrence_caret_keystroke_p95', 'capped_caret_keystroke_p95']:
         if name in values:
             note = 'informational; investigate above 50 ms' if name == 'capped_caret_keystroke_p95' and values[name] > 50 else 'informational'
@@ -1141,7 +1177,7 @@ def arguments():
     for label in (options.label, options.window or options.label):
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', label) or label in {'.', '..'}:
             parser.error('invalid label or window name')
-    if not set(options.scenarios) <= set(SCENARIOS):
+    if not set(options.scenarios) <= {*SCENARIOS, 'perf-fold'}:
         parser.error('invalid scenario')
     if bool(options.window) != (options.budget_min is not None):
         parser.error('--window and --budget-min must be supplied together')
@@ -1253,6 +1289,8 @@ def run_set(destination, scenarios, identity, window, options):
     snapshot = command('/usr/sbin/system_profiler', 'SPDisplaysDataType', '-json')
     (destination / 'displays.txt').write_text(snapshot + '\n')
     display = main_display(snapshot)
+    if 'perf-fold' in scenarios:
+        require_fold_display(display)
     if display['hz'] is None:
         raise RuntimeError('main display refresh rate is unavailable')
     if not LARGE.is_dir():
@@ -1266,7 +1304,7 @@ def run_set(destination, scenarios, identity, window, options):
         if command('git', '-C', str(LARGE), 'status', '--porcelain'):
             raise RuntimeError('large fixture changed during scenario')
         return result
-    large = sample = tree = busy = palette = carets = find = lsp = completion = None
+    large = sample = tree = busy = palette = carets = find = lsp = completion = fold = None
     files = []
     memory = {}
     with tempfile.TemporaryDirectory(prefix='Dự án thử ', dir='/tmp') as copy:
@@ -1304,6 +1342,7 @@ def run_set(destination, scenarios, identity, window, options):
                 elif scenario == 'perf-find': find = result
                 elif scenario == 'perf-lsp': lsp = result
                 elif scenario == 'perf-completion': completion = result
+                elif scenario == 'perf-fold': fold = result
                 else: tree = result
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture changed during scenario')
@@ -1311,6 +1350,7 @@ def run_set(destination, scenarios, identity, window, options):
               (line.split() for line in (ROOT / 'scripts/perf-targets.txt').read_text().splitlines())}
     values = readings(large, sample, tree, files, (memory['large'], memory['sample']) if memory else (),
                       busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion)
+    values.update(fold_readings(fold))
     snippet = None
     if completion is not None:
         snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)
