@@ -13,7 +13,7 @@ use std::{
 
 use tempest_process::{
     ExitStatus, Spec,
-    pty::{Event, Session, Size, spawn},
+    pty::{Event, Handle, Session, Size, spawn},
 };
 
 const SIZE: Size = Size { rows: 24, cols: 80 };
@@ -370,4 +370,76 @@ fn drop_returns_promptly_and_removes_the_shell() {
     drop(session);
     assert!(started.elapsed() < Duration::from_millis(100));
     shell.assert_gone();
+}
+
+#[test]
+fn a_handle_writes_and_resizes_from_another_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = run(
+        dir.path(),
+        "echo $$ > shell.pid; stty size; read -r line; stty size; printf 'received=%s\\n' \"$line\"",
+    );
+    output_until(&session, b"24 80\r\n");
+    let shell = ProcessGuard::read(&dir.path().join("shell.pid"));
+    let handle = session.handle();
+    thread::spawn(move || {
+        handle
+            .resize(Size {
+                rows: 40,
+                cols: 100,
+            })
+            .unwrap();
+        handle.write(b"go\n").unwrap();
+    })
+    .join()
+    .unwrap();
+    let (output, status) = finish(&session, Duration::from_secs(5));
+    shell.assert_gone();
+    assert_eq!(status, ExitStatus::Code(0));
+    assert!(output.ends_with(b"40 100\r\nreceived=go\r\n"), "{output:?}");
+}
+
+#[test]
+fn a_handle_kill_from_another_thread_removes_the_shell_and_its_foreground_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let (session, shell, foreground) = foreground_job(dir.path(), true);
+    let handle = session.handle();
+    thread::spawn(move || handle.kill()).join().unwrap();
+    finish(&session, Duration::from_secs(5));
+    shell.assert_gone();
+    foreground.assert_gone();
+}
+
+#[test]
+fn a_handle_reports_broken_pipe_after_teardown() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = run(
+        dir.path(),
+        "echo $$ > shell.pid; printf ready; read -r line",
+    );
+    output_until(&session, b"ready");
+    let shell = ProcessGuard::read(&dir.path().join("shell.pid"));
+    drop(session.handle());
+    let handle = session.handle();
+    session.write(b"go\n").unwrap();
+    assert_eq!(
+        finish(&session, Duration::from_secs(5)).1,
+        ExitStatus::Code(0)
+    );
+    shell.assert_gone();
+    drop(session);
+    assert_eq!(
+        handle.write(b"exit\n").unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert_eq!(
+        handle.resize(SIZE).unwrap_err().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+}
+
+#[test]
+fn handle_is_send_and_sync() {
+    fn assert_send_and_sync<T: Send + Sync>() {}
+    assert_send_and_sync::<Handle>();
 }
