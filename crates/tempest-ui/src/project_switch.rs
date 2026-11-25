@@ -53,7 +53,9 @@ pub fn install(directory: PathBuf, project: &Path, refresh_menus: fn(&mut App), 
         // GPUI only polls returned quit futures for 200 ms. A server can take
         // longer to exit. These sessions run on their own threads and can be
         // reaped here without driving GPUI's event loop.
-        block_on_exits(shutdowns, EXIT_LIMIT);
+        // Tracked process exits already have their own deadline. Let each
+        // language server finish its shutdown and kill sequence.
+        futures::executor::block_on(join_all(shutdowns));
         async {}
     })
     .detach();
