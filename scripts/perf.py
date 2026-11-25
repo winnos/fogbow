@@ -65,15 +65,23 @@ def command(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
-def main_display(text):
-    blocks = re.split(r'(?m)^        ([^\n]+):\n', text)
-    for i in range(1,len(blocks),2):
-        body=blocks[i+1]
-        if 'Main Display: Yes' in body:
-            rate=re.search(r'@\s*([0-9.]+)Hz',body)
-            if not rate or float(rate[1]) <= 0: raise RuntimeError('main display refresh rate is unavailable')
-            return blocks[i].strip(),float(rate[1])
+def main_display(snapshot):
+    for adapter in json.loads(snapshot)['SPDisplaysDataType']:
+        for display in adapter.get('spdisplays_ndrvs', []):
+            if display.get('spdisplays_main') == 'spdisplays_yes':
+                # Use the current mode, since the nominal mode can advertise an
+                # upper refresh rate even when the current cadence is unknown.
+                rate = re.search(r'@\s*([0-9.]+)Hz', display.get('spdisplays_resolution', ''))
+                hz = float(rate[1]) if rate else None
+                return {'name': display['_name'], 'id': int(display['_spdisplays_displayID'], 0),
+                        'hz': hz if hz and hz > 0 else None}
     raise RuntimeError('main display is unavailable')
+
+
+def check_display(expected, observed):
+    if (observed['name'] != expected['name'] or observed['id'] != expected['id']
+            or observed['hz'] is None or abs(1000 / observed['hz'] - 1000 / expected['hz']) > 0.1):
+        raise Interrupted('display')
 
 
 class NotRun(RuntimeError):
@@ -181,14 +189,13 @@ def hid_idle_ns():
 def launch_snapshot():
     idle = hid_idle_ns()
     hid_at_ns = time.time_ns()
-    displays = command('/usr/sbin/system_profiler', 'SPDisplaysDataType')
-    display, hz = main_display(displays)
+    displays = command('/usr/sbin/system_profiler', 'SPDisplaysDataType', '-json')
     thermal = command('/usr/bin/pmset', '-g', 'therm')
     disk = command('/bin/df', '-h', '/')
     monitor = window_state('--preflight')
     load1, load = load_average()
     return {'at_ns': time.time_ns(), 'load1': load1, 'load': load,
-            'hid_idle_ns': idle, 'hid_at_ns': hid_at_ns, 'monitor': monitor, 'display': display, 'hz': hz,
+            'hid_idle_ns': idle, 'hid_at_ns': hid_at_ns, 'monitor': monitor, 'display': main_display(displays),
             'displays': displays, 'thermal': thermal, 'disk': disk}
 
 
@@ -620,8 +627,8 @@ def language_process_overhead(stderr, process_ms):
     return None
 
 
-def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=None,
-        *, window=None, fresh_since=None, diagnostic=None, snippet=False):
+def run(scenario, fixture, log, identity, file=None, memory=None,
+        *, display=None, window=None, fresh_since=None, diagnostic=None, snippet=False):
     with tempfile.TemporaryDirectory(prefix='tempest-perf-runtime-') as runtime:
         Path(runtime, 'trust.json').write_text('[]\n')
         settings = {'TEMPEST_SCENE': scenario, 'TEMPEST_MEASURE': '1',
@@ -642,14 +649,14 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
                 settings.update(pauses.settings())
             if diagnostic.profile:
                 settings['TEMPEST_PROFILE'] = '1'
-        context = {**identity, 'label': log.parent.name, 'attempt': log.stem,
+        context = {**identity, 'label': log.parent.name, 'attempt': log.stem, 'expected_display': display,
                    'inherited_names': inherited_names(), 'settings': settings}
         machine_path = log.with_suffix('.machine.json')
         out_path, err_path = log.with_suffix('.stdout'), log.with_suffix('.stderr')
         try:
             before = preflight(window, context, fresh_since)
-            if refresh_ms is not None and abs(1000 / before['hz'] - refresh_ms) > 0.1:
-                raise NotRun('monitor', 'main display cadence changed before launch')
+            if display is not None:
+                check_display(display, before['display'])
             settings['TEMPEST_PROCESS_START_NS'] = str(time.time_ns())
             context['process_start_ns'] = int(settings['TEMPEST_PROCESS_START_NS'])
             with out_path.open('xb') as out, err_path.open('xb') as err:
@@ -705,9 +712,15 @@ def run(scenario, fixture, log, identity, file=None, memory=None, refresh_ms=Non
                 if errors:
                     error = errors[0]
                     raise NotRun('tool', f'{error["name"]}: {error["error"]}; see {error["output"]}')
-            refresh = value['refresh_ms']
-            if refresh is None or abs(refresh - refresh_ms) > 0.1:
-                raise RuntimeError(f'{scenario}: window refresh={refresh} ms; main display requires {refresh_ms} ms')
+            if display is not None:
+                ids = value.get('window_display_ids')
+                refresh = value['refresh_ms']
+                context['window_display'] = {'ids': ids, 'refresh_ms': refresh}
+                check_display(display, postflight['display'])
+                if ids != [display['id']] or refresh is None or abs(refresh - 1000 / display['hz']) > 0.1:
+                    raise Interrupted('display')
+                value['window_display'] = {'id': ids[0], 'name': before['display']['name'], 'refresh_ms': refresh}
+                context['window_display'] = value['window_display']
         except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, ValueError) as error:
             context['status'] = str(error)
             raise
@@ -1010,14 +1023,14 @@ def snippet_rows(values, error):
     return rows
 
 
-def run_snippet_invocation(destination, identity, window, refresh_ms):
+def run_snippet_invocation(destination, identity, window, display):
     label = destination.name
     artifact = destination.parent / f'{label}.snippet.json'
     record, values, status, exit_status = None, {}, None, 0
     try:
         with window.unit('snippet invocation', label):
             record = run('perf-completion', LARGE, destination / 'perf-completion-snippet-1.log',
-                         identity, refresh_ms=refresh_ms, window=window, snippet=True)
+                         identity, display=display, window=window, snippet=True)
             values = snippet_readings(record)
     except NotRun as error:
         status, exit_status = str(error), 2
@@ -1206,23 +1219,24 @@ def main():
     return int(missed)
 
 
-def run_diagnostic(destination, fixture, identity, window, options, refresh_ms):
+def run_diagnostic(destination, fixture, identity, window, options, display):
     scenario, = options.scenarios
     file = (options.file or 'src/compiler/checker.ts') if scenario == 'perf-file' else None
     memory = (options.memory_kind or 'large') if scenario == 'perf-memory' else None
     path = fixture if memory == 'sample' or (file and file.startswith('perf/')) else LARGE
-    record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory, refresh_ms,
-                                             window=window, fresh_since=fresh, diagnostic=options),
+    record = run_pair(lambda log, fresh: run(scenario, path, log, identity, file, memory,
+                                             display=display, window=window, fresh_since=fresh, diagnostic=options),
                       destination, scenario, window)
     return {**identity, 'scenario': scenario, 'file': file, 'memory_kind': memory,
             'record': record}
 
 
 def run_set(destination, scenarios, identity, window, options):
-    display = command('/usr/sbin/system_profiler', 'SPDisplaysDataType')
-    (destination / 'displays.txt').write_text(display + '\n')
-    display_name, hz = main_display(display)
-    refresh_ms = 1000 / hz
+    snapshot = command('/usr/sbin/system_profiler', 'SPDisplaysDataType', '-json')
+    (destination / 'displays.txt').write_text(snapshot + '\n')
+    display = main_display(snapshot)
+    if display['hz'] is None:
+        raise RuntimeError('main display refresh rate is unavailable')
     if not LARGE.is_dir():
         raise NotRun('fixture', f'large fixture is missing: {LARGE}')
     if command('git', '-C', str(LARGE), 'rev-parse', 'HEAD') != PIN:
@@ -1230,7 +1244,7 @@ def run_set(destination, scenarios, identity, window, options):
     if command('git', '-C', str(LARGE), 'status', '--porcelain'):
         raise RuntimeError('large fixture is modified')
     if options.snippet_only:
-        result = run_snippet_invocation(destination, identity, window, refresh_ms)
+        result = run_snippet_invocation(destination, identity, window, display)
         if command('git', '-C', str(LARGE), 'status', '--porcelain'):
             raise RuntimeError('large fixture changed during scenario')
         return result
@@ -1241,7 +1255,7 @@ def run_set(destination, scenarios, identity, window, options):
         fixture = Path(copy, 'ts-sample')
         shutil.copytree(ROOT / 'fixtures/ts-sample', fixture, symlinks=True)
         if options.diagnostic:
-            diagnostic = run_diagnostic(destination, fixture, identity, window, options, refresh_ms)
+            diagnostic = run_diagnostic(destination, fixture, identity, window, options, display)
             if command('git', '-C', str(LARGE), 'status', '--porcelain'):
                 raise RuntimeError('large fixture changed during scenario')
             return diagnostic
@@ -1252,7 +1266,7 @@ def run_set(destination, scenarios, identity, window, options):
                                          ('minified', fixture, 'perf/min.js'),
                                          ('huge', fixture, 'perf/huge.js')]:
                     result = run_pair(lambda log, fresh: run(scenario, path, log, identity, file,
-                                                               refresh_ms=refresh_ms, window=window,
+                                                               display=display, window=window,
                                                                fresh_since=fresh),
                                       destination, f'{scenario}-{name}', window)
                     files.append((name, result))
@@ -1260,7 +1274,7 @@ def run_set(destination, scenarios, identity, window, options):
             for kind, path in [('large', LARGE), *([('sample', fixture)] if scenario in ['perf-open', 'perf-memory'] else [])]:
                 result = run_pair(lambda log, fresh: run(scenario, path, log, identity,
                                                          memory=kind if scenario == 'perf-memory' else None,
-                                                         refresh_ms=refresh_ms, window=window, fresh_since=fresh),
+                                                         display=display, window=window, fresh_since=fresh),
                                   destination, f'{scenario}-{kind}', window, retry_allowed=not options.guard_smoke)
                 if scenario == 'perf-open':
                     if kind == 'large': large = result
@@ -1281,10 +1295,10 @@ def run_set(destination, scenarios, identity, window, options):
                       busy, palette=palette, carets=carets, find=find, lsp=lsp, completion=completion)
     snippet = None
     if completion is not None:
-        snippet_values, status, _ = run_snippet_invocation(destination, identity, window, refresh_ms)
+        snippet_values, status, _ = run_snippet_invocation(destination, identity, window, display)
         snippet = snippet_values, status
     rows, missed = compare(limits, values, snippet)
-    return table_header(display_name, hz, identity) + '\n'.join(rows) + '\n', missed
+    return table_header(display['name'], display['hz'], identity) + '\n'.join(rows) + '\n', missed
 
 
 def table_header(display, hz, identity):

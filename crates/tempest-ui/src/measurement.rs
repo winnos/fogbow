@@ -318,6 +318,7 @@ struct SubmissionJournal {
     collector: gpui::profiler::FrameTimingCollector,
     drawn: Option<gpui::profiler::FrameTiming>,
     window_id: gpui::WindowId,
+    _display_observer: gpui::Subscription,
 }
 impl gpui::Global for SubmissionJournal {}
 pub fn collect(cx: &mut App) {
@@ -365,10 +366,20 @@ pub fn start(window: &mut Window, cx: &mut App) {
         return;
     }
     gpui::profiler::set_trace_enabled(true);
+    let record_display = |window: &mut Window, cx: &mut App| {
+        let id = window.display(cx).map(|display| u64::from(display.id()));
+        record(|m| {
+            if m.window_display_ids.last() != Some(&id) {
+                m.window_display_ids.push(id);
+            }
+        });
+    };
+    record_display(window, cx);
     cx.set_global(SubmissionJournal {
         collector: gpui::profiler::FrameTimingCollector::new(),
         drawn: None,
         window_id: window.window_handle().window_id(),
+        _display_observer: window.observe_window_display(record_display),
     });
     window
         .spawn(cx, async move |cx| {

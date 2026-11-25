@@ -683,6 +683,7 @@ pub struct Measurement {
     pub memory: Vec<MemoryMark>,
     pub peak_resident_mb: f64,
     pub refresh_ms: Option<f64>,
+    pub window_display_ids: Vec<Option<u64>>,
     pub input_samples: Vec<f64>,
     pub keystroke_samples: Vec<f64>,
     pub language_phases: [LanguagePhase; 3],

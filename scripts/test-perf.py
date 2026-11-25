@@ -1,5 +1,6 @@
 """Comparator checks use supplied readings; native scenario evidence remains app-owned."""
 import importlib.util
+import json
 from pathlib import Path
 import unittest
 import copy
@@ -7,6 +8,16 @@ import copy
 spec = importlib.util.spec_from_file_location('perf', Path(__file__).with_name('perf.py'))
 perf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(perf)
+
+
+def display_snapshot(name, display_id, mode):
+    return json.dumps({'SPDisplaysDataType': [{'spdisplays_ndrvs': [
+        {'_name': 'Other Display', '_spdisplays_displayID': '2',
+         'spdisplays_resolution': '1920 x 1080 @ 60Hz'},
+        {'_name': name, '_spdisplays_displayID': str(display_id),
+         'spdisplays_resolution': mode, '_spdisplays_resolution': '1920 x 1080 @ 120Hz',
+         'spdisplays_main': 'spdisplays_yes'},
+    ]}]})
 
 
 class ComparatorTests(unittest.TestCase):
@@ -175,16 +186,9 @@ class ComparatorTests(unittest.TestCase):
             perf.readings(None, None, None, completion=record)
 
     def test_main_display_uses_the_measuring_display_and_its_real_cadence(self):
-        snapshot = """        GIGABYTE G24F:
-          UI Looks like: 1920 x 1080 @ 60.00Hz
-          Main Display: Yes
-        DELL P2419H:
-          UI Looks like: 1920 x 1080 @ 60.00Hz
-"""
-        self.assertEqual(perf.main_display(snapshot),('GIGABYTE G24F',60.0))
-        self.assertEqual(perf.main_display(snapshot.replace('60.00Hz','100.00Hz')),('GIGABYTE G24F',100.0))
-        with self.assertRaisesRegex(RuntimeError,'refresh rate'):
-            perf.main_display(snapshot.replace('60.00Hz','unknown'))
+        for hz in [60, 100, None]:
+            snapshot = display_snapshot('GIGABYTE G24F', 5, f'1920 x 1080 @ {hz}Hz')
+            self.assertEqual(perf.main_display(snapshot), {'name': 'GIGABYTE G24F', 'id': 5, 'hz': hz})
         self.assertIn('pending user run',perf.compare({'keystroke_submitted_p95':(10,'ms')},{})[0][0])
 
     def test_missed_limit_and_exact_listing_count_fail(self):
@@ -578,9 +582,10 @@ class FrozenBinaryTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(perf, 'ROOT', self.root))
         self.env = self.enterContext(patch.dict(os.environ, {}, clear=True))
-        state = {'hz': 100, 'hid_at_ns': 50_000_000_000, 'hid_idle_ns': 50_000_000_000}
-        self.enterContext(patch.object(perf, 'preflight', return_value=state))
-        self.enterContext(patch.object(perf, 'launch_snapshot', return_value=state))
+        self.display = {'name': 'DELL P2425H', 'id': 5, 'hz': 100}
+        self.state = {'display': self.display, 'hid_at_ns': 50_000_000_000, 'hid_idle_ns': 50_000_000_000}
+        self.before = self.enterContext(patch.object(perf, 'preflight', return_value=self.state))
+        self.after = self.enterContext(patch.object(perf, 'launch_snapshot', return_value=self.state))
         self.enterContext(patch.object(perf, 'guarded_wait', side_effect=lambda process, *_: process.wait()))
 
     def test_default_binary_is_the_release_build(self):
@@ -602,14 +607,43 @@ class FrozenBinaryTests(unittest.TestCase):
         self.env['TEMPEST_PERF_BINARY'] = '/bin/sh'
         script = self.root / 'scenario.sh'
         script.write_text("""printf 'launched\n'
-printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10}' >&2
+printf '%s\n' 'tempest-measure-json {"submission_errors":[],"refresh_ms":10,"window_display_ids":[5]}' >&2
 """)
         log = self.root / 'scenario.log'
         with self.patch.object(perf, 'command', return_value='snapshot'), \
                 perf.frozen_binary('TEMPEST_PERF_BINARY') as identity:
-            perf.run('perf-tree', script, log, identity, refresh_ms=10)
+            perf.run('perf-tree', script, log, identity, display=self.display)
         self.assertEqual(log.with_suffix('.stdout').read_text(), 'launched\n')
         self.assertEqual(identity['sha256'], hashlib.sha256(Path('/bin/sh').read_bytes()).hexdigest())
+
+    def test_each_attempt_requires_the_set_display_and_records_the_windows_display(self):
+        script = self.root / 'scenario.sh'
+        identity = {'binary': '/bin/sh'}
+        cases = [
+            ('name', {**self.display, 'name': 'Other Display'}, self.display, [5], 10),
+            ('id', {**self.display, 'id': 7}, self.display, [5], 10),
+            ('cadence', {**self.display, 'hz': 60}, self.display, [5], 10),
+            ('postflight', self.display, {**self.display, 'id': 7}, [5], 10),
+            ('window', self.display, self.display, [7], 10),
+            ('window-moved', self.display, self.display, [5, 7, 5], 10),
+            ('window-cadence', self.display, self.display, [5], 16.67),
+            ('matching', self.display, self.display, [5], 10),
+        ]
+        for name, before, after, ids, refresh in cases:
+            with self.subTest(name=name):
+                self.before.return_value = {**self.state, 'display': before}
+                self.after.return_value = {**self.state, 'display': after}
+                sample = {'submission_errors': [], 'refresh_ms': refresh, 'window_display_ids': ids}
+                script.write_text(f"printf '%s\\n' 'tempest-measure-json {json.dumps(sample)}' >&2\n")
+                log = self.root / f'{name}.log'
+                if name == 'matching':
+                    record = perf.run('perf-tree', script, log, identity, display=self.display)
+                    self.assertEqual(record['window_display'], {'name': 'DELL P2425H', 'id': 5, 'refresh_ms': 10})
+                else:
+                    with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(display\)'):
+                        perf.run('perf-tree', script, log, identity, display=self.display)
+                    self.assertFalse(log.with_suffix('.record.json').exists())
+                    self.assertIn('INVALID (display)', log.with_suffix('.machine.json').read_text())
 
     def test_table_header_names_the_binary_hash(self):
         header = perf.table_header('Display', 100, {'binary': '/frozen/tempest', 'sha256': 'abc123'})
@@ -752,6 +786,7 @@ class GuardTests(unittest.TestCase):
             if '--watch' in args:
                 return probe
             options['stderr'].write(b'tempest-measure-json {"submission_errors":[],"refresh_ms":10}\n')
+            options['stderr'].flush()
             return process
 
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {}, clear=True), \
@@ -762,7 +797,7 @@ class GuardTests(unittest.TestCase):
                 patch.object(perf.time, 'time_ns', side_effect=[start, input_at + 100_000, postflight['hid_at_ns']]):
             log = Path(root) / 'attempt.log'
             with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(hid\)'):
-                perf.run('perf-tree', root, log, {'binary': '/tempest'}, refresh_ms=10, window=MagicMock())
+                perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=MagicMock())
             self.assertEqual(log.with_suffix('.monitor.jsonl').read_text(), json.dumps(active) + '\n')
             self.assertIn('INVALID (hid)', log.with_suffix('.machine.json').read_text())
 
@@ -822,7 +857,7 @@ class GuardTests(unittest.TestCase):
                     patch.object(perf, 'guarded_wait', side_effect=perf.Interrupted('hid')), \
                     patch.object(perf, 'terminate_group') as terminate:
                 with self.assertRaisesRegex(perf.Interrupted, r'INVALID \(hid\)'):
-                    perf.run('perf-tree', root, log, {'binary': '/tempest'}, refresh_ms=10, window=window)
+                    perf.run('perf-tree', root, log, {'binary': '/tempest'}, window=window)
                 terminate.assert_called_once_with(process)
             self.assertEqual(log.with_suffix('.stdout').read_bytes(), b'prior stdout')
             self.assertEqual(log.with_suffix('.stderr').read_bytes(), b'prior stderr')
@@ -888,7 +923,7 @@ class GuardTests(unittest.TestCase):
             helper.with_name('perf-window-state-smoke.json').write_text(
                 json.dumps({'monitor_sha256': perf.binary_digest(helper)}))
             (base / 'fixtures/ts-sample').mkdir(parents=True)
-            display = '        Display:\n          UI Looks like: 1440 x 900 @ 100Hz\n          Main Display: Yes\n'
+            display = display_snapshot('Display', 5, '1440 x 900 @ 100Hz')
 
             large = base / 'fixtures/large/TypeScript'
             large.mkdir(parents=True)
@@ -999,7 +1034,7 @@ class SnippetTests(unittest.TestCase):
             (base / 'scripts').mkdir()
             (base / 'scripts/perf-targets.txt').write_text(
                 'completion_keystroke_p95 10 ms\ncompletion_filter_p95 50 ms\n')
-            display = '        Test Display:\n          UI Looks like: 1440 x 900 @ 100Hz\n          Main Display: Yes'
+            display = display_snapshot('Test Display', 5, '1440 x 900 @ 100Hz')
 
             def commands(*args):
                 if args[0].endswith('system_profiler'):
