@@ -234,6 +234,7 @@ struct DisplayRow {
     display: usize,
     row: Row,
     header: Option<HeaderLayout>,
+    chevron: Option<Chevron>,
 }
 impl std::ops::Deref for DisplayRow {
     type Target = Row;
@@ -936,6 +937,85 @@ impl HeaderLayout {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Chevron {
+    Folded,
+    Expandable,
+}
+
+fn chevron_strip(text_left: Pixels, row_top: Pixels, a: &ThemeAdapter) -> Bounds<Pixels> {
+    let pad = length(a.scales.metric.gutter_pad_right);
+    Bounds::new(
+        point(text_left - pad, row_top),
+        size(pad, length(a.scales.typography.code_md.line)),
+    )
+}
+
+impl Chevron {
+    fn paint(
+        self,
+        strip: Bounds<Pixels>,
+        row: usize,
+        hovered: bool,
+        a: &ThemeAdapter,
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let glyph = length(
+            (a.scales.metric.fold_chevron_size * fold_zoom(a))
+                .min(a.scales.metric.gutter_pad_right)
+                .min(a.scales.typography.code_md.line),
+        );
+        let offset = point(
+            (strip.size.width - glyph) / 2.,
+            (strip.size.height - glyph) / 2.,
+        );
+        let bounds = Bounds::new(strip.origin + offset, size(glyph, glyph));
+        let (path, bytes): (_, &[u8]) = match self {
+            Self::Folded => (
+                "icons/chevron-right.svg",
+                include_bytes!("../assets/icons/chevron-right.svg"),
+            ),
+            Self::Expandable => (
+                "icons/chevron-down.svg",
+                include_bytes!("../assets/icons/chevron-down.svg"),
+            ),
+        };
+        let colors = &a.theme.color;
+        let ink = color(if hovered {
+            colors.editor_fold_chevron_hover
+        } else {
+            colors.editor_fold_chevron
+        });
+        if let Err(error) = window.paint_svg(
+            bounds,
+            path.into(),
+            Some(bytes),
+            Default::default(),
+            ink,
+            cx,
+        ) {
+            log::error!("could not paint the fold chevron: {error}");
+            return;
+        }
+        #[cfg(test)]
+        crate::fold_tests::observe_chevron(row, matches!(self, Self::Folded), strip, bounds);
+        #[cfg(not(test))]
+        let _ = row;
+    }
+}
+
+fn row_candidate<'a>(
+    buffer: &Buffer,
+    candidates: &'a [tempest_syntax::FoldCandidate],
+    row: usize,
+) -> Option<&'a tempest_syntax::FoldCandidate> {
+    let start = buffer.line_to_byte(row);
+    let candidate =
+        candidates.get(candidates.partition_point(|candidate| candidate.start < start))?;
+    (candidate.start < buffer.line_to_byte(row + 1)).then_some(candidate)
+}
+
 fn settle_viewport(
     v: &mut Viewport,
     buffer: &Buffer,
@@ -968,6 +1048,113 @@ fn settle_viewport(
             map.to_display(buffer.byte_to_line(byte)) as f32 * line,
             line,
         );
+    }
+}
+
+enum FoldPress {
+    Unfold(usize),
+    Collapse(Fold),
+}
+
+impl Foundation {
+    fn fold_press_at(
+        &mut self,
+        press: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = (|| {
+            let doc = self.documents.active()?;
+            let buffer = doc.buffer.as_ref()?;
+            let map = self.visible_display_map(None)?;
+            let a = cx.global::<ThemeAdapter>();
+            let scales = &a.scales;
+            let cell =
+                f32::from(shape("0".into(), color(a.theme.color.text_primary), a, window).width());
+            let gutter = gutter_width(
+                buffer.line_count(),
+                cell,
+                scales.metric.gutter_number_min_digits as usize,
+                scales.metric.gutter_pad_left
+                    + scales.metric.gutter_marker_lane
+                    + scales.metric.gutter_pad_right,
+            );
+            let mut v = doc.viewport.borrow_mut();
+            v.sync_segments(
+                (doc.version, self.input.composition_generation),
+                doc.indentation(&self.settings).tab_width,
+            );
+            self.settle_input_viewport(
+                buffer,
+                &doc.selections,
+                None,
+                &map,
+                &mut v,
+                cell,
+                a,
+                window,
+            );
+            let line = scales.typography.code_md.line;
+            let y = f32::from(press.y - bounds.origin.y) - scales.space.step_1 + v.y;
+            if y < 0. || y >= map.display_rows(buffer.line_count()) as f32 * line {
+                return None;
+            }
+            let display = (y / line).floor() as usize;
+            let row = map.to_buffer(display);
+            let top = bounds.origin.y + length(scales.space.step_1 + display as f32 * line - v.y);
+            let text_left = bounds.origin.x + length(gutter);
+            let in_strip = chevron_strip(text_left, top, a).contains(&press);
+            if let Some(fold) = map.folds().header(row) {
+                if in_strip {
+                    return Some(FoldPress::Unfold(row));
+                }
+                let text_right = position_x(buffer, fold.start, cell, &mut v, a, window);
+                let header = folded_header_layout(buffer, fold, text_right, a, window);
+                let local = point(press.x - text_left + length(v.x), press.y - top);
+                return header
+                    .placeholder
+                    .contains(&local)
+                    .then_some(FoldPress::Unfold(row));
+            }
+            if in_strip && v.hovered && doc.mode.language_features_enabled() {
+                let candidate = row_candidate(buffer, &doc.syntax.candidates, row)?;
+                return Fold::from_candidate(buffer, candidate).map(FoldPress::Collapse);
+            }
+            None
+        })();
+        self.input.drag = None;
+        self.input.drag_additive = false;
+        let Some(current) = current else { return };
+        let Some(doc) = self
+            .documents
+            .active
+            .and_then(|id| self.documents.get_mut(id))
+        else {
+            return;
+        };
+        let Some(buffer) = &doc.buffer else { return };
+        doc.folds.intent += 1;
+        let mut relocated = false;
+        match current {
+            FoldPress::Unfold(row) => {
+                doc.folds.remove(row);
+            }
+            FoldPress::Collapse(fold) => {
+                if doc.folds.insert(buffer, fold) {
+                    relocated = doc.folds.relocate_heads(buffer, &mut doc.selections);
+                }
+            }
+        }
+        if relocated {
+            doc.history.break_group();
+            doc.syntax.expansion.clear();
+            doc.viewport.borrow_mut().reveal_caret = true;
+            doc.sync_fold_snippet();
+            self.input.goal = None;
+            self.reset_caret(cx);
+        }
+        cx.notify();
     }
 }
 
@@ -1289,6 +1476,18 @@ impl Element for EditorElement {
         );
         v.visible = visible_lines(v.y, v.height, line_height, display_rows);
         let buffer_runs = display_map.runs(v.visible.clone()).collect::<Vec<_>>();
+        let header_windows: Vec<_> = buffer_runs
+            .iter()
+            .map(|run| self.buffer.line_to_byte(run.start)..self.buffer.line_to_byte(run.end))
+            .collect();
+        let mut candidates = owner
+            .documents
+            .get(self.document)
+            .map(|doc| doc.syntax.candidates.clone())
+            .unwrap_or_default();
+        if let Some(record) = &self.usages.preview {
+            crate::state::syntax::shift_candidates(Arc::make_mut(&mut candidates), record);
+        }
         let row_diagnostics = crate::state::diagnostics::visible_diagnostics_in_runs(
             &self.diagnostics.entries,
             &self.buffer,
@@ -1361,9 +1560,17 @@ impl Element for EditorElement {
                     .as_ref()
                     .map_or(width, |header| f32::from(header.placeholder.right()));
                 v.content_width = v.content_width.max(right + s.space.step_4);
+                let chevron = if header.is_some() {
+                    Some(Chevron::Folded)
+                } else if v.hovered && row_candidate(&self.buffer, &candidates, index).is_some() {
+                    Some(Chevron::Expandable)
+                } else {
+                    None
+                };
                 DisplayRow {
                     display,
                     header,
+                    chevron,
                     row: Row {
                         diagnostics: row_diagnostics,
                         index,
@@ -1481,6 +1688,9 @@ impl Element for EditorElement {
                     let intent = doc.folds.intent;
                     doc.folds = (*folds).clone();
                     doc.folds.intent = intent;
+                }
+                if let Some(doc) = this.documents.get_mut(self.document) {
+                    doc.syntax.set_header_windows(header_windows);
                 }
                 this.request_syntax(self.document, ranges, cx);
             });
@@ -1829,6 +2039,18 @@ impl Element for EditorElement {
                             cx,
                         )
                         .expect("gutter paint");
+                    if let Some(chevron) = row.chevron {
+                        let strip = chevron_strip(text_left, y, a);
+                        chevron.paint(
+                            strip,
+                            row.index,
+                            layout.hitbox.is_hovered(window)
+                                && strip.contains(&window.mouse_position()),
+                            a,
+                            window,
+                            cx,
+                        );
+                    }
                 }
                 {
                     let marks = &layout.marks;
@@ -1990,6 +2212,23 @@ impl Element for EditorElement {
                 return;
             };
             let x = f32::from(event.position.x - bounds.origin.x) - gutter + v.x;
+            let row_top = bounds.origin.y + length(top + row.display as f32 * line_height - v.y);
+            let within_row =
+                y >= row.display as f32 * line_height && y < (row.display + 1) as f32 * line_height;
+            let strip = chevron_strip(
+                bounds.origin.x + length(gutter),
+                row_top,
+                cx.global::<ThemeAdapter>(),
+            );
+            let fold_target = event.button == MouseButton::Left
+                && !event.modifiers.control
+                && within_row
+                && (row.chevron.is_some() && strip.contains(&event.position)
+                    || row.header.as_ref().is_some_and(|header| {
+                        header
+                            .placeholder
+                            .contains(&point(length(x), event.position.y - row_top))
+                    }));
             let byte = row.hit_test(x);
             drop(v);
             owner.update(cx, |this, cx| {
@@ -1997,6 +2236,13 @@ impl Element for EditorElement {
                     || this.menu.is_some()
                     || this.documents.active != Some(document)
                 {
+                    return;
+                }
+                if fold_target {
+                    this.drain_pending_accept(cx);
+                    this.commit_composition();
+                    this.fold_press_at(event.position, bounds, window, cx);
+                    window.notify_text_input_changed(&this.focus_handle);
                     return;
                 }
                 let version = this.documents.active().unwrap().version;

@@ -1442,3 +1442,345 @@ mod bulk {
         assert_eq!(FOLD_WALKS.get(), 0);
     }
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct PaintedChevron {
+    row: usize,
+    folded: bool,
+    strip: Bounds<gpui::Pixels>,
+    glyph: Bounds<gpui::Pixels>,
+}
+
+thread_local! {
+    static PAINTED_CHEVRONS: std::cell::RefCell<Option<Vec<PaintedChevron>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn observe_chevron(
+    row: usize,
+    folded: bool,
+    strip: Bounds<gpui::Pixels>,
+    glyph: Bounds<gpui::Pixels>,
+) {
+    PAINTED_CHEVRONS.with(|paint| {
+        if let Some(paint) = paint.borrow_mut().as_mut() {
+            paint.push(PaintedChevron {
+                row,
+                folded,
+                strip,
+                glyph,
+            });
+        }
+    });
+}
+
+mod gutter {
+    use super::*;
+    use crate::{
+        state::{
+            completion::{MainEdit, ResolveState},
+            completion_accept::AcceptItem,
+            syntax::DocumentSyntax,
+        },
+        theme_adapter::length,
+    };
+    use gpui::{Modifiers, MouseButton, MouseMoveEvent, Pixels, Point, point};
+    use std::time::Duration;
+    use tempest_text::{Change, Transaction};
+
+    fn arrows(visual: &mut VisualTestContext) -> Vec<PaintedChevron> {
+        PAINTED_CHEVRONS.with(|paint| paint.replace(Some(Vec::new())));
+        draw(visual);
+        PAINTED_CHEVRONS.with(|paint| paint.take().unwrap())
+    }
+
+    fn pointer_move(visual: &mut VisualTestContext, at: Point<Pixels>) {
+        visual.simulate_event(MouseMoveEvent {
+            position: at,
+            pressed_button: None,
+            modifiers: Modifiers::default(),
+        });
+    }
+
+    fn enter_editor(owner: &Entity<Foundation>, visual: &mut VisualTestContext) {
+        draw(visual);
+        let area = owner.read_with(visual, |view, _| view.input.bounds.unwrap().1);
+        pointer_move(visual, area.origin + point(length(20.), length(20.)));
+        visual.run_until_parked();
+    }
+
+    fn arrow_at(visual: &mut VisualTestContext, row: usize) -> PaintedChevron {
+        arrows(visual)
+            .into_iter()
+            .find(|arrow| arrow.row == row)
+            .expect("painted fold chevron")
+    }
+
+    fn click(visual: &mut VisualTestContext, at: Point<Pixels>) {
+        visual.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn chevrons_arrive_with_the_syntax_job(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        let job = hold_syntax(&owner, &mut visual);
+        enter_editor(&owner, &mut visual);
+        assert!(arrows(&mut visual).is_empty());
+        let result = std::thread::spawn(move || job.run()).join().unwrap();
+        owner.update(&mut visual, |view, cx| {
+            let id = view.documents.active.unwrap();
+            let doc = view.documents.get_mut(id).unwrap();
+            doc.syntax.finish(result, doc.version);
+            let ranges = doc.syntax.desired();
+            view.request_syntax(id, ranges, cx);
+        });
+        visual.run_until_parked();
+        assert!(!arrow_at(&mut visual, 0).folded);
+    }
+
+    #[gpui::test]
+    fn chevron_appears_on_a_long_horizontally_scrolled_header(cx: &mut TestAppContext) {
+        let text = format!("const {} = {{\n  value: 1\n}}\n", "a".repeat(20_000));
+        let (_tmp, owner, mut visual) = setup(cx, text.as_bytes());
+        enter_editor(&owner, &mut visual);
+        owner.update(&mut visual, |view, cx| view.scroll_editor(300., 0., cx));
+        draw(&mut visual);
+        visual.run_until_parked();
+        assert!(inspect(&owner, &visual, |doc| doc.viewport.borrow().x) >= 300.);
+        assert!(!arrow_at(&mut visual, 0).folded);
+    }
+
+    #[gpui::test]
+    fn gutter_and_key_agree_on_every_eligible_row(cx: &mut TestAppContext) {
+        let text = "import a from 'a';\nimport b from 'b';\nconst obj = { x: {\n  field: 1\n},\n  z: 0\n}\nfunction g() {\n  body();\n}\n";
+        let (_tmp, owner, mut visual) = setup(cx, text.as_bytes());
+        enter_editor(&owner, &mut visual);
+        let eligible = arrows(&mut visual)
+            .into_iter()
+            .map(|arrow| arrow.row)
+            .collect::<Vec<_>>();
+        assert_eq!(eligible, [0, 2, 7]);
+        for row in eligible {
+            let at = arrow_at(&mut visual, row).strip.center();
+            click(&mut visual, at);
+            let from_gutter = rows(&owner, &visual);
+            assert_eq!(from_gutter.len(), 1);
+            click(&mut visual, at);
+            assert!(rows(&owner, &visual).is_empty());
+            let header = inspect(&owner, &visual, |doc| {
+                doc.buffer.as_ref().unwrap().line_to_byte(row)
+            });
+            select(&owner, &mut visual, vec![Selection::caret(header)]);
+            visual.simulate_keystrokes(FOLD);
+            visual.run_until_parked();
+            assert_eq!(rows(&owner, &visual), from_gutter);
+            visual.simulate_keystrokes(UNFOLD);
+            assert!(rows(&owner, &visual).is_empty());
+        }
+    }
+
+    #[gpui::test]
+    fn folded_headers_always_show_a_chevron(cx: &mut TestAppContext) {
+        let (_tmp, _owner, mut visual) = open_folded(cx);
+        pointer_move(&mut visual, point(length(0.), length(0.)));
+        assert!(arrow_at(&mut visual, 0).folded);
+    }
+
+    #[gpui::test]
+    fn expandable_chevrons_show_only_while_hovered(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        assert!(arrows(&mut visual).is_empty());
+        enter_editor(&owner, &mut visual);
+        assert!(!arrow_at(&mut visual, 0).folded);
+        pointer_move(&mut visual, point(length(0.), length(0.)));
+        assert!(arrows(&mut visual).is_empty());
+    }
+
+    #[gpui::test]
+    fn the_full_row_height_of_the_pad_strip_is_the_target(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        enter_editor(&owner, &mut visual);
+        let arrow = arrow_at(&mut visual, 0);
+        let top = point(arrow.strip.center().x, arrow.strip.origin.y + length(1.));
+        let bottom = point(arrow.strip.center().x, arrow.strip.bottom() - length(1.));
+        assert!(!arrow.glyph.contains(&top) && !arrow.glyph.contains(&bottom));
+        click(&mut visual, top);
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        draw(&mut visual);
+        click(&mut visual, bottom);
+        assert!(rows(&owner, &visual).is_empty());
+    }
+
+    #[gpui::test]
+    fn clicking_a_folded_chevron_unfolds_without_moving_the_caret(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = open_folded(cx);
+        let below = at(SOURCE, "below");
+        select(&owner, &mut visual, vec![below]);
+        let arrow = arrow_at(&mut visual, 0);
+        let press = arrow.strip.center();
+        visual.simulate_mouse_down(press, MouseButton::Left, Modifiers::default());
+        assert!(rows(&owner, &visual).is_empty());
+        assert_eq!(state(&owner, &visual).1, below);
+        let drag = press + point(length(100.), arrow.strip.size.height * 2.);
+        visual.simulate_mouse_move(drag, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(drag, MouseButton::Left, Modifiers::default());
+        assert_eq!(state(&owner, &visual).1, below);
+        assert!(owner.read_with(&visual, |view, _| view.input.drag.is_none()));
+    }
+
+    #[gpui::test]
+    fn collapsing_with_a_caret_inside_relocates_only_that_caret(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        select(
+            &owner,
+            &mut visual,
+            vec![at(SOURCE, "body"), at(SOURCE, "below")],
+        );
+        enter_editor(&owner, &mut visual);
+        let arrow = arrow_at(&mut visual, 0);
+        click(&mut visual, arrow.strip.center());
+        assert_eq!(rows(&owner, &visual), [(0, 2)]);
+        assert_eq!(
+            inspect(&owner, &visual, |doc| doc.selections.selections.clone()),
+            [
+                Selection::caret(SOURCE.find('\n').unwrap()),
+                at(SOURCE, "below")
+            ]
+        );
+        assert!(owner.read_with(&visual, |view, _| view.input.drag.is_none()));
+    }
+
+    #[gpui::test]
+    fn clicking_a_placeholder_unfolds_it(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = open_folded(cx);
+        let below = at(SOURCE, "below");
+        select(&owner, &mut visual, vec![below]);
+        draw(&mut visual);
+        let capsule = placeholder(&mut visual).expect("fold capsule");
+        let scale = visual.update(|w, _| w.scale_factor());
+        let center = capsule.center();
+        click(
+            &mut visual,
+            point(
+                Pixels::from(center.x.as_f32() / scale),
+                Pixels::from(center.y.as_f32() / scale),
+            ),
+        );
+        assert!(rows(&owner, &visual).is_empty());
+        assert_eq!(state(&owner, &visual).1, below);
+    }
+
+    #[gpui::test]
+    fn chevron_click_during_composition_commits_then_rehits(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        let head = mark_at_header(&owner, &mut visual, false);
+        mark(&owner, &mut visual, "tiế");
+        let arrow = arrow_at(&mut visual, 0);
+        assert!(arrow.folded);
+        assert_eq!(state(&owner, &visual).0, SOURCE);
+        click(&mut visual, arrow.strip.center());
+        assert_eq!(
+            state(&owner, &visual).0,
+            format!("{}tiế{}", &SOURCE[..head], &SOURCE[head..])
+        );
+        assert!(rows(&owner, &visual).is_empty());
+        owner.read_with(&visual, |view, _| {
+            assert!(view.composition().is_none());
+            assert!(view.input.drag.is_none());
+        });
+    }
+
+    #[gpui::test]
+    fn chevron_click_after_a_drained_accept_inserted_a_newline_acts_on_the_row_under_the_pointer(
+        cx: &mut TestAppContext,
+    ) {
+        let text = "prefix();\nfunction outer() {\n  if (ok) {\n    body();\n  }\n}\n";
+        let (_tmp, owner, mut visual) = setup(cx, text.as_bytes());
+        enter_editor(&owner, &mut visual);
+        let arrow = arrow_at(&mut visual, 2);
+        owner.update(&mut visual, |view, _| {
+            super::overlays::completion(view, 0);
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            let list = doc.completion.showing.as_ref().unwrap();
+            let mut item = AcceptItem::from_list(list, 0).unwrap();
+            Arc::make_mut(&mut item.payload).insert = "\n".into();
+            item.ranges.main = MainEdit::Range(0..0);
+            doc.hold_pending_accept(item, ResolveState::NotRequested, Duration::MAX, false)
+                .unwrap();
+        });
+        click(&mut visual, arrow.strip.center());
+        visual.run_until_parked();
+        assert_eq!(state(&owner, &visual).0, format!("\n{text}"));
+        assert_eq!(rows(&owner, &visual), [(2, 6)]);
+        assert!(inspect(&owner, &visual, |doc| doc
+            .completion
+            .pending
+            .is_none()));
+    }
+
+    #[test]
+    fn edited_candidates_shift_or_drop_like_spans() {
+        let mut buffer = Buffer::new(SOURCE);
+        let mut syntax = DocumentSyntax::default();
+        let language = tempest_syntax::language_for_path("a.ts").unwrap();
+        syntax.set_header_windows(vec![0..buffer.len_bytes()]);
+        let job = syntax
+            .request(language, buffer.snapshot(), 0, Vec::new())
+            .unwrap();
+        syntax.finish(job.run(), 0);
+        let before = syntax.candidates[0].clone();
+        let stale = syntax
+            .request(language, buffer.snapshot(), 0, vec![0..1])
+            .unwrap();
+        let mut selections = SelectionSet::default();
+        let record = Transaction::new(
+            vec![Change::new(0..0, "\n")],
+            selections.clone(),
+            selections.clone(),
+        )
+        .apply(&mut buffer, &mut selections)
+        .unwrap();
+        syntax.edited(&[record]);
+        syntax.finish(stale.run(), 1);
+        let after = &syntax.candidates[0];
+        assert_eq!(after.start, before.start + 1);
+        assert_eq!(after.end, before.end + 1);
+        let closer = before.closer.unwrap();
+        assert_eq!(after.closer, Some(closer.start + 1..closer.end + 1));
+        let touched = after.start + 1;
+        let record = Transaction::new(
+            vec![Change::new(touched..touched, " ")],
+            selections.clone(),
+            selections.clone(),
+        )
+        .apply(&mut buffer, &mut selections)
+        .unwrap();
+        syntax.edited(&[record]);
+        assert!(syntax.candidates.is_empty());
+    }
+
+    #[gpui::test]
+    fn large_file_shows_no_chevrons(cx: &mut TestAppContext) {
+        let (_tmp, owner, mut visual) = setup(cx, SOURCE.as_bytes());
+        owner.update(&mut visual, |view, cx| {
+            let doc = view
+                .documents
+                .get_mut(view.documents.active.unwrap())
+                .unwrap();
+            doc.mode = crate::state::file_policy::FileMode::Large {
+                size_bytes: 20_000_001,
+            };
+            doc.syntax = Default::default();
+            cx.notify();
+        });
+        enter_editor(&owner, &mut visual);
+        assert!(arrows(&mut visual).is_empty());
+        assert!(inspect(&owner, &visual, |doc| doc
+            .syntax
+            .tree(doc.version)
+            .is_none()));
+    }
+}
